@@ -76,7 +76,10 @@ PLACES = ("agent.tool", "agent.prompt", "schedule.kind", "settings.entry",
           "web.door",
           # 2026-11-22: a named loopback HTTP service a server plugin offers
           # to other enabled plugins via GET /v1/plugins/services (docs/plugins.md).
-          "plugin.service")
+          "plugin.service",
+          # 2026-11-28: a PWA Web Share Target merged into Loam's own
+          # /manifest.webmanifest and relayed by sw.js (docs/plugins.md).
+          "web.share_target")
 # The checks the host runs itself for a `settings.secret` (`check: builtin:<n>`),
 # so a plugin needs no code of its own to have its key checked:
 # lib/loam_keys.py.
@@ -86,6 +89,9 @@ LANES = ("persona", "engineer", "reviewer")
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 INTERFACE = re.compile(r"^[a-z][a-z0-9-]{0,30}(\.[a-z][a-z0-9-]{0,30})*$")
 MOUNT = re.compile(r"^/[A-Za-z0-9_/-]{1,64}$")
+SHARE_MIME = re.compile(r"^(?:\*/\*|[a-z0-9!#$&^_.+-]+/(?:\*|[a-z0-9!#$&^_.+-]+))$")
+SHARE_EXT = re.compile(r"^\.[a-z0-9][a-z0-9._-]{0,15}$")
+SHARE_FIELD = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 VAR = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 KEY = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 PROMPT_MAX = 2000
@@ -438,6 +444,70 @@ def contributes_of(value, folder: Path | None, warnings: list[str]) -> dict:
                         raise ContributionError(f"{where}: `page.styles` is a list of relative .css paths inside the plugin")
                     svc["page"] = {"entry": entry, "styles": list(styles)}
                 items.append(svc)
+            elif place == "web.share_target":
+                endpoint = e.get("endpoint")
+                if not _share_rel_path(endpoint):
+                    raise ContributionError(
+                        f"{where}: `endpoint` is a path starting with '/' under /x/<id> "
+                        f"(e.g. /api/books/upload?source=share)")
+                raw_accept = e.get("accept")
+                accept: list[str] = []
+                if raw_accept is not None:
+                    if not isinstance(raw_accept, list) or not all(isinstance(a, str) for a in raw_accept):
+                        raise ContributionError(
+                            f"{where}: `accept` is a list of MIME types and/or .extensions")
+                    seen: set[str] = set()
+                    for tok in raw_accept:
+                        norm = tok.strip().lower()
+                        if not (SHARE_MIME.match(norm) or SHARE_EXT.match(norm)):
+                            raise ContributionError(
+                                f"{where}: invalid `accept` entry {tok!r} "
+                                f"(use a MIME type like application/pdf or an extension like .pdf)")
+                        if norm not in seen:
+                            seen.add(norm)
+                            accept.append(norm)
+                accepts_text = e.get("accepts_text", False)
+                if not isinstance(accepts_text, bool):
+                    raise ContributionError(f"{where}: `accepts_text` is true or false")
+                if not accept and not accepts_text:
+                    raise ContributionError(
+                        f"{where}: declare at least one `accept` file type or `accepts_text: true`")
+                field = e.get("field", "file")
+                if not isinstance(field, str) or not SHARE_FIELD.match(field):
+                    raise ContributionError(f"{where}: `field` is a multipart form field name")
+                multiple = e.get("multiple", False)
+                if not isinstance(multiple, bool):
+                    raise ContributionError(f"{where}: `multiple` is true or false")
+                redirect = e.get("redirect", "/")
+                if not _share_rel_path(redirect):
+                    raise ContributionError(
+                        f"{where}: `redirect` is a relative path starting with '/' under /x/<id>")
+                error_redirect = e.get("error_redirect")
+                if error_redirect is not None and not _share_rel_path(error_redirect):
+                    raise ContributionError(
+                        f"{where}: `error_redirect` is a relative path starting with '/' under /x/<id>")
+                item: dict = {
+                    "endpoint": endpoint,
+                    "accept": accept,
+                    "accepts_text": accepts_text,
+                    "field": field,
+                    "multiple": multiple,
+                    "redirect": redirect,
+                }
+                if error_redirect is not None:
+                    item["error_redirect"] = error_redirect
+                label = e.get("label")
+                if label is not None:
+                    if not isinstance(label, str) or not label.strip() or len(label.strip()) > 80:
+                        raise ContributionError(f"{where}: `label` is text of at most 80 characters")
+                    item["label"] = label.strip()
+                description = e.get("description")
+                if description is not None:
+                    if not isinstance(description, str) or not description.strip() or len(description.strip()) > 160:
+                        raise ContributionError(
+                            f"{where}: `description` is text of at most 160 characters")
+                    item["description"] = description.strip()
+                items.append(item)
             elif place == "box.listener":
                 proc = e.get("process")
                 why = e.get("why")
@@ -460,6 +530,19 @@ def _vault_rel(path) -> bool:
     parts = path.strip().strip("/").split("/")
     return (not path.startswith("/") and all(p and p not in (".", "..") for p in parts)
             and not any(ord(c) < 32 or c in "\\" for c in path))
+
+
+def _share_rel_path(path) -> bool:
+    """A relative route under `/x/<id>` for `web.share_target`: starts with `/`,
+    no scheme/host (`//`), no `..` path segment, no control/whitespace or backslash."""
+    if not isinstance(path, str) or not path or len(path) > 200 or not path.startswith("/"):
+        return False
+    if path.startswith("//") or any(ord(c) <= 32 or c == "\\" for c in path):
+        return False
+    path_part = path.split("#", 1)[0].split("?", 1)[0]
+    if "//" in path_part:
+        return False
+    return ".." not in path_part.split("/")
 
 
 def _plugin_rel(path) -> bool:
@@ -512,6 +595,14 @@ def declared(contrib: dict) -> dict:
     if contrib.get("plugin.service"):
         out["services"] = sorted(f"{s['interface']} (v{s['version']})"
                                  for s in contrib["plugin.service"])
+    if contrib.get("web.share_target"):
+        targets = []
+        for st in contrib["web.share_target"]:
+            kinds = list(st.get("accept") or [])
+            if st.get("accepts_text"):
+                kinds.append("text/links")
+            targets.append(", ".join(kinds))
+        out["share_target"] = sorted(targets)
     return out
 
 

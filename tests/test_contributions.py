@@ -44,6 +44,12 @@ GOOD = {
     "engineer.job": [{"run": "python3 job.py", "projects": ["acme"]}],
     "web.door": [{"why": "visitors by a link reach one doc"}],
     "plugin.service": [{"interface": "hello.rpc", "version": 1, "mount": "/rpc"}],
+    "web.share_target": [{"label": "Hello Books",
+                          "description": "Add an EPUB or PDF",
+                          "endpoint": "/api/books/upload?source=share",
+                          "accept": ["application/epub+zip", ".epub", ".pdf"],
+                          "redirect": "/?added={book.id}",
+                          "error_redirect": "/?share_error={error}"}],
     "made.up": [{"x": 1}],
 }
 
@@ -68,7 +74,13 @@ for bad, why in (({"agent.tool": [{"name": "X", "run": "true"}]}, "a bad name"),
                  ({"agent.prompt": [{"text": "x" * 2001}]}, "words past the limit"),
                  ({"engineer.job": [{"run": "t", "timeout": 600}]}, "a job hook past two minutes"),
                  ({"engineer.job": [{"run": "t", "projects": []}]}, "a job hook for no project"),
-                 ({"engineer.job": [{"projects": ["acme"]}]}, "a job hook with nothing to run")):
+                 ({"engineer.job": [{"projects": ["acme"]}]}, "a job hook with nothing to run"),
+                 ({"web.share_target": [{"accept": [".epub"]}]}, "a share target without endpoint"),
+                 ({"web.share_target": [{"endpoint": "https://evil.example/up", "accept": [".epub"]}]}, "a share target with off-origin endpoint"),
+                 ({"web.share_target": [{"endpoint": "/../escape", "accept": [".epub"]}]}, "a share target with traversal endpoint"),
+                 ({"web.share_target": [{"endpoint": "/upload"}]}, "a share target accepting nothing"),
+                 ({"web.share_target": [{"endpoint": "/upload", "accept": ["not a mime"]}]}, "a share target with invalid accept"),
+                 ({"web.share_target": [{"endpoint": "/upload", "accept": [".epub"], "redirect": "//evil.example/"}]}, "a share target with protocol-relative redirect")):
     try:
         c.contributes_of(bad, None, [])
         check(f"refused: {why}", False, "accepted")
@@ -93,7 +105,8 @@ check("the declaration says what it adds, computed",
       and t["secrets"] == ["HELLO_API_KEY", "HELLO_KEY"] and t["inbound"] == ["hellod: a test"]
       and t["vault"] == ["(its greeting setting)", "Manages a Markdown file for each thread"]
       and t["engineer_job"] == ["python3 job.py (acme)"]
-      and t["open_web"] == "visitors by a link reach one doc", t)
+      and t["open_web"] == "visitors by a link reach one doc"
+      and t["share_target"] == ["application/epub+zip, .epub, .pdf"], t)
 later = dict(manifest)
 later["contributes"] = dict(manifest["contributes"])
 later["contributes"]["agent.tool"] = manifest["contributes"]["agent.tool"] + [

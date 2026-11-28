@@ -395,7 +395,34 @@ contributes:
     - interface: share.remote
       version: 1
       mount: /remote
+  web.share_target:            # PWA Web Share Target merged into Loam's /manifest.webmanifest (new, 2026-11-28)
+    - label: Reading           # optional, defaults to plugin name (shown in chooser if multiple match)
+      description: Add an EPUB or PDF to your library   # optional subtitle in chooser (max 160)
+      endpoint: /api/books/upload?source=share          # required: POST target under /x/<id>
+      field: file              # optional multipart field name (default: file)
+      accept: [application/epub+zip, application/pdf, .epub, .pdf]
+      accepts_text: false      # optional: true to also accept text/title/url shares with no files
+      multiple: false          # optional: true to send all files in one POST instead of one per file
+      redirect: /?added={book.id}             # optional relative path under /x/<id> (default: /)
+      error_redirect: /?share_error={error}   # optional relative error redirect under /x/<id>
 ```
+
+**`web.share_target`** *(new, 2026-11-28)* lets an enabled server plugin
+receive files or links shared to Loam from the OS share sheet (such as Android
+**Share → Loam** on an installed Loam PWA). Because a Web App Manifest allows
+only one `share_target`, `app/src/server.js` renders `/manifest.webmanifest`
+dynamically by merging the `accept` lists (and `title`/`text`/`url` params if
+any plugin sets `accepts_text: true`) of all enabled server plugins into a
+single `POST /_share` target; when no enabled plugin declares one, the static
+`manifest.webmanifest` is served verbatim. `app/public/sw.js` intercepts
+`POST /_share` (necessary because Android WebAPK share POSTs can carry
+`Origin: null`, which `plugin-gateway` refuses), reads `/api/share-targets`,
+and matches shared files/text against enabled plugins: when one plugin matches,
+the worker relays the payload via same-origin `POST /x/<id><endpoint>` and
+redirects (`303`) to the JSON response's same-origin `redirect` field or the
+interpolated `redirect` template; when multiple plugins match, the worker
+stores the pending share in IndexedDB (`loam-share-v1`) and redirects to the
+chooser page (`/_share?id=…`) so the owner picks which plugin receives it.
 
 **`plugin.service`** *(new, 2026-11-22)* lets a server plugin advertise a
 versioned local HTTP interface to other enabled plugins without cross-imports
