@@ -1574,7 +1574,7 @@ button, [role="button"], .pillbtn[href] { min-width: 44px; }
 .chat-send-setting .field-input { width: auto; flex: none; }
 .icon-tile.glyph { font-family: var(--font-display); font-size: 16px; }
 .icon-tile.glyph.codex { background:var(--paper-card); color:var(--paper-card-ink); }
-.icon-tile.glyph.opencode { background:var(--paper-card); color:var(--paper-card-ink-2); }
+.icon-tile.glyph.opencode { background:var(--paper-card); color:var(--paper-card-ink); }
 .icon-tile.glyph.antigravity { background:var(--paper-card); color:var(--paper-card-ink-2); }
 
 .provider-hero { display: flex; align-items: center; gap: 14px; padding: 2px 4px; }
@@ -3331,6 +3331,20 @@ a.filelink { color: var(--paper-ink-2); text-decoration: underline; cursor: poin
 .keys-field-label { font-size:13px; font-weight:600; color:var(--paper-ink-2); }
 .keys-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
 .keys-actions .pillbtn { min-height:44px; }
+
+/* OpenCode model sources and pay-as-you-go spend block. */
+.provider-backends { display:flex; flex-direction:column; gap:var(--space-md); }
+.provider-backends > .kicker { margin:0 0 2px; padding:0 4px; color:var(--paper-ink-2); }
+.backend-card { gap:var(--space-md); }
+.backend-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; min-width:0; }
+.backend-who { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1; }
+.backend-name { font-size:15.5px; font-weight:600; color:var(--paper-ink); }
+.backend-badge { flex:none; margin-top:1px; }
+.backend-meta { margin:0; }
+.spend-block { display:flex; flex-direction:column; gap:4px; padding-top:4px; border-top:1px solid var(--paper-line); }
+.meter + .spend-block { margin-top:4px; padding-top:12px; }
+.card > .kicker + .spend-block { border-top:0; padding-top:0; }
+.spend-amount { font-weight:600; color:var(--paper-ink); }
 .keys-where { display:inline-flex; align-items:center; gap:6px; min-height:44px; margin-inline-start:auto; }
 .keys-check, .keys-done { margin:0; }
 .keys-users { display:flex; flex-direction:column; gap:8px; }

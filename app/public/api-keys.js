@@ -17,12 +17,14 @@ import { formatDate } from './time.js'
 // it is that mark; the rest are drawn as their first letter on the tile.
 const MARK = { openai: 'codex', google: 'gemini' }
 const SPARK = 'M12 1.5c.35 5.6 4.9 10.15 10.5 10.5-5.6.35-10.15 4.9-10.5 10.5C11.65 16.9 7.1 12.35 1.5 12 7.1 11.65 11.65 7.1 12 1.5z'
+// Eight-ray burst for Fireworks AI (24-unit monochrome path, fill=currentColor).
+const BURST = 'M12 1.5 13.8 8.2 19.4 4.6 15.8 10.2 22.5 12 15.8 13.8 19.4 19.4 13.8 15.8 12 22.5 10.2 15.8 4.6 19.4 8.2 13.8 1.5 12 8.2 10.2 4.6 4.6 10.2 8.2Z'
 
 function mark(id, size = 20) {
-  if (id === 'google') {
+  if (id === 'google' || id === 'fireworks') {
     const ns = 'http://www.w3.org/2000/svg', root = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path')
-    for (const [k, v] of Object.entries({ width: size, height: size, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true', class: 'mark', 'data-mark': 'google' })) root.setAttribute(k, v)
-    path.setAttribute('d', SPARK)
+    for (const [k, v] of Object.entries({ width: size, height: size, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true', class: 'mark', 'data-mark': id })) root.setAttribute(k, v)
+    path.setAttribute('d', id === 'google' ? SPARK : BURST)
     root.append(path)
     return root
   }
@@ -35,7 +37,8 @@ export function names(list) {
 
 // One line under a provider's name in the list.
 export function providerLine(p) {
-  const users = p.plugins.map(u => u.name)
+  const core = (p.core_users ?? []).map(u => u.name)
+  const users = [...core, ...p.plugins.map(u => u.name)]
   const needs = p.plugins.filter(u => u.on && !u.has_key && !u.optional).map(u => u.name)
   if (!p.set) return needs.length ? `No key · ${names(needs)} needs one` : users.length ? `No key · for ${names(users)}` : 'No key'
   const failed = p.checked && p.checked.ok === false
@@ -48,7 +51,7 @@ export function providerWarn(p) {
   return Boolean((p.set && p.checked?.ok === false) || p.plugins.some(u => u.on && !u.has_key && !u.optional))
 }
 
-export function createApiKeys({ api, changed = () => {}, openPlugin = null }) {
+export function createApiKeys({ api, changed = () => {}, openPlugin = null, openProvider = null, onChange = null }) {
   const st = { list: null, loading: false, error: '', busy: '', message: '', failure: '', editing: null, plugin: null, provider: null,
     project: null, projectName: '', projectFeedback: false }
   let loadedAt = 0
@@ -75,6 +78,7 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null }) {
       st.message = done(out) ?? ''
       st.editing = null; st.plugin = null
       if (project) st.project = null
+      onChange?.(out)
     } catch (e) { st.failure = e.body?.error || e.message }
     finally { st.busy = ''; changed() }
   }
@@ -152,27 +156,41 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null }) {
   }
 
   function usedBy(p) {
-    if (!p.plugins.length) return h('p', { class: 'note keys-unused', text: 'No plugin uses this key yet. A plugin that needs it will say so before you install it.' })
+    const coreUsers = Array.isArray(p.core_users) ? p.core_users : []
+    if (!coreUsers.length && !p.plugins.length) return h('p', { class: 'note keys-unused', text: 'No plugin uses this key yet. A plugin that needs it will say so before you install it.' })
     return h('section', { class: 'keys-users', 'aria-label': 'Used by' },
       h('h3', { class: 'kicker', text: 'Used by' }),
-      h('div', { class: 'rows' }, ...p.plugins.map(u => {
-        const open = st.plugin === u.id, own = u.uses === 'own'
-        return h('div', { class: `keys-user${open ? ' open' : ''}`, key: u.id },
-          h('button', { class: 'setrow', type: 'button', 'aria-expanded': String(open), onclick: () => { st.plugin = open ? null : u.id; st.failure = ''; st.message = ''; changed() } },
-            h('div', { class: 'setrow-who' },
-              h('div', { class: 'setrow-title', text: u.name }),
-              h('div', { class: 'setrow-sub', text: u.why || (u.on ? 'On' : 'Off') })),
-            h('span', { class: `keys-badge${own ? ' own' : ''}${!u.has_key ? ' none' : ''}`, text: !u.has_key ? 'No key' : own ? 'Its own key' : 'Shared key' }),
-            icon.chevronDown(12)),
-          open ? h('div', { class: 'keys-user-detail' },
-            u.shared_only ? h('p', { class: 'note', text: 'The shared key connects the personal project. Add a project key to connect another project.' })
-              : own ? h('p', { class: 'note', text: `${u.name} uses a key of its own, not the shared one.` })
-              : h('p', { class: 'note', text: `${u.name} uses the shared ${p.name} key. Give it a different key to keep its use apart.` }),
-            checkedLine(u.checked),
-            u.shared_only ? null : keyForm(p, { own: u }),
-            own ? h('button', { class: 'pillbtn', type: 'button', disabled: Boolean(st.busy), text: st.busy === `shared:${u.id}` ? 'Switching…' : 'Use the shared key', onclick: () => useShared(p, u) }) : null,
-            openPlugin ? h('button', { class: 'quietlink', type: 'button', text: `${u.name} settings`, onclick: () => openPlugin(u.id) }) : null) : null)
-      })))
+      h('div', { class: 'rows' },
+        ...coreUsers.map(u => h('button', {
+          class: 'setrow keys-core-user', type: 'button', key: `core:${u.id}`,
+          onclick: () => openProvider?.(u.id),
+        },
+          h('div', { class: 'setrow-who' },
+            h('div', { class: 'setrow-title', text: u.name }),
+            h('div', { class: 'setrow-sub', text: u.why || 'AI provider' })),
+          h('span', { class: `keys-badge${!p.set ? ' none' : ''}`, text: p.set ? 'Ready' : 'No key' }),
+          openProvider ? icon.chevronRight(10) : null)),
+        ...p.plugins.map(u => {
+          const open = st.plugin === u.id, own = u.uses === 'own'
+          return h('div', { class: `keys-user${open ? ' open' : ''}`, key: u.id },
+            h('button', { class: 'setrow', type: 'button', 'aria-expanded': String(open), onclick: () => { st.plugin = open ? null : u.id; st.failure = ''; st.message = ''; changed() } },
+              h('div', { class: 'setrow-who' },
+                h('div', { class: 'setrow-title', text: u.name }),
+                h('div', { class: 'setrow-sub', text: u.why || (u.on ? 'On' : 'Off') })),
+              h('span', { class: `keys-badge${own ? ' own' : ''}${!u.has_key ? ' none' : ''}`, text: !u.has_key ? 'No key' : own ? 'Its own key' : 'Shared key' }),
+              icon.chevronDown(12)),
+            open ? h('div', { class: 'keys-user-detail' },
+              u.shared_only ? h('p', { class: 'note', text: 'The shared key connects the personal project. Add a project key to connect another project.' })
+                : own ? h('p', { class: 'note', text: `${u.name} uses a key of its own, not the shared one.` })
+                : h('p', { class: 'note', text: `${u.name} uses the shared ${p.name} key. Give it a different key to keep its use apart.` }),
+              checkedLine(u.checked),
+              u.shared_only ? null : keyForm(p, { own: u }),
+              own ? h('button', { class: 'pillbtn', type: 'button', disabled: Boolean(st.busy), text: st.busy === `shared:${u.id}` ? 'Switching…' : 'Use the shared key', onclick: () => useShared(p, u) }) : null,
+              openPlugin ? h('button', { class: 'quietlink', type: 'button', text: `${u.name} settings`, onclick: () => openPlugin(u.id) }) : null) : null)
+        })),
+      coreUsers.length && !p.plugins.length
+        ? h('p', { class: 'note keys-unused', text: 'Plugins that declare this key can share it too.' })
+        : null)
   }
 
   function projectForm(provider, existing = false) {
@@ -254,7 +272,7 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null }) {
         h('div', { class: 'setrow-who' }, h('div', { class: 'setrow-title', text: p.name }), h('div', { class: 'setrow-sub', text: providerLine(p) })),
         providerWarn(p) ? h('span', { class: 'navdot', title: 'Needs you' }) : null,
         icon.chevronRight(10)))) : st.error ? null : h('p', { class: 'note', role: 'status', text: 'Reading keys…' }),
-      st.list ? h('p', { class: 'footnote keys-foot', text: 'Keys stay on this server. Each goes only to the plugins that asked for it, and nobody can read one back. Your agents can save one for you.' }) : null]
+      st.list ? h('p', { class: 'footnote keys-foot', text: 'Keys stay on this server. Each goes only to the providers and plugins that asked for it, and nobody can read one back. Your agents can save one for you.' }) : null]
   }
 
   return { st, load, view, warn: () => (st.list ?? []).some(providerWarn), summary: () => {

@@ -1798,7 +1798,16 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: 'Agent’s default' })
       if (member.engine && !options.some((p) => p.id === member.engine)) options.push({ id: member.engine, name: member.engine, reason: 'Unavailable', disabled: true })
     } else {
-      options = [{ id: '', name: 'Agent’s default' }, ...modelsOf(catalog.find((p) => p.id === member.engine))]
+      const prov = catalog.find((p) => p.id === member.engine)
+      const listed = modelsOf(prov)
+      const multiSource = new Set(listed.map((m) => m.source).filter(Boolean)).size > 1
+      options = [
+        { id: '', name: 'Agent’s default' },
+        ...listed.map((m) => ({
+          ...m,
+          reason: m.source && (multiSource || prov?.id === 'opencode') ? m.source : undefined,
+        })),
+      ]
       if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: modelName(member), reason: 'Saved model' })
     }
     const selected = field === 'engine' ? engineOverride(member) : member[field]

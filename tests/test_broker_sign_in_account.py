@@ -120,11 +120,15 @@ class Busy:
 
 def test_rows(tmp: Path, server) -> None:
     r = rows(server)
-    check("labels: each provider's own words",
-          {p: r[p]["sign_in"]["label"] for p in cfg.WIRED_PROVIDERS},
+    oauth_providers = tuple(cfg.SIGN_IN_KINDS)
+    check("labels: each OAuth provider's own words",
+          {p: r[p]["sign_in"]["label"] for p in oauth_providers},
           {"claude-code": "Sign in with Claude",
            "codex": "Sign in with ChatGPT",
            "antigravity": "Sign in with Google"})
+    check("opencode connects via backends rather than OAuth sign_in",
+          (r["opencode"]["sign_in"], [b["id"] for b in r["opencode"]["backends"]]),
+          (None, ["fireworks", "opencode-go"]))
     check("claude-code: signed in as, on the row's login",
           (r["claude-code"]["connected"], r["claude-code"]["login"]["account"]),
           (True, "claude@example.com"))
@@ -134,9 +138,9 @@ def test_rows(tmp: Path, server) -> None:
           r["codex"]["sign_in"]["account"], "codex@example.com")
     check("antigravity, signed out: account null",
           r["antigravity"]["sign_in"]["account"], None)
-    check("every wired row offers a sign-out",
-          {p: r[p]["sign_in"]["sign_out"] for p in cfg.WIRED_PROVIDERS},
-          {p: f"/v1/providers/{p}/logout" for p in cfg.WIRED_PROVIDERS})
+    check("every OAuth sign-in row offers a sign-out",
+          {p: r[p]["sign_in"]["sign_out"] for p in oauth_providers},
+          {p: f"/v1/providers/{p}/logout" for p in oauth_providers})
     check("no credential in the answer",
           "not-a-token" in json.dumps(server.providers()), False)
 

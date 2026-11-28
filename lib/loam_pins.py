@@ -81,13 +81,33 @@ PINS = {
             },
         },
     },
+    "opencode": {
+        "version": "1.19.6",
+        # From https://github.com/anomalyco/opencode/releases/tag/v1.19.6
+        "builds": {
+            "linux-x64": {
+                "url": "https://github.com/anomalyco/opencode/releases/download/"
+                       "v1.19.6/opencode-linux-x64.tar.gz",
+                "sha256": "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057",
+            },
+            "linux-arm64": {
+                "url": "https://github.com/anomalyco/opencode/releases/download/"
+                       "v1.19.6/opencode-linux-arm64.tar.gz",
+                "sha256": "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac",
+            },
+        },
+    },
 }
 
 # What turns each CLI's own updater off, in every lane's environment (the
 # units, the broker's children, engineer jobs). Claude Code's was already
-# there; Antigravity's since 2026-11-19. Codex installed from npm does not
-# update itself.
-SELF_UPDATE_OFF = {"DISABLE_AUTOUPDATER": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
+# there; Antigravity's since 2026-11-19; OpenCode's since 2026-11-28. Codex
+# installed from npm does not update itself.
+SELF_UPDATE_OFF = {
+    "DISABLE_AUTOUPDATER": "1",
+    "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+    "OPENCODE_DISABLE_AUTOUPDATE": "1",
+}
 
 # Builds kept on disk besides the pinned one: the most recent others, so a
 # rollback of a release (`loam update rollback`) finds its pin still there.
@@ -308,7 +328,49 @@ class Antigravity(Provider):
         os.replace(partial, self.entry(version))
 
 
-PROVIDERS = (ClaudeCode, Codex, Antigravity)
+class OpenCode(Provider):
+    name, label = "opencode", "OpenCode"
+    RELEASES = "https://github.com/anomalyco/opencode/releases/download"
+
+    def __init__(self, link: Path | None = None, versions: Path | None = None) -> None:
+        super().__init__(link or lc.OPENCODE_BIN,
+                         versions or lc.HOME / ".local/share/opencode/versions")
+
+    def build(self, version: str) -> Path:
+        return self.versions / version / "opencode"
+
+    def install(self, version: str) -> None:
+        """The release tarball from anomalyco/opencode, verified by SHA-256
+        when pinned."""
+        plat = f"linux-{arch()}"
+        spec = PINS[self.name]
+        pinned_build = spec.get("builds", {}).get(plat) if version == spec["version"] else None
+        if pinned_build:
+            url = pinned_build["url"]
+            want_sha = pinned_build.get("sha256")
+        else:
+            url = f"{self.RELEASES}/v{version}/opencode-{plat}.tar.gz"
+            want_sha = None
+        blob = fetch(url)
+        if want_sha and hashlib.sha256(blob).hexdigest() != want_sha:
+            raise ValueError(f"OpenCode {version}: the download's SHA-256 is not the pin's")
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            member = next((m for m in tar.getmembers()
+                           if m.isfile() and Path(m.name).name == "opencode"), None)
+            if member is None:
+                raise ValueError(f"OpenCode {version}: tarball contains no `opencode` binary")
+            data = tar.extractfile(member).read()
+        self.versions.mkdir(parents=True, exist_ok=True)
+        partial = _partial(self.versions, version)
+        shutil.rmtree(partial, ignore_errors=True)
+        partial.mkdir()
+        (partial / "opencode").write_bytes(data)
+        (partial / "opencode").chmod(0o755)
+        shutil.rmtree(self.entry(version), ignore_errors=True)
+        os.replace(partial, self.entry(version))
+
+
+PROVIDERS = (ClaudeCode, Codex, Antigravity, OpenCode)
 
 
 def providers(names: list[str] | None = None) -> list[Provider]:

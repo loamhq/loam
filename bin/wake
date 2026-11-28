@@ -703,6 +703,114 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
     return 0
 
 
+def run_opencode(project: Path, agent: str, vault: Path, started: str,
+                 cron: str | None, lane: str, lane_text: str | None,
+                 lane_path: Path | None) -> int:
+    """The lane on OpenCode, from the identity gate on. Mirrors ``run_codex``."""
+    import loam_opencode_wake as ow  # noqa: PLC0415
+    from loam_identity import (  # noqa: PLC0415
+        IdentityError,
+        ProbeMisbehaved,
+        preflight_identity,
+    )
+
+    global LANE_MODEL
+    step("identity")
+    refused_login = ow.login_refusal()
+    if refused_login:
+        return account_refused(agent, vault, started, lane, "identity", refused_login)
+    label = f"cron `{cron}`" if cron else "reflection wake"
+    env = ow.env_for_lane()
+    probe_warning: str | None = None
+    try:
+        canary, decoy_owner = preflight_identity(
+            project, model=LANE_MODEL,
+            ask=lambda q: ow.ask(project, LANE_MODEL, q, env=env))
+    except AccountRefused as exc:
+        return account_refused(agent, vault, started, lane, "identity", str(exc))
+    except ProbeMisbehaved as exc:
+        canary = getattr(exc, "canary", None)
+        decoy_owner = getattr(exc, "decoy_owner", None)
+        probe_warning = str(exc)
+        print(f"preflight warning: {lane} identity probe misbehaved after retry "
+              f"({probe_warning}); proceeding", file=sys.stderr)
+    except (IdentityError, ow.OpenCodeWakeError, subprocess.SubprocessError, OSError) as exc:
+        reason = f"{lane} identity preflight refused: {exc}"
+        print(reason, file=sys.stderr)
+        record_failure(agent, vault, reason)
+        log_line(agent, {"ts": started, "ok": False, "stage": "identity",
+                         "lane": lane, "error": str(exc)})
+        return 5
+
+    step("prompt")
+    prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
+    step("launch")
+    try:
+        out = ow.run(project, label, lane_path, lane_text, prompt,
+                     model=LANE_MODEL, effort=LANE_EFFORT,
+                     timeout=loam_cron.lane_timeout_s(agent, lane), env=env)
+    except ow.OpenCodeWakeError as exc:
+        finished = now_iso()
+        if exc.refused:
+            return account_refused(agent, vault, started, lane, "invoke", str(exc),
+                                   finished=finished, **cgroup_memory())
+        reason = f"{lane}: opencode could not run the lane: {exc}"
+        print(reason, file=sys.stderr)
+        record_failure(agent, vault, reason)
+        log_line(agent, {"ts": started, "finished": finished, "ok": False,
+                         "stage": "invoke", "lane": lane, "error": str(exc),
+                         **cgroup_memory()})
+        return 4
+    CRASH["launched"] = True
+    step("record")
+    finished = now_iso()
+    memory = cgroup_memory()
+    LANE_MODEL = out.model or LANE_MODEL
+    spent = {"usage": ow.claude_usage(out.usage)} if out.usage else {}
+    common = {
+        "ts": started, "finished": finished, "lane": lane,
+        "opencode_session": out.thread_id, "api_turns": out.round_trips,
+        "root_turns": out.turns, "subagents": out.subagents,
+        "total_cost_usd": out.cost_usd, "reply_chars": len(out.reply),
+        **spent, **memory,
+    }
+    if not out.ok:
+        refused = ow.account_refusal(out)
+        if refused:
+            return account_refused(agent, vault, started, lane, "invoke", refused,
+                                   finished=finished, opencode_session=out.thread_id,
+                                   **spent, **memory)
+        if memory.get("mem_oom_kill"):
+            import loam_limits  # noqa: PLC0415
+            loam_limits.record_safe(
+                "oom_kill",
+                outcome="killed",
+                subject={"agent": agent, "lane": lane},
+                detail={"source": "cgroup_memory_events",
+                        "oom_kills": memory["mem_oom_kill"],
+                        "provider": LANE_PROVIDER},
+            )
+        reason = f"{lane}: the OpenCode turn failed: {(out.error or '')[:400]}"
+        print(reason, file=sys.stderr)
+        record_failure(agent, vault, reason)
+        log_line(agent, {**common, "ok": False, "stage": "invoke",
+                         "error": (out.error or "")[:2000],
+                         "error_kind": out.error_kind})
+        return 4
+
+    if not cron:
+        advance_marker(state_path, head, finished)
+    log_line(agent, {
+        **common, "ok": True, "vault_ref": head,
+        "num_turns": None, "max_turns": None, "hit_turn_cap": False,
+        "identity_canary": canary, "identity_decoy_from": decoy_owner,
+        **({"identity_probe_warning": probe_warning} if probe_warning else {}),
+        "lane_chars": len(lane_text or ""),
+    })
+    print(out.reply)
+    return 0
+
+
 def lane_input(project: Path, cron: str | None) -> tuple[str | None, Path]:
     """Return the cron body to append and the file to size for this lane."""
     from loam_memory import CRON_LANE_DIR, MAP_LAYER, resolve_lane  # noqa: PLC0415
@@ -785,6 +893,9 @@ def run(project: Path, agent: str, vault: Path, started: str,
     if LANE_PROVIDER == "codex":
         return run_codex(project, agent, vault, started, cron, lane,
                          lane_text, lane_path if cron else None)
+    if LANE_PROVIDER == "opencode":
+        return run_opencode(project, agent, vault, started, cron, lane,
+                            lane_text, lane_path if cron else None)
 
     step("identity")
     probe_warning: str | None = None
@@ -1051,6 +1162,8 @@ def deliver_attention(project: Path, agent: str, vault: Path) -> str:
                 step("launch")
                 if LANE_PROVIDER == "codex":
                     ok, extra, reply = _deliver_codex(project, None, None, None, prompt)
+                elif LANE_PROVIDER == "opencode":
+                    ok, extra, reply = _deliver_opencode(project, None, None, None, prompt)
                 else:
                     os.environ[loam_waiters.SESSION_ENV] = new = str(uuid.uuid4())
                     result = subprocess.run(
@@ -1197,6 +1310,10 @@ def _deliver(project: Path, agent: str, vault: Path, record: dict, lane: str,
         ok, extra, reply = _deliver_codex(project, cron, lane_text, lane_path,
                                           lr.fresh_text(record, why))
         resumed = False
+    elif LANE_PROVIDER == "opencode":
+        ok, extra, reply = _deliver_opencode(project, cron, lane_text, lane_path,
+                                             lr.fresh_text(record, why))
+        resumed = False
     else:
         ok, extra, reply, resumed, why = _deliver_claude(
             project, agent, lane, record, session, why, lane_text)
@@ -1300,6 +1417,26 @@ def _deliver_codex(project: Path, cron: str | None, lane_text: str | None,
         return False, {"error": str(exc)}, ""
     extra = {"codex_thread": out.thread_id, "reply_chars": len(out.reply or ""),
              **({"usage": cw.claude_usage(out.usage)} if out.usage else {})}
+    if not out.ok:
+        extra["error"] = (out.error or "")[:2000]
+    return out.ok, extra, out.reply or ""
+
+
+def _deliver_opencode(project: Path, cron: str | None, lane_text: str | None,
+                      lane_path: Path | None, prompt: str):
+    """A fresh OpenCode session with the result."""
+    import loam_opencode_wake as ow  # noqa: PLC0415
+    label = f"cron `{cron}`" if cron else "reflection wake"
+    try:
+        out = ow.run(project, label,
+                     lane_path if lane_text is not None else None, lane_text,
+                     prompt, model=LANE_MODEL, effort=LANE_EFFORT,
+                     timeout=None, env=ow.env_for_lane())
+    except ow.OpenCodeWakeError as exc:
+        return False, {"error": str(exc)}, ""
+    extra = {"opencode_session": out.thread_id, "reply_chars": len(out.reply or ""),
+             "total_cost_usd": out.cost_usd,
+             **({"usage": ow.claude_usage(out.usage)} if out.usage else {})}
     if not out.ok:
         extra["error"] = (out.error or "")[:2000]
     return out.ok, extra, out.reply or ""

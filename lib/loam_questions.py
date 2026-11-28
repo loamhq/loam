@@ -277,3 +277,30 @@ def to_elicitation(params: dict, answers: dict[str, list[str]]) -> dict:
             except AnswerError as exc:
                 raise AnswerError(f"`answers[{name!r}]`: {exc}") from None
     return {"action": "accept", "content": content}
+
+
+def from_opencode(params: dict) -> list[dict] | None:
+    """OpenCode ``question.asked`` properties as Loam questions."""
+    raw = params.get("questions") if isinstance(params, dict) else None
+    if not isinstance(raw, list) or not raw:
+        return None
+    questions = []
+    for idx, q in enumerate(raw):
+        if not isinstance(q, dict) or not isinstance(q.get("question"), str):
+            continue
+        options = [_option(o.get("label"), o.get("description"))
+                   for o in q.get("options") or []
+                   if isinstance(o, dict) and isinstance(o.get("label"), str)]
+        allow_custom = q.get("custom") is not False
+        questions.append(_question(
+            str(idx), q.get("header"), q["question"], options,
+            multi=q.get("multiple") is True and bool(options),
+            other=allow_custom or not options))
+    return questions or None
+
+
+def to_opencode(questions: list[dict], answers: dict[str, list[str]]) -> dict:
+    """OpenCode ``POST /question/{requestID}/reply`` payload: answers in order
+    of the original questions array."""
+    ordered = [list(answers.get(q["id"]) or []) for q in questions]
+    return {"answers": ordered}

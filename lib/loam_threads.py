@@ -1034,7 +1034,7 @@ def _unique_path(title: str, own: Path | None = None) -> Path:
 
 
 # Thread members use the broker's available provider engines.
-ENGINES = ("claude-code", "codex", "antigravity")
+ENGINES = ("claude-code", "codex", "antigravity", "opencode")
 
 
 def provider_card(persona: str) -> dict:

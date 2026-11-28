@@ -115,7 +115,21 @@ const PROVIDERS = [
     usage: null,
     login: { expires_at: null, days_left: null, source: 'none', account: null, plan: null, status: 'Not logged in' },
   },
-  { id: 'opencode', name: 'OpenCode', sign_in: null, connected: false, reason: 'not wired' },
+  {
+    id: 'opencode',
+    name: 'OpenCode',
+    sign_in: null,
+    connected: false,
+    reason: 'Add a Fireworks API key or connect OpenCode Go',
+    models: [],
+    efforts: [],
+    usage: null,
+    login: { expires_at: null, days_left: null, source: 'none', account: null, plan: null, status: null },
+    backends: [
+      { id: 'fireworks', opencode_id: 'fireworks-ai', name: 'Fireworks AI', short_name: 'Fireworks', kind: 'shared-key', key_provider: 'fireworks', where: 'https://app.fireworks.ai/settings/users/api-keys', description: 'Pay-as-you-go open models using your shared Fireworks API key.', connected: false, reason: 'Add a Fireworks API key in API keys to use Fireworks models.', shown: null, models_count: 0 },
+      { id: 'opencode-go', opencode_id: 'opencode-go', name: 'OpenCode Go', short_name: 'OpenCode Go', kind: 'api-key', where: 'https://opencode.ai/auth', description: 'OpenCode’s $10/month plan with hosted open models and live usage limits.', connected: false, reason: 'Connect OpenCode Go with your OpenCode API key.', shown: null, models_count: 0 },
+    ],
+  },
 ]
 
 // The agents the host has, as objects: an id a session is started by, a name a

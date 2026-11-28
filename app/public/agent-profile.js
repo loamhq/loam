@@ -5,7 +5,7 @@ import { emptyState } from './empty-state.js'
 import { settingsRow } from './chat-ui.js'
 import { agentLook } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelsOf, effortsOf, effortFits } from './providers.js'
+import { modelsOf, effortsOf, effortFits, defaultsOf } from './providers.js'
 import { formatDate } from './time.js'
 
 const enc = encodeURIComponent
@@ -218,18 +218,28 @@ export function mountProfile(host, { controller = host.profiles, activity = host
         : h('p', { class: 'note', role: 'status', text: reading.loading ? 'Reading instructions…' : 'Instructions are unavailable.' })),
     ]
   }
+  function selectOptions(choices, value) {
+    const sources = [...new Set(choices.map(o => o.source).filter(Boolean))]
+    const renderOpt = o => h('option', { value: o.id ?? '', selected: (o.id ?? '') === (value ?? ''), disabled: o.disabled, text: o.name || o.label || o.id })
+    if (sources.length < 2) return choices.map(renderOpt)
+    const ungrouped = choices.filter(o => !o.source)
+    return [
+      ...ungrouped.map(renderOpt),
+      ...sources.map(src => h('optgroup', { label: src }, choices.filter(o => o.source === src).map(renderOpt))),
+    ]
+  }
   function select(label, value, choices, choose, { fixed = false, hint = null, hintId = null, disabled = false } = {}) {
     if (fixed) return h('div', { class: 'profile-choice', key: label }, h('span', { class: 'setrow-title', text: label }), h('span', { class: 'profile-fixed', text: choices.find(o => o.id === value)?.name || value }))
     return h('label', { class: `profile-choice${label === 'Provider' ? ' profile-choice-provider' : ''}${hint ? ' profile-choice-hinted' : ''}`, key: label }, h('span', { class: 'setrow-title', text: label }),
       h('span', { class: 'settings-select' }, h('select', { 'aria-label': label, 'aria-describedby': hintId, disabled: st.busy || disabled, onchange: e => choose(e.target.value || null) },
-        choices.map(o => h('option', { value: o.id ?? '', selected: (o.id ?? '') === (value ?? ''), disabled: o.disabled, text: o.name || o.label || o.id }))), icon.chevronDown(14)),
+        selectOptions(choices, value)), icon.chevronDown(14)),
       hint ? h('span', { class: 'setrow-sub profile-choice-hint', id: hintId, text: hint }) : null)
   }
   function runs(data, kind) {
     const defaults = kind === 'agent' ? data.defaults : data
     const effective = defaults.effective || {}, provider = host.state.providers.find(p => p.id === effective.provider)
     const own = kind === 'agent' ? defaults : kind === 'engineer' ? data.own || {} : data
-    const allowed = kind === 'agent' ? ['claude-code', 'codex', 'antigravity'] : data.providers || [effective.provider].filter(Boolean)
+    const allowed = kind === 'agent' ? ['claude-code', 'codex', 'antigravity', 'opencode'] : data.providers || [effective.provider].filter(Boolean)
     const configured = own.provider ?? (effective.source === 'record' ? effective.provider : null)
     const inherited = effective.source === 'default' ? 'Default' : 'Automatic'
     const reviewer = kind === 'reviewer' ? data.automatic : null
@@ -242,8 +252,13 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       { id: '', name: automaticProvider ? `${inherited} · ${providerName(automaticProvider)}` : 'No provider connected' },
       ...allowed.map(id => ({ id, name: providerName(id), disabled: !host.state.providers.find(p => p.id === id)?.connected })),
     ]
-    const models = modelsOf(provider), efforts = effortsOf(provider, effective.model)
-    const automatic = [{ id: '', name: `Default${(!own.model || fallback) && effective.model ? ` · ${models.find(m => m.id === effective.model)?.name || effective.model}` : ''}` }]
+    const models = modelsOf(provider)
+    const activeModel = effective.model || (effective.provider === 'opencode' ? defaultsOf(provider).model : null)
+    const efforts = effortsOf(provider, activeModel)
+    const showThinking = effective.provider
+      && (kind === 'agent' || effective.provider !== 'antigravity')
+      && (effective.provider !== 'opencode' || efforts.length > 0 || Boolean(own.effort))
+    const automatic = [{ id: '', name: `Default${(!own.model || fallback) && activeModel ? ` · ${models.find(m => m.id === activeModel)?.name || activeModel}` : ''}` }]
     const choices = [...automatic, ...models]
     if (own.model && !models.some(m => m.id === own.model)) choices.push({ id: own.model, name: own.model, disabled: true })
     const levels = [{ id: '', name: `Default${!own.effort && effective.effort ? ` · ${effective.effort}` : ''}` }, ...efforts]
@@ -262,7 +277,7 @@ export function mountProfile(host, { controller = host.profiles, activity = host
           hint: { quick: 'Small mechanical jobs', standard: 'Most work', hard: 'Design-heavy and subtle work' }[tier], hintId: `engineer-tier-${tier}-hint`,
         })
       }) : null,
-      effective.provider && (kind === 'agent' || effective.provider !== 'antigravity') ? select('Thinking', fallback ? null : own.effort, levels, value => c.patch({ effort: value }), { disabled: fallback }) : null,
+      showThinking ? select('Thinking', fallback ? null : own.effort, levels, value => c.patch({ effort: value }), { disabled: fallback }) : null,
       kind === 'engineer' && data.own && data.project !== 'default' ? settingsRow({ title: data.platform ? 'Use the built-in settings' : 'Use the default engineer settings', onclick: () => c.patch({ provider: null }) }) : null,
     ], applies, defaults.not_honoured?.[0] ?? null)
   }

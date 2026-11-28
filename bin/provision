@@ -13,6 +13,7 @@ Usage: provision <agent> [<wake HH:MM>] [--dry-run]
        provision --reviewer [--dry-run]
        provision --codex [<agent>...] [--dry-run]
        provision --antigravity [<agent>...] [--dry-run]
+       provision --opencode [<agent>...] [--dry-run]
        provision --migrate-renamed-agents [--dry-run]
        provision --project <name> --repo new|<url> [--project-file <path>]
            [--vault-folder <Folder> [--vault-write]]
@@ -560,6 +561,76 @@ def provision_antigravity(names: list[str], dry: bool = False) -> None:
                 legacy.unlink(missing_ok=True)
                 changed = True
         print(f"  {name}: .agents/ {'written' if changed else 'unchanged'}")
+
+
+def opencode_config(name: str, workspace: Path) -> str:
+    """Render ``.opencode/opencode.json`` from the same MCP declarations as
+    ``.mcp.json`` and point OpenCode at the persona's rendered instructions
+    file (never ``AGENTS.md``, which Codex and Antigravity read)."""
+    import loam_opencode  # noqa: PLC0415
+    servers = mcp_config(name, workspace)["mcpServers"]
+    mcp_out: dict = {}
+    for server, spec in servers.items():
+        if spec.get("type") == "http":
+            entry: dict = {
+                "type": "remote",
+                "url": spec["url"],
+                "oauth": False,
+                "timeout": int(spec.get("timeout") or 30000),
+            }
+        else:
+            cmd = [spec["command"], *(spec.get("args") or [])]
+            entry = {
+                "type": "local",
+                "command": cmd,
+                "timeout": int(spec.get("timeout") or 120000),
+            }
+            env = dict(spec.get("env") or {})
+            if server in CODEX_ENV_VARS:
+                for var in CODEX_ENV_VARS[server]:
+                    if var in RUN_TIME_ONLY_VARS:
+                        continue
+                    if os.environ.get(var):
+                        env[var] = os.environ[var]
+            if env:
+                entry["environment"] = env
+        mcp_out[server] = entry
+    doc = {
+        "$schema": "https://opencode.ai/config.json",
+        "autoupdate": False,
+        "instructions": [str(loam_opencode.instructions_path(name))],
+        "mcp": mcp_out,
+        "permission": "allow",
+    }
+    return json.dumps(doc, indent=2) + "\n"
+
+
+def provision_opencode(names: list[str], dry: bool = False) -> None:
+    """Write ``.opencode/opencode.json``, refresh ``.agents/skills``, and sync
+    the rendered OpenCode instructions file when already present."""
+    import loam_opencode  # noqa: PLC0415
+    if not names:
+        names = sorted(p.parent.name for p in AI_LABS.glob("*/agent.json"))
+    for name in names:
+        workspace = AI_LABS / name
+        if not (workspace / "agent.json").is_file():
+            die(f"no provisioned agent at {workspace}")
+        text = opencode_config(name, workspace)
+        if dry:
+            print(f"[dry-run] {workspace}/.opencode/opencode.json ({len(text)}B)")
+            continue
+        (workspace / ".opencode").mkdir(exist_ok=True)
+        changed = write_if_changed(workspace / ".opencode" / "opencode.json", text)
+        # Shared + personal skills live in `.agents/skills`, which OpenCode reads.
+        if loam_skills.render_view(workspace):
+            changed = True
+        if (workspace / "CLAUDE.md").is_file():
+            oc_instr = loam_opencode.instructions_path(name)
+            rendered = loam_opencode.instructions(workspace)
+            if not oc_instr.is_file() or oc_instr.read_text(encoding="utf-8") != rendered:
+                loam_opencode.write_instructions(name, workspace)
+                changed = True
+        print(f"  {name}: .opencode/ {'written' if changed else 'unchanged'}")
 
 
 
@@ -1802,7 +1873,7 @@ def provision_project(name: str, repo_arg: str, project_file: Path | None,
 # What an adopted repository may not already track: a path the harness would
 # be written over. `.codex/` is listed although nothing renders one today,
 # because the brief that made adoption named it and a stranger's repo may.
-ADOPT_CLASHES = HARNESS_PATHS + (".codex/",)
+ADOPT_CLASHES = HARNESS_PATHS + (".codex/", ".opencode/")
 
 
 def write_record(record_path: Path, record: dict) -> Path:
@@ -2192,6 +2263,9 @@ def main() -> None:
     if "--antigravity" in sys.argv:
         provision_antigravity([a.lower() for a in args], dry)
         return
+    if "--opencode" in sys.argv:
+        provision_opencode([a.lower() for a in args], dry)
+        return
     if "--managed-settings" in sys.argv:
         if args:
             die("usage: provision --managed-settings [--dry-run]")
@@ -2293,6 +2367,7 @@ def main() -> None:
     ensure_user_settings()
     provision_codex([name])
     provision_antigravity([name])
+    provision_opencode([name])
     ensure_engineer()
 
     # Reconcile the reflection from its schedule record. Keep the existing record when

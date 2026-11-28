@@ -498,6 +498,7 @@ def main() -> int:
     st.dep.unclaimed = lambda: False
     st.login_health = lambda: "running healthy"
     st.container_health = lambda name: "running"
+    st.provider_pin_problems = lambda: []
     st.loam_units.rendered = lambda: []
 
     data = st.gather()

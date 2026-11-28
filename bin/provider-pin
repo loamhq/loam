@@ -23,7 +23,8 @@
       on a branch is tested on its new build while the links stay put
 
 Moving a pin: change PINS in lib/loam_pins.py, `provider-pin test`, land it,
-then `provider-pin apply` on the box. Names: claude-code, codex, antigravity.
+then `provider-pin apply` on the box. Names: claude-code, codex, antigravity,
+opencode.
 Exit: 0 done; 1 a provider failed or is off its pin; 75 the broker restart
 deferred (the links moved; run `restart-broker --when-idle` later).
 """
@@ -125,7 +126,8 @@ def pinned_config(where: Path) -> Path:
         table = {}
     builds = {p.name: str(p.build(p.pin)) for p in pins.providers()}
     table["bin"] = {**table.get("bin", {}), "claude": builds["claude-code"],
-                    "codex": builds["codex"], "agy": builds["antigravity"]}
+                    "codex": builds["codex"], "agy": builds["antigravity"],
+                    "opencode": builds["opencode"]}
     path = where / "loam.toml"
     path.write_text(run_all.toml_text(table), encoding="utf-8")
     return path

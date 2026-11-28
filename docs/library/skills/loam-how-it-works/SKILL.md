@@ -17,7 +17,7 @@ owner. Everything an agent knows and makes is a file on that server.
   so it points to things and does not hold them; past 10,000 characters the
   agent is told, and it still loads. `skills/` holds its own skills (see
   `loam-skills`).
-- `CLAUDE.md`, `agent.json`, `.claude/`, `.codex/`, `.agents/` and
+- `CLAUDE.md`, `agent.json`, `.claude/`, `.codex/`, `.agents/`, `.opencode/` and
   `.mcp.json` are Loam's, written by Loam for each provider and from
   Settings; never edited by hand.
 
@@ -36,10 +36,16 @@ can ask an agent to carry the name into current documents
 greeting, keep the words they were written with.
 
 **Providers.** Connect an account in Settings › Connections. A provider
-is ready when its CLI is installed and its sign-in is usable. One
+is ready when its CLI is installed and its sign-in (or model source) is usable. One
 connected provider is enough for the first hello and any agent that uses
 automatic selection. With several, conversations prefer Claude Code,
-then Codex, then Antigravity. An explicit choice in Settings › Agents or
+then Codex, then Antigravity, and fall back to OpenCode when it is the sole
+connected provider. OpenCode connects through either Loam's shared **Fireworks AI**
+key (entered once under Settings › Connections › API keys — standard `fw_...` or
+Fire Pass `fpk_...` keys — and also shareable with plugins that declare `fireworks`)
+or an **OpenCode Go** API key entered on the OpenCode page, or both at once, reading
+its live models from the connected source(s) and showing thinking levels only for
+models that support them. An explicit choice in Settings › Agents or
 a thread's Providers & models stays selected if its sign-in stops working.
 A thread using the agent's default inherits it on the next turn. Changing
 a member's model applies to its next turn. Claude Code's acknowledgement
@@ -51,7 +57,9 @@ the same agent files in its own format and stays on the version pinned by
 the Loam release: Antigravity loads rendered `trigger: always_on` rule parts
 under `.agents/rules/loam-persona-*.md` (split below its 24 KB per-file rule
 cap and refreshed before every turn, including resumed conversations) and
-reads `.agents/skills/` with the shared skill shelves passed via `--add-dir`.
+reads `.agents/skills/` with the shared skill shelves passed via `--add-dir`;
+OpenCode loads rendered instructions and MCP servers through `.opencode/opencode.json`
+and shared plus personal skills through `.agents/skills/`.
 
 **Threads.** The owner talks with agents in threads. Loam writes each
 thread's record into the vault as it happens (never edit one). A message
@@ -197,9 +205,9 @@ while it says `enabled: true`, and a change to it takes effect within a
 minute: the agent writes its own, giving a `reason:` for each change, and
 the owner can open and edit any of them in the app. A run starts when the
 box has memory for it; nothing caps how long it runs. Wakes, crons and background
-deliveries can use Claude Code or Codex. An automatic choice uses the first
+deliveries can use Claude Code, Codex or OpenCode. An automatic choice uses the first
 connected provider those runs support. An explicit unsupported provider
-pauses those runs. The nightly reviewer can use Claude Code, Codex or
+pauses those runs. The nightly reviewer and engineer jobs can use Claude Code, Codex or
 Antigravity.
 
 **When something needs attention.** The app shows a turn’s status in its thread when it is waiting for room,

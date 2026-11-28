@@ -1498,7 +1498,7 @@ def update_pr(project: eng.Project, branch: str, number: int, reply: str) -> dic
 
 
 # Keep install-local harness files out of upstream pull requests.
-HARNESS_IN_COMMITS = HARNESS + (".codex",)
+HARNESS_IN_COMMITS = HARNESS + (".codex", ".opencode")
 
 
 def harness_in_commits(tree: Path, base: str, tip: str) -> list[str]:

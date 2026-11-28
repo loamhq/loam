@@ -482,6 +482,7 @@ Environment=DISABLE_AUTOUPDATER=1
 # And Antigravity's own updater off (lib/loam_pins.py: the CLIs stay at
 # the release's pin; the variable is read only as `true`).
 Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true
+Environment=OPENCODE_DISABLE_AUTOUPDATE=1
 Environment=PATH={lc.UNIT_PATH}
 EnvironmentFile=-{lc.WAKE_ENV}
 WorkingDirectory={cron.workspace}
@@ -544,6 +545,7 @@ IOSchedulingClass={lc.BACKGROUND_IO_CLASS}
 # updater off too (lib/loam_pins.py; the variable is read only as `true`).
 Environment=DISABLE_AUTOUPDATER=1
 Environment=AGY_CLI_DISABLE_AUTO_UPDATE=true
+Environment=OPENCODE_DISABLE_AUTOUPDATE=1
 Environment=PATH={lc.UNIT_PATH}
 EnvironmentFile=-{lc.WAKE_ENV}
 WorkingDirectory={cron.workspace}

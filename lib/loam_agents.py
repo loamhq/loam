@@ -55,7 +55,7 @@ DRAFT_FIELDS = ("id", "name", "about", "provider", "wake", *DRAFT_TEXT)
 ABOUT_MAX = 200
 # Older drafts can carry these fields. Omit them when displaying the draft.
 RETIRED_DRAFT_KEYS = ("emoji", "active", "reflection")
-PROVIDERS = ("claude-code", "codex", "antigravity")
+PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 
 
 

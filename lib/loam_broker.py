@@ -336,11 +336,10 @@ SHUTDOWN_EXIT_S = 60
 # these are **Providers**, not "coding accounts" -- the word appears on the
 # page, in this interface and in the designs, and one word is the point.
 #
-# Three are wired: Claude Code, Codex since 2026-10-01 (its binary, home,
-# login and models are lib/loam_codex.py), and Antigravity since 2026-11-09
-# (lib/loam_antigravity.py). OpenCode is listed as not yet wired so the page
-# has a row explaining why it cannot be connected yet; it answers
-# `connected: false` with a reason, not an error.
+# Four providers are wired: Claude Code, Codex since 2026-10-01
+# (lib/loam_codex.py), Antigravity since 2026-11-09 (lib/loam_antigravity.py),
+# and OpenCode (lib/loam_opencode.py), which connects via Fireworks AI (shared
+# key) and/or OpenCode Go.
 PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 PROVIDER_NAMES = {
     "claude-code": "Claude Code",
@@ -348,7 +347,7 @@ PROVIDER_NAMES = {
     "antigravity": "Antigravity",
     "opencode": "OpenCode",
 }
-WIRED_PROVIDERS = ("claude-code", "codex", "antigravity")
+WIRED_PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 NOT_WIRED = "not wired"
 DEFAULT_PROVIDER = "claude-code"
 

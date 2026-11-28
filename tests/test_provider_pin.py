@@ -43,7 +43,7 @@ def check(label: str, got, want=True) -> None:
 
 # -- 1: the pin --------------------------------------------------------------------
 check("one entry per provider the box runs",
-      sorted(pins.PINS), ["antigravity", "claude-code", "codex"])
+      sorted(pins.PINS), ["antigravity", "claude-code", "codex", "opencode"])
 check("each pin is a version",
       all(pins.is_version(v["version"]) for v in pins.PINS.values()))
 agy = pins.PINS["antigravity"]["builds"]
@@ -179,7 +179,8 @@ import loam_antigravity  # noqa: E402
 check("loam_antigravity.env(): every agy child has it, as `true`",
       loam_antigravity.env({}).get("AGY_CLI_DISABLE_AUTO_UPDATE"), "true")
 check("SELF_UPDATE_OFF says the same", pins.SELF_UPDATE_OFF,
-      {"DISABLE_AUTOUPDATER": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
+      {"DISABLE_AUTOUPDATER": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+       "OPENCODE_DISABLE_AUTOUPDATE": "1"})
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()

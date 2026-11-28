@@ -421,11 +421,9 @@ async def main() -> None:
         except broker_mod.BrokerError as exc:
             return exc.status, exc.message
         return None, ""
-    status, error = await start_on("opencode")
-    check("a start on a provider that is not wired is a 400", status, 400)
+    status, error = await start_on("not-a-provider")
+    check("a start on an unknown provider is a 400", status, 400)
     check("...whose message says which one is", "claude-code" in error, True)
-    check("...and so is one nobody has heard of",
-          (await start_on("not-a-provider"))[0], 400)
 
     # -- 7. GET /v1/providers ----------------------------------------------
     status, answer = await route(server, "GET", "/v1/providers")
@@ -434,11 +432,11 @@ async def main() -> None:
           [row["id"] for row in answer["providers"]], list(cfg.PROVIDERS))
     check("...each with the name the owner uses",
           rows["claude-code"]["name"], "Claude Code")
-    check("the unwired provider says so",
-          (rows["opencode"]["connected"], rows["opencode"]["reason"]),
-          (False, "not wired"))
-    check("...and carries no usage object to be read as zero",
-          "usage" in rows["opencode"], False)
+    check("opencode is disconnected until a backend is connected",
+          (rows["opencode"]["connected"], [b["id"] for b in rows["opencode"]["backends"]]),
+          (False, ["fireworks", "opencode-go"]))
+    check("...and carries no usage reading until one has been seen",
+          rows["opencode"]["usage"], None)
     check("no reading seen yet is null, not a zeroed page",
           rows["claude-code"]["usage"], None)
 

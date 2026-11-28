@@ -140,6 +140,12 @@ def plugin_server_problems() -> list[dict]:
     return servers.server_problems()
 
 
+def provider_pin_problems() -> list[str]:
+    """Pinned provider CLIs missing or off their release version."""
+    import loam_pins  # noqa: PLC0415
+    return loam_pins.drift()
+
+
 def gather() -> dict:
     edge = dep.EDGE
     domain = edge.get("domain") or dep.domain()
@@ -210,6 +216,14 @@ def gather() -> dict:
     else:
         part("broker", "Agents' engine", BAD, f"not answering ({active or 'unknown'})",
              f"sudo -u {lc.USER} systemctl --user restart {brk.SERVICE}")
+    pin_probs = provider_pin_problems()
+    if pin_probs:
+        part("providers", "Providers", BAD, "; ".join(pin_probs[:3]),
+             f"sudo -u {lc.USER} {lc.ROOT}/bin/provider-pin apply")
+    else:
+        import loam_pins  # noqa: PLC0415
+        labels = ", ".join(p.label for p in loam_pins.PROVIDERS)
+        part("providers", "Providers", OK, f"{labels} at pinned versions")
     gw = user_systemctl("is-active", "loam-plugins-gateway.service")
     plugin_probs = plugin_server_problems()
     part("gateway", "Plugins", OK if gw == "active" else BAD,
