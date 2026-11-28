@@ -3413,6 +3413,17 @@ class OpenCodeSession(Session):
                     self.save()
             return
 
+        if kind == "session.status" and props.get("sessionID") == self.thread_id:
+            terminal = opencode.is_terminal_retry(props.get("status"))
+            if terminal and self._turn_active and not self._oc.done:
+                try:
+                    await self._http("POST", f"/session/{self.thread_id}/abort", timeout=5.0)
+                except OSError:
+                    pass
+                for event in self._oc.finish(error=terminal):
+                    await Session._handle(self, event)
+                return
+
         for event in self._oc.feed(obj):
             await Session._handle(self, event)
             if event.get("type") == "result":

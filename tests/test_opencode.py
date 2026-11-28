@@ -257,6 +257,20 @@ check("...even though CLI is installed, no free models sneak into connected stat
 check("...and both backends are reported cleanly",
       [b["id"] for b in st_none["backends"]], ["fireworks", "opencode-go"])
 
+# Proof-only LOAM_OPENCODE_ALLOW_FREE=1 works without recursion even with no models.json cache.
+saved_cache = (oc.CACHE_HOME / "opencode" / "models.json").read_text(encoding="utf-8")
+(oc.CACHE_HOME / "opencode" / "models.json").unlink()
+os.environ["LOAM_OPENCODE_ALLOW_FREE"] = "1"
+try:
+    oc.invalidate_cache()
+    st_free = oc.login_state(fresh=True)
+    check("LOAM_OPENCODE_ALLOW_FREE=1 probes cleanly without recursion",
+          isinstance(st_free, dict) and "backends" in st_free, True)
+finally:
+    os.environ.pop("LOAM_OPENCODE_ALLOW_FREE", None)
+    (oc.CACHE_HOME / "opencode" / "models.json").write_text(saved_cache, encoding="utf-8")
+    oc.invalidate_cache()
+
 # Save Fireworks shared key -> OpenCode immediately ready with live Fireworks models!
 keys.set_shared("fireworks", {"values": {"FIREWORKS_API_KEY": "fw_good_key_1234"}})
 oc.invalidate_cache()
@@ -581,6 +595,20 @@ check("wake drive auto-approves permission and rejects question unattended",
       (any(p == "/permission/per_1/reply" and b == {"reply": "once"} for _, p, b in mock_srv.requests),
        any(p == "/question/que_1/reject" for _, p, _ in mock_srv.requests)),
       (True, True))
+
+# Non-transient retry (e.g., quota / usage exceeded) aborts immediately instead of spinning.
+retry_events = [
+    {"type": "session.status", "properties": {"sessionID": "ses_retry_1", "status": {"type": "busy"}}},
+    {"type": "session.status", "properties": {"sessionID": "ses_retry_1", "status": {
+        "type": "retry", "attempt": 1, "message": "Free usage exceeded, subscribe to Go"}}},
+]
+retry_srv = MockOpenCodeWakeServer(retry_events)
+retry_out = oc_wake.drive(retry_srv, "ses_retry_1", "Hi", model="opencode/deepseek-v4.1-flash-free")
+check("wake drive aborts immediately on non-transient quota/auth retry",
+      (retry_out.ok, "Free usage exceeded" in (retry_out.error or ""),
+       oc_wake.account_refusal(retry_out) is not None,
+       any(p == "/session/ses_retry_1/abort" for _, p, _ in retry_srv.requests)),
+      (False, True, True, True))
 
 srv.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)
