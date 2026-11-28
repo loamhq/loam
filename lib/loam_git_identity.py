@@ -38,7 +38,7 @@ PROVIDER_EMAILS = ("noreply@anthropic.com", "noreply@openai.com",
 # A provider's GitHub bot, by its no-reply address.
 PROVIDER_BOT_RE = re.compile(
     r"^(\d+\+)?(claude|codex|chatgpt-codex-connector|openai-codex|"
-    r"google-labs-jules|gemini-code-assist|antigravity|copilot|"
+    r"google-labs-jules|gemini-code-assist|antigravity|opencode|copilot|"
     r"copilot-swe-agent)\[bot\]@users\.noreply\.github\.com$", re.IGNORECASE)
 COAUTHOR_RE = re.compile(r"^\s*co-authored-by\s*:\s*(?P<who>.*?)\s*$",
                          re.IGNORECASE)
@@ -46,7 +46,7 @@ ADDRESS_RE = re.compile(r"<\s*([^<>\s]+)\s*>")
 SESSION_RE = re.compile(r"^\s*claude-session\s*:", re.IGNORECASE)
 GENERATED_RE = re.compile(
     r"^\s*(?:\S+\s+)?generated (?:with|by) \[?(?:claude code|claude|codex|"
-    r"antigravity|gemini)\b.*$", re.IGNORECASE)
+    r"antigravity|opencode|gemini)\b.*$", re.IGNORECASE)
 
 
 class IdentityError(Exception):

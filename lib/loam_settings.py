@@ -291,7 +291,7 @@ ENTRIES: list[Entry] = [
     # 2026-11-10: every setting); never to read back.
     Entry("keys.set", "action", "Save a provider's shared API key (Settings › Connections › API keys; checked on entry)",
           "PUT /api/keys/{provider}", route="PUT /v1/keys/{provider}",
-          target="provider id (openai, google, …)", unattended=False,
+          target="provider id (openai, google, fireworks, …)", unattended=False,
           values='the key as text, or {"values": {"NAME": "…"}} for a provider of '
                  'multiple fields',
           body=lambda v, m: dict(v) if isinstance(v, dict) else {"value": v},
@@ -350,7 +350,7 @@ ENTRIES: list[Entry] = [
            "1 to 40 characters producing a valid folder slug, not another agent's id, name or past alias; null for the id's own",
            None, ("identity", "display")),
           ("provider", "An agent's default provider (new threads, wakes, crons)",
-           "claude-code, codex or antigravity, or null to select a connected "
+           "claude-code, codex, antigravity or opencode, or null to select a connected "
            "provider automatically. A provider change clears its model and thinking level",
            "engines", ("defaults", "effective", "provider")),
           ("model", "An agent's default model",
@@ -793,6 +793,7 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/providers\\/([^/]+)\\/login$/": ["provider.login"],
     "/^\\/providers\\/([^/]+)\\/login\\/code$/": ["provider.login"],
     "/^\\/providers\\/([^/]+)\\/logout$/": ["provider.login"],
+    "/^\\/providers\\/([^/]+)\\/backends\\/([^/]+)$/": ["provider.login"],
     "rest === '/integrations/github'": ["integration.github"],
     "/^\\/integrations\\/github\\/(manifest|register|install|callback|refresh)$/":
         ["integration.github"],

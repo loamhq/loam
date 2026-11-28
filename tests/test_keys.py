@@ -162,8 +162,8 @@ check("the listing never carries the value; it shows the last four",
       GOOD not in listing and answer["shown"] == {"OPENAI_API_KEY": "…1234"}
       and answer["source"] == "saved" and answer["checked"]["ok"], answer)
 ids = [p["id"] for p in k.listing()["providers"]]
-check("API keys lists Loam's two first, then the ones plugins declare",
-      ids == ["openai", "google", "replicate"], ids)
+check("API keys lists Loam's stock providers first, then the ones plugins declare",
+      ids == ["openai", "google", "fireworks", "replicate"], ids)
 
 # -- resolution ---------------------------------------------------------------------
 check("a declaring plugin gets the shared key", c.secret_for("pics", "OPENAI_API_KEY") == GOOD)
@@ -324,8 +324,8 @@ async def routes():
 
 asyncio.run(routes())
 
-check("stock providers are OpenAI and Google Gemini only",
-      {pid for pid, prov in k.PROVIDERS.items() if prov.get("check")} == {"openai", "google"},
+check("stock providers are OpenAI, Google Gemini, and Fireworks AI",
+      {pid for pid, prov in k.PROVIDERS.items() if prov.get("check")} == {"openai", "google", "fireworks"},
       sorted(k.PROVIDERS))
 
 # -- the shipped plugins --------------------------------------------------------------

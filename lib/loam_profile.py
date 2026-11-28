@@ -17,9 +17,9 @@ from pathlib import Path
 import loam_config as lc
 import loam_provider_defaults as providers
 
-PROVIDERS = ("claude-code", "codex", "antigravity")
+PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 PROVIDER_NAMES = {"claude-code": "Claude Code", "codex": "Codex",
-                  "antigravity": "Antigravity"}
+                  "antigravity": "Antigravity", "opencode": "OpenCode"}
 # `wake_schedule` and `wake_timezone` left 2026-11-19: the daily wake's time
 # is its reflection record's alone (lib/loam_schedule.wake_time).
 BASE_KEYS = ("name", "display", "emoji", "workspace", "vault")
@@ -56,9 +56,9 @@ REVIEWER_DROPIN = "schedule.conf"
 # nobody until the owner's trial says so.
 ENGINEER_PROVIDERS = ("claude-code", "codex", "antigravity")
 # The providers a persona's wake and cron run on (bin/wake): Codex since
-# 2026-11-13 (lib/loam_codex_wake.py). Antigravity is not one yet; see
-# ``lane_choice``.
-LANE_PROVIDERS = ("claude-code", "codex")
+# 2026-11-13 (lib/loam_codex_wake.py), OpenCode (lib/loam_opencode_wake.py).
+# Antigravity is not one yet; see ``lane_choice``.
+LANE_PROVIDERS = ("claude-code", "codex", "opencode")
 # The reviewer supports the same CLIs as project engineering. Antigravity
 # carries its thinking level in the model ID, with no separate effort.
 REVIEWER_PROVIDERS = ENGINEER_PROVIDERS
@@ -87,7 +87,7 @@ def lane_choice(config: dict, wake_model: str, pinned: bool = False) -> dict:
     if provider is None:
         choice["note"] = (f"Wakes and scheduled runs do not support {PROVIDER_NAMES[explicit]}."
                           if explicit else
-                          "Connect Claude Code or Codex to run wakes and scheduled runs.")
+                          "Connect Claude Code, Codex, or OpenCode to run wakes and scheduled runs.")
     else:
         choice["note"] = None
     return choice
@@ -162,6 +162,10 @@ def sync_display_instructions(agent: str, workspace: Path, config: dict) -> bool
     import loam_antigravity  # noqa: PLC0415
     if loam_antigravity.has_instructions(workspace):
         loam_antigravity.write_instructions(workspace)
+        changed = True
+    import loam_opencode  # noqa: PLC0415
+    if loam_opencode.instructions_path(agent).is_file():
+        loam_opencode.write_instructions(agent, workspace)
         changed = True
     return changed
 
@@ -354,6 +358,10 @@ def _apply_defaults(config: dict, patch: dict, check) -> dict:
                     new.pop(k, None)
             new[field] = check(provider, field, patch[field])
             new["provider"] = provider
+            if field == "model" and provider == "opencode" and "effort" not in patch and new.get("effort"):
+                import loam_opencode  # noqa: PLC0415
+                if new["effort"] not in loam_opencode.efforts_for(new["model"]):
+                    new.pop("effort", None)
     return new
 
 

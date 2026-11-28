@@ -65,7 +65,46 @@ settingsEvents?.on('page.leaving', () => { updates.stop(); passkey.stop() })
 // API keys by provider, entered once (2026-11-18): the third group of
 // Connections, and one provider's page under it. Its list and its pages are
 // api-keys.js's, drawn as they were designed; only where they sit moved.
-const apiKeys = createApiKeys({ api: (...args) => host.api(...args), changed: () => host.schedule(), openPlugin: id => goSettings('plugins', id) })
+const apiKeys = createApiKeys({
+  api: (...args) => host.api(...args),
+  changed: () => host.schedule(),
+  openPlugin: id => goSettings('plugins', id),
+  openProvider: id => goSettings('provider', id),
+  onChange: () => { host.loadProviders?.() },
+})
+const backendState = { busy: '', editing: null, message: '', failure: '', target: '' }
+async function saveBackendKey(providerId, backendId, form) {
+  if (backendState.busy) return
+  const input = form.querySelector('.backend-key-input')
+  const key = input?.value?.trim() || ''
+  if (input) input.value = ''
+  if (!key) { backendState.failure = 'Paste your API key first.'; backendState.target = backendId; host.schedule(); return }
+  backendState.busy = `save:${backendId}`; backendState.target = backendId; backendState.failure = ''; backendState.message = ''; host.schedule()
+  try {
+    await host.api('PUT', `/providers/${encodeURIComponent(providerId)}/backends/${encodeURIComponent(backendId)}`, { key })
+    backendState.editing = null
+    backendState.message = 'Connected.'
+    await host.loadProviders?.()
+  } catch (e) {
+    backendState.failure = e.body?.error || e.message
+  } finally {
+    backendState.busy = ''; host.schedule()
+  }
+}
+async function disconnectBackend(providerId, backendId) {
+  if (backendState.busy) return
+  backendState.busy = `disconnect:${backendId}`; backendState.target = backendId; backendState.failure = ''; backendState.message = ''; host.schedule()
+  try {
+    await host.api('DELETE', `/providers/${encodeURIComponent(providerId)}/backends/${encodeURIComponent(backendId)}`)
+    backendState.editing = null
+    backendState.message = 'Disconnected.'
+    await host.loadProviders?.()
+  } catch (e) {
+    backendState.failure = e.body?.error || e.message
+  } finally {
+    backendState.busy = ''; host.schedule()
+  }
+}
 function settingsApiKey() {
   const provider = host.state.sheet?.provider ?? null
   return apiKeys.view({ provider, back: settingsBack('Connections', 'connections'), open: id => goSettings('api-key', id) })
@@ -244,7 +283,10 @@ function goSettings(page, provider = null) {
   const group = CONNECTIONS_GROUP[page] ?? null
   if ((page === 'backup' || page === 'git-backup') && !provider) provider = 'git-backup'
   page = settingsHome(page, provider)
-  if (page !== 'provider' || host.state.sheet?.provider !== provider) host.providerSignIn.cancel()
+  if (page !== 'provider' || host.state.sheet?.provider !== provider) {
+    host.providerSignIn.cancel()
+    backendState.editing = null; backendState.message = ''; backendState.failure = ''; backendState.target = ''
+  }
   if (!host.state.sheet) updates.check()
   const sheet = { kind: 'settings', page, provider, ...(group ? { group } : {}) }
   host.registry.emit('sheet.changing', { previous: host.state.sheet, sheet })
@@ -537,22 +579,81 @@ function settingsConnections({ back = true } = {}) {
     settingsHead('Connections', 'What your agents run on, the services they work with, and the keys your plugins use.'),
     connectionsGroup('providers', 'AI providers', 'What your agents think with. Choose one in any thread.', settingsProviders({ back: false, heading: false, footnote: false })),
     connectionsGroup('services', 'Services', 'Where your agents do their work.', servicesRows()),
-    connectionsGroup('api-keys', 'API keys', 'For the services your plugins use, entered once.', apiKeys.view({ open: id => goSettings('api-key', id) }))]
+    connectionsGroup('api-keys', 'API keys', 'For AI providers and plugins, entered once.', apiKeys.view({ open: id => goSettings('api-key', id) }))]
 }
 
 // One provider's page: the plan if the host named one, the quota it last read,
-// and — for one that is not wired — the host's own sentence for why.
+// and — for providers with model sources (OpenCode) — each backend cleanly.
+function backendCards(providerId, backends) {
+  return h('section', { class: 'provider-backends', 'aria-label': 'Model sources' },
+    h('h3', { class: 'kicker', text: 'Model sources' }),
+    ...backends.map(b => {
+      const shared = b.kind === 'shared-key'
+      const editing = !shared && (!b.connected || backendState.editing === b.id)
+      const busy = Boolean(backendState.busy)
+      const isTarget = backendState.target === b.id
+      const badgeText = b.connected ? 'Connected' : (b.shown ? 'Needs attention' : 'Not connected')
+      const meta = [
+        b.shown ? `Key ${b.shown}` : null,
+        b.fire_pass ? 'Fire Pass' : null,
+        b.connected && b.models_count ? `${b.models_count} ${b.models_count === 1 ? 'model' : 'models'}` : null,
+      ].filter(Boolean).join(' · ')
+      return h('div', { class: `card backend-card${b.connected ? ' is-connected' : ''}`, key: b.id, 'data-backend': b.id },
+        h('div', { class: 'backend-head' },
+          h('div', { class: 'backend-who' },
+            h('div', { class: 'backend-name', text: b.name }),
+            b.description ? h('div', { class: 'note', text: b.description }) : null),
+          h('span', { class: `keys-badge backend-badge${b.connected ? '' : ' none'}`, text: badgeText })),
+        shared ? [
+          b.connected
+            ? h('p', { class: 'note backend-meta', text: meta ? `Uses your shared Fireworks API key · ${meta}` : 'Uses your shared Fireworks API key.' })
+            : h('p', { class: `note${b.shown ? ' warn' : ''}`, text: b.reason || 'Add a Fireworks API key in API keys to enable Fireworks models.' }),
+          h('div', { class: 'keys-actions' },
+            h('button', {
+              class: `pillbtn ${b.connected ? 'secondary' : 'primary'}`, type: 'button',
+              text: b.connected || b.shown ? 'Manage Fireworks key' : 'Add Fireworks API key',
+              onclick: () => goSettings('api-key', b.key_provider || 'fireworks'),
+            })),
+        ] : [
+          editing ? h('form', { class: 'keys-form', onsubmit: e => { e.preventDefault(); saveBackendKey(providerId, b.id, e.currentTarget) } },
+            h('label', { class: 'keys-field' },
+              h('span', { class: 'keys-field-label', text: `${b.name} API key` }),
+              h('input', {
+                class: 'field-input backend-key-input', type: 'password',
+                autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+                placeholder: 'Paste your OpenCode API key',
+                'aria-label': `${b.name} API key`, disabled: busy,
+              })),
+            h('div', { class: 'keys-actions' },
+              h('button', { class: 'pillbtn primary', type: 'submit', disabled: busy, text: backendState.busy === `save:${b.id}` ? 'Checking…' : (b.connected ? 'Save key' : `Connect ${b.name}`) }),
+              b.connected ? h('button', { class: 'pillbtn', type: 'button', disabled: busy, text: 'Cancel', onclick: () => { backendState.editing = null; backendState.failure = ''; host.schedule() } }) : null,
+              b.where ? h('a', { class: 'quietlink keys-where', href: b.where, target: '_blank', rel: 'noopener noreferrer' }, 'Get a key', icon.external(12)) : null))
+          : [
+            meta ? h('p', { class: 'note backend-meta', text: meta }) : null,
+            h('div', { class: 'keys-actions' },
+              h('button', { class: 'pillbtn secondary', type: 'button', disabled: busy, text: 'Replace key', onclick: () => { backendState.editing = b.id; backendState.failure = ''; backendState.message = ''; host.schedule() } }),
+              h('button', { class: 'pillbtn', type: 'button', disabled: busy, text: backendState.busy === `disconnect:${b.id}` ? 'Disconnecting…' : 'Disconnect', onclick: () => disconnectBackend(providerId, b.id) })),
+          ],
+          !b.connected && b.shown && b.reason ? h('p', { class: 'note warn', text: b.reason }) : null,
+          isTarget && backendState.message ? h('p', { class: 'note keys-done', role: 'status', text: backendState.message }) : null,
+          isTarget && backendState.failure ? h('p', { class: 'note warn', role: 'alert', text: backendState.failure }) : null,
+        ])
+    }))
+}
+
 function settingsProvider(id) {
-  const detail = providerDetail(host.state.providers.find((p) => p.id === id))
+  const raw = host.state.providers.find((p) => p.id === id)
+  const detail = providerDetail(raw)
   if (!detail) {
     return [settingsBack('Connections', 'connections'), h('div', { class: 'reason', text: 'The host no longer lists that provider.' })]
   }
+  const hasBackends = detail.backends.length > 0
   return [
     settingsBack('Connections', 'connections'),
     h('div', { class: 'provider-hero' },
       tile(providerMark(detail.id, 20, providerGlyph(detail.id)), { kind: `glyph ${detail.id}` }),
       settingsHead(detail.name, detail.connected ? (detail.plan ? `${detail.plan} · connected` : 'Connected') : 'Not connected')),
-    detail.plan
+    detail.plan && !hasBackends
       ? h(
           'div',
           { class: 'card' },
@@ -560,10 +661,11 @@ function settingsProvider(id) {
           h('div', { class: 'plan-name display', text: detail.plan }),
         )
       : null,
-    host.providerSignIn.card(host.state.providers.find((p) => p.id === id), { heading: false }),
-    detail.connected ? usageCard(detail.usage, detail.name) : null,
-    detail.usageReason ? h('div', { class: 'reason', text: detail.usageReason }) : null,
-    detail.connected || host.state.providers.find((p) => p.id === id)?.sign_in
+    hasBackends ? backendCards(detail.id, detail.backends) : null,
+    host.providerSignIn.card(raw, { heading: false }),
+    detail.connected ? usageCard(detail.usage, detail.name, detail.usageReason) : null,
+    detail.usageReason && (!detail.connected || detail.usage) ? h('div', { class: 'reason', text: detail.usageReason }) : null,
+    detail.connected || raw?.sign_in || hasBackends
       ? null
       : h(
           'div',
@@ -581,15 +683,16 @@ function settingsProvider(id) {
 // `usage` is `null` until a reading has been seen — **which is not a zeroed
 // page** — so that case says so in words rather than drawing an empty bar,
 // which would be a claim about a quota this app has not been told.
-function usageCard(usage, name) {
+function usageCard(usage, name, emptyReason = null) {
   if (!usage) {
     return h(
       'div',
       { class: 'card' },
       h('div', { class: 'kicker', text: 'Usage' }),
-      h('div', { class: 'note', text: 'No quota reading available yet.' }),
+      h('div', { class: 'note', text: emptyReason || 'No quota reading available yet.' }),
     )
   }
+  const spend = usage.spend
   return h(
     'div',
     { class: 'card' },
@@ -613,7 +716,13 @@ function usageCard(usage, name) {
         ),
       ),
     ),
-    usage.windows.length === 0 ? h('div', { class: 'note', text: 'The reading named no windows.' }) : null,
+    spend ? h('div', { class: 'spend-block' },
+      h('div', { class: 'meter-head' },
+        h('span', { class: 'meter-label', text: 'Fireworks spend' }),
+        h('span', { class: 'meter-read spend-amount', text: [spend.amount, spend.period?.toLowerCase()].filter(Boolean).join(' · ') || 'Pay-as-you-go' })),
+      (spend.today || spend.turns) ? h('div', { class: 'note', text: [spend.today ? `${spend.today} today` : null, spend.turns ? `${spend.turns} ${spend.turns === 1 ? 'turn' : 'turns'} in 30 days` : null].filter(Boolean).join(' · ') }) : null,
+      spend.note ? h('div', { class: 'note', text: spend.note }) : null) : null,
+    usage.windows.length === 0 && !spend ? h('div', { class: 'note', text: 'The reading named no windows.' }) : null,
     // Codex's credits, only when the account has some.
     usage.credits ? h('div', { class: 'note credits', text: usage.credits }) : null,
     usage.overage ? h('div', { class: 'reason', text: 'This account is into its overage.' }) : null,

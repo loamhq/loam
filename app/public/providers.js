@@ -29,12 +29,12 @@ import { longAgo } from './sessions.js'
 // whose value looks like a window is one.
 // Codex's reading carries two more beside its windows, `credits` and
 // `planType`, and neither is a window however much it looks like an object.
-const NOT_A_WINDOW = new Set(['provider', 'seen_at', 'session_id', 'status', 'is_using_overage', 'credits', 'planType', 'source', 'account', 'buckets'])
+const NOT_A_WINDOW = new Set(['provider', 'seen_at', 'session_id', 'status', 'is_using_overage', 'credits', 'planType', 'source', 'account', 'buckets', 'spend'])
 
 // The two the interface names, in the design's words. Everything else is
 // titled from its own key, because the page does not know what it will be.
-const WINDOW_LABELS = { five_hour: '5-hour window', seven_day: 'Weekly' }
-const LEAD = ['five_hour', 'seven_day']
+const WINDOW_LABELS = { five_hour: '5-hour window', seven_day: 'Weekly', monthly: 'Monthly' }
+const LEAD = ['five_hour', 'seven_day', 'monthly']
 
 
 // ------------------------------------------- what a provider offers a chat
@@ -60,7 +60,11 @@ export function choicesOf(entries) {
     if (typeof entry === 'string') {
       if (entry !== '') out.push({ id: entry, name: entry })
     } else if (entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id !== '') {
-      out.push({ id: entry.id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : entry.id })
+      const item = { id: entry.id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : entry.id }
+      if (typeof entry.source === 'string' && entry.source !== '') item.source = entry.source
+      if (typeof entry.backend === 'string' && entry.backend !== '') item.backend = entry.backend
+      if (entry.default === true) item.default = true
+      out.push(item)
     }
   }
   return out
@@ -117,14 +121,14 @@ export function modelLabel(provider, id) {
         : gpt ? `GPT-${gpt[1]}` : alias ? id[0].toUpperCase() + id.slice(1) : id
     }
   }
-  // OpenAI catalog names are already the intended labels. Gemini names carry
-  // the model type after the generation (e.g. "Gemini 4 Neon (High)" ->
-  // "Gemini 4 Neon"). Other families yield to family + generation.
+  // OpenAI and OpenCode catalog names are already the intended labels. Gemini
+  // names carry the model type after the generation (e.g. "Gemini 4 Neon (High)"
+  // -> "Gemini 4 Neon"). Other families yield to family + generation.
   const stripped = fullName.replace(/^(?:Claude|Anthropic|OpenAI|Google)\s+/u, '').replace(EFFORT_TAG, '').trim()
-  const keepCatalog = exact && (provider?.id === 'codex' || provider?.id === 'openai' || /^gpt-/i.test(id))
+  const keepCatalog = exact && (provider?.id === 'codex' || provider?.id === 'openai' || provider?.id === 'opencode' || /^gpt-/i.test(id))
   const geminiCompact = !keepCatalog && stripped.match(/^(Gemini\s+\d+(?:\.\d+)*\s+[\p{L}][\p{L}\p{N}]*)(?=$|[\s-])/iu)?.[1]
   const compact = geminiCompact || (!keepCatalog && stripped.match(/^([\p{L}][\p{L}\p{N}]*[ -]\d+(?:\.\d+)*)(?=$|[\s-])/u)?.[1])
-  return { name: compact || stripped, fullName }
+  return { name: compact || (keepCatalog ? fullName.replace(EFFORT_TAG, '').trim() : stripped), fullName }
 }
 
 export function modelTooltip(provider, id) {
@@ -157,7 +161,12 @@ export function effortFits(provider, model, effort) {
 }
 
 export function wiredProvider(provider) {
-  return Boolean(provider && (provider.connected || provider.sign_in || (provider.login && typeof provider.login === 'object')))
+  return Boolean(provider && (
+    provider.connected
+    || provider.sign_in
+    || (Array.isArray(provider.backends) && provider.backends.length > 0)
+    || (provider.login && typeof provider.login === 'object')
+  ))
 }
 
 // The runtime's wired providers for thread pickers.
@@ -233,6 +242,7 @@ export function providerRows(providers = [], { now = Date.now() } = {}) {
     const windows = windowsOf(p.usage, now)
     const lead = windows.find(w => w.key === 'seven_day') || windows[0]
     const amount = lead?.percent == null ? null : lead.percent > 0 && lead.percent < 1 ? 'Under 1%' : `${Math.round(lead.percent)}%`
+    const spend = !lead ? spendLine(p.usage?.spend) : null
     return {
       id: p.id ?? '',
       name: p.name ?? p.id ?? '',
@@ -241,10 +251,10 @@ export function providerRows(providers = [], { now = Date.now() } = {}) {
       // named one, else the leading window's reading, else that none has
       // arrived — which is not the same as a quota of zero.
       line: connected
-        ? [planOf(p), amount ? (lead.key === 'seven_day' ? `${amount} of this week used` : `${amount} of the ${lead.label.toLowerCase()} used`) : null]
+        ? [planOf(p), amount ? (lead.key === 'seven_day' ? `${amount} of this week used` : `${amount} of the ${lead.label.toLowerCase()} used`) : spend]
             .filter(Boolean)
             .join(' · ') || (p.login?.account ? `Signed in as ${p.login.account}` : 'Connected · no quota reading yet')
-        : comingLater(p) ? 'Coming later' : 'Not signed in',
+        : comingLater(p) ? 'Coming later' : Array.isArray(p.backends) ? 'Not connected' : 'Not signed in',
       badge: connected ? 'Connected' : 'Not connected',
     }
   })
@@ -267,6 +277,7 @@ export function providerDetail(provider, { now = Date.now() } = {}) {
     // The host's sentence for why it is not wired, shown as given.
     reason: connected ? null : (provider.reason ?? 'Not connected'),
     usageReason: text(provider.usage_reason),
+    backends: Array.isArray(provider.backends) ? provider.backends : [],
     // A reading, or nothing. Never a zeroed one: `usage: null` and a missing
     // `usage` key both mean no reading has been seen, and a bar at 0% would be
     // a claim this page cannot make.
@@ -286,6 +297,45 @@ function text(value) {
   return typeof value === 'string' && value !== '' ? value : null
 }
 
+function formatUsd(amount) {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) return null
+  if (amount > 0 && amount < 0.01) return '<$0.01'
+  return `$${amount.toFixed(2)}`
+}
+
+function spendLine(spend) {
+  if (!spend || typeof spend !== 'object') return null
+  const num = spend.current_month_usd ?? spend.amount_usd ?? spend.last_30d_usd
+  const turns = spend.turns_30d ?? spend.turns
+  if (typeof spend.current_month_usd === 'number' && Number.isFinite(spend.current_month_usd)) {
+    return `${formatUsd(spend.current_month_usd)} this month`
+  }
+  if (typeof num === 'number' && Number.isFinite(num) && (turns == null || turns > 0)) {
+    return turns ? `${formatUsd(num)} across ${turns} ${turns === 1 ? 'turn' : 'turns'}` : formatUsd(num)
+  }
+  return null
+}
+
+function spendView(spend) {
+  if (!spend || typeof spend !== 'object') return null
+  const rawNum = spend.current_month_usd ?? spend.amount_usd ?? spend.last_30d_usd
+  const amount = typeof rawNum === 'number' && Number.isFinite(rawNum) ? formatUsd(rawNum) : null
+  const today = typeof spend.today_usd === 'number' && Number.isFinite(spend.today_usd) && spend.today_usd > 0
+    ? formatUsd(spend.today_usd) : null
+  const period = text(spend.period) ?? (typeof spend.current_month_usd === 'number' ? 'This month' : 'Last 30 days')
+  const rawTurns = spend.turns_30d ?? spend.turns
+  const turns = typeof rawTurns === 'number' ? rawTurns : null
+  return {
+    provider: text(spend.provider) ?? 'fireworks',
+    source: text(spend.source) ?? 'local',
+    amount,
+    today,
+    period,
+    turns,
+    note: text(spend.note),
+  }
+}
+
 function usageView(usage, now) {
   if (!usage || typeof usage !== 'object') return null
   const windows = windowsOf(usage, now)
@@ -298,6 +348,7 @@ function usageView(usage, now) {
     overage: usage.is_using_overage === true,
     windows,
     credits: creditsWord(usage.credits),
+    spend: spendView(usage.spend),
   }
 }
 

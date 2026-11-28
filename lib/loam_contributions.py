@@ -1321,7 +1321,7 @@ def render_personas() -> tuple[list[str], list[str]]:
                 else f"provision {data['name']}: {(res.stderr or res.stdout)[-300:]}")
         except Exception as exc:  # noqa: BLE001
             errors.append(f"provision {ws.name}: {exc}")
-    for flag in ("--codex", "--antigravity"):
+    for flag in ("--codex", "--antigravity", "--opencode"):
         res = subprocess.run([str(prov), flag], capture_output=True, text=True,
                              check=False, timeout=300)
         if res.returncode:

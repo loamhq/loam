@@ -154,6 +154,7 @@ LOCAL_BIN = HOME / ".local" / "bin"
 CLAUDE_BIN = _path("bin.claude", LOCAL_BIN / "claude")
 CODEX_BIN = _path("bin.codex", LOCAL_BIN / "codex")
 AGY_BIN = _path("bin.agy", LOCAL_BIN / "agy")
+OPENCODE_BIN = _path("bin.opencode", LOCAL_BIN / "opencode")
 UV_BIN = _path("bin.uv", LOCAL_BIN / "uv")
 CLAUDE_HOME = HOME / ".claude"
 USER_UNIT_DIR = _path("paths.user_unit_dir", HOME / ".config" / "systemd" / "user")
@@ -444,7 +445,8 @@ def as_dict() -> dict:
         "usage.box_id": str(USAGE_BOX_ID) if USAGE_BOX_ID else "",
         "usage.plan": str(USAGE_PLAN) if USAGE_PLAN else "",
         "bin.claude": str(CLAUDE_BIN), "bin.codex": str(CODEX_BIN),
-        "bin.agy": str(AGY_BIN), "bin.uv": str(UV_BIN),
+        "bin.agy": str(AGY_BIN), "bin.opencode": str(OPENCODE_BIN),
+        "bin.uv": str(UV_BIN),
         "owner.id": OWNER_ID, "owner.name": OWNER_NAME,
         "owner.link": OWNER_LINK, "timezone": TIMEZONE,
         "timezone_token": ZONE_TOKEN, "timezone_word": ZONE_WORD,

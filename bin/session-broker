@@ -49,6 +49,8 @@ import loam_github_app as github_app  # noqa: E402
 import loam_codex as codex  # noqa: E402
 # Antigravity provider integration
 import loam_antigravity as agy  # noqa: E402
+# OpenCode provider integration
+import loam_opencode as opencode  # noqa: E402
 import loam_engineer as eng  # noqa: E402
 import loam_provider_usage as usage_store  # noqa: E402
 import loam_files as files_api  # noqa: E402
@@ -85,7 +87,7 @@ from loam_session_records import (  # noqa: E402
     backfill, backfill_records, from_log, normalise, prune_fork_duplicates, sync_titles,
 )
 from loam_provider_session import (  # noqa: E402
-    AntigravitySession, BrokerError, CHOOM, CodexSession, Session,
+    AntigravitySession, BrokerError, CHOOM, CodexSession, OpenCodeSession, Session,
     command_description, context_used, context_window, first_to_go, first_words,
     history_bytes, human_size, parse_iso, recovered_status,
     with_context, permission_decision,
@@ -223,7 +225,7 @@ class ApiServices:
         self.token = cfg.read_token()
         # Associate each provider with its usage reader and refresh cadence.
         self.usage = usage_store.Refresh(
-            [cfg.usage_reader(), codex.reader(), agy.reader()],
+            [cfg.usage_reader(), codex.reader(), agy.reader(), opencode.reader()],
             live=self.live_providers,
             jobs=lambda: usage_store.running_jobs(self.job_roots()))
         # Making the Claude Code login again, which is one flow at a time for
@@ -899,6 +901,25 @@ def choices(payload: dict, provider: str | None = None) -> dict:
                          f"{', '.join(offered)}.")
             out[field] = value
             continue
+        if provider == "opencode":
+            if field == "model" and not opencode.model_ok(value):
+                listed = ", ".join(m["id"] for m in (opencode.login_state().get("models") or [])[:12])
+                raise BrokerError(
+                    400, f"model {value!r} is not one OpenCode lists"
+                         f"{' (' + listed + ')' if listed else ''}. "
+                         f"GET /v1/providers lists them.")
+            if field == "effort":
+                model_id = out.get("model") or payload.get("model")
+                offered = opencode.efforts_for(model_id if isinstance(model_id, str) else None)
+                if not offered:
+                    raise BrokerError(
+                        400, f"effort {value!r} is not offered by the selected OpenCode model.")
+                if value not in offered:
+                    raise BrokerError(
+                        400, f"effort {value!r} is not an OpenCode level: "
+                             f"{', '.join(offered)}.")
+            out[field] = value
+            continue
         if field == "model" and not cfg.model_ok(value):
             aliases = ", ".join(alias for alias, _ in cfg.CLAUDE_CODE_MODELS)
             raise BrokerError(
@@ -1441,6 +1462,8 @@ class Server:
                                            "/v1/keys/<provider>; POST …/<provider>/check; "
                                            "PUT or DELETE …/<provider>/plugins/<id> "
                                            "or …/<provider>/projects/<project>")
+                if rest and rest[0] == "fireworks" and method in ("PUT", "DELETE", "POST"):
+                    opencode.invalidate_cache()
                 writer.write(response(200, body, nocache))
             except loam_keys.KeyError_ as exc:
                 writer.write(response(exc.status, {"error": str(exc)}, nocache))
@@ -1612,6 +1635,51 @@ class Server:
             return
 
         # Sign-in flows run under their provider and can be cancelled from the page.
+        if (len(parts) == 5 and parts[:2] == ["v1", "providers"]
+                and parts[3] == "backends"):
+            nocache = "Cache-Control: no-store\r\n"
+            provider, backend_id = parts[2], parts[4]
+            if provider != "opencode":
+                raise BrokerError(404, f"{provider!r} does not configure model backends")
+            spec = opencode.BACKENDS_BY_ID.get(backend_id)
+            if spec is None:
+                raise BrokerError(404, f"unknown OpenCode backend {backend_id!r}")
+            if spec.get("kind") != "api-key":
+                raise BrokerError(
+                    400, f"{spec['name']} uses the shared {spec.get('key_provider')} API key "
+                         f"in Settings › Connections › API keys.")
+            if method == "PUT":
+                secret = payload.get("key") if isinstance(payload.get("key"), str) else payload.get("value")
+                if not isinstance(secret, str) or not secret.strip():
+                    raise BrokerError(400, "paste your OpenCode API key to connect OpenCode Go")
+                try:
+                    saved = await asyncio.to_thread(opencode.save_go_key, secret)
+                except ValueError as exc:
+                    why = str(exc)
+                    status = 502 if "Could not reach" in why else 400
+                    raise BrokerError(status, why or "OpenCode Go rejected that key") from None
+                row_data = await asyncio.to_thread(self.opencode_row)
+                writer.write(response(200, {"ok": True, "backend": backend_id, "message": saved.get("message"), "provider": row_data}, nocache))
+                await writer.drain()
+                return
+            if method == "DELETE":
+                if remote:
+                    await broker.synchronize()
+                busy = [s for s in broker.sessions.values()
+                        if s.provider == "opencode" and s.is_live() and s.busy()]
+                if busy:
+                    raise BrokerError(
+                        409, f"{len(busy)} OpenCode chat"
+                        f"{'s are' if len(busy) > 1 else ' is'} mid-turn or "
+                        f"asking; disconnect when "
+                        f"{'they finish' if len(busy) > 1 else 'it finishes'}.")
+                await asyncio.to_thread(opencode.sign_out_go)
+                row_data = await asyncio.to_thread(self.opencode_row)
+                writer.write(response(200, {"ok": True, "backend": backend_id, "provider": row_data}, nocache))
+                await writer.drain()
+                return
+            raise BrokerError(405, "use PUT to connect or DELETE to disconnect a backend")
+
         if (len(parts) == 4 and parts[:2] == ["v1", "providers"]
                 and parts[3] == "logout" and method == "POST"):
             provider = parts[2]
@@ -1648,10 +1716,11 @@ class Server:
         if (len(parts) >= 4 and parts[:2] == ["v1", "providers"]
                 and parts[3] == "login"):
             provider, tail = parts[2], parts[4:]
-            if provider not in cfg.WIRED_PROVIDERS:
+            if provider not in broker.login_flows:
                 raise BrokerError(
-                    404, f"{provider!r} has no login to make: it is "
-                         f"{cfg.NOT_WIRED}. GET /v1/providers says which are.")
+                    405 if provider in cfg.WIRED_PROVIDERS else 404,
+                    f"{provider!r} does not use a sign-in flow; GET /v1/providers "
+                    f"says how it connects.")
             flow = broker.login_flows[provider]
             if not tail and method == "POST":
                 # 201 when this call started one, 200 when it handed back the
@@ -2052,7 +2121,7 @@ class Server:
             return None
         if not engine:
             raise BrokerError(409, provider_defaults.SETUP)
-        if engine in ("claude-code", "codex"):
+        if engine in ("claude-code", "codex", "opencode"):
             return choices({"model": model}, engine).get("model")
         if not isinstance(model, str) or not model.strip():
             raise BrokerError(400, "`model` is a string or null")
@@ -3654,6 +3723,8 @@ class Server:
                 row.update(self.codex_row())
             elif provider == "antigravity":
                 row.update(self.antigravity_row())
+            elif provider == "opencode":
+                row.update(self.opencode_row())
             elif provider in cfg.WIRED_PROVIDERS:
                 row["connected"] = connected
                 row["reason"] = reason
@@ -3704,6 +3775,44 @@ class Server:
                         "context_window": None}
                        for m in state["models"]],
             "efforts": list(agy.EFFORTS) if state["connected"] else [],
+        }
+
+    @staticmethod
+    def opencode_row() -> dict:
+        """Format the OpenCode provider row with its backends (Fireworks AI,
+        OpenCode Go), live models, dynamic default, and honest usage/spend."""
+        state = opencode.login_state()
+        usage = opencode.row_usage()
+        connected, reason = provider_defaults.available("opencode", state)
+        backends = list(state.get("backends") or [])
+        go_on = any(b.get("id") == "opencode-go" and b.get("connected") for b in backends)
+        fw_on = any(b.get("id") == "fireworks" and b.get("connected") for b in backends)
+        if usage is not None:
+            usage_reason = None
+        elif go_on:
+            usage_reason = "no reading yet: OpenCode Go usage has not answered"
+        elif fw_on:
+            usage_reason = "Fireworks is billed per token; spend appears here after your first turn"
+        else:
+            usage_reason = None
+        return {
+            "connected": connected,
+            "reason": reason,
+            "usage": usage,
+            "usage_reason": usage_reason,
+            "login": opencode.row_login(state),
+            "backends": backends,
+            "default_model": state.get("default_model"),
+            "models": [{
+                "id": m["id"],
+                "name": m["name"],
+                "default": bool(m.get("default")),
+                "backend": m.get("backend"),
+                "source": m.get("source"),
+                "efforts": list(m.get("efforts") or []),
+                "context_window": m.get("context_window"),
+            } for m in (state.get("models") or [])],
+            "efforts": opencode.efforts_for() if connected else [],
         }
 
     @staticmethod

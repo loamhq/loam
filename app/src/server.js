@@ -614,6 +614,11 @@ export function createApp({
     if (logout && method === 'POST') {
       return await relayJson(res, 'POST', `/v1/providers/${encodeURIComponent(dec(logout[1]))}/logout`, await readBody(req))
     }
+    const backend = /^\/providers\/([^/]+)\/backends\/([^/]+)$/.exec(rest)
+    if (backend && (method === 'PUT' || method === 'DELETE')) {
+      const p = `/v1/providers/${encodeURIComponent(dec(backend[1]))}/backends/${encodeURIComponent(dec(backend[2]))}`
+      return await relayJson(res, method, p, method === 'PUT' ? await readBody(req) : undefined)
+    }
     // GitHub, the first integration. The host runs GitHub's manifest flow and
     // holds the app, the installation and the user's authorization; the page
     // sees the state and drives the flow. `POST .../token` is the host's own

@@ -3531,3 +3531,38 @@ listener for immediate notification in an open page.
   `loam_antigravity.skill_dirs()` lets the existing `.agents/skills/` symlink view load
   natively with exact shadowing (personal > shared > Loam), zero duplicates, and without
   exposing unlinked shadowed skills from the shelf directories.
+
+## OpenCode provider (`opencode 1.19.6`, 2026-11-28)
+
+- **Protocol (`opencode serve --hostname 127.0.0.1 --port <port> --pure`):** chosen over
+  `opencode run --format json` because `run` emits complete text only at part end (no token
+  deltas) and respawns MCP servers every turn. `serve` streams real token deltas via
+  `/event` SSE, connects MCP servers once (~1.2s, ~250 MB VmRSS), supports Basic auth
+  (`OPENCODE_SERVER_PASSWORD`), native `POST /session/{id}/abort`, native `variant` thinking
+  levels, and SQLite-backed session persistence (`opencode.db`) under
+  `XDG_DATA_HOME/opencode`.
+- **Workspace config without colliding with Codex/Antigravity:** never write `AGENTS.md`
+  in a persona workspace (Codex and Antigravity both read `AGENTS.md`). Instead
+  `bin/provision --opencode` writes `.opencode/opencode.json` pointing `instructions` at
+  `STATE/broker/opencode/instructions/<agent>.md` and `loam_opencode.env()` sets
+  `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1` and `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`
+  so OpenCode loads rendered instructions + `.agents/skills/` cleanly without raw
+  `CLAUDE.md` or duplicate skills. Verified 77 KB instruction files load with zero truncation.
+- **`OPENCODE_CONFIG_CONTENT` merges `instructions` by concatenation and `mcp` by key:**
+  wakes/crons append a temp file carrying only the wake header + cron body without
+  duplicating base instructions, and the identity preflight disables every configured MCP
+  server via `mcp.<name>.enabled = false` so no MCP subprocesses spawn during probes.
+- **Pass `--pure` and `OPENCODE_DISABLE_DEFAULT_PLUGINS=1`** so OpenCode never creates
+  `node_modules` under its config directory, and strip foreign provider API keys from the
+  environment while setting `enabled_providers` to only connected backends (`fireworks-ai`,
+  `opencode-go`).
+- **Backends & auth:** OpenCode's Fireworks provider ID is `fireworks-ai` (`FIREWORKS_API_KEY`,
+  read from Loam's shared `fireworks` key; accepts standard `fw_...` and Fire Pass `fpk_...`
+  keys). OpenCode Go (`opencode-go`, `OPENCODE_API_KEY`) is authenticated with a personal
+  API key from OpenCode Console, verified live via `GET https://opencode.ai/inference/go/v1/usage`
+  (200 + rolling/weekly/monthly windows, 401 bad key, 403 `EntitlementError`), and live
+  models are fetched from `GET /inference/go/v1/models` and Fireworks `/inference/v1/models`.
+- **Reasoning vs text SSE deltas:** `message.part.delta` emits `field: "text"` for BOTH
+  `reasoning` and `text` parts; `loam_opencode.Translator` gates streaming strictly on
+  `part_types[partID] == "text"` and holds closing root text parts until `step-finish` so
+  each `assistant` event carries that step's real token usage.

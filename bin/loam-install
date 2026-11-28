@@ -1037,13 +1037,14 @@ def step_vault(a, ans: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def step_providers(a, ans: dict) -> None:
-    """Claude Code, Codex and Antigravity at the builds this release pins
-    (lib/loam_pins.py), each installed beside under ~/.local/share, checked
+    """Claude Code, Codex, Antigravity and OpenCode at the builds this release
+    pins (lib/loam_pins.py), each installed beside under ~/.local/share, checked
     by its own --version, and linked from ~/.local/bin; nothing updates them
     between releases."""
     cfg = config_values()
     root = cfg["root"]
-    labels = {"claude-code": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+    labels = {"claude-code": "Claude Code", "codex": "Codex",
+              "antigravity": "Antigravity", "opencode": "OpenCode"}
     got = {}
     problems = []
     for which, label in labels.items():

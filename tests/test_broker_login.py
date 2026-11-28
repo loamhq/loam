@@ -149,8 +149,9 @@ def test_provider_row(server) -> None:
           any("token" in json.dumps(wired).lower().split('"login"')[0]
               for _ in [0]) is False or "accessToken" not in json.dumps(wired),
           True)
-    check("an unwired row carries no login key at all",
-          "login" in rows["opencode"], False)
+    check("opencode row carries login and backends",
+          ("login" in rows["opencode"], [b["id"] for b in rows["opencode"]["backends"]]),
+          (True, ["fireworks", "opencode-go"]))
 
 
 # -- 2. reading what the CLI drew ------------------------------------------
@@ -263,8 +264,10 @@ async def test_flow(tmp: Path, server) -> None:
           server.broker.login.proc, None)
 
     status, body = await route(server, "POST", "/v1/providers/opencode/login")
+    check("a backend-configured provider has no OAuth login flow", status, 405)
+    status, body = await route(server, "POST", "/v1/providers/unwired/login")
     check("an unwired provider has no login to make", status, 404)
-    status, body = await route(server, "GET", "/v1/providers/opencode/login")
+    status, body = await route(server, "GET", "/v1/providers/unwired/login")
     check("...whichever way it is asked", status, 404)
 
 

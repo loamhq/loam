@@ -9,7 +9,7 @@ export function untouchedHello(record) {
 
 export function welcomeScreen({ providers, signIn, continueWith, retry, error = '', checking = false }) {
   const choices = providers.filter(p => ['claude-code', 'codex', 'antigravity'].includes(p.id))
-  const connected = choices.some(p => p.connected)
+  const connected = providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)
   return h('main', { class: 'welcome', key: 'welcome' }, h('div', { class: 'welcome-inner' },
     h('div', { class: 'welcome-mark', 'aria-hidden': 'true', text: '✳' }),
     h('p', { class: 'kicker', text: 'A little room for possibility' }),

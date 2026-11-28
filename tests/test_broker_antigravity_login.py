@@ -153,6 +153,8 @@ async def test_flow(tmp: Path, server) -> None:
     check("...and the row is signed out",
           (body["login"]["source"], body["login"]["account"]), ("none", None))
     status, _ = await route(server, "POST", "/v1/providers/opencode/logout")
+    check("a backend-configured wired provider has no OAuth logout: 405", status, 405)
+    status, _ = await route(server, "POST", "/v1/providers/unwired/logout")
     check("an unwired provider: 404", status, 404)
     status, _ = await route(server, "POST", "/v1/providers/codex/login/code",
                             {"code": "x"})

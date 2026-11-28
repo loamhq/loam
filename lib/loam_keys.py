@@ -31,6 +31,11 @@ PROVIDERS: dict[str, dict] = {
     "google": {"name": "Google Gemini", "shown": True, "check": "gemini",
                "where": "https://aistudio.google.com/apikey",
                "fields": [{"name": "GEMINI_API_KEY", "label": "API key", "secret": True}]},
+    "fireworks": {"name": "Fireworks AI", "shown": True, "check": "fireworks",
+                  "where": "https://app.fireworks.ai/settings/users/api-keys",
+                  "fields": [{"name": "FIREWORKS_API_KEY", "label": "API key", "secret": True}],
+                  "core_users": [{"id": "opencode", "name": "OpenCode",
+                                  "why": "Runs open-source models through OpenCode"}]},
 }
 
 PROVIDER_ID = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
@@ -349,6 +354,22 @@ def shared_source(pid: str, fields: list[dict]) -> str | None:
     return None
 
 
+def shared_secret(pid: str, field: str | None = None) -> tuple[str | None, str | None]:
+    """The shared secret value for a known provider ``pid``, and its source
+    (``saved``, ``box``, or None). Never raises for a missing key."""
+    prov = PROVIDERS.get(pid)
+    if not prov:
+        return None, None
+    fields = prov["fields"]
+    name = field or fields[0]["name"]
+    source = shared_source(pid, fields)
+    if source == "saved":
+        return shared_values(pid, fields).get(name), "saved"
+    if source == "box":
+        return box_values(fields).get(name), "box"
+    return None, None
+
+
 def _shared_only(provider_id: str) -> bool:
     return bool(PROVIDERS.get(provider_id, {}).get("projects"))
 
@@ -520,6 +541,7 @@ def listing(*, include: str | None = None) -> dict:
                             "has_key": used is not None,
                             "checked": checks.get(f"{pid}@{u['id']}"),
                             **({"shared_only": True} if _shared_only(pid) else {})})
+        core_users = [dict(u) for u in (PROVIDERS.get(pid, {}).get("core_users") or ())]
         out.append({"id": pid, "name": prov["name"], "where": prov["where"],
                     "checks": bool(prov["check"] or prov.get("check_command")),
                     "fields": [{k: f[k] for k in ("name", "label", "secret")}
@@ -530,6 +552,7 @@ def listing(*, include: str | None = None) -> dict:
                     "checked": checks.get(pid) if source else None,
                     "refused": checks.get(f"{pid}:refused"),
                     "plugins": plugins,
+                    **({"core_users": core_users} if core_users else {}),
                     **({"projects": _projects(pid)} if prov.get("projects") else {})})
     return {"providers": out}
 
@@ -842,7 +865,31 @@ def openai(key: str) -> tuple[bool, str]:
     return False, f"OpenAI answered {code} when the key was checked; try again."
 
 
-CHECKS = {"gemini": gemini, "openai": openai}
+def fireworks(key: str) -> tuple[bool, str]:
+    """Lists the models this Fireworks key (standard ``fw_...`` or Fire Pass
+    ``fpk_...``) may call: free, and refused for a bad key."""
+    base = _base("LOAM_FIREWORKS_URL", "https://api.fireworks.ai/inference/v1")
+    code, body, down = _get(f"{base}/models",
+                            {"Authorization": f"Bearer {key}"}, "Fireworks")
+    if code is None:
+        return False, down
+    if code < 300:
+        if key.startswith("fpk_"):
+            return True, "Fireworks accepted the Fire Pass key."
+        return True, "Fireworks accepted the key."
+    if code == 401:
+        return False, "Fireworks says this is not a valid API key. Check that it was pasted whole."
+    if code == 429:
+        return True, "Fireworks accepted the key, and says it is over its rate limit for now."
+    if code == 403:
+        said = ((body.get("error") or {}).get("message") if isinstance(body.get("error"), dict)
+                else body.get("message") or "")
+        said = str(said).split("\n")[0][:200]
+        return False, "Fireworks refused this key" + (f": {said}" if said else ".")
+    return False, f"Fireworks answered {code} when the key was checked; try again."
+
+
+CHECKS = {"gemini": gemini, "openai": openai, "fireworks": fireworks}
 
 
 def check(name: str, value) -> tuple[bool, str]:

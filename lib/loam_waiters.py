@@ -28,9 +28,10 @@ RUN_KINDS = ("thread", "conversation", "wake", "cron", "reviewer", "job")
 # The engine ids, as the broker names them; a job's `runtime` file says
 # `claude` for Claude Code.
 ENGINES = {"claude": "claude-code", "claude-code": "claude-code",
-           "codex": "codex", "antigravity": "antigravity", "agy": "antigravity"}
+           "codex": "codex", "antigravity": "antigravity", "agy": "antigravity",
+           "opencode": "opencode"}
 ENGINE_LABELS = {"claude-code": "Claude Code", "codex": "Codex",
-                 "antigravity": "Antigravity"}
+                 "antigravity": "Antigravity", "opencode": "OpenCode"}
 
 
 def engine_id(value: str | None) -> str | None:

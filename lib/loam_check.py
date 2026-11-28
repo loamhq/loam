@@ -255,11 +255,13 @@ def provider_logins(names: list[str]) -> dict:
     import loam_antigravity
     import loam_broker
     import loam_codex
+    import loam_opencode
     from loam_provider_defaults import available
     from loam_threads import default_engine
 
     readers = {"claude-code": loam_broker.login_state, "codex": loam_codex.login_state,
-               "antigravity": loam_antigravity.login_state}
+               "antigravity": loam_antigravity.login_state,
+               "opencode": loam_opencode.login_state}
     def read(provider):
         try:
             state = readers[provider]()

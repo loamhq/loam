@@ -871,7 +871,7 @@ function put(url, body, onProgress, { signal, method = 'POST' } = {}) {
 document.addEventListener('click', usedControl, true)
 const onboarding = { checking: true, needed: false, hello: null }
 async function continueWelcome() {
-  if (!state.providers.some(p => ['claude-code', 'codex', 'antigravity'].includes(p.id) && p.connected)) return
+  if (!state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)) return
   page.providerSignIn.cancel()
   onboarding.needed = false
   if (isWide() || !onboarding.listOnPhone) await threads.open(onboarding.hello)
@@ -1568,7 +1568,7 @@ else {
       if (untouchedHello(record)) {
         onboarding.listOnPhone = record.messages.some(hasPlacesGreeting)
         onboarding.hello = hello.id
-        onboarding.needed = !state.providers.some(p => ['claude-code', 'codex', 'antigravity'].includes(p.id) && p.connected)
+        onboarding.needed = !state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)
         if (!onboarding.needed && (isWide() || !onboarding.listOnPhone) && !workspaceHistory.restored && landingURL.pathname === '/' && !landingURL.search && !landingURL.hash) await threads.open(hello.id)
       }
     } catch { /* An unavailable starter leaves ordinary Chats accessible. */ }

@@ -74,9 +74,12 @@ they ask: `mcp__engineer__settings` with `by` your name (which agent hears
 of Loam's problems is `system.persona`). `describe` lists
 every setting with its route; then `get`, `set`, and `do` for actions.
 Sign-ins and config are the owner's hands. Shared API keys live in Settings ›
-Connections, under API keys. When the owner hands you one to save, `do
-keys.set` with the provider (`openai`, `google`, …) as the target. Nobody
-can read a key back, you included. If a provider has a **Project keys**
+Connections, under API keys (`openai`, `google`, `fireworks`, plus any provider a
+plugin declares). The shared **Fireworks AI** key powers OpenCode's Fireworks models
+automatically and is also available to any plugin that declares `fireworks` in its
+`PLUGIN.md`. When the owner hands you a key to save, `do keys.set` with the provider
+(`openai`, `google`, `fireworks`, …) as the target. Nobody can read a key back, you
+included. If a provider has a **Project keys**
 section, use `do keys.project.set` with `provider/project` as the target
 when the owner gives you the token. Deleting a thread or ending a session
 waits for their word, and never happens from a wake.

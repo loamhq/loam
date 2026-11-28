@@ -295,6 +295,7 @@ def regenerate(log: list[str]) -> None:
             steps.append([str(bin_ / "provision"), data["name"]])
     steps += [[str(bin_ / "provision"), "--codex"],
               [str(bin_ / "provision"), "--antigravity"],
+              [str(bin_ / "provision"), "--opencode"],
               [str(bin_ / "provision"), "--engineer"],
               [str(bin_ / "provision"), "--reviewer"],
               [str(bin_ / "schedule"), "reconcile"],

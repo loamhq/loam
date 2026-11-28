@@ -16,7 +16,7 @@ export function foldJobChains(items) {
   return result
 }
 
-export const engineLabel = engine => ({ 'claude-code': 'Claude Code', claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' })[engine] || engine || null
+export const engineLabel = engine => ({ 'claude-code': 'Claude Code', claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' })[engine] || engine || null
 export const jobThread = job => job.thread || null
 export function jobContext(job) {
   return job.caller === 'wake' ? 'from a wake' : job.caller === 'cron' ? 'from a schedule'

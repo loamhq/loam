@@ -7,6 +7,7 @@ import shutil
 import loam_broker as broker
 import loam_codex as codex
 import loam_antigravity as antigravity
+import loam_opencode as opencode
 
 
 ORDER = broker.WIRED_PROVIDERS
@@ -19,6 +20,7 @@ def available(provider: str, login: dict | None = None) -> tuple[bool, str | Non
         "claude-code": (broker.CLAUDE, broker.login_state),
         "codex": (codex.CODEX, codex.login_state),
         "antigravity": (antigravity.AGY, antigravity.login_state),
+        "opencode": (opencode.OPENCODE, opencode.login_state),
     }[provider]
     if not shutil.which(binary):
         return False, "the CLI is not installed"
@@ -46,6 +48,13 @@ def compatible_defaults(provider: str | None, model: str | None,
     if provider == "antigravity":
         listed = antigravity.read_models()
         return (model if any(row.get("id") == model for row in listed) else None), None
+    if provider == "opencode":
+        listed = opencode.read_models()
+        entry = next((row for row in listed if row.get("id") == model), None)
+        if not entry:
+            return None, None
+        efforts = entry.get("efforts") or ()
+        return model, (effort if effort in efforts else None)
     return model, effort
 
 

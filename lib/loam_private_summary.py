@@ -8,6 +8,7 @@ import tempfile
 import loam_antigravity as agy
 import loam_broker as cfg
 import loam_codex as codex
+import loam_opencode as opencode
 from loam_provider_session import first_to_go
 
 
@@ -37,6 +38,14 @@ def command(session, prompt, scratch):
                  "--settings", json.dumps({"permissions": {"deny": denied}}),
                  "--disable-slash-commands",
                  *choice], scratch, agy.env(), None)
+    if session.provider == "opencode":
+        split = opencode.split_model(model)
+        oc_choice = ["--model", f"{split[0]}/{split[1]}"] if split else []
+        argv = [opencode.OPENCODE, "run", "--pure", "--format", "json", *oc_choice]
+        if session.thread_id:
+            argv.extend(["--session", session.thread_id, "--fork"])
+        argv.append(prompt)
+        return argv, scratch, opencode.env(extra_config={"permission": "deny"}), None
     raise ValueError("provider has no private summary adapter")
 
 
@@ -67,6 +76,24 @@ async def ask(session, prompt):
             if result.get("is_error") or result.get("subtype") != "success":
                 raise ValueError("private Claude turn failed")
             return (result.get("result") or "").strip()
+        if session.provider == "opencode":
+            texts = []
+            for raw in stdout.decode("utf-8", errors="replace").splitlines():
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    ev = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(ev, dict) and ev.get("type") == "text":
+                    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+                    txt = part.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        texts.append(txt.strip())
+                elif isinstance(ev, dict) and ev.get("type") == "error":
+                    raise ValueError("private OpenCode turn failed")
+            return "\n\n".join(texts).strip()
         result = json.loads(stdout)
         if result.get("status") != "SUCCESS":
             raise ValueError("private Antigravity turn failed")

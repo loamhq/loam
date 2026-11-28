@@ -347,7 +347,7 @@ WAITING_LABEL = "Waiting on a background task"
 # runs one process per turn and states no background tasks, so a member on
 # it is never parked; were one ever to be, the message would wait.
 TAKES_INPUT_WHILE_BACKGROUND = {"claude-code": True, "codex": True,
-                                "antigravity": False}
+                                "antigravity": False, "opencode": False}
 
 # The engine's own event, put on a parked turn's watch queue to say a
 # message for its member has arrived (2026-11-10). Never on a session's

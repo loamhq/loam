@@ -354,6 +354,18 @@ def _rerender_runtime_files(old_id: str, new_id: str, old_ws: Path, new_ws: Path
         loam_skills.render_view(new_ws, vault)
         updated.append(".agents/skills")
 
+    # 5b. .opencode/ (OpenCode)
+    oc_cfg = new_ws / ".opencode" / "opencode.json"
+    if oc_cfg.is_file() and hasattr(prov, "opencode_config"):
+        _atomic_write_text(oc_cfg, prov.opencode_config(new_id, new_ws))
+        updated.append(".opencode/opencode.json")
+        import loam_opencode  # noqa: PLC0415
+        old_oc_instr = loam_opencode.instructions_path(old_id)
+        old_oc_instr.unlink(missing_ok=True)
+        if (new_ws / "CLAUDE.md").is_file():
+            loam_opencode.write_instructions(new_id, new_ws)
+            updated.append(f"opencode/instructions/{new_id}.md")
+
     # 6. ~/.claude.json trust (add new_ws, remove old_ws)
     if update_claude_trust and claude_json is not None:
         try:
@@ -392,6 +404,25 @@ def _update_codex_sqlite(old_ws: Path, new_ws: Path, codex_home: Path | None) ->
         con = sqlite3.connect(str(db), timeout=5.0)
         try:
             cur = con.execute("UPDATE threads SET cwd = ? WHERE cwd = ?",
+                              (str(new_ws), str(old_ws)))
+            con.commit()
+            return cur.rowcount or 0
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error):
+        return 0
+
+
+def _update_opencode_sqlite(old_ws: Path, new_ws: Path) -> int:
+    """Best-effort update of OpenCode's ``session.directory`` column on rename."""
+    import loam_opencode  # noqa: PLC0415
+    db = loam_opencode.DATA_HOME / "opencode" / "opencode.db"
+    if not db.is_file():
+        return 0
+    try:
+        con = sqlite3.connect(str(db), timeout=5.0)
+        try:
+            cur = con.execute("UPDATE session SET directory = ? WHERE directory = ?",
                               (str(new_ws), str(old_ws)))
             con.commit()
             return cur.rowcount or 0
@@ -1111,6 +1142,7 @@ def rename_agent(old_id: str, new_display, *, by: str | None = None,
                 old_cl_dir, new_cl_dir, claude_moved = _move_claude_sessions(
                     old_ws, new_ws, eff_claude_home)
                 codex_rows = _update_codex_sqlite(old_ws, new_ws, eff_codex_home)
+                _update_opencode_sqlite(old_ws, new_ws)
 
                 # 5. Move commons inbox (ai-labs/commons/<old> -> <new>)
                 commons_moved = False
