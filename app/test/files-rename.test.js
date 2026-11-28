@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fakeBroker, appAgainst, closing, TOKEN } from './harness.js'
-import { createFiles, capsOf, renameName, renamedResource } from '../public/files.js'
+import { createFiles, fileView, capsOf, renameName, renamedResource } from '../public/files.js'
+import { createCoreRegistry } from '../public/core-registrations.js'
+import { installDom } from './fakedom.js'
+import { h, morph } from '../public/ui.js'
 import { row, readAnswer } from './fixtures/files-contract.js'
 
 const resource = (path, options = {}) => { const r = row('vault', path, options); return { ...r, capabilities: { ...r.capabilities, rename: true } } }
@@ -139,4 +142,131 @@ test('a save requested during rename waits, then writes the same draft at the re
   assert.equal(puts[0].path, 'Notes/New.md')
   assert.equal(puts[0].text, 'keep these words')
   assert.equal(files.dirty(), false)
+})
+
+test('custom files.viewer plugin hosts core renameField or gets automatic fallback bar', async () => {
+  installDom()
+  const r = resource('Notes/plan.md')
+  const registry = createCoreRegistry()
+  const files = createFiles({
+    registry,
+    api: async (method, path) => {
+      if (path.startsWith('/files/read')) return readAnswer(r, '# Plan\n', 'rev1')
+      return { url: r.link }
+    },
+    schedule() {},
+    timers: { set: () => 1, clear() {} },
+  })
+  await files.openFile(r.root, r.path, r)
+  const mount = document.createElement('div')
+  const viewerPlace = registry.scope({ id: 'test-viewer' }).places['files.viewer']
+
+  // 1. Custom viewer that does not know about rename gets the core fallback bar.
+  const unhosted = viewerPlace.add({
+    id: 'test.unhosted',
+    slot: 'viewer',
+    order: 10,
+    when: (c) => c.file?.path.endsWith('.md'),
+    render: () => h('div', { class: 'custom-body', text: 'custom viewer' }),
+  })
+  files.beginRename(r)
+  morph(mount, [fileView(files, { wide: true, field: () => h('textarea') })])
+  assert.ok(mount.querySelector('.fs-custom-rename')?.querySelector('.fs-rename-input'), 'unhosted custom viewer renders core fallback rename input')
+  files.cancelRename()
+  morph(mount, [fileView(files, { wide: true, field: () => h('textarea') })])
+  assert.equal(mount.querySelector('.fs-rename-input'), null)
+  unhosted.remove()
+
+  // 2. Custom viewer that hosts c.renameField({ compact: true }) places the field inline without a duplicate fallback bar.
+  const hosted = viewerPlace.add({
+    id: 'test.hosted',
+    slot: 'viewer',
+    order: 10,
+    when: (c) => c.file?.path.endsWith('.md'),
+    render: (c) => h('div', { class: 'custom-host' },
+      h('header', { class: 'custom-head' }, c.renameField?.({ compact: true }) ?? h('span', { text: c.file.row.name })),
+      h('div', { class: 'custom-body', text: 'custom viewer' })),
+  })
+  files.beginRename(r)
+  morph(mount, [fileView(files, { wide: true, field: () => h('textarea') })])
+  assert.equal(mount.querySelector('.fs-custom-rename'), null, 'hosted viewer must not duplicate core fallback bar')
+  assert.ok(mount.querySelector('.custom-head')?.querySelector('.fs-rename-compact')?.querySelector('.fs-rename-input'), 'hosted viewer renders compact core rename input inside its header')
+  hosted.remove()
+
+  // 3. Live imperative viewer gets the real DOM node (not a keep-node stub) and it stays identical across edits.
+  let liveFirst = null, liveSecond = null
+  const imperative = viewerPlace.add({
+    id: 'test.imperative',
+    slot: 'viewer',
+    order: 10,
+    when: (c) => c.file?.path.endsWith('.md'),
+    render: (c) => {
+      const node = c.renameField?.({ compact: true, live: true })
+      if (!liveFirst) liveFirst = node
+      else liveSecond = node
+      return h('div', { class: 'custom-imp' })
+    },
+  })
+  fileView(files, { wide: true, field: () => h('textarea') })
+  files.editRename('Renamed')
+  fileView(files, { wide: true, field: () => h('textarea') })
+  assert.ok(liveFirst && liveFirst.tagName !== 'KEEP-NODE', 'live: true returns real DOM form, not keep-node stub')
+  assert.equal(liveFirst, liveSecond, 'live rename form stays the exact same DOM node across edits')
+  imperative.remove()
+})
+
+test('owned plugin editor coordinates holdRename and renamed across success and refusal', async () => {
+  const r = resource('Notes/plan.md')
+  const events = []
+  let releaseReady, fail = false
+  const files = controller(async (method, path, body) => {
+    if (path.startsWith('/files/read')) return readAnswer(r, 'original', 'rev1')
+    if (path === '/files/rename') {
+      events.push(`api:${body.name}`)
+      if (fail) throw Object.assign(new Error('vault/Notes/Taken.md already exists; choose another name'), { status: 409 })
+      return moved(r, `Notes/${body.name}`)
+    }
+    return { url: r.link }
+  })
+  await files.openFile(r.root, r.path, r)
+  const fakeField = { isConnected: true }
+  let draft = 'unsaved in plugin'
+  files.own(files.st.file, {
+    dirty: () => Boolean(draft),
+    save: async () => { draft = '' },
+    field: fakeField,
+    holdRename: () => {
+      events.push('hold')
+      const ready = new Promise((resolve) => { releaseReady = () => { events.push('ready'); resolve() } })
+      return { ready, release: () => events.push('release') }
+    },
+    renamed: (nextFile, answer) => {
+      events.push(`renamed:${nextFile.path}:${answer.from.path}`)
+    },
+  })
+
+  // Failure path: hold -> ready -> api -> release (no renamed)
+  fail = true
+  files.beginRename(r)
+  files.editRename('Taken')
+  const failedRename = files.rename()
+  assert.deepEqual(events, ['hold'])
+  releaseReady()
+  await failedRename
+  assert.deepEqual(events, ['hold', 'ready', 'api:Taken.md', 'release'])
+  assert.equal(files.st.file.path, 'Notes/plan.md')
+
+  // Success path: hold -> ready -> api -> renamed -> release, and resumeOwner follows new path
+  events.length = 0
+  fail = false
+  files.editRename('Followed')
+  const okRename = files.rename()
+  assert.deepEqual(events, ['hold'])
+  releaseReady()
+  await okRename
+  assert.deepEqual(events, ['hold', 'ready', 'api:Followed.md', 'renamed:Notes/Followed.md:Notes/plan.md', 'release'])
+  assert.equal(files.st.file.path, 'Notes/Followed.md')
+  files.st.file.owner = null
+  files.resumeOwner()
+  assert.ok(files.st.file.owner, 'registeredOwner path updated so resumeOwner rebinds at new address')
 })

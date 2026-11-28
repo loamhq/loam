@@ -163,54 +163,57 @@ export function activate(loam) {
 
   // -- 1. Markdown calm editor (`files.viewer`, slot `viewer`, order 10) ------
 
+  let editorSeq = 0
   function openEditor(ctx) {
     const { files, file, options } = ctx
     const remote = isRemote(file)
     const wid = remote ? withmeId(file.path) : null
     const key = `${file.root}:${file.path}`
-    const entry = { key, status: 'loading', editor: null, own: null, options, files, file, wid }
-    editors.set(files, entry)
-    const cur = () => editors.get(files)
-
     const api = remote
       ? docApi({ base: `${BASE}remote/${wid}/` })
       : docApi({ base: BASE, root: file.root, path: file.path })
+    const entry = { id: ++editorSeq, key, status: 'loading', editor: null, own: null, options, files, file, wid, api, renameField: ctx.renameField || null }
+    editors.set(files, entry)
+    const cur = () => editors.get(files)
 
     api.get().then((doc) => {
       if (disposed || cur() !== entry) return
-      if (!remote && !file.caps?.write) {
+      if (!remote && !entry.file.caps?.write) {
         doc = { ...doc, can: { comment: false, suggest: false, edit: false, accept: false, resolve_any: false } }
       }
-      const wm = remote ? file.row?.withme : null
+      const wm = remote ? entry.file.row?.withme : null
       const titleOf = () => (/^#\s+(.+?)\s*#*\s*$/m.exec(ed?.text?.() || doc.text)?.[1])
-        || wm?.title || file.path.split('/').pop().replace(/\.(md|markdown)$/i, '')
+        || wm?.title || entry.file.path.split('/').pop().replace(/\.(md|markdown)$/i, '')
       const go = () => entry.options.go || host.goFiles
       let ed = null
       ed = createDocEditor({
         api,
         doc,
         face,
-        projection: remote ? null : file.projection,
+        projection: remote ? null : entry.file.projection,
         history: !remote,
         headEnd: () => (remote ? [] : drawHeaderActions(entry)),
-        phone: !options.wide,
+        phone: !entry.options.wide,
         settings: loam.settings,
-        embed: remote ? null : (options.embed || host.embedFor || null),
+        embed: remote ? null : (entry.options.embed || host.embedFor || null),
         openLink: (ref, event) => {
           if (remote && !/^(https?:|mailto:)/i.test(ref)) return
-          host.openFileRef?.(ref, remote ? null : { root: file.root, path: file.path }, event)
+          host.openFileRef?.(ref, remote ? null : { root: entry.file.root, path: entry.file.path }, event)
         },
-        crumbs: remote
+        crumbs: () => (remote
           ? [
-              { label: 'Shared with me', go: () => go()?.(file.root, '') },
+              { label: 'Shared with me', go: () => go()?.(entry.file.root, '') },
               { label: (wm?.owner ? `${wm.owner} · ` : '') + (wm?.host || '') },
               { label: titleOf() },
             ]
-          : crumbs(file, entry.options.go || host.goFiles),
+          : crumbs(entry.file, entry.options.go || host.goFiles)),
+        renameField: () => (!remote
+          ? (entry.renameField?.({ compact: true, live: true }) ?? entry.files.renameField?.(entry.file.row, { compact: true, live: true }) ?? null)
+          : null),
         back: entry.options.backToThread ? { label: 'Back to thread', go: entry.options.backToThread }
           : entry.options.close ? { label: entry.options.closeLabel || 'Back', go: entry.options.close } : null,
         fileMenu: !remote && files.resourceMenu
-          ? () => files.resourceMenu({ ...entry.file.row }, entry.options.home, { openFolder: entry.options.returnBack ? entry.options.close : null, includeDelete: false })
+          ? () => files.resourceMenu({ ...entry.file.row }, entry.options.home, { openFolder: entry.options.returnBack ? entry.options.close : null, side: Boolean(entry.options.side), includeDelete: false })
           : null,
         fileDelete: !remote ? () => (files.canDeleteFile?.(entry.file.row) ? () => files.beginDelete(entry.file.row) : null) : null,
         menuExtras: remote && wm?.url
@@ -221,7 +224,7 @@ export function activate(loam) {
         mic: () => entry.options.mic || null,
         micInHead: () => Boolean(entry.options.wide),
         onCanType: (yes) => { if (!yes) stopDictation(entry) },
-        onText: () => { if (!remote) files.registry?.emit?.('file.edited', { root: file.root, path: file.path }) },
+        onText: () => { if (!remote) files.registry?.emit?.('file.edited', { root: entry.file.root, path: entry.file.path }) },
         onGone: remote ? () => {
           entry.status = 'down'
           if (wm) wm.state = 'gone'
@@ -231,11 +234,26 @@ export function activate(loam) {
       entry.editor = ed
       entry.status = 'ready'
       if (files.own) {
-        entry.own = files.own(file, {
+        entry.own = files.own(entry.file, {
           dirty: () => ed.dirty(),
           save: () => ed.flush(),
           edit: (text) => { if (text !== ed.text()) ed.replaceText(text) },
           field: fieldFor(ed),
+          holdRename: () => ed.holdSaves(),
+          renamed: (nextFile) => {
+            if (!isMarkdown(nextFile)) {
+              if (ed.dirty()) nextFile.draft = ed.text()
+              entry.ro?.disconnect()
+              entry.own?.remove?.()
+              ed.destroy()
+              if (editors.get(files) === entry) editors.delete(files)
+              return
+            }
+            entry.key = `${nextFile.root}:${nextFile.path}`
+            entry.file = nextFile
+            entry.api?.setAddress?.(nextFile.root, nextFile.path)
+            ed.refreshHead()
+          },
         })
       }
       watchWidth(entry)
@@ -268,6 +286,7 @@ export function activate(loam) {
       }
       cur.options = c.options
       cur.file = c.file
+      cur.renameField = c.renameField || null
       if (cur.status === 'down') return null // fall through cleanly to Sharing or builtin viewer
       const h = loam.ui.h
       if (cur.status !== 'ready') return h('div', { key: `comments:opening:${key}`, class: 'fs-quiet dc-opening', text: 'Opening…' })
@@ -275,7 +294,7 @@ export function activate(loam) {
       ed.setSlots({ take: c.options.take || null, player: c.options.readAloud?.player || null })
       ed.setPhone(!c.options.wide || (ed.dom.clientWidth > 0 && ed.dom.clientWidth < COMPACT_PX))
       ed.refreshHead()
-      return h('div', { key: `comments:${key}`, class: 'dc-host' }, kept ? kept(ed.dom) : ed.dom)
+      return h('div', { key: `comments:${cur.id}`, class: 'dc-host' }, kept ? kept(ed.dom) : ed.dom)
     },
   })
 

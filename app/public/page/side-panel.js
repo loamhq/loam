@@ -203,7 +203,7 @@ export function mountSidePanel(base, activityOptions) {
   function afterRender() {
     if (state.screen === 'threads') own.threads.afterRender()
     if (state.screen === 'profile') { profile.syncFocus(); own.profileActivity.syncDialog() }
-    host.fitToolOutputs(); host.fitMine(); host.files.focusRename()
+    host.fitToolOutputs(); host.fitMine()
     const f = host.files.st.file
     if (f?.fragment && !f.loading) {
       const heading = [...(own.root.querySelectorAll('.anchored') ?? [])].find(node => node.getAttribute('data-anchor') === anchorOf(f.fragment.replace(/^\^/, '')))

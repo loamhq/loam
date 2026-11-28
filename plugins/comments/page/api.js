@@ -12,10 +12,11 @@ export class ApiError extends Error {
 
 export function docApi({ base, root = '', path = '', headers = {}, fetchImpl = (...a) => fetch(...a) }) {
   const b = base.endsWith('/') ? base : `${base}/`
-  const hasAddr = Boolean(root && path)
+  let curRoot = root, curPath = path
   async function req(method, route, body = null) {
     const inQuery = method === 'GET' || method === 'DELETE'
-    const params = { ...(hasAddr ? { root, path } : {}), ...(body || {}) }
+    const hasAddr = Boolean(curRoot && curPath)
+    const params = { ...(hasAddr ? { root: curRoot, path: curPath } : {}), ...(body || {}) }
     const qs = inQuery && Object.keys(params).length ? `?${new URLSearchParams(params)}` : ''
     let res
     try {
@@ -42,6 +43,7 @@ export function docApi({ base, root = '', path = '', headers = {}, fetchImpl = (
   const note = (id, action, body = {}) => req('POST', `doc/notes/${encodeURIComponent(id)}/${action}`, body)
   return {
     req,
+    setAddress(nextRoot, nextPath) { curRoot = nextRoot; curPath = nextPath },
     get: () => req('GET', 'doc'),
     revision: () => req('GET', 'doc/revision'),
     deleteReply: (id, reply) => req('DELETE', `doc/notes/${encodeURIComponent(id)}/replies/${encodeURIComponent(reply)}`),

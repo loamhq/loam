@@ -886,6 +886,7 @@ export function createFiles({
     if (at >= 0) st.listing.rows = st.listing.rows.with(at, row)
   }
 
+  let openFileSeq = 0
   async function openFile(root, path, row = null, { fragment = null, mode = null } = {}) {
     if (typeof root === 'string' && root.startsWith('@')) return openPluginFile(root, path, row, { fragment })
     const known = isRow(row) ? row : st.listing.rows.find((x) => x.root === root && x.path === path)
@@ -898,6 +899,7 @@ export function createFiles({
       : null
     closeFile({ remember: st.file?.root !== root || st.file.path !== path })
     const file = {
+      id: ++openFileSeq,
       root,
       path,
       row: r,
@@ -974,6 +976,7 @@ export function createFiles({
     const r = { kind: 'file', name: nameOf(path), ...(given || {}), root, path }
     closeFile()
     st.file = {
+      id: ++openFileSeq,
       root, path, row: r, view: viewOf({ ...r, name: nameOf(path) }), caps: capsOf(r), plugin: root.slice(1),
       text: '', saved: '', draft: null, revision: null, textLoaded: true,
       mode: 'preview', loading: false, error: '', status: null, saving: false, conflict: null,
@@ -1211,6 +1214,13 @@ export function createFiles({
     st.path = folder.path
     st.listing.key = `${st.root}:${st.path}`
     st.roots.shortcuts = st.roots.shortcuts.map(s => ({ ...s, resource: renamedResource(s.resource, answer) }))
+    if (registeredOwner) {
+      const nextOwner = renamedResource(registeredOwner, answer)
+      if (nextOwner !== registeredOwner) {
+        registeredOwner.root = nextOwner.root
+        registeredOwner.path = nextOwner.path
+      }
+    }
     if (st.file) {
       const f = st.file, row = renamedResource(f.row, answer)
       if (row !== f.row) {
@@ -1219,6 +1229,7 @@ export function createFiles({
         f.view = viewOf(row)
         f.shareLink = null; f.linkPromise = null
         prepareLink(f)
+        f.owner?.renamed?.(f, answer)
         if (f.view === 'html') loadLive(f)
         if (f.view === 'pdf') {
           f.pdfUrl = null
@@ -1253,6 +1264,7 @@ export function createFiles({
     // Settle an already-started save before changing the path. New edits keep
     // their draft and timer, and save at the new address after rename lands.
     const file = st.file?.root === s.resource.root && (st.file.path === s.resource.path || (isFolder(s.resource) && st.file.path.startsWith(`${s.resource.path}/`))) ? st.file : null
+    const ownerHold = file?.owner?.holdRename?.() ?? null
     let finishRename
     if (file) {
       file.renaming = true
@@ -1261,6 +1273,7 @@ export function createFiles({
     schedule()
     try {
       if (file?.inflight && file.saving) await file.inflight
+      if (ownerHold?.ready) await ownerHold.ready
       const answer = await api('POST', '/files/rename', { root: s.resource.root, path: s.resource.path, name })
       if (!isRow(answer) || !answer.from) throw new Error('The host did not return the renamed location.')
       const offered = st.roots.shortcuts
@@ -1276,8 +1289,9 @@ export function createFiles({
       if (file) {
         file.renaming = false
         finishRename()
-        if (st.file === file && dirty()) soon(file)
       }
+      ownerHold?.release?.()
+      if (file && st.file === file && !ownerHold && dirty()) soon(file)
       schedule()
     }
   }
@@ -1319,6 +1333,7 @@ export function createFiles({
     s.busy = true
     s.error = ''
     const file = sameFileAddress(st.file, s.resource) ? st.file : null
+    const ownerHold = file?.owner?.holdRename?.() ?? null
     let finishMove
     if (file) {
       file.renaming = true
@@ -1327,6 +1342,7 @@ export function createFiles({
     schedule()
     try {
       if (file?.inflight && file.saving) await file.inflight
+      if (ownerHold?.ready) await ownerHold.ready
       const answer = await api('POST', '/files/rename', { root: s.resource.root, path: s.resource.path, to })
       if (!isRow(answer) || !answer.from) throw new Error('The host did not return the moved location.')
       const offered = st.roots.shortcuts
@@ -1341,8 +1357,9 @@ export function createFiles({
       if (file) {
         file.renaming = false
         finishMove()
-        if (st.file === file && dirty()) soon(file)
       }
+      ownerHold?.release?.()
+      if (file && st.file === file && !ownerHold && dirty()) soon(file)
       schedule()
     }
   }
@@ -1749,7 +1766,9 @@ export function createFiles({
     }
   }
 
-  return { registry, st, schedule, panelPref, pluginRoot, pathLabels, itemsMenu, stat, readText, ago: when, beginRename, cancelRename, editRename, rename, applyRename, focusRename, beginMove, browseMove, confirmMove, canDeleteFile, beginDelete, confirmDelete, holdSavesForDelete, removeDeletedFile, refreshContainingFolder, revealOpen, shortcutMenu, openShortcut, loadLive, copyLink, resourceMenu, downloadArchive, loadRoots, loadRecent, setRecentWho, showMoreRecent, toggleRecentGroup, togglePinsExpanded, loadFolder, show, openFile, closeFile, edit, save, tick, askOverwrite, reload, setMode, create, dirty, guard, own, resumeOwner, q, setUploadLimits, upload, retryUpload, openUploaded, openDaily, newInbox }
+  const controller = { registry, st, schedule, panelPref, pluginRoot, pathLabels, itemsMenu, stat, readText, ago: when, beginRename, cancelRename, editRename, rename, applyRename, focusRename, beginMove, browseMove, confirmMove, canDeleteFile, beginDelete, confirmDelete, holdSavesForDelete, removeDeletedFile, refreshContainingFolder, revealOpen, shortcutMenu, openShortcut, loadLive, copyLink, resourceMenu, downloadArchive, loadRoots, loadRecent, setRecentWho, showMoreRecent, toggleRecentGroup, togglePinsExpanded, loadFolder, show, openFile, closeFile, edit, save, tick, askOverwrite, reload, setMode, create, dirty, guard, own, resumeOwner, q, setUploadLimits, upload, retryUpload, openUploaded, openDaily, newInbox }
+  controller.renameField = (resource = st.file?.row, { slot = 'title', compact = false, live = false } = {}) => renameField(controller, resource, slot, { compact, live })
+  return controller
 }
 
 function triggerBrowserDownload(href, filename) {
@@ -1800,27 +1819,40 @@ function renamingHere(files, resource, slot) {
   return s && s.slot === slot && s.resource.root === resource?.root && s.resource.path === resource.path
 }
 
-function renameField(files, resource, slot) {
+function renameField(files, resource, slot, { compact = false, live = false } = {}) {
   if (!renamingHere(files, resource, slot)) return null
   const s = files.st.renaming
-  if (!s.field) s.field = h('input', {
-    class: 'fs-rename-input', type: 'text', value: s.value, autocomplete: 'off', spellcheck: 'false',
-    'aria-label': `Rename ${s.resource.name}`, 'aria-describedby': 'fs-rename-help fs-rename-error',
-    oninput: e => files.editRename(e.target.value),
-    onblur: () => { if (files.st.renaming === s && !s.error) files.rename() },
-    onkeydown: e => {
-      if (e.key === 'Escape') { e.preventDefault(); files.cancelRename() }
-      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); files.rename() }
-    },
-  })
+  s.claimed = true
+  if (!s.form) {
+    s.field = h('input', {
+      class: 'fs-rename-input', type: 'text', value: s.value, autocomplete: 'off', spellcheck: 'false',
+      'aria-label': `Rename ${s.resource.name}`, 'aria-describedby': 'fs-rename-help fs-rename-error',
+      oninput: e => files.editRename(e.target.value),
+      onblur: () => { if (files.st.renaming === s && !s.error) files.rename() },
+      onkeydown: e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); files.cancelRename() }
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); files.rename() }
+      },
+    })
+    s.saveBtn = h('button', { class: 'iconbtn content-mark', type: 'button', title: 'Save name', 'aria-label': 'Save name', onmousedown: e => e.preventDefault(), onclick: () => files.rename() }, icon.check(18))
+    s.cancelBtn = h('button', { class: 'iconbtn content-mark', type: 'button', title: 'Cancel rename', 'aria-label': 'Cancel rename', onmousedown: e => e.preventDefault(), onclick: () => files.cancelRename() }, icon.close(18))
+    s.help = h('div', { class: 'fs-rename-help', id: 'fs-rename-help' })
+    s.errorNode = h('div', { class: 'fs-rename-error', id: 'fs-rename-error', role: 'status', 'aria-live': 'polite' })
+    s.form = h('div', { class: `fs-rename-form fs-rename-${slot}`, key: `rename:${resource.root}:${resource.path}` },
+      h('div', { class: 'fs-rename-line' }, s.field, s.saveBtn, s.cancelBtn),
+      s.help,
+      s.errorNode)
+  }
+  if (s.field.value !== s.value) s.field.value = s.value
   s.field.readOnly = s.busy
   s.field.setAttribute('aria-invalid', s.error ? 'true' : 'false')
-  return h('div', { class: `fs-rename-form fs-rename-${slot}`, key: `rename:${resource.root}:${resource.path}`, 'aria-busy': String(s.busy) },
-    h('div', { class: 'fs-rename-line' }, kept(s.field),
-      h('button', { class: 'iconbtn content-mark', type: 'button', title: 'Save name', 'aria-label': 'Save name', disabled: s.busy, onmousedown: e => e.preventDefault(), onclick: () => files.rename() }, icon.check(18)),
-      h('button', { class: 'iconbtn content-mark', type: 'button', title: 'Cancel rename', 'aria-label': 'Cancel rename', disabled: s.busy, onmousedown: e => e.preventDefault(), onclick: () => files.cancelRename() }, icon.close(18))),
-    h('div', { class: 'fs-rename-help', id: 'fs-rename-help', text: s.busy ? 'Renaming…' : 'Enter to save · Esc to cancel' }),
-    h('div', { class: 'fs-rename-error', id: 'fs-rename-error', role: 'status', 'aria-live': 'polite', text: s.error }))
+  s.saveBtn.disabled = s.busy
+  s.cancelBtn.disabled = s.busy
+  s.help.textContent = s.busy ? 'Renaming…' : 'Enter to save · Esc to cancel'
+  s.errorNode.textContent = s.error
+  s.form.setAttribute('aria-busy', String(s.busy))
+  s.form.className = `fs-rename-form fs-rename-${slot}${compact ? ' fs-rename-compact' : ''}`
+  return live ? s.form : kept(s.form)
 }
 
 function renameTitle(files, resource, label, className, slot = 'title') {
@@ -2479,10 +2511,21 @@ function builtinFileView(files, { close, closeLabel, historyBack = null, wide, s
     if (files.st.file) files.st.file.openFolder = openFolder ?? close
     const up = close && { title: `Back to ${closeLabel}`, go: close, label: `Back to ${closeLabel}` }
     const leading = side && sideChrome ? null : historyBackButton(back ?? up)
-    const content = files.registry.invoke(viewers[i], 'render', { ...context, options: { ...context.options, close: null, returnBack: null, openFolder: openFolder ?? close } })
+    if (files.st.renaming) files.st.renaming.claimed = false
+    const viewerRename = (opts = {}) => files.renameField(files.st.file?.row, { slot: 'title', ...opts })
+    const content = files.registry.invoke(viewers[i], 'render', {
+      ...context,
+      renameField: viewerRename,
+      options: { ...context.options, close: null, returnBack: null, openFolder: openFolder ?? close },
+    })
     if (content) {
-      return h('div', { class: 'fs-custom-view', key: `viewer:${files.st.file.root}:${files.st.file.path}` },
-        leading, h('div', { class: 'fs-custom-content', key: 'viewer-content' }, content))
+      const fallbackRename = files.st.file && !files.st.renaming?.claimed
+        ? renameField(files, files.st.file.row, 'title')
+        : null
+      return h('div', { class: 'fs-custom-view', key: `viewer:${files.st.file.id ?? `${files.st.file.root}:${files.st.file.path}`}` },
+        leading,
+        fallbackRename ? h('div', { class: 'fs-custom-rename', key: 'viewer-rename' }, fallbackRename) : null,
+        h('div', { class: 'fs-custom-content', key: 'viewer-content' }, content))
     }
   }
   const f = files.st.file

@@ -56,7 +56,7 @@ export function createMenuSurfaces(root) {
   // DOM-only rendering (without a layout engine) still builds the same shell.
   if (!root.getBoundingClientRect) return { sync() {}, back() { return false }, active() { return false } }
   const opened = new Map()
-  let lastTrigger = null, frame = null, completion = null
+  let lastTrigger = null, lastAnchorTrigger = null, lastAnchorSelector = null, frame = null, completion = null
   const controls = (node) => [...node.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')]
     .filter((item) => item.getClientRects().length && !item.closest('[inert]') && item.getAttribute('aria-hidden') !== 'true')
   const initialTarget = (node, rows) => node.dataset.menuInitialFocus === 'heading'
@@ -82,8 +82,17 @@ export function createMenuSurfaces(root) {
     if (!button) return null
     const attr = ['id', 'aria-label', 'title'].find((key) => button.getAttribute(key))
     if (!attr) return null
-    const message = button.closest('[data-message-id]')?.getAttribute('data-message-id')
-    return `${message ? `[data-message-id=${JSON.stringify(message)}] ` : ''}${button.localName}[${attr}=${JSON.stringify(button.getAttribute(attr))}]`
+    const panel = button.closest?.('[data-panel]')?.getAttribute('data-panel')
+    const message = button.closest?.('[data-message-id]')?.getAttribute('data-message-id')
+    return `${panel ? `[data-panel=${JSON.stringify(panel)}] ` : ''}${message ? `[data-message-id=${JSON.stringify(message)}] ` : ''}${button.localName}[${attr}=${JSON.stringify(button.getAttribute(attr))}]`
+  }
+  const recordTrigger = (candidate) => {
+    if (!candidate) return
+    if (!candidate.closest?.('[role="menu"]')) {
+      lastAnchorTrigger = candidate
+      lastAnchorSelector = identify(candidate)
+    }
+    lastTrigger = candidate
   }
   const resolve = (button, selector) => button?.isConnected ? button : selector ?
     [...root.querySelectorAll(selector)].find((n) => n.getClientRects().length && !n.closest('[inert]')) : null
@@ -191,7 +200,7 @@ export function createMenuSurfaces(root) {
       return
     }
     const candidate = e.target.closest?.('button, a, [role="button"]')
-    if (candidate) lastTrigger = candidate
+    if (candidate) recordTrigger(candidate)
   }, true)
   document.addEventListener('pointerup', e => {
     if (e.isPrimary && e.button === 0 && pressedOutside) e.stopImmediatePropagation()
@@ -228,7 +237,7 @@ export function createMenuSurfaces(root) {
   document.addEventListener('keydown', (e) => {
     if (['Enter', ' ', 'ArrowDown'].includes(e.key)) {
       const candidate = e.target.closest?.('button, a, [role="button"]')
-      if (candidate) lastTrigger = candidate
+      if (candidate) recordTrigger(candidate)
     }
     const node = top()
     if (e.key === 'Escape' && (node || completion)) {
@@ -301,7 +310,8 @@ export function createMenuSurfaces(root) {
         const active = document.activeElement
         const trigger = previous && node.hasAttribute('data-menu-centered') ? previous.trigger
           : node.hasAttribute('data-menu-centered') && active?.matches('button, a[href], input, textarea, select, [contenteditable]') ? active
-          : node.dataset.menuAnchor ? root.querySelector(node.dataset.menuAnchor) : resolve(lastTrigger, previous?.selector)
+          : node.dataset.menuAnchor ? root.querySelector(node.dataset.menuAnchor)
+          : resolve(lastTrigger, previous?.selector) ?? (lastTrigger && !lastTrigger.isConnected ? resolve(lastAnchorTrigger, lastAnchorSelector) : null)
         const fallback = previous?.fallback?.isConnected ? previous.fallback : previous?.trigger ?? trigger
         entry = { trigger, selector: identify(trigger) ?? previous?.selector, fallback,
           fallbackSelector: identify(fallback) ?? previous?.fallbackSelector }

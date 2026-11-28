@@ -2027,6 +2027,14 @@ a.ghline { color: var(--paper-ink-2); font-weight: 600; text-decoration: none; }
 .fs-entry > .fs-rename-form { flex: 1; padding: 10px; }
 .fs-htmlbar > .fs-rename-form { flex: 1; padding: 8px 0; }
 .fs-htmlbar .fs-rename-input { font: inherit; }
+.fs-rename-form.fs-rename-compact { position: relative; flex: 1 1 auto; width: auto; min-width: 0; }
+.fs-rename-compact .fs-rename-line { gap: 4px; }
+.fs-rename-form.fs-rename-compact .fs-rename-line > input.fs-rename-input { min-height: 32px; height: 32px; padding: 3px 9px; border-radius: 8px; font-family: inherit; font-size: 13.5px; line-height: 1.25; }
+.fs-rename-form.fs-rename-compact .fs-rename-line > button.iconbtn { width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
+.fs-rename-compact .fs-rename-help { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.fs-rename-compact .fs-rename-error { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; margin: 0; padding: 6px 10px; max-width: min(320px, calc(100vw - 24px)); border: 1px solid var(--paper-rule-strong); border-radius: 10px; background: var(--paper-pane); color: var(--paper-ink); font-size: 12.5px; line-height: 1.35; white-space: normal; box-shadow: var(--shadow-float); }
+.fs-custom-rename { flex: none; padding: 10px 16px; border-bottom: 1px solid var(--paper-rule); background: var(--paper-page); }
+.fs-custom-rename .fs-rename-input { font-family: inherit; font-size: 16px; }
 .fs-sub { font-size: 13px; color: var(--paper-ink-2); line-height: 1.4; }
 .fs-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; padding: var(--space-sm) var(--space-lg) calc(96px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; gap: var(--space-lg); }
 .fs-folder.athome .fs-scroll { padding: var(--space-md) var(--space-lg) 136px; gap: 28px; }

@@ -8,6 +8,9 @@ import { authenticatedFetch as fetch } from "../auth.js"
 import { itemDescriptor } from '../panel-items.js'
 import { fileShortcuts, toggleFileShortcut } from '../store.js'
 
+// One channel per tab so same-tab panels sync directly while other tabs follow.
+const renameChannel = globalThis.window?.BroadcastChannel ? new BroadcastChannel('files-renamed') : null
+
 // Mounted once. Cross-module state and operations are explicit host services.
 export function mount(host, { navigation = true } = {}) {
 
@@ -65,8 +68,7 @@ files.side = () => host.panels
 
 // Other tabs on this origin follow the same host answer; there is no second
 // path registry or recent-file list. Shortcuts remain device preferences.
-const renameChannel = globalThis.window?.BroadcastChannel ? new BroadcastChannel('files-renamed') : null
-renameChannel?.addEventListener('message', event => {
+if (navigation) renameChannel?.addEventListener('message', event => {
   const answer = event.data
   if (!answer?.from || typeof answer.path !== 'string' || typeof answer.root !== 'string') return
   const offered = files.st.roots.shortcuts
@@ -85,7 +87,6 @@ function followRename(answer, broadcast = true, offered = []) {
     hiddenShortcuts: [...held.hiddenShortcuts.flatMap(s => { const next = renamedResource(s, answer); return next === s ? [s] : [s, next] }), ...followed.map(({ root, path }) => ({ root, path }))],
     inbox: folder(held.inbox),
   }
-  directory?.applyRename(answer)
   const renamedHref = href => {
     const url = new URL(href, 'http://placeholder')
     const at = parseFilesPath(url.pathname)
@@ -95,9 +96,20 @@ function followRename(answer, broadcast = true, offered = []) {
   }
   const renamedItem = item => item?.kind === 'directory' ? { ...item, id: renamedHref(item.id) }
     : item?.kind === 'file' ? itemDescriptor(renamedResource(item, answer)) : item
-  host.state.mainItem = renamedItem(host.state.mainItem)
-  if (navigation) {
-    const history = host.workspaceHistory
+  const panelHosts = host.panelHosts?.() ?? [host]
+  const seen = new Set([files])
+  for (const panelHost of panelHosts) {
+    for (const ctrl of panelHost.filesControllers?.() ?? []) {
+      if (seen.has(ctrl)) continue
+      seen.add(ctrl)
+      ctrl.applyRename(answer)
+    }
+    if (panelHost.state) panelHost.state.mainItem = renamedItem(panelHost.state.mainItem)
+  }
+  if (directory && !seen.has(directory)) directory.applyRename(answer)
+  if (host.panels?.st?.side) host.panels.st.side = renamedItem(host.panels.st.side)
+  const history = host.workspaceHistory
+  if (history?.state) {
     for (const step of [...history.state.visits, ...history.state.forward]) {
       step.href = renamedHref(step.href)
       if (step.data.item) step.data.item = renamedItem(step.data.item)

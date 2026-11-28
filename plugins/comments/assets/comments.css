@@ -105,6 +105,16 @@ body:has(.dc-dlg-scrim.on) .dc :is(.primary, .secondary) { background: var(--pap
 .dc.side .dc-head.dc-sidehead .dc-mpill > span:not(.dc-cv) { display: none; }
 .dc.side .dc-head.dc-sidehead .dc-sharebtn { margin-left: 2px; }
 
+/* inline rename inside the header (hosted core .fs-rename-compact) */
+.dc-head.renaming { position: relative; z-index: 6; }
+.dc-crumb.renaming, .dc-side-heading.renaming { overflow: visible; }
+.dc-crumb > .fs-rename-form { flex: 1 1 180px; max-width: 360px; overflow: visible; }
+.dc-side-heading > .fs-rename-form { max-width: none; overflow: visible; }
+.dc-head .fs-rename-compact .fs-rename-line > .iconbtn { display: inline-grid; place-items: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; border-radius: var(--dc-pill); color: var(--dc-ink2); transition: background .15s, color .15s; }
+.dc-head .fs-rename-compact .fs-rename-line > .iconbtn:hover:not(:disabled) { background: var(--dc-hover); color: var(--dc-ink); }
+.dc.side .dc-head.dc-sidehead .fs-rename-compact .fs-rename-line > .iconbtn { width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
+.dc.side .dc-head.dc-sidehead .fs-rename-form.fs-rename-compact .fs-rename-line > input.fs-rename-input { height: 30px; min-height: 30px; }
+
 .dc-menu { position: absolute; top: calc(100% + 8px); right: 0; width: min(284px, calc(100vw - 16px)); box-sizing: border-box; background: var(--dc-ground); color: var(--dc-ink); border-radius: var(--dc-r-lg); box-shadow: var(--dc-float); padding: 6px; z-index: 40; transform-origin: top right; animation: dc-pop .16s var(--dc-ease); }
 @keyframes dc-pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes dc-fade { from { opacity: 0; } to { opacity: 1; } }
@@ -440,6 +450,9 @@ body:has(.dc-dlg-scrim.on) .dc :is(.primary, .secondary) { background: var(--pap
 .dc.phone .dc-head { padding: 6px 8px 8px max(4px, var(--pane-lead, 0px)); min-height: 50px; }
 .dc.phone .dc-head .dc-back { margin-left: 0; }
 .dc.phone .dc-crumb { font-size: 13.5px; padding-left: 2px; }
+.dc.phone .dc-crumb > .fs-rename-form { flex: 1 1 auto; max-width: none; }
+.dc.phone:not(.side) .fs-rename-form.fs-rename-compact .fs-rename-line > input.fs-rename-input { height: 44px; min-height: 44px; padding: 6px 10px; font-size: 16px; }
+.dc.phone:not(.side) .fs-rename-form.fs-rename-compact .fs-rename-line > button.iconbtn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 .dc.phone .dc-crumb > b { flex: 0 1 auto; max-width: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--dc-ink); }
 /* a title that needs the room: the mode pill keeps its icon and chevron */
 .dc.phone .dc-head.tight .dc-mpill > span:not(.dc-cv) { display: none; }

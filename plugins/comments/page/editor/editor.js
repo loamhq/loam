@@ -360,7 +360,8 @@ export function createDocEditor(opts) {
 
   // The table of contents (toc.js): ticks at the text's left on a desktop,
   // the section in the bar's title on a phone.
-  const docTitle = () => opts.titleBar?.title || (opts.crumbs || []).at(-1)?.label || ''
+  const crumbList = () => (typeof opts.crumbs === 'function' ? opts.crumbs() : opts.crumbs) || []
+  const docTitle = () => opts.titleBar?.title || crumbList().at(-1)?.label || ''
   const toc = createToc({
     view, root, scroll, col, zoom, local,
     phone: () => st.phone,
@@ -529,7 +530,7 @@ export function createDocEditor(opts) {
   // in (the caret and the passages map through it); with unsaved edits they
   // are saved now, and the save merges them with what changed.
   function reloadQuietly() {
-    if (st.destroyed) return Promise.resolve()
+    if (st.destroyed || savesHeld) return Promise.resolve()
     if (st.mode === 'edit' && !st.sinceBase.empty) return save()
     return run(async () => applyAnswer(await api.get())).catch(fail)
   }
@@ -537,10 +538,10 @@ export function createDocEditor(opts) {
   // Changes made on disk (a persona, another app) are noticed while the doc is
   // open: its revision is asked every so often while the page is visible, and
   // a new one is read in. Nothing is asked while a call is on its way.
-  let watchTimer = null, watching = false
+  let watchTimer = null, watching = false, savesHeld = 0
   function watch() {
     clearTimeout(watchTimer)
-    if (st.destroyed) return
+    if (st.destroyed || savesHeld) return
     watchTimer = setTimeout(async () => {
       const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden'
       if (visible && root.isConnected && !st.saving && !watching && api.revision) {
@@ -660,14 +661,36 @@ export function createDocEditor(opts) {
 
   function scheduleSave(ms = AUTOSAVE_MS) {
     clearTimeout(saveTimer)
+    if (savesHeld) { renderSaveWord(); return }
     saveTimer = setTimeout(() => save(), ms)
     renderSaveWord()
   }
 
   function save() {
     clearTimeout(saveTimer)
-    if (st.mode !== 'edit' || st.sinceBase.empty) return Promise.resolve()
+    if (savesHeld || st.mode !== 'edit' || st.sinceBase.empty) return Promise.resolve()
     return run(saveNow).catch(fail)
+  }
+
+  function holdSaves() {
+    savesHeld++
+    clearTimeout(saveTimer)
+    clearTimeout(suggestTimer)
+    clearTimeout(watchTimer)
+    let released = false
+    return {
+      ready: queue,
+      release() {
+        if (released) return
+        released = true
+        savesHeld = Math.max(0, savesHeld - 1)
+        if (!savesHeld && !st.destroyed) {
+          watch()
+          if (st.mode === 'edit' && !st.sinceBase.empty) scheduleSave(0)
+          else if (st.mode === 'suggest' && drafts().length) scheduleSuggest()
+        }
+      },
+    }
   }
 
   async function saveNow() {
@@ -745,6 +768,7 @@ export function createDocEditor(opts) {
   function scheduleSuggest() {
     clearTimeout(suggestTimer)
     st.pending = true
+    if (savesHeld) return
     suggestTimer = setTimeout(() => run(suggestNow).catch(fail), AUTOSAVE_MS * 1.5)
   }
 
@@ -2442,23 +2466,30 @@ export function createDocEditor(opts) {
   // The header is drawn again only when something in it changed: Loam's page
   // re-renders the viewer often (every stream event), and a header rebuilt
   // under the pointer once let a click on ⋯ land on a detached button.
-  let headKey = null, headNodes = []
+  let headKey = null, headNodes = [], headRenameLayout = null
   function renderHead() {
     const deleteFile = opts.fileDelete?.()
     const sp = opts.sidePanel?.() || null
+    const renameNode = opts.renameField?.() || null
+    const cls = `dc-head${sp ? ' dc-sidehead' : ''}${renameNode ? ' renaming' : ''}${scroll.scrollTop > 4 ? ' scd' : ''}${head.classList.contains('tight') ? ' tight' : ''}`
+    if (head.className !== cls) head.className = cls
+    const renameLayout = renameNode ? `${st.phone}:${Boolean(sp)}` : null
+    // Keep a mounted rename field untouched across stream/save redraws so
+    // replacing header children cannot blur the input mid-edit.
+    if (renameNode && head.contains(renameNode) && renameLayout === headRenameLayout) return
+    headRenameLayout = renameLayout
     const spBack = sp?.back?.() || null
     const spClose = sp?.closeButton?.() || null
     const pa = sp?.actions?.() || null
     const mic = canType() && opts.micInHead?.() ? opts.mic?.() || null : null
     const extras = [...(opts.headExtras?.() || []), ...(mic ? [mic] : []), null, ...(opts.headEnd?.() || [])]
-    const trackedNodes = [...extras, spBack, spClose]
+    const trackedNodes = [...extras, spBack, spClose, renameNode]
     const sw = saveWordNode()
-    const key = JSON.stringify([st.mode, st.menu, st.phone, Boolean(sp), sp?.label || '', sp?.location || '',
+    const all = crumbList()
+    const key = JSON.stringify([st.mode, st.menu, st.phone, Boolean(sp), Boolean(renameNode), sp?.label || '', sp?.location || '',
       pa ? [pa.promote.disabled, pa.swap.disabled] : null,
-      sw?.textContent || '', sw?.className || '', (opts.crumbs || []).map(c => c.label), opts.titleBar || null, opts.back?.label || null,
+      sw?.textContent || '', sw?.className || '', all.map(c => c.label), opts.titleBar || null, opts.back?.label || null,
       st.authors, st.resolved, detached().length, st.can, (opts.menuExtras?.() || []).map(x => x.label), Boolean(fileMenu), Boolean(deleteFile), st.phone && toc.active()])
-    const cls = `dc-head${sp ? ' dc-sidehead' : ''}${scroll.scrollTop > 4 ? ' scd' : ''}${head.classList.contains('tight') ? ' tight' : ''}`
-    if (head.className !== cls) head.className = cls
     // A host's own buttons may be made afresh on every call (Share is):
     // the same markup is the same button.
     const same = (n, o) => n === o || (n && o && n.outerHTML === o.outerHTML)
@@ -2468,15 +2499,25 @@ export function createDocEditor(opts) {
     const m = MODES.find(x => x.id === st.mode)
     // The phone names the doc (its folders are one tap away, behind the back
     // button); the desktop shows the whole path (shortened by the host).
-    const all = opts.crumbs || []
     // With contents, the phone's title is the section being read (toc.js).
     const secTitle = st.phone && !sp ? toc.titleNode() : null
-    const crumbs = st.phone && all.length
-      ? [secTitle || h('b', { class: 'dc-docname', text: all[all.length - 1].label })]
-      : all.flatMap((c, i) => [
-        i ? h('span', { class: 'dc-sl', text: '/' }) : null,
-        c.go ? h('button', { class: 'dc-crumb-b', type: 'button', onclick: c.go, text: c.label }) : h('span', { text: c.label }),
-      ])
+    const crumbs = renameNode
+      ? (st.phone
+          ? [renameNode]
+          : [
+              ...all.slice(0, -1).flatMap((c, i) => [
+                i ? h('span', { class: 'dc-sl', text: '/' }) : null,
+                c.go ? h('button', { class: 'dc-crumb-b', type: 'button', onclick: c.go, text: c.label }) : h('span', { text: c.label }),
+              ]),
+              all.length > 1 ? h('span', { class: 'dc-sl', text: '/' }) : null,
+              renameNode,
+            ])
+      : st.phone && all.length
+        ? [secTitle || h('b', { class: 'dc-docname', text: all[all.length - 1].label })]
+        : all.flatMap((c, i) => [
+          i ? h('span', { class: 'dc-sl', text: '/' }) : null,
+          c.go ? h('button', { class: 'dc-crumb-b', type: 'button', onclick: c.go, text: c.label }) : h('span', { text: c.label }),
+        ])
     const pill = h('button', { class: 'dc-mpill', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(st.menu === 'mode'), 'aria-label': `Mode: ${m.label}`, onclick: () => toggleMenu('mode') },
       icon(m.icon, 15), h('span', { text: m.label }), h('span', { class: 'dc-cv' }, icon('chevronDown', 12)))
     // A note whose passage is gone puts a small quiet mark on ⋯ (no banner).
@@ -2503,21 +2544,27 @@ export function createDocEditor(opts) {
     if (sp) {
       put(head,
         spBack,
-        h('div', { class: 'dc-side-heading' },
-          h('strong', { text: sp.label }),
+        h('div', { class: `dc-side-heading${renameNode ? ' renaming' : ''}` },
+          renameNode || h('strong', { text: sp.label }),
           sp.location ? h('span', { text: sp.location, title: sp.location }) : null),
-        ...extras.slice(0, sep),
-        modeCtrl,
-        ...extras.slice(sep + 1),
-        moreCtrl,
-        spClose,
+        ...(renameNode ? [] : [
+          ...extras.slice(0, sep),
+          modeCtrl,
+          ...extras.slice(sep + 1),
+          moreCtrl,
+          spClose,
+        ]),
+      )
+    } else if (renameNode && st.phone) {
+      put(head,
+        h('div', { class: 'dc-crumb renaming' }, crumbs),
       )
     } else {
       put(head,
         opts.back ? h('button', { class: 'dc-gbtn dc-back', type: 'button', 'aria-label': opts.back.label, title: opts.back.label, onclick: opts.back.go }, icon('chevronLeft', 20)) : null,
         opts.titleBar
           ? h('div', { class: 'dc-crumb dc-titlebar' }, secTitle || h('b', { text: opts.titleBar.title }), opts.titleBar.sub ? h('span', { class: 'dc-sl', text: '·' }) : null, opts.titleBar.sub ? h('span', { text: opts.titleBar.sub }) : null)
-          : h('div', { class: 'dc-crumb' }, crumbs),
+          : h('div', { class: `dc-crumb${renameNode ? ' renaming' : ''}` }, crumbs),
         h('span', { class: 'dc-saveslot' }, sw),
         ...extras.slice(0, sep),
         modeCtrl,
@@ -3016,6 +3063,7 @@ export function createDocEditor(opts) {
     view,
     state: st,
     flush,
+    holdSaves,
     setPhone(phone) {
       if (st.phone === Boolean(phone)) return
       // The line at the top stays at the top across the change of width.

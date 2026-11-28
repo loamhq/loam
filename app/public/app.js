@@ -925,7 +925,7 @@ function render() {
   if (panels.visible()) sidePanel.afterRender()
   page.restoreFilePlace(); if (panels.visible()) sidePanel.host.restoreFilePlace()
   activity.syncDialog(); profileActivity.syncDialog(); engineerActivity.syncDialog(); profileUI.syncFocus(); settingsProfileUI.syncFocus()
-  running.syncDialog(); fitPreviewTables(root); page.fitMine(); landOnFragment(); menuSurfaces.sync(); files.focusRename(); files.revealOpen(root); revealThemeChoice(); registry.emit('rendered', { root, screen: state.screen })
+  running.syncDialog(); fitPreviewTables(root); page.fitMine(); landOnFragment(); menuSurfaces.sync(); for (const ctrl of filesControllers()) ctrl.focusRename(); files.revealOpen(root); revealThemeChoice(); registry.emit('rendered', { root, screen: state.screen })
 }
 
 
