@@ -55,3 +55,62 @@ test('short display names never collapse different recorded model identities or 
   assert.notEqual(modelTooltip(undefined, first.model), modelTooltip(undefined, second.model))
   assert.deepEqual(first, { engine: 'codex', model: 'gpt-6.1-sol' })
 })
+
+test('Antigravity Gemini models keep their model type and drop only trailing effort qualifiers', () => {
+  const antigravity = {
+    id: 'antigravity',
+    name: 'Antigravity',
+    connected: true,
+    models: [
+      { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+      { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+      { id: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+      { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+      { id: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+      { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+      { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' },
+      { id: 'orchestrator-neon', name: 'Orchestrator (Neon)' },
+      { id: 'orchestrator-carbon', name: 'Orchestrator (Carbon)' },
+      { id: 'orchestrator-argon', name: 'Orchestrator (Argon)' },
+      { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+      { id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)' },
+      { id: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
+    ],
+  }
+  for (const [id, name, fullName] of [
+    ['gemini-4-neon-high', 'Gemini 4 Neon', 'Gemini 4 Neon (High)'],
+    ['gemini-4-neon-xhigh', 'Gemini 4 Neon', 'Gemini 4 Neon (XHigh)'],
+    ['gemini-4-neon-medium', 'Gemini 4 Neon', 'Gemini 4 Neon (Medium)'],
+    ['gemini-4-neon-low', 'Gemini 4 Neon', 'Gemini 4 Neon (Low)'],
+    ['gemini-4-carbon-high', 'Gemini 4 Carbon', 'Gemini 4 Carbon (High)'],
+    ['gemini-4-argon-high', 'Gemini 4 Argon', 'Gemini 4 Argon (High)'],
+    ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen', 'Gemini 4 Hydrogen (High)'],
+    ['gemini-3.8-flash-high', 'Gemini 3.8 Flash', 'Gemini 3.8 Flash (High)'],
+    ['orchestrator-neon', 'Orchestrator (Neon)', 'Orchestrator (Neon)'],
+    ['orchestrator-carbon', 'Orchestrator (Carbon)', 'Orchestrator (Carbon)'],
+    ['orchestrator-argon', 'Orchestrator (Argon)', 'Orchestrator (Argon)'],
+    ['claude-opus-5-5-high', 'Opus 5.5', 'Claude Opus 5.5 (High)'],
+    ['claude-sonnet-5-5-medium', 'Sonnet 5.5', 'Claude Sonnet 5.5 (Medium)'],
+    ['gpt-oss-120b-medium', 'GPT-OSS 120B', 'GPT-OSS 120B (Medium)'],
+  ]) {
+    assert.deepEqual(modelLabel(antigravity, id), { name, fullName })
+    assert.equal(replyChip({ engine: 'antigravity', model: id }, [antigravity]).model, name)
+    assert.equal(modelTooltip(antigravity, id), `${fullName} · ${id}`)
+  }
+})
+
+test('missing-catalog Gemini IDs derive a short label with version and type', () => {
+  for (const [id, name] of [
+    ['gemini-4-neon-high', 'Gemini 4 Neon'],
+    ['gemini-3.8-flash-medium', 'Gemini 3.8 Flash'],
+    ['gemini-4-cobalt-xhigh', 'Gemini 4 Cobalt'],
+    ['gemini-5-quartz-low', 'Gemini 5 Quartz'],
+    ['gemini-4-prism-max', 'Gemini 4 Prism'],
+    ['gemini-4-prism-ultra', 'Gemini 4 Prism'],
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+  ]) {
+    assert.deepEqual(modelLabel(undefined, id), { name, fullName: name })
+    assert.equal(modelTooltip(undefined, id), `${name} · ${id}`)
+  }
+})

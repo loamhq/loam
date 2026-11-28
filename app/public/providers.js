@@ -90,6 +90,8 @@ export function listedModelName(provider, id) {
   return entry && typeof entry.name === 'string' && entry.name !== '' ? entry.name : null
 }
 
+const EFFORT_TAG = /\s*\((?:low|medium|high|xhigh|max|ultra)\)\s*$/i
+
 // Replies can name a concrete Claude version while the catalog lists aliases.
 // Resolve that version for display only; the recorded ID and saved preferences
 // never change. Both thread chips and settings use this same presentation.
@@ -107,16 +109,22 @@ export function modelLabel(provider, id) {
         : alias.split('-').map((part) => part[0].toUpperCase() + part.slice(1)).join(' ')
       fullName = `${family} ${major}${minor === undefined ? '' : `.${minor}`}`
     } else {
+      const gemini = /^gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*)(?:-(?:low|medium|high|xhigh|max|ultra))?$/i.exec(id)
       const gpt = /^gpt-(\d+(?:\.\d+)*)(?=$|[-:])/i.exec(id)
       const alias = provider?.id === 'claude-code' && choicesOf(provider.models).some((entry) => entry.id === id) && /^[a-z]+$/i.test(id)
-      fullName = gpt ? `GPT-${gpt[1]}` : alias ? id[0].toUpperCase() + id.slice(1) : id
+      fullName = gemini
+        ? `Gemini ${gemini[1]} ${gemini[2][0].toUpperCase() + gemini[2].slice(1).toLowerCase()}`
+        : gpt ? `GPT-${gpt[1]}` : alias ? id[0].toUpperCase() + id.slice(1) : id
     }
   }
-  // OpenAI catalog names, including their variants, are already the intended
-  // labels. Other vendor prefixes/qualifiers can yield to family + generation.
+  // OpenAI catalog names are already the intended labels. Gemini names carry
+  // the model type after the generation (e.g. "Gemini 4 Neon (High)" ->
+  // "Gemini 4 Neon"). Other families yield to family + generation.
+  const stripped = fullName.replace(/^(?:Claude|Anthropic|OpenAI|Google)\s+/u, '').replace(EFFORT_TAG, '').trim()
   const keepCatalog = exact && (provider?.id === 'codex' || provider?.id === 'openai' || /^gpt-/i.test(id))
-  const compact = !keepCatalog && fullName.match(/^(?:(?:Claude|Anthropic|OpenAI|Google)\s+)?([\p{L}][\p{L}\p{N}]*[ -]\d+(?:\.\d+)*)(?=$|[\s-])/u)?.[1]
-  return { name: compact || (keepCatalog ? fullName : fullName.replace(/^(?:Claude|Anthropic|OpenAI|Google)\s+/u, '')), fullName }
+  const geminiCompact = !keepCatalog && stripped.match(/^(Gemini\s+\d+(?:\.\d+)*\s+[\p{L}][\p{L}\p{N}]*)(?=$|[\s-])/iu)?.[1]
+  const compact = geminiCompact || (!keepCatalog && stripped.match(/^([\p{L}][\p{L}\p{N}]*[ -]\d+(?:\.\d+)*)(?=$|[\s-])/u)?.[1])
+  return { name: compact || stripped, fullName }
 }
 
 export function modelTooltip(provider, id) {

@@ -15,7 +15,7 @@ test('chip indicators use catalog family/generation, keeping full names for the 
     ['claude-code', 'fable', 'Fable 5.1', 'Fable 5.1'],
     ['claude-code', 'opus', 'Opus 5.5', 'Claude Opus 5.5'],
     ['codex', 'sol', 'GPT-6.1-Sol', 'GPT-6.1-Sol'],
-    ['antigravity', 'preview', 'Gemini 3.0', 'Gemini 3.0 Pro Preview'],
+    ['antigravity', 'preview', 'Gemini 3.0 Pro', 'Gemini 3.0 Pro Preview'],
   ]) {
     const chip = replyChip({ engine, model }, providers)
     assert.equal(chip.model, short); assert.equal(chip.fullModel, full)
