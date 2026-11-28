@@ -54,8 +54,9 @@ POLL_S = 2.0
 ACCOUNT_WORDS = (
     "401", "403", "unauthorized", "invalid api key", "incorrect api key",
     "authentication", "not logged in", "log in", "login",
-    "entitlement", "subscription", "insufficient_quota", "quota",
-    "usage limit", "rate limit", "billing", "credit balance",
+    "entitlement", "subscription", "subscribe", "usage exceeded",
+    "insufficient_quota", "quota", "usage limit", "rate limit",
+    "billing", "credit balance",
 )
 
 # Built-in tools to disable during the tool-less identity preflight.
@@ -601,10 +602,21 @@ def drive(server: OpenCodeServer, session_id: str, prompt: str, *,
             sid = props.get("sessionID")
             if sid != session_id:
                 continue
-            st = (props.get("status") or {}).get("type") if isinstance(props.get("status"), dict) else None
+            status_obj = props.get("status") if isinstance(props.get("status"), dict) else {}
+            st = status_obj.get("type")
             out.events.append((sid, f"session.status:{st}"))
             if st == "busy":
                 saw_busy = True
+            elif st == "retry":
+                terminal = opencode.is_terminal_retry(status_obj)
+                if terminal:
+                    out.error = terminal
+                    out.ok = False
+                    try:
+                        server.http("POST", f"/session/{session_id}/abort", timeout=5.0)
+                    except OSError:
+                        pass
+                    break
             elif st == "idle" and (saw_busy or out.reply or out.error or seen_steps):
                 out.ok = out.error is None
                 break

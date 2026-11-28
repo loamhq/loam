@@ -489,9 +489,11 @@ def _fetch_go_models() -> tuple[list[dict], str | None]:
 def _fetch_free_models() -> list[dict]:
     """Proof-only free models from OpenCode's built-in ``opencode`` provider
     (only active when ``LOAM_OPENCODE_ALLOW_FREE=1``)."""
-    cat = (_opencode_models_cache().get("opencode") or {}).get("models") or {}
-    models: list[dict] = []
-    if isinstance(cat, dict) and cat:
+    def _from_cache() -> list[dict]:
+        cat = (_opencode_models_cache().get("opencode") or {}).get("models") or {}
+        found: list[dict] = []
+        if not isinstance(cat, dict):
+            return found
         for raw_id, info in cat.items():
             if not isinstance(info, dict):
                 continue
@@ -502,7 +504,7 @@ def _fetch_free_models() -> list[dict]:
                 continue
             variants = list((info.get("variants") or {}).keys()) if isinstance(info.get("variants"), dict) else []
             ctx = (info.get("limit") or {}).get("context") if isinstance(info.get("limit"), dict) else None
-            models.append({
+            found.append({
                 "id": f"opencode/{raw_id}",
                 "raw_id": raw_id,
                 "name": info.get("name") or raw_id,
@@ -514,24 +516,39 @@ def _fetch_free_models() -> list[dict]:
                 "open_weights": True,
                 "in_catalog": True,
             })
+        return found
+
+    models = _from_cache()
     if not models and os.access(OPENCODE, os.X_OK):
+        # Never call env() here: env() calls login_state() -> _probe() -> here.
+        probe_env = {k: v for k, v in os.environ.items() if k not in STRIPPED_ENV}
+        probe_env.update({
+            "XDG_DATA_HOME": str(DATA_HOME),
+            "XDG_CONFIG_HOME": str(CONFIG_HOME),
+            "XDG_STATE_HOME": str(STATE_HOME),
+            "XDG_CACHE_HOME": str(CACHE_HOME),
+            "OPENCODE_DISABLE_AUTOUPDATE": "1",
+            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+        })
         try:
             proc = subprocess.run(
                 [OPENCODE, "models", "opencode"],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                timeout=20, env=env(),
+                timeout=20, env=probe_env,
             )
-            if proc.returncode == 0:
+            models = _from_cache()
+            if not models and proc.returncode == 0:
                 for line in proc.stdout.splitlines():
                     line = line.strip()
                     if line.startswith("opencode/"):
                         raw_id = line.split("/", 1)[1]
-                        models.append({
-                            "id": line, "raw_id": raw_id, "name": _slug_to_name(raw_id),
-                            "backend": "opencode-free", "opencode_provider": "opencode",
-                            "source": "OpenCode Free", "efforts": [], "context_window": None,
-                            "open_weights": True, "in_catalog": True,
-                        })
+                        if raw_id.endswith("-free") or raw_id == "big-pickle":
+                            models.append({
+                                "id": line, "raw_id": raw_id, "name": _slug_to_name(raw_id),
+                                "backend": "opencode-free", "opencode_provider": "opencode",
+                                "source": "OpenCode Free", "efforts": [], "context_window": None,
+                                "open_weights": True, "in_catalog": True,
+                            })
         except (OSError, subprocess.SubprocessError):
             pass
     models.sort(key=_model_sort_key)
@@ -1719,3 +1736,26 @@ class Translator:
             opencode_session_id=self.root_session_id,
         ))
         return out
+
+
+_TERMINAL_RETRY_WORDS = (
+    "usage exceeded", "subscribe", "entitlement", "insufficient_quota",
+    "credit balance", "billing", "invalid api key", "incorrect api key",
+    "unauthorized", "authentication", "forbidden", "401", "403",
+)
+
+
+def is_terminal_retry(status: dict | None) -> str | None:
+    """When OpenCode enters ``session.status`` ``type == 'retry'`` on a
+    non-transient account/quota error (or after repeated failed retries),
+    return its message so Loam aborts instead of spinning in backoff."""
+    if not isinstance(status, dict) or status.get("type") != "retry":
+        return None
+    msg = str(status.get("message") or "").strip()
+    attempt = status.get("attempt")
+    flat = msg.lower()
+    if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+        return msg or "Provider quota or authentication error"
+    if isinstance(attempt, int) and attempt >= 4:
+        return msg or f"OpenCode failed after {attempt} retries"
+    return None

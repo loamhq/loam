@@ -86,6 +86,7 @@ def test_matcher_names_the_0915_strings():
         ("pax's log line", PAX_LINE_0915),
         ("the market-watch cron's log line", CRON_LINE_0915),
         ("the reviewer's log line", REVIEWER_LINE_0915),
+        ("opencode usage exceeded refusal", "Free usage exceeded, subscribe to Go"),
     ):
         check(f"matcher: 09-15 {label} is account_refused",
               loam_account.refusal(text) is not None)

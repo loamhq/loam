@@ -50,6 +50,7 @@ REFUSAL_RE = re.compile(
     r"|out of usage"
     r"|hit your (?:usage )?limit"
     r"|usage limit reached"
+    r"|usage exceeded"
     r"|credit balance is too low"
     r"|\b(?:billing_error|account_on_hold|authentication_failed)\b"
     r"|account (?:is )?on hold"
