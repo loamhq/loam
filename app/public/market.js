@@ -284,6 +284,7 @@ export function plainTouches(declaration, kind = null, additionsOnly = false) {
   if (t.vault?.length) out.push({ glyph: 'record', text: 'Writes files into your vault', sub: t.vault.join(', ') })
   if (t.schedule?.length) out.push({ glyph: 'clock', text: 'Runs on a schedule', sub: t.schedule.join(', ') })
   if (t.inbound?.length) out.push({ glyph: 'server', text: 'Listens for connections on your server', sub: t.inbound.join(', ') })
+  if (t.share_target?.length) out.push({ glyph: 'page', text: 'Receives shared files or links from your device', sub: t.share_target.join(', ') })
   if (t.engineer_env?.length || t.engineer_job?.length) out.push({ glyph: 'tool', text: 'Changes how your engineers work', sub: [...(t.engineer_env ?? []), ...(t.engineer_job ?? [])].join(', ') })
   for (const id of d.overrides ?? []) out.push({ glyph: 'page', text: `Replaces ${PLACE[id] ?? id}`, sub: '' })
   if (!additionsOnly && !network.length && !t.open_web && !t.server && !t.inbound?.length) {

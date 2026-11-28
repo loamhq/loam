@@ -332,7 +332,10 @@ then applies or offers the Market update under the usual access checks.
 Loam sends personal edits to the agent when an update is available.
 Loam tells the chosen attention agent about a newer original. The agent
 uses `loam-building-a-plugin` to show what would change in chat, bring in
-what the owner wants, or keep this version and leave it quiet.
+what the owner wants, or keep this version and leave it quiet. Enabled server
+plugins that declare `contributes.web.share_target` are merged into Loam's PWA
+manifest so Android **Share → Loam** routes shared files or links straight to
+the matching plugin (or shows a chooser if more than one accepts the type).
 
 **History and backup.** Every fifteen minutes Your files (the vault) and Agent
 files (the workspaces) are each committed to their own git history on the

@@ -8,6 +8,7 @@ import { shippedPlugins } from './shipped-plugins.js'
 // The browser never sees BROKER_TOKEN: every call it makes lands here, and the
 // token is added on the way out.
 
+import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +27,7 @@ import { INSTALLATION_DEFAULTS } from '../public/installation.js'
 import { createAppMedia } from './app-media.js'
 import { serverFacts, signedIn } from './about.js'
 import { archiveFilename, shouldExclude, streamZipArchive } from './archive.js'
+import { extractShareTargets, mergeManifest, SHARE_ACTION } from './share-targets.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const MAX_BODY = 1 << 20 // a message from a phone; not a file upload
@@ -79,6 +81,14 @@ export function createApp({
         return text
       } })
     } catch { return await fallbackThemes }
+  }
+  async function activeShareTargets() {
+    try {
+      const out = await broker.json('GET', '/v1/plugins', undefined, { signal: AbortSignal.timeout(3000) })
+      if (out.status !== 200) return []
+      const body = JSON.parse(out.body)
+      return extractShareTargets(body.plugins)
+    } catch { return [] }
   }
   const content = createContent({ origin: config.filesContentOrigin, broker })
   const contentHost = config.filesContentOrigin ? new URL(config.filesContentOrigin).host : null
@@ -170,6 +180,36 @@ export function createApp({
       if (pathname === '/themes.css' && ['GET', 'HEAD'].includes(req.method)) {
         res.setHeader('cache-control', 'no-cache')
         return send(res, 200, 'text/css; charset=utf-8', req.method === 'HEAD' ? '' : (await installedThemes()).css)
+      }
+
+      // Dynamic PWA manifest: merges enabled plugins' `contributes["web.share_target"]`
+      // into Loam's single Web Share Target (`/_share`). When no plugin contributes
+      // one, serves the static `manifest.webmanifest` verbatim.
+      if (pathname === '/manifest.webmanifest' && ['GET', 'HEAD'].includes(req.method)) {
+        const raw = await readFile(path.join(publicDir, 'manifest.webmanifest'), 'utf8')
+        const targets = await activeShareTargets()
+        const body = targets.length > 0
+          ? JSON.stringify(mergeManifest(JSON.parse(raw), targets), null, 2) + '\n'
+          : raw
+        res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'cache-control': 'no-cache' })
+        return res.end(req.method === 'HEAD' ? '' : body)
+      }
+
+      if (pathname === SHARE_ACTION) {
+        if (['GET', 'HEAD'].includes(req.method)) {
+          await serveStatic(req, res, '/share.html')
+          note.static = true
+          return
+        }
+        if (req.method === 'POST') {
+          // Normally intercepted in the browser by sw.js (which relays via
+          // same-origin fetch). If a POST reaches the server before the worker
+          // has claimed the page, send the browser to the status screen.
+          req.resume()
+          res.writeHead(303, { location: `${SHARE_ACTION}?status=reload`, 'cache-control': 'no-store' })
+          return res.end()
+        }
+        return send(res, 405, 'text/plain; charset=utf-8', 'method not allowed\n')
       }
 
       if (req.method === 'GET' || req.method === 'HEAD') {
@@ -280,6 +320,11 @@ export function createApp({
     if (rest === '/plugins') {
       if (!['GET', 'POST'].includes(method)) return sendJson(res, 405, { error: 'Use GET or POST for plugins.' })
       return await relayJson(res, method, '/v1/plugins', method === 'POST' ? await readBody(req) : undefined, { signal: AbortSignal.timeout(method === 'POST' ? 420000 : 5000) })
+    }
+    if (rest === '/share-targets') {
+      if (method !== 'GET') return sendJson(res, 405, { error: 'Use GET for share targets.' })
+      res.setHeader('cache-control', 'no-store')
+      return sendJson(res, 200, { targets: await activeShareTargets() })
     }
     // Shared keys (2026-11-18): Settings › Connections › API keys. The broker never
     // answers a whole value on these routes; the app server's own key reads

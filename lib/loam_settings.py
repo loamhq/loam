@@ -852,6 +852,9 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/integrations\\/github\\/accounts\\/([^/]+)(\\/refresh)?$/":
         ["integration.github"],
     "/^\\/plugins\\/([^/]+)\\/restart$/": ["plugin.restart"],
+    # Enabled plugins' Web Share Target entries (2026-11-28), read by sw.js to
+    # route Android Share -> Loam payloads to the matching plugin.
+    "rest === '/share-targets'": "a read: enabled plugins' web.share_target routes for sw.js",
 }
 
 
