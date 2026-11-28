@@ -186,7 +186,7 @@ try {
           }
         }
       )
-      app.f.providers.push({ id: 'grok', name: 'Grok', connected: false, reason: 'not wired' }, { id: 'opencode', name: 'OpenCode', connected: false, reason: 'not wired' })
+      app.f.providers.push({ id: 'opencode', name: 'OpenCode', connected: false, reason: 'not wired' })
       app.f.agents[0].role = 'Keeps projects moving'
       const plugins = [...await shippedPlugins(publicRoot), ...(process.env.SETTINGS_REVIEW_BASELINE ? [] : [app.plugin])]
       app.routes['GET /v1/plugins'] = (req, res) => json(res, { plugins })

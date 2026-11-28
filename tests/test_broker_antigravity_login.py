@@ -87,7 +87,7 @@ def test_rows(server) -> None:
     check("codex: device-code, nothing to paste",
           (rows["codex"]["sign_in"]["kind"], rows["codex"]["sign_in"]["code"]),
           ("device-code", None))
-    check("an unwired row: sign_in null", rows["grok"]["sign_in"], None)
+    check("an unwired row: sign_in null", rows["opencode"]["sign_in"], None)
     check("antigravity login carries account",
           "account" in rows["antigravity"]["login"], True)
 
@@ -152,7 +152,7 @@ async def test_flow(tmp: Path, server) -> None:
     check("...the token file is gone", agy.TOKEN_FILE.exists(), False)
     check("...and the row is signed out",
           (body["login"]["source"], body["login"]["account"]), ("none", None))
-    status, _ = await route(server, "POST", "/v1/providers/grok/logout")
+    status, _ = await route(server, "POST", "/v1/providers/opencode/logout")
     check("an unwired provider: 404", status, 404)
     status, _ = await route(server, "POST", "/v1/providers/codex/login/code",
                             {"code": "x"})

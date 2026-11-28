@@ -338,16 +338,14 @@ SHUTDOWN_EXIT_S = 60
 #
 # Three are wired: Claude Code, Codex since 2026-10-01 (its binary, home,
 # login and models are lib/loam_codex.py), and Antigravity since 2026-11-09
-# (lib/loam_antigravity.py). The other two are here because the
-# page has a row for each and an empty row with no explanation is worse than a
-# row that says why it is empty; they answer `connected: false` with a reason,
-# not an error.
-PROVIDERS = ("claude-code", "codex", "antigravity", "grok", "opencode")
+# (lib/loam_antigravity.py). OpenCode is listed as not yet wired so the page
+# has a row explaining why it cannot be connected yet; it answers
+# `connected: false` with a reason, not an error.
+PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 PROVIDER_NAMES = {
     "claude-code": "Claude Code",
     "codex": "Codex",
     "antigravity": "Antigravity",
-    "grok": "Grok",
     "opencode": "OpenCode",
 }
 WIRED_PROVIDERS = ("claude-code", "codex", "antigravity")

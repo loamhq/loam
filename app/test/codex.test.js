@@ -140,7 +140,7 @@ const turnStream = (req, res) => {
 const broker = await fakeBroker({
   'GET /v1/agents': (req, res) => json(res, { agents: [{ id: 'scout', name: 'Scout', emoji: null }] }),
   'GET /v1/providers': (req, res) =>
-    json(res, { providers: [CLAUDE, codex, { id: 'grok', name: 'Grok', connected: false, reason: 'not wired' }] }),
+    json(res, { providers: [CLAUDE, codex, { id: 'opencode', name: 'OpenCode', connected: false, reason: 'not wired' }] }),
   'GET /v1/limits': (req, res) => json(res, { attachment_max_bytes: 1024, attachment_types: [] }),
   'GET /v1/sessions': (req, res) => json(res, { sessions: [CLAUDE_CHAT, CODEX_CHAT], live: 0, live_count: 0, cap: 4 }),
   'GET /v1/sessions/events': (req, res) => {

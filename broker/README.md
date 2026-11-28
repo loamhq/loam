@@ -1034,18 +1034,16 @@ GET /v1/providers?agent=ada
     ],
     "efforts": ["low", "medium", "high", "xhigh", "max"] },
   { "id": "codex", "name": "Codex", ... },   // see "Codex" below
-  { "id": "grok",     "name": "Grok",     "connected": false, "reason": "not wired",
-    "models": [], "efforts": [] },
   { "id": "opencode", "name": "OpenCode", "connected": false, "reason": "not wired",
     "models": [], "efforts": [] }
 ] }
 ```
 
-The two that are not wired are named rather than left out: the page has a
-row for each, and "Grok — not wired" is an answer where a missing row is a
-bug report. They carry **no `usage` key and no `login` key at all**, so there
+Any provider that is not wired is named rather than left out: the page has a
+row for it, and "OpenCode — not wired" is an answer where a missing row is a
+bug report. It carries **no `usage` key and no `login` key at all**, so there
 is no zeroed object to be drawn as a full quota bar and no null date to be
-drawn as an expiry. `models` and `efforts` they do carry, as **empty lists** —
+drawn as an expiry. `models` and `efforts` it does carry, as **empty lists** —
 a client reads "nothing on offer here" without a branch.
 
 **The models are the CLI's own aliases**, read off the binary on this box
@@ -1677,7 +1675,7 @@ that **replaces** the kept reading whole, plan and credits included.
 | Codex | `account/rateLimits/read` on a short-lived `codex app-server` on the broker's `CODEX_HOME`; every limit from `rateLimitsByLimitId` | ~1 s; no turn, no model call |
 | Claude Code | the stream-json control request `{"subtype": "get_usage", "skip_behaviors": true}` to a short-lived `claude -p`, no prompt sent: what `/usage` draws. `utilization` there is a percent and is divided by 100; a model's own weekly limit (`rate_limits.limits[]`, `kind: weekly_scoped`) is `seven_day_<model>` | ~2–3.5 s; `total_cost_usd` 0, `total_api_duration_ms` 0. The SDK calls it `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET`: an answer the mapping does not know is a failed read |
 | Antigravity | `agy -p /quota` then `agy -p /credits`, each `--output-format stream-json`: every pool's windows under `buckets`, `utilization` = 1 − `remaining_fraction` (above) | ~1.9 s + ~1.5 s; `num_turns` 0, tokens 0, and eleven reads on 2026-11-15 left the Claude-and-GPT pool unchanged in its last digit |
-| Grok, OpenCode | none; not wired | — |
+| OpenCode | none; not wired | — |
 
 One loop, which knows no provider, decides when: on every `GET
 /v1/providers` (at most once a minute per provider, inside the route's

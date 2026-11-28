@@ -421,7 +421,7 @@ async def main() -> None:
         except broker_mod.BrokerError as exc:
             return exc.status, exc.message
         return None, ""
-    status, error = await start_on("grok")
+    status, error = await start_on("opencode")
     check("a start on a provider that is not wired is a 400", status, 400)
     check("...whose message says which one is", "claude-code" in error, True)
     check("...and so is one nobody has heard of",
@@ -434,13 +434,11 @@ async def main() -> None:
           [row["id"] for row in answer["providers"]], list(cfg.PROVIDERS))
     check("...each with the name the owner uses",
           rows["claude-code"]["name"], "Claude Code")
-    check("the two that are not wired say so",
-          {p: (rows[p]["connected"], rows[p]["reason"])
-           for p in ("grok", "opencode")},
-          {p: (False, "not wired") for p in ("grok", "opencode")})
-    check("...and carry no usage object to be read as zero",
-          [("usage" in rows[p]) for p in ("grok", "opencode")],
-          [False, False])
+    check("the unwired provider says so",
+          (rows["opencode"]["connected"], rows["opencode"]["reason"]),
+          (False, "not wired"))
+    check("...and carries no usage object to be read as zero",
+          "usage" in rows["opencode"], False)
     check("no reading seen yet is null, not a zeroed page",
           rows["claude-code"]["usage"], None)
 

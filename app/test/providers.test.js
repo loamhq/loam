@@ -30,7 +30,7 @@ test('Antigravity signs in through the catalog without inventing quota, plan or 
   assert.deepEqual(startChoices([provider, { id: 'future', name: 'Future engine', connected: false, sign_in }]).map((p) => p.id), ['antigravity', 'future'])
 })
 
-// The answer the host gives, with the wired one and the three that are not.
+// The answer the host gives, with the wired one and the two that are not.
 function providers() {
   return [
     {
@@ -49,13 +49,12 @@ function providers() {
       },
     },
     { id: 'codex', name: 'Codex', connected: false, reason: 'not wired' },
-    { id: 'grok', name: 'Grok', connected: false, reason: 'not wired' },
     { id: 'opencode', name: 'OpenCode', connected: false, reason: 'not wired' },
   ]
 }
 
 test('the Settings row counts what the host said, and counts nothing of its own', () => {
-  assert.equal(connectedCount(providers()).label, '1 of 1 connected', 'the three "not wired" are Coming later, not counted')
+  assert.equal(connectedCount(providers()).label, '1 of 1 connected', 'the two "not wired" are Coming later, not counted')
   assert.equal(connectedCount([]).label, 'None known yet')
   // The 0.2.0 walk: "0 of 5 connected" counted the two marked "Coming later".
   const fresh = [{ id: 'claude', sign_in: true }, { id: 'codex', sign_in: true }, { id: 'antigravity', login: {} },
@@ -66,7 +65,7 @@ test('the Settings row counts what the host said, and counts nothing of its own'
 
 test('a provider that is not wired is a row, and the words on it are the host’s', () => {
   const rows = providerRows(providers(), { now: NOW })
-  assert.equal(rows.length, 4, 'every provider has a row: a missing one is a bug report')
+  assert.equal(rows.length, 3, 'every provider has a row: a missing one is a bug report')
   const codex = rows.find((r) => r.id === 'codex')
   assert.equal(codex.connected, false)
   // The host's sentence, shown rather than reworded.
@@ -383,7 +382,7 @@ test('Codex: the default model is the one flagged, and efforts are the model’s
 
 test('the New-chat choices are the wired providers, and one nobody signed in to cannot be chosen', () => {
   const out = { ...CODEX, connected: false, reason: 'no login on the box', login: { ...CODEX.login, source: 'none', account: null, plan: null } }
-  const choices = startChoices([{ id: 'claude-code', name: 'Claude Code', connected: true }, out, { id: 'grok', name: 'Grok', connected: false, reason: 'not wired' }])
+  const choices = startChoices([{ id: 'claude-code', name: 'Claude Code', connected: true }, out, { id: 'opencode', name: 'OpenCode', connected: false, reason: 'not wired' }])
   assert.deepEqual(choices, [
     { id: 'claude-code', name: 'Claude Code', connected: true, note: null },
     { id: 'codex', name: 'Codex', connected: false, note: 'Sign in on the Providers page' },

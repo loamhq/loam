@@ -19,7 +19,7 @@ export const AGENT_SHAPES = [
   '40% 60% 60% 40% / 68% 32% 68% 32%',
 ]
 
-const PROVIDER_GLYPHS = { 'claude-code': 'C', codex: 'X', antigravity: 'A', grok: 'G', opencode: 'O' }
+const PROVIDER_GLYPHS = { 'claude-code': 'C', codex: 'X', antigravity: 'A', opencode: 'O' }
 
 function agentDisplayName(agent) {
   return [agent.display, agent.name].find(value => typeof value === 'string' && value.trim())?.trim() ?? capitalise(agent.id)

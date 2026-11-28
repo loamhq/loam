@@ -150,7 +150,7 @@ def test_provider_row(server) -> None:
               for _ in [0]) is False or "accessToken" not in json.dumps(wired),
           True)
     check("an unwired row carries no login key at all",
-          "login" in rows["grok"], False)
+          "login" in rows["opencode"], False)
 
 
 # -- 2. reading what the CLI drew ------------------------------------------
@@ -262,9 +262,9 @@ async def test_flow(tmp: Path, server) -> None:
     check("...and leaves no process behind",
           server.broker.login.proc, None)
 
-    status, body = await route(server, "POST", "/v1/providers/grok/login")
+    status, body = await route(server, "POST", "/v1/providers/opencode/login")
     check("an unwired provider has no login to make", status, 404)
-    status, body = await route(server, "GET", "/v1/providers/grok/login")
+    status, body = await route(server, "GET", "/v1/providers/opencode/login")
     check("...whichever way it is asked", status, 404)
 
 

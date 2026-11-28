@@ -298,7 +298,7 @@ async def main() -> None:
           [m["id"] for m in rows["claude-code"]["models"] if m["default"]],
           ["sonnet"])
     check("an unwired provider offers an empty list, not a missing key",
-          (rows["grok"]["models"], rows["grok"]["efforts"]), ([], []))
+          (rows["opencode"]["models"], rows["opencode"]["efforts"]), ([], []))
 
     status, answer = await route(server, "GET", "/v1/providers")
     rows = {row["id"]: row for row in answer["providers"]}

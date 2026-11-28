@@ -22,7 +22,7 @@ try {
     await app.f.api('PATCH', `/threads/${id}`, { add: ['ledger', 'pip'] })
     app.f.providers[0].models = Array.from({ length: 35 }, (_, i) => ({ id: `model-${i}`, name: `Model ${String(i + 1).padStart(2, '0')}` }))
     Object.assign(app.f.providers[2], { connected: false, reason: 'no login on the box' })
-    app.f.providers.push({ id: 'grok', name: 'Grok', connected: false, reason: 'not wired' }, { id: 'opencode', name: 'OpenCode', connected: false, reason: 'not wired' })
+    app.f.providers.push({ id: 'opencode', name: 'OpenCode', connected: false, reason: 'not wired' })
     app.routes['GET /v1/settings/appearance'] = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ phone: { theme: look, mode, size: 90 }, desktop: { theme: look, mode, size: 100 } })) }
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: mode, isMobile: width === 390, hasTouch: width === 390, reducedMotion: 'reduce' })
     await context.route('**/app.js', route => route.fulfill({ contentType: 'text/javascript', body: source + '\nglobalThis.__details = { threads, state, schedule, goSettings, openSheet, files, picker, activity };' }))
@@ -83,7 +83,7 @@ try {
       await choices.evaluate(node => window.__heldChoice = node)
       await page.evaluate(() => __details.schedule()); await settle()
       assert.equal(await choices.evaluate(node => node === window.__heldChoice), true, 'redraw preserves the open popover')
-      for (const [value, reason] of [['antigravity', 'no login on the box'], ['grok', 'not wired'], ['opencode', 'not wired']]) {
+      for (const [value, reason] of [['antigravity', 'no login on the box'], ['opencode', 'not wired']]) {
         const option = choices.locator(`[data-value="${value}"]`)
         assert.equal(await option.isDisabled(), true); assert.equal(await option.getAttribute('aria-disabled'), 'true'); assert.ok((await option.innerText()).includes(reason))
       }

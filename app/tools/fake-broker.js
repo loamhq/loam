@@ -115,7 +115,6 @@ const PROVIDERS = [
     usage: null,
     login: { expires_at: null, days_left: null, source: 'none', account: null, plan: null, status: 'Not logged in' },
   },
-  { id: 'grok', name: 'Grok', sign_in: null, connected: false, reason: 'not wired' },
   { id: 'opencode', name: 'OpenCode', sign_in: null, connected: false, reason: 'not wired' },
 ]
 

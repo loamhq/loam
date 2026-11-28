@@ -67,7 +67,7 @@ test('no reading is the mark alone, in the same box as a ring with a reading', (
 
 test('the mark inside the ring is the provider’s own, and a letter when it is not', () => {
   assert.equal(kid(ring(at(0.2, 0)), 'mark').getAttribute('data-mark'), 'claude-code')
-  for (const id of ['claude-code', 'codex', 'antigravity', 'grok', 'opencode']) {
+  for (const id of ['claude-code', 'codex', 'antigravity', 'opencode']) {
     assert.equal(hasMark(id), true, `${id} has no mark`)
     const mark = providerMark(id, 18)
     assert.equal(mark.getAttribute('data-mark'), id)

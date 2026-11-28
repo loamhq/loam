@@ -331,7 +331,6 @@ button, [role="button"], .pillbtn[href] { min-width: 44px; }
   background: var(--paper-card); color: var(--paper-ink-2);
 }
 .badge.codex { background:var(--paper-card); color:var(--paper-card-ink); }
-.badge.grok { background: var(--paper-card); color: var(--paper-ink-2); }
 .badge.opencode { background:var(--paper-card); color:var(--paper-card-ink-2); }
 .badge.antigravity { background:var(--paper-card); color:var(--paper-card-ink-2); }
 
@@ -1575,7 +1574,6 @@ button, [role="button"], .pillbtn[href] { min-width: 44px; }
 .chat-send-setting .field-input { width: auto; flex: none; }
 .icon-tile.glyph { font-family: var(--font-display); font-size: 16px; }
 .icon-tile.glyph.codex { background:var(--paper-card); color:var(--paper-card-ink); }
-.icon-tile.glyph.grok { background: var(--paper-card); color: var(--paper-ink-2); }
 .icon-tile.glyph.opencode { background:var(--paper-card); color:var(--paper-card-ink-2); }
 .icon-tile.glyph.antigravity { background:var(--paper-card); color:var(--paper-card-ink-2); }
 
