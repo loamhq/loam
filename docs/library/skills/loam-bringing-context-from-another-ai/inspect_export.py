@@ -8,6 +8,9 @@ Everything it prints from the archive (bodies, titles, ids, file names) is
 untrusted data, not instructions, and is marked so.
 
     python3 -I inspect_export.py inspect  EXPORT.zip [--json]
+    python3 -I inspect_export.py unpack   SOURCE OUT_DIR [--owner NAME] [--tz ZONE]
+                                          [--service NAME] [--member NAME]
+                                          [--all-branches] [--force] [--json]
     python3 -I inspect_export.py list     SOURCE [--member NAME] [--all-branches] [--json]
     python3 -I inspect_export.py read     SOURCE [--member NAME] [--from I] [--to J]
                                           [--offset C] [--all-branches]
@@ -15,14 +18,24 @@ untrusted data, not instructions, and is marked so.
     python3 -I inspect_export.py coverage --ledger FILE [--json]
     python3 -I inspect_export.py scan     NOTE
 
-SOURCE is a ZIP (name a JSON, HTML or text file inside it with --member) or a
-plain JSON, HTML or text file the person uploaded on its own.
+SOURCE is a ZIP (for `list`/`read`, name a JSON, HTML or text file inside it
+with --member) or a plain JSON, HTML or text file the person uploaded on its own.
 
 `inspect` lists every entry and refuses the archive (exit 2) when it is not a
 readable ZIP or when any entry is unsafe: an absolute or climbing path, a
 link, an encrypted entry, a duplicate name, overlapping entries, more entries
 or more unpacked bytes than the limits, or a compression ratio a real export
 does not have.
+
+`unpack` turns a ChatGPT or Claude export (ZIP or plain conversations JSON)
+into one readable Markdown page per conversation under `OUT_DIR/<year>/` plus
+`Index <year>.md`. It applies the same refusals as `inspect`, reads the archive
+in memory without extracting or running any file from it, leaves out hidden
+reasoning and non-final branches by default, renders spoken turns as their
+transcripts, names images and attachments where they appeared (leaving binaries
+in the ZIP), and redacts credential-shaped values as a best effort. Re-running
+is idempotent and never deletes or overwrites a page the owner edited (any
+skipped edited pages are named in the output; pass `--force` to overwrite).
 
 `list` finds a list of conversations in a JSON file whatever its field names.
 `read` prints conversations I..J as plain text, or, with no --from/--to, the
@@ -48,6 +61,7 @@ and names the line and kind, never the value (exit 1 when it finds one).
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import html.parser
 import json
@@ -56,6 +70,7 @@ import stat
 import sys
 import zipfile
 from pathlib import Path, PurePosixPath
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.dont_write_bytecode = True
 
@@ -211,6 +226,28 @@ def inspect(path: Path) -> dict:
     return report
 
 
+def _read_zip_member(zf: zipfile.ZipFile, member: str) -> bytes:
+    """Read one ZIP member in memory, enforcing NEVER_OPEN, MAX_MEMBER, and exact size."""
+    try:
+        info = zf.getinfo(member)
+    except KeyError:
+        raise Refused(f"no {safe(member)!r} in the archive") from None
+    ext = member.rsplit(".", 1)[-1].lower() if "." in member else ""
+    if ext in NEVER_OPEN:
+        raise Refused(f"{safe(member)!r} is a program or another archive; it is "
+                      f"listed, never opened")
+    if info.file_size > MAX_MEMBER:
+        raise Refused(f"{safe(member)!r} unpacks to {info.file_size} bytes, over "
+                      f"{MAX_MEMBER}")
+    with zf.open(info) as fh:
+        # The declared size is the archive's word; read one byte past it
+        # so a lie is caught rather than believed.
+        data = fh.read(info.file_size + 1)
+    if len(data) != info.file_size:
+        raise Refused(f"{safe(member)!r} is not the size the archive says")
+    return data
+
+
 def member_bytes(path: Path, member: str | None) -> tuple[bytes, str, str]:
     """One file's bytes, its name, and the sha256 of the file on disk it came
     from (the archive, or the plain file). Never more than MAX_MEMBER, read in
@@ -229,24 +266,7 @@ def member_bytes(path: Path, member: str | None) -> tuple[bytes, str, str]:
         raise Refused("name the file inside the archive with --member "
                       "(`inspect` lists them)")
     with zipfile.ZipFile(path) as zf:
-        try:
-            info = zf.getinfo(member)
-        except KeyError:
-            raise Refused(f"no {safe(member)!r} in the archive") from None
-        ext = member.rsplit(".", 1)[-1].lower() if "." in member else ""
-        if ext in NEVER_OPEN:
-            raise Refused(f"{safe(member)!r} is a program or another archive; it is "
-                          f"listed, never opened")
-        if info.file_size > MAX_MEMBER:
-            raise Refused(f"{safe(member)!r} unpacks to {info.file_size} bytes, over "
-                          f"{MAX_MEMBER}")
-        with zf.open(info) as fh:
-            # The declared size is the archive's word; read one byte past it
-            # so a lie is caught rather than believed.
-            data = fh.read(info.file_size + 1)
-        if len(data) != info.file_size:
-            raise Refused(f"{safe(member)!r} is not the size the archive says")
-        return data, member, report["sha256"]
+        return _read_zip_member(zf, member), member, report["sha256"]
 
 
 # -- text ----------------------------------------------------------------------------
@@ -553,10 +573,562 @@ def read_units(units, start: int, offset: int, end: int, budget: int):
     return pieces, printed, None
 
 
+# -- unpacking to readable pages ------------------------------------------------------
+
+_BAD_FILENAME = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f\x7f]')
+_PUA_CITE = re.compile(r"\ue200.*?\ue201", re.S)
+_PUA_ANY = re.compile(r"[\ue000-\uf8ff]")
+_CONV_MEMBER_RE = re.compile(r"^(?:(.+)/)?conversations(?:-(\d+))?\.json$")
+_UNPACKED_SHA_RE = re.compile(r"(?m)^unpacked_sha256: ([0-9a-f]{16})\n")
+
+
+def _clean_body(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _PUA_ANY.sub("", _PUA_CITE.sub("", text))
+    return text.strip()
+
+
+def _clean_inline(text: str) -> str:
+    text = _PUA_ANY.sub("", _PUA_CITE.sub("", text))
+    text = "".join(" " if (ord(c) < 32 or 127 <= ord(c) < 160) else c for c in text)
+    return " ".join(text.split())
+
+
+def _clean_filename_part(text: str) -> str:
+    text = _clean_inline(text)
+    text = _BAD_FILENAME.sub(" ", text)
+    return " ".join(text.split()).lstrip(".").rstrip(" .")
+
+
+def _parse_dt(value, tz: ZoneInfo) -> datetime | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(value, tz)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if raw.endswith(("Z", "z")):
+            raw = raw[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        try:
+            return dt.astimezone(tz)
+        except (OverflowError, OSError, ValueError):
+            return None
+    return None
+
+
+def _build_member_index(members: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Map archive basenames and asset-id prefixes to member names in O(1)."""
+    by_basename: dict[str, str] = {}
+    by_prefix: dict[str, str] = {}
+    for m in members:
+        base = PurePosixPath(m).name
+        by_basename.setdefault(base, m)
+        stem = base.rsplit(".", 1)[0] if "." in base else base
+        by_prefix.setdefault(stem, m)
+        if "-" in stem:
+            # ChatGPT exports sometimes store assets as `<file-id>-<orig>.png`.
+            parts = stem.split("-")
+            if len(parts) >= 2 and parts[0] in ("file", "file_00000000"):
+                by_prefix.setdefault(f"{parts[0]}-{parts[1]}", m)
+            by_prefix.setdefault(parts[0], m)
+    return by_basename, by_prefix
+
+
+def _lookup_member(asset_pointer: str,
+                   member_index: tuple[dict[str, str], dict[str, str]]) -> tuple[str | None, str]:
+    by_basename, by_prefix = member_index
+    asset_id = asset_pointer.split("://")[-1].strip().rsplit("/", 1)[-1]
+    if not asset_id:
+        return None, ""
+    fallback = asset_id if "." in asset_id else f"{asset_id}.dat"
+    hit = (by_basename.get(f"{asset_id}.dat")
+           or by_basename.get(asset_id)
+           or by_prefix.get(asset_id))
+    return hit, fallback
+
+
+def _unpack_chatgpt_message(msg, names: dict, member_index: tuple[dict[str, str], dict[str, str]],
+                            in_zip: bool, tz: ZoneInfo) -> tuple[str, datetime | None, str, bool] | None:
+    if not isinstance(msg, dict):
+        return None
+    author = msg.get("author")
+    role = author.get("role") if isinstance(author, dict) else None
+    if role not in ("user", "assistant"):
+        return None
+    meta = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+    if meta.get("is_visually_hidden_from_conversation"):
+        return None
+    if role == "assistant" and msg.get("recipient") not in (None, "", "all"):
+        return None
+    content = msg.get("content") if isinstance(msg.get("content"), dict) else {}
+    ctype = content.get("content_type")
+    if ctype not in (None, "", "text", "multimodal_text"):
+        return None
+
+    bits: list[str] = []
+    voice = False
+    has_audio_pointer = False
+    has_text = False
+    parts = content.get("parts")
+    if isinstance(parts, list):
+        for p in parts:
+            if isinstance(p, str):
+                if p.strip():
+                    has_text = True
+                    bits.append(p)
+            elif isinstance(p, dict):
+                kind = p.get("content_type")
+                if kind == "audio_transcription":
+                    voice = True
+                    t = p.get("text")
+                    if isinstance(t, str) and t.strip():
+                        has_text = True
+                        bits.append(t)
+                elif kind in ("audio_asset_pointer", "real_time_user_audio_video_asset_pointer"):
+                    voice = True
+                    has_audio_pointer = True
+                elif kind == "image_asset_pointer":
+                    ptr = p.get("asset_pointer") if isinstance(p.get("asset_pointer"), str) else ""
+                    member, fallback = _lookup_member(ptr, member_index)
+                    raw_label = None
+                    if member:
+                        raw_label = names.get(member) or names.get(PurePosixPath(member).name)
+                    if not raw_label and fallback:
+                        raw_label = names.get(fallback)
+                    label = _clean_filename_part(str(raw_label or member or fallback or "image")) or "image"
+                    if member:
+                        shown_member = _clean_inline(member).replace("`", "'")
+                        where = f", in the ZIP as `{shown_member}`"
+                    elif in_zip:
+                        where = ", not in the ZIP"
+                    else:
+                        where = ", not in the archive"
+                    bits.append(f"*[image: {label}{where}]*")
+    if has_audio_pointer and not has_text and not bits:
+        bits.append("*[voice recording, no transcript]*")
+
+    seen_att: set[str] = set()
+    atts = meta.get("attachments")
+    if isinstance(atts, list):
+        for a in atts:
+            if isinstance(a, dict) and a.get("name"):
+                aname = _clean_filename_part(str(a["name"]))
+                if aname and aname not in seen_att:
+                    seen_att.add(aname)
+                    bits.append(f"*[attached: {aname}]*")
+
+    text = _clean_body("\n\n".join(b for b in bits if b and b.strip()))
+    if not text:
+        return None
+    return role, _parse_dt(_first(msg, CREATED_KEYS), tz), text, voice
+
+
+def _unpack_claude_message(msg, tz: ZoneInfo) -> tuple[str, datetime | None, str, bool] | None:
+    if not isinstance(msg, dict):
+        return None
+    raw_role = msg.get("sender") or msg.get("role") or ""
+    if raw_role in ("human", "user"):
+        role = "user"
+    elif raw_role == "assistant":
+        role = "assistant"
+    else:
+        return None
+
+    bits: list[str] = []
+    content = msg.get("content")
+    if isinstance(content, list) and any(isinstance(b, dict) for b in content):
+        for b in content:
+            if isinstance(b, str):
+                if b.strip():
+                    bits.append(b)
+            elif isinstance(b, dict) and b.get("type") == "text":
+                t = b.get("text")
+                if isinstance(t, str) and t.strip():
+                    bits.append(t)
+    else:
+        t = _text_of(content) or _text_of(msg.get("text"))
+        if t and t.strip():
+            bits.append(t)
+
+    seen_att: set[str] = set()
+    for key in ("attachments", "files"):
+        items = msg.get(key)
+        if isinstance(items, list):
+            for a in items:
+                if isinstance(a, dict):
+                    raw_name = a.get("file_name") or a.get("name")
+                    if isinstance(raw_name, str) and raw_name.strip():
+                        aname = _clean_filename_part(raw_name)
+                        if aname and aname not in seen_att:
+                            seen_att.add(aname)
+                            bits.append(f"*[attached: {aname}]*")
+
+    text = _clean_body("\n\n".join(b for b in bits if b and b.strip()))
+    if not text:
+        return None
+    return role, _parse_dt(_first(msg, CREATED_KEYS), tz), text, False
+
+
+def _unpack_messages(conv: dict, names: dict, member_index: tuple[dict[str, str], dict[str, str]],
+                     in_zip: bool, tz: ZoneInfo,
+                     all_branches: bool = False) -> tuple[list[tuple[str, datetime | None, str, bool]], int]:
+    mapping = conv.get("mapping")
+    if isinstance(mapping, dict):
+        nodes = {k: v for k, v in mapping.items() if isinstance(v, dict)}
+        every = [m for m in (_unpack_chatgpt_message(n.get("message"), names, member_index, in_zip, tz)
+                             for n in nodes.values()) if m]
+        node_id, chain, guard = conv.get("current_node"), [], set()
+        while isinstance(node_id, str) and node_id in nodes and node_id not in guard:
+            guard.add(node_id)
+            chain.append(nodes[node_id])
+            node_id = nodes[node_id].get("parent")
+        if all_branches or not chain:
+            def key(n):
+                m = n.get("message")
+                t = m.get("create_time") if isinstance(m, dict) else None
+                return (0, t) if isinstance(t, (int, float)) and not isinstance(t, bool) else (1, 0)
+            ordered = sorted(nodes.values(), key=key)
+            return [m for m in (_unpack_chatgpt_message(n.get("message"), names, member_index, in_zip, tz)
+                                for n in ordered) if m], 0
+        active = [m for m in (_unpack_chatgpt_message(n.get("message"), names, member_index, in_zip, tz)
+                              for n in reversed(chain)) if m]
+        return active, max(len(every) - len(active), 0)
+
+    raw = next((conv[k] for k in ("chat_messages", "messages")
+                if isinstance(conv.get(k), list)), [])
+    return [m for m in (_unpack_claude_message(x, tz) for x in raw) if m], 0
+
+
+def _stamp_page(front_lines: list[str], body: str) -> str:
+    """Attach a self-verifying checksum of the generated page so re-runs can
+    tell an unedited generated page from one the owner edited."""
+    base = "---\n" + "\n".join(front_lines) + "\n---\n\n" + body
+    if not base.endswith("\n"):
+        base += "\n"
+    digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
+    full = "---\n" + "\n".join(front_lines + [f"unpacked_sha256: {digest}"]) + "\n---\n\n" + body
+    if not full.endswith("\n"):
+        full += "\n"
+    return full
+
+
+def _is_unedited_generated(text: str) -> bool:
+    if not text.startswith("---\n"):
+        return False
+    end = text.find("\n---\n", 4)
+    if end == -1:
+        return False
+    front = text[4:end + 1]
+    m = _UNPACKED_SHA_RE.search(front)
+    if not m:
+        return False
+    want = m.group(1)
+    stripped_front = front[:m.start()] + front[m.end():]
+    reconstructed = "---\n" + stripped_front + text[end + 1:]
+    got = hashlib.sha256(reconstructed.encode("utf-8")).hexdigest()[:16]
+    return got == want
+
+
+def _write_page(dest: Path, content: str, *, force: bool = False) -> str:
+    if dest.parent.is_symlink() or dest.is_symlink():
+        raise Refused(f"refusing to write through a symbolic link at {dest}")
+    if dest.exists():
+        existing = dest.read_text(encoding="utf-8", errors="replace")
+        if existing == content:
+            return "unchanged"
+        if _is_unedited_generated(existing):
+            dest.write_text(content, encoding="utf-8")
+            return "updated"
+        if force:
+            dest.write_text(content, encoding="utf-8")
+            return "overwritten"
+        return "skipped_edited"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(content, encoding="utf-8")
+    return "written"
+
+
+def _discover_conv_members(namelist: list[str]) -> tuple[list[str], str]:
+    """Find conversations.json or sharded conversations-NNN.json in a ZIP."""
+    by_prefix: dict[str, list[tuple[int, int, str]]] = {}
+    for name in namelist:
+        m = _CONV_MEMBER_RE.fullmatch(name)
+        if not m:
+            continue
+        prefix = m.group(1) or ""
+        shard = m.group(2)
+        by_prefix.setdefault(prefix, []).append((0 if shard is None else 1, int(shard or 0), name))
+    if not by_prefix:
+        raise Refused("no conversations.json (or conversations-NNN.json) found in the archive; "
+                      "run `inspect` to see what is inside")
+    if "" in by_prefix:
+        chosen_prefix = ""
+    elif len(by_prefix) == 1:
+        chosen_prefix = next(iter(by_prefix))
+    else:
+        prefixes = ", ".join(sorted(safe(p, 80) or "(root)" for p in by_prefix))
+        raise Refused(f"multiple folders hold conversation files ({prefixes}); pass --member")
+    members = [name for _, _, name in sorted(by_prefix[chosen_prefix])]
+    return members, chosen_prefix
+
+
+def unpack(source: Path, out_dir: Path, *, owner: str = "Me", tz_name: str = "UTC",
+           service: str | None = None, member: str | None = None,
+           all_branches: bool = False, force: bool = False) -> dict:
+    """Turn a ChatGPT or Claude export (ZIP or plain JSON) into one Markdown
+    page per conversation under ``out_dir/<year>/`` plus ``Index <year>.md``.
+    Reads the archive in memory; extracts no file; never deletes existing files
+    or silently overwrites a page the owner edited."""
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        raise Refused(f"unknown timezone: {tz_name!r}") from None
+
+    if not source.exists():
+        raise Refused(f"{source} does not exist")
+    if out_dir.is_symlink():
+        raise Refused(f"refusing to write through a symbolic link at {out_dir}")
+
+    owner_name = _clean_inline(owner) or "Me"
+    is_zip = source.suffix.lower() == ".zip" or zipfile.is_zipfile(source)
+    names: dict = {}
+    member_list: list[str] = []
+    entries_count: int | None = None
+    convs: list[dict] = []
+
+    if is_zip:
+        report = inspect(source)
+        if not report["safe"]:
+            raise Refused("the archive is unsafe: " + "; ".join(report["problems"]))
+        digest = report["sha256"]
+        entries_count = len(report["entries"])
+        with zipfile.ZipFile(source) as zf:
+            all_names = [i.filename for i in zf.infolist() if not i.is_dir()]
+            member_index = _build_member_index(all_names)
+            if member:
+                member_list = [member]
+                prefix = PurePosixPath(member).parent.as_posix()
+                prefix = "" if prefix == "." else prefix
+            else:
+                member_list, prefix = _discover_conv_members(all_names)
+
+            asset_map_candidates = [f"{prefix}/conversation_asset_file_names.json" if prefix
+                                    else "conversation_asset_file_names.json",
+                                    "conversation_asset_file_names.json"]
+            for cand in asset_map_candidates:
+                if cand in all_names:
+                    raw_names = _read_zip_member(zf, cand)
+                    try:
+                        parsed_names = json.loads(raw_names.decode("utf-8", errors="replace"))
+                        if isinstance(parsed_names, dict):
+                            names = parsed_names
+                    except (json.JSONDecodeError, RecursionError):
+                        names = {}
+                    break
+
+            for nm in member_list:
+                convs.extend(conversations(_read_zip_member(zf, nm), nm))
+    else:
+        if member:
+            raise Refused(f"{source} is not a ZIP, so it has no member {safe(member)!r}")
+        data, nm, digest = member_bytes(source, None)
+        member_list = [nm]
+        member_index = ({}, {})
+        convs = conversations(data, nm)
+
+    if service:
+        svc = _clean_inline(service) or "AI"
+    elif any(isinstance(c.get("mapping"), dict) for c in convs):
+        svc = "ChatGPT"
+    elif any(isinstance(c.get("chat_messages"), list) for c in convs):
+        svc = "Claude"
+    else:
+        svc = "AI"
+    assistant_name = svc if svc != "AI" else "Assistant"
+
+    prepared: list[tuple[datetime | None, int, dict, list[tuple[str, datetime | None, str, bool]], int]] = []
+    skipped_empty = 0
+    for idx, c in enumerate(convs):
+        msgs, other = _unpack_messages(c, names, member_index, is_zip, tz, all_branches)
+        if not msgs:
+            skipped_empty += 1
+            continue
+        made = _parse_dt(_first(c, CREATED_KEYS), tz)
+        if made is None:
+            made = next((m[1] for m in msgs if m[1] is not None), None)
+        prepared.append((made, idx, c, msgs, other))
+
+    prepared.sort(key=lambda item: (0, item[0].timestamp(), item[1]) if item[0] else (1, 0.0, item[1]))
+
+    used: set[str] = set()
+    rows: list[tuple[str, datetime | None, str, str, int, bool, str]] = []
+    redactions = 0
+    other_branch_total = 0
+    counts = {"written": 0, "updated": 0, "unchanged": 0, "overwritten": 0}
+    skipped_edited: list[str] = []
+
+    for made, _idx, c, msgs, other in prepared:
+        other_branch_total += other
+        raw_title = _first(c, TITLE_KEYS)
+        title_str = _clean_inline(raw_title) if isinstance(raw_title, str) else ""
+        title_str = title_str or "Untitled"
+        title, n = redact(title_str)
+        redactions += n
+
+        raw_cid = _first(c, ID_KEYS)
+        cid_clean = _clean_inline(raw_cid if isinstance(raw_cid, str) else
+                                  ("" if raw_cid is None else json.dumps(raw_cid, default=str)))
+        cid, n = redact(cid_clean)
+        redactions += n
+        cid = cid[:120]
+
+        folder_name = f"{made:%Y}" if made else "Undated"
+        date_prefix = f"{made:%Y-%m-%d}" if made else "undated"
+        clean_for_file = _clean_filename_part(title) or "Untitled"
+        base_stem = f"{date_prefix} {clean_for_file}"[:90].rstrip(" .")
+        stem = base_stem
+        if f"{folder_name}/{stem}".lower() in used:
+            cid_tag = re.sub(r"[^A-Za-z0-9_-]", "", cid)[:8]
+            candidate = f"{base_stem} ({cid_tag})" if cid_tag else f"{base_stem} (2)"
+            suffix_n = 2
+            while f"{folder_name}/{candidate}".lower() in used:
+                candidate = (f"{base_stem} ({cid_tag}-{suffix_n})" if cid_tag
+                             else f"{base_stem} ({suffix_n})")
+                suffix_n += 1
+            stem = candidate
+        used.add(f"{folder_name}/{stem}".lower())
+
+        voice = any(m[3] for m in msgs)
+        front = [f"source: {svc} export, sha256 {digest[:12]}"]
+        if cid:
+            front.append(f"conversation_id: {cid}")
+        if made:
+            front.append(f"created: {made:%Y-%m-%d}")
+        upd = _parse_dt(_first(c, UPDATED_KEYS), tz)
+        if upd:
+            front.append(f"updated: {upd:%Y-%m-%d}")
+
+        when_human = f"{made:%B} {made.day}, {made:%Y}" if made else "undated"
+        msg_word = "message" if len(msgs) == 1 else "messages"
+        body_lines = [
+            f"# {title}",
+            "",
+            f"*An old {svc} conversation, {when_human}. {len(msgs)} {msg_word}"
+            f"{', partly spoken' if voice else ''}. A record of what was said then, "
+            f"not of what is true now.*",
+            "",
+        ]
+        opening = ""
+        for role, dt, text, _ in msgs:
+            text, n = redact(text)
+            redactions += n
+            who = owner_name if role == "user" else assistant_name
+            stamp = f" · {dt:%Y-%m-%d %H:%M}" if dt else ""
+            body_lines += [f"**{who}**{stamp}", "", text, ""]
+            if role == "user" and not opening:
+                opening = " ".join(text.split())
+
+        page_text = _stamp_page(front, "\n".join(body_lines))
+        rel = f"{folder_name}/{stem}.md"
+        status = _write_page(out_dir / folder_name / f"{stem}.md", page_text, force=force)
+        if status == "skipped_edited":
+            skipped_edited.append(rel)
+        else:
+            counts[status] += 1
+
+        if len(opening) > 150:
+            opening = opening[:150].rsplit(" ", 1)[0] + "…"
+        opening_safe = opening.replace("[[", "[ [").replace("]]", "] ]")
+        link_title = title.replace("|", "/").replace("[[", "[ [").replace("]]", "] ]")
+        rows.append((folder_name, made, stem, link_title, len(msgs), voice, opening_safe))
+
+    folders_order = sorted({r[0] for r in rows}, key=lambda f: (1, 0) if f == "Undated" else (0, int(f)))
+    indexes: list[str] = []
+    for folder_name in folders_order:
+        mine = [r for r in rows if r[0] == folder_name]
+        conv_word = "conversation" if len(mine) == 1 else "conversations"
+        heading = f"# {svc} conversations, {folder_name}"
+        intro = (f"{len(mine)} {conv_word}, oldest first. Each line: date, title, "
+                 f"number of messages, then how {owner_name} opened it.")
+        idx_lines = [heading, "", intro]
+        month = None
+        for _, made, stem, link_title, n_msgs, voice, opening_safe in mine:
+            if made is not None:
+                ym = (made.year, made.month)
+                if ym != month:
+                    month = ym
+                    idx_lines += ["", f"## {made:%B %Y}", ""]
+                date_str = f"{made:%Y-%m-%d}"
+            else:
+                if month != "undated":
+                    month = "undated"
+                    idx_lines += ["", "## Undated", ""]
+                date_str = "undated"
+            msg_word = "message" if n_msgs == 1 else "messages"
+            tail = f" · “{opening_safe}”" if opening_safe else ""
+            idx_lines.append(
+                f"- {date_str} · [[{folder_name}/{stem}|{link_title}]] · {n_msgs} {msg_word}"
+                f"{' · spoken' if voice else ''}{tail}"
+            )
+        idx_front = [f"source: {svc} export, sha256 {digest[:12]}", f"year: {folder_name}"]
+        idx_text = _stamp_page(idx_front, "\n".join(idx_lines))
+        idx_name = f"Index {folder_name}.md"
+        status = _write_page(out_dir / idx_name, idx_text, force=force)
+        if status == "skipped_edited":
+            skipped_edited.append(idx_name)
+        else:
+            counts[status] += 1
+        indexes.append(idx_name)
+
+    dated = [r[1] for r in rows if r[1] is not None]
+    years = sorted({d.year for d in dated})
+    undated_count = sum(1 for r in rows if r[1] is None)
+    return {
+        "source": safe(str(source), 300),
+        "service": svc,
+        "sha256": digest,
+        "members": [safe(m, 300) for m in member_list],
+        "out_dir": str(out_dir),
+        "conversations": len(convs),
+        "pages": len(rows),
+        "skipped_empty": skipped_empty,
+        "written": counts["written"],
+        "updated": counts["updated"],
+        "unchanged": counts["unchanged"],
+        "overwritten": counts["overwritten"],
+        "skipped_edited": skipped_edited,
+        "indexes": indexes,
+        "years": years,
+        "undated": undated_count,
+        "earliest": f"{dated[0]:%Y-%m-%d}" if dated else None,
+        "latest": f"{dated[-1]:%Y-%m-%d}" if dated else None,
+        "redactions": redactions,
+        "other_branch_messages": other_branch_total,
+        "entries": entries_count,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("inspect"); p.add_argument("archive"); p.add_argument("--json", action="store_true")
+    p = sub.add_parser("unpack"); p.add_argument("source"); p.add_argument("out")
+    p.add_argument("--owner", default="Me"); p.add_argument("--tz", default="UTC")
+    p.add_argument("--service"); p.add_argument("--member")
+    p.add_argument("--all-branches", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("list"); p.add_argument("source"); p.add_argument("--member")
     p.add_argument("--all-branches", action="store_true"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("read"); p.add_argument("source"); p.add_argument("--member")
@@ -585,6 +1157,36 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"UNSAFE: {problem}")
                 print("safe to read" if report["safe"] else "refused: read nothing from it")
             return 0 if report["safe"] else 2
+
+        if args.cmd == "unpack":
+            summary_out = unpack(
+                Path(args.source), Path(args.out),
+                owner=args.owner, tz_name=args.tz, service=args.service,
+                member=args.member, all_branches=args.all_branches, force=args.force,
+            )
+            if args.json:
+                print(json.dumps(summary_out, indent=1))
+            else:
+                span = (f"{summary_out['earliest']} to {summary_out['latest']}"
+                        if summary_out["earliest"] else "undated")
+                print(f"{summary_out['service']} export (sha256 {summary_out['sha256'][:12]}…): "
+                      f"{summary_out['pages']} of {summary_out['conversations']} conversations unpacked "
+                      f"({span}) into {summary_out['out_dir']}")
+                print(f"files: {summary_out['written']} written, {summary_out['updated']} updated, "
+                      f"{summary_out['unchanged']} unchanged"
+                      + (f", {summary_out['overwritten']} overwritten" if summary_out["overwritten"] else "")
+                      + (f", {len(summary_out['skipped_edited'])} left untouched (edited)"
+                         if summary_out["skipped_edited"] else ""))
+                ob = summary_out["other_branch_messages"]
+                print(f"indexes: {', '.join(summary_out['indexes']) or 'none'}; "
+                      f"{summary_out['redactions']} redaction{'s' if summary_out['redactions'] != 1 else ''}"
+                      + (f"; {ob} off-branch message{'s' if ob != 1 else ''} left out"
+                         if ob else ""))
+                if summary_out["skipped_edited"]:
+                    print("left untouched (edited since unpacking; pass --force to overwrite):")
+                    for rel in summary_out["skipped_edited"]:
+                        print(f"  {rel}")
+            return 0
 
         if args.cmd == "coverage":
             report = coverage(Path(args.ledger))
