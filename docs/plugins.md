@@ -136,11 +136,14 @@ is.
 from a link answers the first call with `installable: false` and a `why`, and
 the confirm is a 409 that installs nothing.
 
-**`server`** is `{run: "<one line>"}` (a bare string is the same), run by
-`/bin/sh -c` in the plugin's folder. Without it, `server/main.py` is run with
-`python3`, or `server/main.js` with `node`; a `server/` with neither and no
-`run` is a warning and nothing runs. Another key under `server` is kept with
-a warning. **`icon`** is a path inside the folder to an `.svg`, `.webp`,
+**`server`** is `{run: "<one line>", always_on: false, memory_max: "512M"}`
+(a bare string is `{run: ...}`), run by `/bin/sh -c` in the plugin's folder.
+Without `run`, `server/main.py` is run with `python3`, or `server/main.js`
+with `node`; a `server/` with neither and no `run` is a warning and nothing
+runs. `always_on: true` keeps the server running instead of sleeping when idle;
+`memory_max` raises (or lowers) the transient unit's `MemoryMax` within `64M`
+to `8G` (whole-number `M` or `G`, default `512M`). Another key under `server`
+is kept with a warning. **`icon`** is a path inside the folder to an `.svg`, `.webp`,
 `.avif`, `.jpg` or `.png`; wrong is a warning and left out, and the files
 route serves it.
 
@@ -1015,17 +1018,20 @@ passed in `PORT` / `LOAM_PLUGIN_PORT` when sleeping on demand — and:
 | `LOAM_PLUGIN_BASE` | `/x/<id>/`, where the app reaches it |
 | `LOAM_PLUGIN_DATA` | `<Yours>/_data/<id>/`, its own files (made for it) |
 | `LOAM_PLUGIN_SETTINGS` | `<Yours>/_settings/<id>/<its settings file, or settings.md>` |
+| `LOAM_PLUGIN_MEMORY_MAX` | the unit's effective `MemoryMax` (`512M` default, or the manifest's `server.memory_max` up to `8G`) |
 | `LOAM_BROKER_URL` | the broker, as the app reaches it (`http://172.31.0.1:8932`) |
 | `LOAM_BROKER_TOKEN_FILE` | the file holding the broker's bearer token: a path, so the token is never a unit property `systemctl show` prints |
 | `LOAM_API` | the plugin interface version |
 | `LOAM_VAULT_DATA` | `<system>/Loam/data/<id>`, the plugin's folder in the vault, relative to it (for the broker's Files routes); an update keeps it (docs/update.md). Not made until the plugin writes there. Since 2026-11-16 |
 | `LOAM_VAULT_DATA_DIR` | the same folder as a host path |
 
-**Limits**: `MemoryMax=512M`, no swap, `TasksMax=256`, `NoNewPrivileges`
+**Limits**: `MemoryMax=512M` by default (a plugin whose server or subprocesses
+genuinely need more declares `server.memory_max` in `PLUGIN.md`, whole-number
+`M` or `G`, bounded to `64M`–`8G`, also exposed as `$LOAM_PLUGIN_MEMORY_MAX`),
+no swap, `TasksMax=256`, `NoNewPrivileges`
 (this user has sudo; a plugin's server never does), `OOMScoreAdjust=700`
 (every agent run is 800 and the broker 100: under pressure a plugin goes
-after the agents and before the broker). 512 MB on a 32 GB box is room for
-a small server and a ceiling on a runaway; raise `MEMORY_MAX` when a real plugin needs more. **Honest limit**:
+after the agents and before the broker). **Honest limit**:
 it runs as the same user as everything else, so the declaration is trust,
 not a wall, as for page code (spec v0).
 

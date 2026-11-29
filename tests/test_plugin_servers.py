@@ -113,6 +113,26 @@ m, w = manifest(base + "kind: [extension]\nserver: {always_on: true}\n")
 check("server.always_on alone is allowed without warning", m["server"] == {"always_on": True} and w == [], (m, w))
 check("server.always_on non-bool is refused",
       *refuses(lambda: manifest(base + "kind: [extension]\nserver: {always_on: yes}\n"), "server.always_on"))
+m, w = manifest(base + "kind: [extension]\nserver: {memory_max: 2g}\n")
+check("server.memory_max alone is allowed and canonicalized",
+      m["server"] == {"memory_max": "2G"} and w == [], (m, w))
+m, w = manifest(base + "kind: [extension]\nserver: {run: python3 server/main.py, memory_max: 8G}\n")
+check("server.memory_max at 8G ceiling is accepted",
+      m["server"] == {"run": "python3 server/main.py", "memory_max": "8G"} and w == [], (m, w))
+check("server.memory_max above 8G ceiling is refused",
+      *refuses(lambda: manifest(base + "kind: [extension]\nserver: {memory_max: 9G}\n"), "between 64M and 8G"))
+check("server.memory_max above 8192M is refused",
+      *refuses(lambda: manifest(base + "kind: [extension]\nserver: {memory_max: 8193M}\n"), "between 64M and 8G"))
+check("server.memory_max below 64M is refused",
+      *refuses(lambda: manifest(base + "kind: [extension]\nserver: {memory_max: 32M}\n"), "between 64M and 8G"))
+check("server.memory_max bad format is refused",
+      *refuses(lambda: manifest(base + "kind: [extension]\nserver: {memory_max: 1.5G}\n"), "server.memory_max"))
+check("server.memory_max non-string is refused",
+      *refuses(lambda: manifest(base + "kind: [extension]\nserver: {memory_max: 1024}\n"), "server.memory_max"))
+check("memory_max_for defensively defaults to 512M on invalid/over-ceiling raw specs",
+      (S.memory_max_for(None), S.memory_max_for({}), S.memory_max_for({"memory_max": "64G"}),
+       S.memory_max_for({"memory_max": "16M"}), S.memory_max_for({"memory_max": "4g"}))
+      == ("512M", "512M", "512M", "512M", "4G"))
 plugin("bad-icon", "extension", "icon: ../x.png\n", {"page/main.js": ""})
 check("an icon out of the folder is a warning and left out",
       "icon" not in row("bad-icon") and any("icon" in x for x in row("bad-icon")["warnings"]))
@@ -246,8 +266,9 @@ props = {a.split("=", 1)[1].split("=", 1)[0]: a.split("=", 2)[2] for a in argv
          if a.startswith("--property=")}
 check("...named loam-plugin-notes.service", "--unit=loam-plugin-notes.service" in argv)
 check("...capped at 512M, no swap, 256 tasks",
-      (props.get("MemoryMax"), props.get("MemorySwapMax"), props.get("TasksMax"))
-      == ("512M", "0", "256"), props)
+      (props.get("MemoryMax"), props.get("MemorySwapMax"), props.get("TasksMax"),
+       env.get("LOAM_PLUGIN_MEMORY_MAX"))
+      == ("512M", "0", "256", "512M"), (props, env.get("LOAM_PLUGIN_MEMORY_MAX")))
 check("...NoNewPrivileges, Restart=on-failure, SuccessExitStatus, 5 starts in 60 s",
       (props.get("NoNewPrivileges"), props.get("Restart"), props.get("SuccessExitStatus"),
        props.get("StartLimitBurst"), props.get("StartLimitIntervalSec"))
@@ -319,6 +340,23 @@ finally:
     S.stop = real_stop
 check("remove: its server stops while its folder is still there",
       order[:1] == [("stop", True)] and "loam-plugin-notes.service" not in fake.units, order)
+
+# plugin declaring server.memory_max gets that cap in systemd-run, env, and status
+plugin("heavy", "extension", "server: {run: python3 server/main.py, memory_max: 4G}\n",
+       {"server/main.py": "#\n"})
+P.set_on("heavy", True)
+fake.calls.clear()
+S.start("heavy", P.wanted_servers()["heavy"])
+heavy_argv = fake.started()[0] if fake.started() else []
+heavy_props = {a.split("=", 1)[1].split("=", 1)[0]: a.split("=", 2)[2] for a in heavy_argv
+               if a.startswith("--property=")}
+heavy_env = {a.split("=", 1)[1].split("=", 1)[0]: a.split("=", 2)[2] for a in heavy_argv
+             if a.startswith("--setenv=")}
+check("plugin declaring server.memory_max starts with that MemoryMax and LOAM_PLUGIN_MEMORY_MAX",
+      (heavy_props.get("MemoryMax"), heavy_env.get("LOAM_PLUGIN_MEMORY_MAX"),
+       row("heavy")["service"]["memory_max"]) == ("4G", "4G", "4G"),
+      (heavy_props.get("MemoryMax"), heavy_env.get("LOAM_PLUGIN_MEMORY_MAX"), row("heavy")["service"]))
+P.remove("heavy")
 
 # reconcile: always_on starts eagerly, on-demand stays asleep
 plugin("echo", "app", "server: {always_on: true}\n", {"server/main.py": "#\n"})

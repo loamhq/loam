@@ -86,7 +86,12 @@ request, stream or WebSocket in flight. Bind the port given in `PORT` /
 background work. If a server genuinely needs to stay running continuously
 (for example an outbound bot connection or long-lived in-memory state),
 declare `server: { always_on: true }` in `PLUGIN.md` (plugins with an
-external `contributes.box.listener` stay on by default). If a Python server
+external `contributes.box.listener` stay on by default). Each server runs
+under a default `512M` memory cap (`MemoryMax=512M`, no swap); if a server
+or a subprocess it spawns (for example a typesetter or media tool) genuinely
+needs more, declare `server: { memory_max: 2G }` in `PLUGIN.md` (whole-number
+`M` or `G` size, from `64M` up to `8G`; the effective limit is also passed to
+the server in `$LOAM_PLUGIN_MEMORY_MAX`). If a Python server
 runs from a local virtual environment (for example `server: { run: .venv/bin/python server/main.py }`),
 keep `pyproject.toml` and `uv.lock` (or `requirements.txt`) in the plugin folder
 and keep `.venv/` out of git: Loam automatically rebuilds `.venv` on reconcile
