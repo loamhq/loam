@@ -166,7 +166,7 @@ test('3. a failed turn is a system line that says what happened and what to do, 
 
   // The engine's own line ("<name>'s turn failed: …"), for another provider.
   const engine = failedTurnInfo({ id: 'm9', author: 'loam', kind: 'system', text: "Juniper's turn failed: 401 Unauthorized: token expired" }, { engineOf: (who) => who === 'Juniper' ? 'codex' : null, providers })
-  assert.equal(engine.summary, 'Juniper couldn’t reach Codex. Sign in again in Settings › Connections.')
+  assert.equal(engine.summary, 'Juniper couldn’t reach ChatGPT. Sign in again in Settings › Connections.')
   const limit = failedTurnInfo({ id: 'm8', author: 'iris', kind: 'message', engine: 'claude-code', model: '<synthetic>', text: 'API Error: 429 rate_limit_error' }, { agentName: () => 'Iris', providers })
   assert.equal(limit.action, 'providers')
   assert.match(limit.summary, /^You’ve reached the usage limit on Claude\./)

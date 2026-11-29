@@ -66,8 +66,8 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
 
   const now = Date.parse('2026-11-29T06:48:05Z')
   const twoProviders = [
-    { id: 'codex', name: 'Codex', connected: true },
-    { id: 'claude-code', name: 'Claude Code', connected: true },
+    { id: 'codex', name: 'Codex', connected: true, sign_in: { label: 'Sign in with ChatGPT' } },
+    { id: 'claude-code', name: 'Claude Code', connected: true, sign_in: { label: 'Sign in with Claude' } },
   ]
   const pt = failedTurnInfo(drawn[1], {
     agentName: () => 'Ada',
@@ -76,7 +76,7 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
     timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
   })
   assert.equal(pt.kind, 'limit')
-  assert.equal(pt.summary, 'You’ve reached the usage limit on your Codex Plus plan.')
+  assert.equal(pt.summary, 'You’ve reached the usage limit on your ChatGPT Plus plan.')
   assert.equal(pt.note, 'Resets tomorrow at 2:34 AM. Wait until then, or choose another model for this chat to continue now.')
   assert.equal(pt.canSwitchModel, true)
   assert.equal(pt.retryable, true)
@@ -88,6 +88,7 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
     now,
     timeContext: { locale: 'en-US', timeZone: 'America/New_York' },
   })
+  assert.equal(et.summary, 'You’ve reached the usage limit on your ChatGPT Plus plan.')
   assert.equal(et.note, 'Resets at 5:34 AM. Your message is saved — try again once it resets.')
   assert.equal(et.canSwitchModel, false)
   assert.equal(et.action, 'providers')
@@ -101,12 +102,21 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
   assert.equal(afterReset.note, 'The limit should have reset — you can try again now.')
 })
 
-test('provider errors for Claude, Antigravity, OpenCode and non-limit failures show plain meaning', () => {
+test('provider errors for Claude, Google, OpenCode and non-limit failures use Connections account names', () => {
   const providers = [
-    { id: 'claude-code', name: 'Claude Code', connected: true },
-    { id: 'antigravity', name: 'Antigravity', connected: true },
-    { id: 'opencode', name: 'OpenCode', connected: true },
+    { id: 'claude-code', name: 'Claude Code', connected: true, sign_in: { label: 'Sign in with Claude' } },
+    { id: 'codex', name: 'Codex', connected: true, sign_in: { label: 'Sign in with ChatGPT' } },
+    { id: 'antigravity', name: 'Antigravity', connected: true, sign_in: { label: 'Sign in with Google' } },
+    { id: 'opencode', name: 'OpenCode', connected: true, login: { plan: 'Fireworks & OpenCode Go' } },
   ]
+  const claudeMax = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'limit', engine: 'claude-code', plan: 'claude_max', retryable: true,
+    text: "Ada's turn failed: You've hit your usage limit",
+    error: "You've hit your usage limit",
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(claudeMax.summary, 'You’ve reached the usage limit on your Claude Max plan.')
+
   const agy = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
     failureKind: 'limit', engine: 'antigravity', retryable: true,
@@ -114,9 +124,17 @@ test('provider errors for Claude, Antigravity, OpenCode and non-limit failures s
     error: 'RESOURCE_EXHAUSTED: exhausted your capacity',
   }, { agentName: () => 'Ada', providers })
   assert.equal(agy.kind, 'limit')
-  assert.equal(agy.summary, 'You’ve reached the usage limit on Antigravity.')
+  assert.equal(agy.summary, 'You’ve reached the usage limit on your Google account.')
   assert.equal(agy.canSwitchModel, true)
   assert.equal(agy.retryable, true)
+
+  const agyPlan = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'limit', engine: 'antigravity', plan: 'ai_pro', retryable: true,
+    text: "Ada's turn failed: RESOURCE_EXHAUSTED: exhausted your capacity",
+    error: 'RESOURCE_EXHAUSTED: exhausted your capacity',
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(agyPlan.summary, 'You’ve reached the usage limit on your Google AI Pro plan.')
 
   const oc = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
@@ -126,6 +144,14 @@ test('provider errors for Claude, Antigravity, OpenCode and non-limit failures s
   }, { agentName: () => 'Ada', providers })
   assert.equal(oc.kind, 'limit')
   assert.equal(oc.summary, 'You’ve reached the usage limit on OpenCode.')
+
+  const ocGo = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'limit', engine: 'opencode', plan: 'OpenCode Go', retryable: true,
+    text: "Ada's turn failed: usage limit reached",
+    error: 'usage limit reached',
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(ocGo.summary, 'You’ve reached the usage limit on your OpenCode Go plan.')
 
   const overload = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
@@ -144,14 +170,14 @@ test('provider errors for Claude, Antigravity, OpenCode and non-limit failures s
     text: "Ada's turn failed: upstream protocol error",
     error: 'upstream protocol error',
   }, { agentName: () => 'Ada', providers })
-  assert.equal(generic.summary, 'Ada’s turn failed on Codex.')
+  assert.equal(generic.summary, 'Ada’s turn failed on ChatGPT.')
   assert.match(generic.note, /Your message is saved/)
 })
 
 test('providerLimitNotice shows a quiet pre-send line only while an account limit reset is still ahead', () => {
   const now = Date.parse('2026-11-29T06:48:05Z')
   const codex = {
-    id: 'codex', name: 'Codex', connected: true,
+    id: 'codex', name: 'Codex', connected: true, sign_in: { label: 'Sign in with ChatGPT' },
     usage: {
       status: 'rate_limit_reached',
       five_hour: { utilization: 1.0, resets_at: '2026-11-29T10:34:10Z' },
@@ -163,9 +189,9 @@ test('providerLimitNotice shows a quiet pre-send line only while an account limi
     timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
   })
   assert.deepEqual(active, {
-    provider: 'Codex',
+    provider: 'ChatGPT',
     resetsAt: '2026-11-29T10:34:10Z',
-    text: 'Codex limit reached · resets tomorrow at 2:34 AM',
+    text: 'ChatGPT limit reached · resets tomorrow at 2:34 AM',
     canSwitchModel: true,
   })
   assert.equal(providerLimitNotice(codex, { now: Date.parse('2026-11-29T10:35:00Z') }), null, 'silent once reset passed')

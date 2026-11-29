@@ -183,20 +183,30 @@ const QUOTA_ERROR_RE = /rate[_ ]?limit|usage[_ ]?limit|usagelimitexceeded|spend 
 const OVERLOAD_ERROR_RE = /overloaded|\b502\b|\b503\b|\b529\b|temporarily unavailable|service unavailable|no capacity/i
 const NETWORK_ERROR_RE = /could not reach|connection refused|connection reset|network error|timed out|\btimeout\b|econnreset|etimedout|enotfound|socket hang up/i
 const CONTEXT_ERROR_RE = /context length|context_length_exceeded|too many tokens|prompt is too long|maximum context/i
-// Claude Code's sign-in is the person's Claude account, so the line names Claude;
-// the others by the name Settings › Connections shows.
-const PROVIDER_WORDS = { 'claude-code': 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' }
+// Name the account the way Settings › Connections shows it to the owner
+// ("Sign in with Claude / ChatGPT / Google", or OpenCode), not the internal engine word.
+const PROVIDER_WORDS = { 'claude-code': 'Claude', codex: 'ChatGPT', antigravity: 'Google', opencode: 'OpenCode' }
+
+function accountFromSignIn(providerRow) {
+  const label = providerRow?.sign_in?.label
+  if (typeof label !== 'string') return null
+  const m = /^Sign in with\s+(.+)$/i.exec(label.trim())
+  return m ? m[1].trim() : null
+}
 
 function providerLabel(engine, providers = []) {
   if (!engine) return null
-  return PROVIDER_WORDS[engine] ?? providers.find((p) => p.id === engine)?.name ?? null
+  const row = providers.find((p) => p.id === engine)
+  return accountFromSignIn(row) ?? PROVIDER_WORDS[engine] ?? row?.name ?? null
 }
 
 function prettyPlan(plan, provider) {
   if (typeof plan !== 'string' || !plan.trim()) return null
-  const clean = plan.trim().replace(/^(?:claude|chatgpt|codex|openai|google|antigravity)[-_ ]+/i, '')
+  const clean = plan.trim().replace(/^(?:claude|chatgpt|codex|openai|google|antigravity|opencode)[-_ ]+/i, '')
   if (!clean) return null
-  const titled = clean.split(/[-_ ]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ')
+  const titled = clean.split(/[-_ ]+/).filter(Boolean).map((w) => (
+    w.toLowerCase() === 'ai' ? 'AI' : w[0].toUpperCase() + w.slice(1).toLowerCase()
+  )).join(' ')
   if (provider && titled.toLowerCase() === provider.toLowerCase()) return null
   return titled
 }
@@ -290,7 +300,11 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   }
   const provider = providerLabel(engine, providers)
   const providerRow = providers.find((p) => p.id === engine)
-  const plan = prettyPlan(message.plan ?? providerRow?.usage?.planType ?? providerRow?.usage?.subscription_type ?? providerRow?.login?.plan ?? null, provider)
+  const loginPlan = providerRow?.login?.plan ?? null
+  const usableLoginPlan = engine === 'opencode'
+    ? (typeof loginPlan === 'string' && /^opencode\b/i.test(loginPlan.trim()) && !loginPlan.includes('&') ? loginPlan : null)
+    : loginPlan
+  const plan = prettyPlan(message.plan ?? providerRow?.usage?.planType ?? providerRow?.usage?.subscription_type ?? usableLoginPlan ?? null, provider)
   const hasOtherProvider = providers.some((p) => p.connected && p.id && p.id !== engine)
   const retryable = Boolean(message.retryable && message.persona)
   const reach = provider ? `${agent} couldn’t reach ${provider}.` : `${agent} couldn’t reach their AI provider.`
@@ -300,7 +314,11 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   }
   if (explicitKind === 'limit' || (!explicitKind && QUOTA_ERROR_RE.test(raw))) {
     const reset = formatResetAt(message.resets_at ?? null, now, timeContext)
-    const target = provider && plan ? `your ${provider} ${plan} plan` : provider ? provider : 'your provider'
+    const target = provider && plan
+      ? `your ${provider} ${plan} plan`
+      : provider === 'Google'
+        ? 'your Google account'
+        : provider ? provider : 'your provider'
     const summary = `You’ve reached the usage limit on ${target}.`
     let note
     if (reset?.passed) {
