@@ -169,7 +169,7 @@ test('3. a failed turn is a system line that says what happened and what to do, 
   assert.equal(engine.summary, 'Juniper couldn’t reach Codex. Sign in again in Settings › Connections.')
   const limit = failedTurnInfo({ id: 'm8', author: 'iris', kind: 'message', engine: 'claude-code', model: '<synthetic>', text: 'API Error: 429 rate_limit_error' }, { agentName: () => 'Iris', providers })
   assert.equal(limit.action, 'providers')
-  assert.match(limit.summary, /^Claude has paused replies for now/)
+  assert.match(limit.summary, /^You’ve reached the usage limit on Claude\./)
   const other = failedTurnInfo({ id: 'm7', author: 'loam', kind: 'system', text: "Iris's turn failed: Process exited with status 1" }, { providers })
   assert.equal(other.summary, 'Iris’s turn didn’t finish. Send your message again, or ask another agent.')
   assert.equal(other.action, null, 'no button that would not help')

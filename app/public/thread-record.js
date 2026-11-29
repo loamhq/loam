@@ -89,7 +89,10 @@ export function applyThreadEvent(open, e) {
   if (e.type === 'turn.mark') {
     const persona = e.persona ?? null
     open.marks = (open.marks ?? []).filter((m) => (m.persona ?? null) !== persona)
-    if (e.text) open.marks.push({ persona, text: e.text, at: e.at })
+    if (e.text) {
+      const { type: _type, ...rest } = e
+      open.marks.push({ ...rest, persona, text: e.text, at: e.at })
+    }
   }
   if (e.type === 'thread.snapshot') {
     const previous = open.turns ?? [], turns = threadTurns(e)
@@ -288,7 +291,22 @@ export function withMarks(messages, marks) {
     if (!mark?.text) continue
     let at = out.findIndex((m) => m.streaming || (m.at && String(m.at) > String(mark.at)))
     if (at < 0) at = out.length
-    out.splice(at, 0, { id: `mark:${mark.persona ?? ''}`, kind: 'system', author: 'system', mark: true, persona: mark.persona ?? null, text: mark.text, at: mark.at })
+    out.splice(at, 0, {
+      id: `mark:${mark.persona ?? ''}`,
+      kind: 'system',
+      author: 'system',
+      mark: true,
+      persona: mark.persona ?? null,
+      text: mark.text,
+      at: mark.at,
+      ...(mark.kind ? { failureKind: mark.kind } : {}),
+      ...(mark.provider ? { engine: mark.provider } : {}),
+      ...(mark.plan ? { plan: mark.plan } : {}),
+      ...(mark.resets_at ? { resets_at: mark.resets_at } : {}),
+      ...(mark.error ? { error: mark.error } : {}),
+      ...(mark.message_id ? { message_id: mark.message_id } : {}),
+      ...(mark.retryable ? { retryable: true } : {}),
+    })
   }
   return out
 }

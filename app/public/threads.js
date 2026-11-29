@@ -7,7 +7,7 @@ import { formatDateTime, formatCalendarDate } from './time.js'
 import { menuSurface } from './menu-surface.js'
 import { threadSelection } from './thread-selection.js'
 import { threadIcons, threadGlyph, threadPersona, threadSubtitle, threadActivity, threadIconState, listeningPulse, listeningRecipients, paintMention, LISTENING_INSET, listeningInset } from './thread-identity.js'
-import { threadWaiting, replyChip, replyTimestamp, composerModel, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, formatSystemLine } from './thread-experience.js'
+import { threadWaiting, replyChip, replyTimestamp, composerModel, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, providerLimitNotice, formatSystemLine } from './thread-experience.js'
 import { createReplySteps, memberTakingTurn } from './thread-steps.js'
 import { authorMarkers } from './thread-authors.js'
 import { canReply, quoteLine, replyQuotes, replyGesture } from './thread-replies.js'
@@ -1589,13 +1589,34 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       load?.status === 'error' ? h('div', { class: 'tt-steps-retry muted', role: 'status' }, 'Steps couldn’t be loaded. ', button('Try again', () => st.open.replySteps.ensure(m.id, true), { class: 'quietlink' })) : null,
       ...permissions.map(permission), branchLinks(m))
   }
+  async function retryTurn(m) {
+    const o = st.open
+    if (!o || !m?.persona || o.retrying || o.sending) return
+    o.retrying = m.persona; o.error = ''; redraw()
+    try {
+      const row = await transport('POST', `${path(o.thread.id)}/retry`, {
+        persona: m.persona,
+        ...(m.message_id ? { message: m.message_id } : {}),
+      })
+      if (row?.id) updateRow(readThreadSummary(row))
+    } catch (e) { o.error = e.message }
+    finally {
+      if (o.retrying === m.persona) o.retrying = null
+      redraw()
+    }
+  }
   // A turn that failed with the provider's error is a system line, not the
   // agent speaking it: what happened, where to fix it, the raw words behind
   // Details (failedTurnInfo).
   function failedTurnLine(m, info) {
+    const o = st.open
+    const busy = Boolean(o?.retrying || o?.sending)
     return h('div', { class: 'exitline tt-system tt-system-failed', key: m.id, 'data-message-id': m.id, 'data-failure': info.kind },
       h('p', { class: 'tt-failed-summary', text: info.summary }),
+      info.note ? h('p', { class: 'tt-failed-note', text: info.note }) : null,
       h('div', { class: 'tt-failed-actions' },
+        info.canSwitchModel ? button('Choose another model', () => openConfiguration(), { class: 'pillbtn tt-failed-model' }) : null,
+        info.retryable ? button(o?.retrying === m.persona ? 'Trying again…' : 'Try again', () => retryTurn(m), { class: 'pillbtn tt-failed-retry', disabled: busy }) : null,
         info.action === 'providers' && openSettings ? button('Go to Connections', () => openSettings('providers'), { class: 'pillbtn tt-failed-go' }) : null,
         info.kind !== 'setup' ? h('details', { class: 'tt-failed-details', open: openMessages.has(`failed:${st.open.thread.id}:${m.id}`), ontoggle: (event) => { if (event.currentTarget.isConnected) { if (event.currentTarget.open) openMessages.add(`failed:${st.open.thread.id}:${m.id}`); else openMessages.delete(`failed:${st.open.thread.id}:${m.id}`) } } },
           h('summary', { text: 'Details' }),
@@ -1940,6 +1961,21 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       o.connectionDown ? button('Try again', () => wakeOpen({ resync: true, manual: true }), { class: 'noticerow-act tt-connection-retry' }) : null)
   }
 
+  function limitNotice(o, defaultMember) {
+    if (o.connection || !defaultMember?.engine) return null
+    // Do not duplicate the failed-turn limit card already visible in this thread.
+    if ((o.marks ?? []).some((m) => m.persona === defaultMember.persona && (m.kind === 'limit' || m.failureKind === 'limit'))) return null
+    const all = providerCatalog()
+    const provider = all.find((p) => p.id === defaultMember.engine)
+    const hasOtherProvider = all.some((p) => p.connected && p.id && p.id !== defaultMember.engine)
+    const info = providerLimitNotice(provider, { hasOtherProvider })
+    if (!info) return null
+    return h('div', { class: 'noticerow warn tt-limit-notice', role: 'status' },
+      h('span', { class: 'noticerow-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'tt-limit-notice-text', text: info.text }),
+      info.canSwitchModel ? button('Choose another model', () => openConfiguration(), { class: 'noticerow-act tt-limit-switch' }) : null)
+  }
+
   function thread() {
     const o = st.open
     if (!o) return emptyThread()
@@ -2042,6 +2078,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           listeners,
           o.error ? h('div', { class: 'banner', role: 'alert' }, o.error, o.createFailed ? button('Try creating again', () => create(o.thread.default, { promptTitle: o.promptTitle, promptBody: o.promptBody, placeholder: o.promptPlaceholder, draft: draft.value, source: o.replyTo?.thread ? o.replyTo : null })) : button('Refresh thread', () => open(o.thread.id))) : null,
           connectionNotice(o),
+          limitNotice(o, defaultMember),
           composingReply(), renderedComposer), compose.hint?.())),
       branchPanel(),
     ] })

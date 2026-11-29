@@ -410,6 +410,222 @@ def ended_sentence(persona: str, why: str) -> str:
             f"{ENDED_WHY.get(why, why)}")
 
 
+_AUTH_ERROR_RE = re.compile(
+    r"authenticat|oauth|expired|unauthori[sz]ed|\b401\b|\b403\b|"
+    r"api[_ ]?key|not logged in|log ?in again|sign ?in again|"
+    r"please run /login|credential|account (?:is )?on hold|account_on_hold|forbidden",
+    re.I,
+)
+_LIMIT_ERROR_RE = re.compile(
+    r"rate[_ ]?limit|usage[_ ]?limit|usagelimitexceeded|spend limit|"
+    r"usage credits|out of usage|out of credits|hit your (?:usage |monthly spend )?limit|"
+    r"usage exceeded|insufficient_quota|credit balance|\bquota\b|"
+    r"resource_exhausted|exhausted your capacity|\b429\b|"
+    r"billing_error|\bbilling\b|\bentitlement\b|\bsubscribe\b",
+    re.I,
+)
+
+
+def _turn_message_id(reason: str | None) -> str | None:
+    """Original message id for a message turn or a retry turn."""
+    raw = str(reason or "")
+    if threads.is_message_id(raw):
+        return raw
+    if raw.startswith("retry:") and threads.is_message_id(raw[6:]):
+        return raw[6:]
+    return None
+
+
+def _status_is_limited(status) -> bool:
+    if not isinstance(status, str):
+        return False
+    low = status.strip().lower()
+    return bool(low) and low not in ("allowed", "allowed_warning", "ok", "none")
+
+
+def _window_reset(window: dict) -> tuple[float | None, str | None]:
+    """Return ``(epoch, iso_utc)`` for a usage/rate-limit window, or ``(None, None)``."""
+    if not isinstance(window, dict):
+        return None, None
+    for key in ("resets_at_epoch", "resetsAt"):
+        val = window.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            iso = window.get("resets_at")
+            if not isinstance(iso, str) or not iso.strip():
+                iso = cfg.epoch_iso(val)
+            return float(val), iso
+    raw_iso = window.get("resets_at")
+    if isinstance(raw_iso, str) and raw_iso.strip():
+        from datetime import datetime  # noqa: PLC0415
+        try:
+            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
+            return dt.timestamp(), raw_iso.strip()
+        except ValueError:
+            return None, None
+    return None, None
+
+
+def _windows_from_usage(info: dict | None) -> list[dict]:
+    if not isinstance(info, dict):
+        return []
+    unified = info.get("unifiedWindows")
+    if isinstance(unified, dict):
+        return [w for w in unified.values() if isinstance(w, dict)]
+    out: list[dict] = []
+    for key, val in info.items():
+        if key in ("buckets", "credits", "spend") or not isinstance(val, dict):
+            continue
+        if "utilization" in val or "resets_at" in val or "resets_at_epoch" in val or "resetsAt" in val:
+            out.append(val)
+    buckets = info.get("buckets")
+    if isinstance(buckets, dict):
+        for val in buckets.values():
+            if isinstance(val, dict):
+                out.append(val)
+    return out
+
+
+def _usage_indicates_limit(info: dict | None) -> bool:
+    if not isinstance(info, dict):
+        return False
+    if _status_is_limited(info.get("status")):
+        return True
+    for win in _windows_from_usage(info):
+        util = win.get("utilization")
+        if isinstance(util, (int, float)) and not isinstance(util, bool) and util >= 0.995:
+            return True
+    return False
+
+
+def _pick_reset_iso(info: dict | None, *, now: float, require_future: bool) -> str | None:
+    if not isinstance(info, dict):
+        return None
+    windows = _windows_from_usage(info)
+    exhausted: list[tuple[float, str]] = []
+    other_future: list[tuple[float, str]] = []
+    for win in windows:
+        epoch, iso = _window_reset(win)
+        if epoch is None or not iso:
+            continue
+        if require_future and epoch <= now:
+            continue
+        util = win.get("utilization")
+        if isinstance(util, (int, float)) and not isinstance(util, bool) and util >= 0.995:
+            exhausted.append((epoch, iso))
+        elif epoch > now:
+            other_future.append((epoch, iso))
+    if exhausted:
+        # When multiple windows are at 100%, the latest reset is when replies unblock.
+        return max(exhausted, key=lambda item: item[0])[1]
+    top_epoch, top_iso = _window_reset(info)
+    if top_epoch is not None and top_iso and (not require_future or top_epoch > now):
+        return top_iso
+    if _status_is_limited(info.get("status")) and other_future:
+        return min(other_future, key=lambda item: item[0])[1]
+    return None
+
+
+def _plan_from_usage(info: dict | None) -> str | None:
+    if not isinstance(info, dict):
+        return None
+    for key in ("planType", "subscription_type", "plan"):
+        val = info.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _stored_provider_usage(engine: str | None) -> dict | None:
+    """Read the provider's cached usage file without spawning any CLI."""
+    try:
+        if engine == "codex":
+            import loam_codex  # noqa: PLC0415
+            return loam_codex.row_usage()
+        if engine == "claude-code":
+            return cfg.read_usage()
+        if engine == "antigravity":
+            import loam_antigravity  # noqa: PLC0415
+            return loam_antigravity.read_usage()
+    except Exception:  # noqa: BLE001 - best-effort enrichment only
+        return None
+    return None
+
+
+def _raw_error_text(result_event: dict | None, provider_error: str | None,
+                    synthetic_text: str | None) -> str:
+    candidates: list[str] = []
+    if isinstance(result_event, dict):
+        res = result_event.get("result")
+        if isinstance(res, str) and res.strip():
+            candidates.append(res.strip())
+        errs = result_event.get("errors")
+        if isinstance(errs, list):
+            joined = "; ".join(str(e).strip() for e in errs if str(e).strip())
+            if joined:
+                candidates.append(joined)
+    if isinstance(provider_error, str) and provider_error.strip():
+        candidates.append(provider_error.strip())
+    if isinstance(synthetic_text, str) and synthetic_text.strip():
+        candidates.append(synthetic_text.strip())
+    if candidates:
+        return candidates[0]
+    if isinstance(result_event, dict):
+        sub = result_event.get("subtype")
+        if isinstance(sub, str) and sub.strip() and sub != "success":
+            return sub.strip()
+    return "provider error"
+
+
+def classify_turn_failure(
+    persona: str,
+    engine: str | None,
+    *,
+    result_event: dict | None = None,
+    provider_error: str | None = None,
+    rate_limit: dict | None = None,
+    api_retry_error: str | None = None,
+    synthetic_error: str | None = None,
+    synthetic_text: str | None = None,
+    stored_usage: dict | None = None,
+    message_id: str | None = None,
+    retryable: bool = False,
+    now: float | None = None,
+) -> dict:
+    """Classify a failed turn into structured mark metadata plus a plain fallback line."""
+    at_now = time.time() if now is None else now
+    raw = _raw_error_text(result_event, provider_error, synthetic_text)
+    category = (synthetic_error or api_retry_error or "").strip().lower()
+    if _usage_indicates_limit(rate_limit) or category in ("rate_limit", "billing_error"):
+        kind = "limit"
+    elif category in ("authentication_failed", "account_on_hold") or _AUTH_ERROR_RE.search(raw):
+        kind = "signin"
+    elif _LIMIT_ERROR_RE.search(raw):
+        kind = "limit"
+    else:
+        kind = "provider_error"
+
+    resets_at = None
+    plan = None
+    if kind == "limit":
+        resets_at = _pick_reset_iso(rate_limit, now=at_now, require_future=False)
+        if resets_at is None:
+            resets_at = _pick_reset_iso(stored_usage, now=at_now, require_future=True)
+        plan = _plan_from_usage(rate_limit) or _plan_from_usage(stored_usage)
+
+    extra: dict = {
+        "kind": kind,
+        "provider": engine,
+        "error": raw,
+        "plan": plan,
+        "resets_at": resets_at,
+        "message_id": message_id,
+        "retryable": True if retryable else None,
+    }
+    extra = {k: v for k, v in extra.items() if v is not None}
+    text = f"{threads.display(persona)}'s turn failed: {raw}"
+    return {"kind": kind, "text": text, "error": raw, "extra": extra}
+
+
 def quiet_turn(turn: "Turn") -> bool:
     """A silent turn triggered by a job result has no thread message to post."""
     return str(getattr(turn, "reason", "")).startswith("job:")
@@ -945,6 +1161,47 @@ class ThreadEngine:
                    "attachments": note.get("attachments", [])}
         threads._write_atomic(self._submission_path(thread_id), json.dumps(request))
         self._finish_submission(request)
+        return self.summary(thread_id)
+
+    def retry_turn(self, thread_id: str, persona: str,
+                   message_id: str | None = None) -> dict:
+        """Retry a member's failed turn on the thread's current provider/model
+        without posting a duplicate message."""
+        self.finish_pending_submission(thread_id)
+        meta, msgs, _ = threads.read(thread_id)
+        if not isinstance(persona, str) or persona not in meta["members"]:
+            raise threads.ThreadError(400, "Choose a member of this thread.")
+        key = (thread_id, persona)
+        if key in self.turns:
+            raise threads.ThreadError(409, f"{threads.display(persona)} is already replying.")
+        if loam_agents.is_archived(persona, threads.AI_LABS):
+            raise threads.ThreadError(409, f"{threads.display(persona)} is archived.")
+        existing = (self._marks_all().get(thread_id) or {}).get(persona) or {}
+        target_id = message_id or existing.get("message_id")
+        target = None
+        if isinstance(target_id, str) and target_id:
+            target = next((m for m in msgs if m.get("id") == target_id), None)
+        if target is None:
+            target = next(
+                (m for m in reversed(msgs)
+                 if m.get("kind") != "system" and m.get("author") != persona),
+                None,
+            )
+        if target is None:
+            raise threads.ThreadError(409, "There is no message to try again.")
+        self.clear_mark(thread_id, persona)
+        reason = f"retry:{target['id']}"
+        ask_title = (
+            threads.can_auto_title(thread_id, meta)
+            and not any(m.get("kind") != "system" and m.get("author") == persona for m in msgs)
+        )
+        turn = Turn(
+            thread_id, persona, 0, reason,
+            attachments=list(target.get("attachments") or []),
+            auto_title=ask_title,
+        )
+        self.schedule(turn)
+        steps.log(f"{thread_id} {persona}: retrying {target['id']}")
         return self.summary(thread_id)
 
     def _finish_submission(self, request, *, enqueue=True):
@@ -1504,8 +1761,15 @@ class ThreadEngine:
         except OSError as exc:
             if not turn.dispatch and not getattr(self.broker, "remote", False):
                 self._record_turn_retried(turn, "failed")
-                self.mark(thread_id, turn.persona,
-                          f"{threads.display(turn.persona)}'s turn failed: {exc}")
+                active_engine = (self.turns.get(key) or {}).get("engine")
+                failure = classify_turn_failure(
+                    turn.persona, active_engine,
+                    provider_error=str(exc),
+                    stored_usage=_stored_provider_usage(active_engine),
+                    message_id=_turn_message_id(turn.reason),
+                    retryable=not turn.posted,
+                )
+                self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
                 return
             # A failed cursor or markdown write is retryable. Keep the
             # same intent at the head, even if a shutdown interrupts us.
@@ -1529,12 +1793,21 @@ class ThreadEngine:
                 # had already posted words.
                 text = (ended_sentence(turn.persona, "stopping")
                         if turn.posted else None)
+                if text:
+                    self.mark(thread_id, turn.persona, text)
+            elif isinstance(exc, NoSeat):
+                self.mark(thread_id, turn.persona, str(exc))
             else:
-                text = (str(exc) if isinstance(exc, NoSeat) else
-                        f"{threads.display(turn.persona)}'s turn failed: "
-                        f"{getattr(exc, 'message', None) or exc}")
-            if text:
-                self.mark(thread_id, turn.persona, text)
+                active_engine = (self.turns.get(key) or {}).get("engine")
+                raw_exc = str(getattr(exc, "message", None) or exc)
+                failure = classify_turn_failure(
+                    turn.persona, active_engine,
+                    provider_error=raw_exc,
+                    stored_usage=_stored_provider_usage(active_engine),
+                    message_id=_turn_message_id(turn.reason),
+                    retryable=not turn.posted,
+                )
+                self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
         finally:
             if turn.settle:
                 self._settle_inputs(key, [turn])
@@ -1785,6 +2058,12 @@ class ThreadEngine:
             cut = threads._num(kept.get("through"))
             unseen = [m for m in msgs if threads._num(m.get("id")) > cut
                       and m.get("author") != turn.persona]
+            if not unseen and str(turn.reason).startswith("retry:"):
+                retry_id = _turn_message_id(turn.reason)
+                if retry_id:
+                    retry_num = threads._num(retry_id)
+                    unseen = [m for m in msgs if threads._num(m.get("id")) >= retry_num
+                              and m.get("author") != turn.persona]
             shown = {m.get("id") for m in window}
             news = [m for m in unseen if m.get("id") in shown]
             unshown = len(unseen) - len(news)
@@ -1946,6 +2225,13 @@ class ThreadEngine:
         exit_reason = None
         waiting = False
         turn_open = True
+        rate_limit_info: dict | None = None
+        provider_error: str | None = None
+        api_retry_error: str | None = None
+        synthetic_error: str | None = None
+        synthetic_text: str | None = None
+        has_real_output = False
+        result_error: dict | None = None
         self.turns[turn.key]["turn_open"] = True
 
         def step(label: str, top: bool = True, ends: bool | None = None,
@@ -1996,7 +2282,7 @@ class ThreadEngine:
             A harness turn that said nothing is not a message: its steps go
             on to the reply that does say something, or, when none comes,
             into the full record alone (the end of ``run_turn``)."""
-            nonlocal reply
+            nonlocal reply, has_real_output
             if not reply.spoken():
                 if reply.did and more:
                     steps.COUNTS["carried"] += 1
@@ -2006,6 +2292,7 @@ class ThreadEngine:
             msg = self.post_reply(turn, session, reply, engine, model, why)
             posted.append(msg)
             reply = Reply()
+            has_real_output = False
             active = self.turns.get(turn.key)
             if active is not None:
                 active.pop("step", None)
@@ -2115,7 +2402,19 @@ class ThreadEngine:
                         turn.read_through = restore["messages"][-1]
                         self.turns[turn.key].setdefault("steered", []).extend(restore["messages"])
                     continue
-                if kind == "stream_event" and top:
+                if kind == "rate_limit_event":
+                    info = event.get("rate_limit_info") or event.get("rate_limit")
+                    if isinstance(info, dict):
+                        rate_limit_info = info
+                elif kind == "system" and event.get("subtype") == "provider_error":
+                    msg_text = event.get("message")
+                    if isinstance(msg_text, str) and msg_text.strip():
+                        provider_error = msg_text.strip()
+                elif kind == "system" and event.get("subtype") == "api_retry":
+                    err_cat = event.get("error")
+                    if isinstance(err_cat, str) and err_cat.strip():
+                        api_retry_error = err_cat.strip()
+                elif kind == "stream_event" and top:
                     inner = event.get("event") or {}
                     delta = inner.get("delta") or {}
                     if inner.get("type") == "content_block_delta" and \
@@ -2136,16 +2435,29 @@ class ThreadEngine:
                 elif kind == "assistant":
                     heard = True
                     empty_until = None
-                    for block in (event.get("message") or {}).get("content") or []:
+                    msg_obj = event.get("message") or {}
+                    is_synthetic = top and msg_obj.get("model") == "<synthetic>"
+                    if is_synthetic and isinstance(event.get("error"), str) and event["error"].strip():
+                        synthetic_error = event["error"].strip()
+                    for block in msg_obj.get("content") or []:
                         if not isinstance(block, dict):
                             continue
                         if block.get("type") == "text" and top:
                             text = block.get("text") or ""
-                            if turn.reclaims > 0 and not turn.reclaim_recorded and text.strip():
-                                self._record_turn_retried(
-                                    turn, "replied", session=session, provider=engine)
-                            reply.said(text)
+                            if is_synthetic:
+                                if text.strip():
+                                    synthetic_text = text.strip()
+                                if not synthetic_error:
+                                    reply.said(text)
+                            else:
+                                if text.strip():
+                                    has_real_output = True
+                                if turn.reclaims > 0 and not turn.reclaim_recorded and text.strip():
+                                    self._record_turn_retried(
+                                        turn, "replied", session=session, provider=engine)
+                                reply.said(text)
                         elif block.get("type") == "tool_use":
+                            has_real_output = True
                             label = step_label(block)
                             step(label if top else "↳ " + label, top)
                 elif kind in ("broker.permission_request",
@@ -2178,6 +2490,21 @@ class ThreadEngine:
                     active = self.turns.get(turn.key)
                     if active is not None:
                         active["turn_open"] = False
+                    ended_by_now = (active or {}).get("ended_by")
+                    subtype = event.get("subtype")
+                    is_err = (
+                        bool(event.get("is_error"))
+                        or (subtype not in (None, "success")
+                            and not (ended_by_now and subtype == "error_interrupted"))
+                        or (bool(synthetic_error) and not has_real_output)
+                    )
+                    if is_err and not ended_by_now:
+                        result_error = event
+                        if not has_real_output:
+                            if not synthetic_text and reply.spoken():
+                                synthetic_text = reply.spoken()
+                            reply.segments.clear()
+                            reply.ordered.clear()
                     behind = getattr(session, "working_behind", None)
                     more = (event["working_behind"] if "working_behind" in event
                             else bool(callable(behind) and behind()))
@@ -2249,10 +2576,30 @@ class ThreadEngine:
         # steered into it -- unless it died before a word came back: then
         # what it was shown is still news to the next turn, and nothing reads
         # as answered that was not (2026-11-14).
+        ended_by = (self.turns.get(turn.key) or {}).get("ended_by")
+        failure = None
+        if not ended_by and (
+            result_error is not None
+            or (provider_error and not posted and not reply.spoken())
+            or (synthetic_error and not posted and not has_real_output)
+        ):
+            failure = classify_turn_failure(
+                turn.persona, engine,
+                result_event=result_error,
+                provider_error=provider_error,
+                rate_limit=rate_limit_info,
+                api_retry_error=api_retry_error,
+                synthetic_error=synthetic_error,
+                synthetic_text=synthetic_text,
+                stored_usage=_stored_provider_usage(engine),
+                message_id=_turn_message_id(turn.reason),
+                retryable=not posted and not reply.spoken(),
+            )
         through = turn.read_through or through
         seen = through
-        if ended in ("exit", "closed") and not posted and not reply.spoken() \
-                and not (self.turns.get(turn.key) or {}).get("ended_by"):
+        if (ended in ("exit", "closed") or failure is not None) \
+                and not posted and not reply.spoken() \
+                and not ended_by:
             seen = (kept or {}).get("through") or "m0"
             if (ended == "exit" and exit_reason in RECLAIM_REASONS
                     and not reply.did
@@ -2264,7 +2611,8 @@ class ThreadEngine:
                     raise _Reclaimed(exit_reason)
                 self._record_turn_retried(turn, "exhausted", session=session,
                                           provider=engine, reason=exit_reason)
-            steps.log(f"{turn.thread_id} {turn.persona}: turn ended ({ended}) "
+            why_unseen = failure["kind"] if failure is not None else ended
+            steps.log(f"{turn.thread_id} {turn.persona}: turn ended ({why_unseen}) "
                       f"before any reply; its messages stay new to the next turn")
         due = self.summary_due(turn, session) if ended in ("result", "handed") else None
         threads.remember_session(turn.thread_id, turn.persona, session.id,
@@ -2292,7 +2640,6 @@ class ThreadEngine:
                       f"delivered now into session {session.id[:8]}")
             mark(session, turn.thread_id)
             return posted[-1] if posted else None
-        ended_by = (self.turns.get(turn.key) or {}).get("ended_by")
         if ended_by and ended != "result":
             # Ended from the app (2026-11-10): what it said stays, nothing
             # pretends it was a reply, no mention in it starts a turn, and
@@ -2316,12 +2663,12 @@ class ThreadEngine:
             # record and the stream get no message (2026-11-10).
             self.keep_unspoken(turn, session, reply, posted, through,
                                ended or "result")
-        turn.posted, turn.completed = bool(posted), ended == "result"
+        turn.posted, turn.completed = bool(posted), ended == "result" and failure is None
         if ended == "result" and not posted and quiet_turn(turn):
             # A job's result read and left unsaid (2026-11-18): the
             # persona's choice, and nothing goes into the thread.
-            steps.log(f"{turn.thread_id} {turn.persona}: {turn.reason} taken in "
-                      f"with no words; nothing posted")
+            steps.log(f"{turn.thread_id} {turn.persona}: {turn.reason} "
+                      f"{'failed (' + failure['kind'] + ')' if failure else 'taken in with no words'}; nothing posted")
         elif ended == "stopping" and not posted:
             # Cut by the broker's stop before a word (2026-11-19): its input
             # is kept on disk and given again when the broker starts, so
@@ -2329,6 +2676,11 @@ class ThreadEngine:
             steps.log(f"{turn.thread_id} {turn.persona}: turn cut by the "
                       f"broker's stop before any reply; its input is given "
                       f"again at the next start")
+        elif failure is not None:
+            # A turn that hit a provider usage limit, sign-in issue or error:
+            # state the cause on the mark instead of "ended without a reply".
+            self.mark(turn.thread_id, turn.persona,
+                      failure["text"], **failure["extra"])
         elif ended != "result" or not posted:
             # A turn that died, or finished saying nothing: a mark on the
             # turn in the app, never a line in the record (2026-11-19; a
@@ -2596,11 +2948,12 @@ class ThreadEngine:
         except OSError as exc:  # kept in memory still
             steps.log(f"marks: the record could not be written ({exc})")
 
-    def mark(self, thread_id: str, persona: str, text: str) -> dict:
+    def mark(self, thread_id: str, persona: str, text: str, **extra) -> dict:
         """Put ``text`` on ``persona``'s turn in this thread ("" for the
         thread's own), replacing the one before. Nothing is written in the
         record."""
-        row = {"persona": persona or None, "text": text, "at": threads.now_iso()}
+        row = {"persona": persona or None, "text": text, "at": threads.now_iso(),
+               **{k: v for k, v in extra.items() if v is not None}}
         self._marks_all().setdefault(thread_id, {})[persona or ""] = row
         self._marks_save()
         steps.log(f"{thread_id} {persona or '-'}: mark: {text}")

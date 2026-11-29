@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { applyThreadEvent, withMarks } from '../public/thread-record.js'
+import { failedTurnInfo, providerLimitNotice } from '../public/thread-experience.js'
 
 // A turn's mark (2026-11-19, batch B step 5): host state drawn on the turn,
 // never a message in the record.
@@ -34,4 +35,144 @@ test('a snapshot carries the marks; a cleared mark and the thread\'s own mark', 
   const drawn = withMarks([{ id: 'draft:bo', author: 'bo', streaming: true }], o.marks)
   assert.deepEqual(drawn.map((m) => m.id), ['mark:', 'draft:bo'], 'before a reply still coming in')
   assert.equal(withMarks(o.messages, []), o.messages)
+})
+
+test('a usage-limit mark preserves structured fields and formats the reset in the owner timezone', () => {
+  const o = open()
+  o.messages = [{ id: 'm1', author: 'owner', kind: 'message', text: 'Hello Ada', at: '2026-11-29T06:48:00Z' }]
+  const raw = "You've hit your usage limit. Upgrade to Pro, or try again at Nov 29th, 2026 2:34 AM."
+  applyThreadEvent(o, {
+    type: 'turn.mark',
+    persona: 'ada',
+    text: `Ada's turn failed: ${raw}`,
+    at: '2026-11-29T06:48:02Z',
+    kind: 'limit',
+    provider: 'codex',
+    plan: 'plus',
+    resets_at: '2026-11-29T10:34:10Z',
+    error: raw,
+    message_id: 'm1',
+    retryable: true,
+  })
+  const drawn = withMarks(o.messages, o.marks)
+  assert.equal(drawn.length, 2)
+  assert.equal(drawn[1].kind, 'system')
+  assert.equal(drawn[1].failureKind, 'limit')
+  assert.equal(drawn[1].engine, 'codex')
+  assert.equal(drawn[1].plan, 'plus')
+  assert.equal(drawn[1].resets_at, '2026-11-29T10:34:10Z')
+  assert.equal(drawn[1].message_id, 'm1')
+  assert.equal(drawn[1].retryable, true)
+
+  const now = Date.parse('2026-11-29T06:48:05Z')
+  const twoProviders = [
+    { id: 'codex', name: 'Codex', connected: true },
+    { id: 'claude-code', name: 'Claude Code', connected: true },
+  ]
+  const pt = failedTurnInfo(drawn[1], {
+    agentName: () => 'Ada',
+    providers: twoProviders,
+    now,
+    timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
+  })
+  assert.equal(pt.kind, 'limit')
+  assert.equal(pt.summary, 'You’ve reached the usage limit on your Codex Plus plan.')
+  assert.equal(pt.note, 'Resets tomorrow at 2:34 AM. Wait until then, or choose another model for this chat to continue now.')
+  assert.equal(pt.canSwitchModel, true)
+  assert.equal(pt.retryable, true)
+  assert.equal(pt.raw, raw)
+
+  const et = failedTurnInfo(drawn[1], {
+    agentName: () => 'Ada',
+    providers: [{ id: 'codex', name: 'Codex', connected: true }],
+    now,
+    timeContext: { locale: 'en-US', timeZone: 'America/New_York' },
+  })
+  assert.equal(et.note, 'Resets at 5:34 AM. Your message is saved — try again once it resets.')
+  assert.equal(et.canSwitchModel, false)
+  assert.equal(et.action, 'providers')
+
+  const afterReset = failedTurnInfo(drawn[1], {
+    agentName: () => 'Ada',
+    providers: twoProviders,
+    now: Date.parse('2026-11-29T10:35:00Z'),
+    timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
+  })
+  assert.equal(afterReset.note, 'The limit should have reset — you can try again now.')
+})
+
+test('provider errors for Claude, Antigravity, OpenCode and non-limit failures show plain meaning', () => {
+  const providers = [
+    { id: 'claude-code', name: 'Claude Code', connected: true },
+    { id: 'antigravity', name: 'Antigravity', connected: true },
+    { id: 'opencode', name: 'OpenCode', connected: true },
+  ]
+  const agy = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'limit', engine: 'antigravity', retryable: true,
+    text: "Ada's turn failed: RESOURCE_EXHAUSTED: exhausted your capacity",
+    error: 'RESOURCE_EXHAUSTED: exhausted your capacity',
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(agy.kind, 'limit')
+  assert.equal(agy.summary, 'You’ve reached the usage limit on Antigravity.')
+  assert.equal(agy.canSwitchModel, true)
+  assert.equal(agy.retryable, true)
+
+  const oc = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'limit', engine: 'opencode', retryable: true,
+    text: "Ada's turn failed: Free usage exceeded, subscribe to Go",
+    error: 'Free usage exceeded, subscribe to Go',
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(oc.kind, 'limit')
+  assert.equal(oc.summary, 'You’ve reached the usage limit on OpenCode.')
+
+  const overload = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'provider_error', engine: 'claude-code', retryable: true,
+    text: "Ada's turn failed: HTTP 529 overloaded",
+    error: 'HTTP 529 overloaded',
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(overload.kind, 'failed')
+  assert.equal(overload.summary, 'Claude is temporarily unavailable.')
+  assert.equal(overload.raw, 'HTTP 529 overloaded')
+  assert.equal(overload.retryable, true)
+
+  const generic = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'provider_error', engine: 'codex', retryable: true,
+    text: "Ada's turn failed: upstream protocol error",
+    error: 'upstream protocol error',
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(generic.summary, 'Ada’s turn failed on Codex.')
+  assert.match(generic.note, /Your message is saved/)
+})
+
+test('providerLimitNotice shows a quiet pre-send line only while an account limit reset is still ahead', () => {
+  const now = Date.parse('2026-11-29T06:48:05Z')
+  const codex = {
+    id: 'codex', name: 'Codex', connected: true,
+    usage: {
+      status: 'rate_limit_reached',
+      five_hour: { utilization: 1.0, resets_at: '2026-11-29T10:34:10Z' },
+    },
+  }
+  const active = providerLimitNotice(codex, {
+    now,
+    hasOtherProvider: true,
+    timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
+  })
+  assert.deepEqual(active, {
+    provider: 'Codex',
+    resetsAt: '2026-11-29T10:34:10Z',
+    text: 'Codex limit reached · resets tomorrow at 2:34 AM',
+    canSwitchModel: true,
+  })
+  assert.equal(providerLimitNotice(codex, { now: Date.parse('2026-11-29T10:35:00Z') }), null, 'silent once reset passed')
+  // Antigravity per-model bucket exhaustion must not trigger a blanket composer warning.
+  const agyBucketOnly = {
+    id: 'antigravity', name: 'Antigravity', connected: true,
+    usage: { buckets: { b1: { utilization: 1.0, resets_at: '2026-11-29T10:34:10Z' } } },
+  }
+  assert.equal(providerLimitNotice(agyBucketOnly, { now }), null)
 })

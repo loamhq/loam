@@ -177,23 +177,104 @@ export function ordinalDraft(rev) {
 }
 
 // Both provider error replies and engine failures render as system messages. Keep the raw error in Details.
-const PROVIDER_ERROR_RE = /^(?:Failed to authenticate|OAuth\b|API Error|Invalid API key|Authentication\b|Not logged in|Unauthorized\b|Credit balance|Rate limit|Could not reach)/i
-const AUTH_ERROR_RE = /authenticat|oauth|expired|unauthori[sz]ed|\b401\b|\b403\b|api[_ ]?key|not logged in|log ?in again|sign ?in again|credential/i
-const QUOTA_ERROR_RE = /rate[_ ]?limit|quota|\b429\b|credit balance|usage limit|billing/i
+const PROVIDER_ERROR_RE = /^(?:Failed to authenticate|OAuth\b|API Error|Invalid API key|Authentication\b|Not logged in|Unauthorized\b|Credit balance|Rate limit|Could not reach|You['’]ve hit your (?:usage |monthly spend )?limit|RESOURCE_EXHAUSTED|Free usage exceeded)/i
+const AUTH_ERROR_RE = /authenticat|oauth|expired|unauthori[sz]ed|\b401\b|\b403\b|api[_ ]?key|not logged in|log ?in again|sign ?in again|please run \/login|credential|account (?:is )?on hold|account_on_hold|forbidden/i
+const QUOTA_ERROR_RE = /rate[_ ]?limit|usage[_ ]?limit|usagelimitexceeded|spend limit|usage credits|out of usage|out of credits|hit your (?:usage |monthly spend )?limit|usage exceeded|insufficient_quota|credit balance|\bquota\b|resource_exhausted|exhausted your capacity|\b429\b|billing_error|\bbilling\b|\bentitlement\b|\bsubscribe\b/i
+const OVERLOAD_ERROR_RE = /overloaded|\b502\b|\b503\b|\b529\b|temporarily unavailable|service unavailable|no capacity/i
+const NETWORK_ERROR_RE = /could not reach|connection refused|connection reset|network error|timed out|\btimeout\b|econnreset|etimedout|enotfound|socket hang up/i
+const CONTEXT_ERROR_RE = /context length|context_length_exceeded|too many tokens|prompt is too long|maximum context/i
 // Claude Code's sign-in is the person's Claude account, so the line names Claude;
 // the others by the name Settings › Connections shows.
-const PROVIDER_WORDS = { 'claude-code': 'Claude' }
+const PROVIDER_WORDS = { 'claude-code': 'Claude', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' }
 
-export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () => null, providers = [] } = {}) {
+function providerLabel(engine, providers = []) {
+  if (!engine) return null
+  return PROVIDER_WORDS[engine] ?? providers.find((p) => p.id === engine)?.name ?? null
+}
+
+function prettyPlan(plan, provider) {
+  if (typeof plan !== 'string' || !plan.trim()) return null
+  const clean = plan.trim().replace(/^(?:claude|chatgpt|codex|openai|google|antigravity)[-_ ]+/i, '')
+  if (!clean) return null
+  const titled = clean.split(/[-_ ]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ')
+  if (provider && titled.toLowerCase() === provider.toLowerCase()) return null
+  return titled
+}
+
+export function formatResetAt(resetsAt, now = Date.now(), timeContext) {
+  if (!resetsAt) return null
+  const t = typeof resetsAt === 'number' ? resetsAt : Date.parse(resetsAt)
+  if (!Number.isFinite(t)) return null
+  if (t <= now) return { passed: true, text: null }
+  const clock = formatTime(t, timeContext)
+  if (!clock) return null
+  const day = calendarDay(t, timeContext), today = calendarDay(now, timeContext)
+  if (day && today) {
+    const diff = day.number - today.number
+    if (diff === 0) return { passed: false, text: `at ${clock}` }
+    if (diff === 1) return { passed: false, text: `tomorrow at ${clock}` }
+    if (diff > 1 && diff < 7) return { passed: false, text: `${formatDate(t, { weekday: 'short' }, timeContext)} at ${clock}` }
+    return { passed: false, text: `${formatDate(t, { month: 'short', day: 'numeric' }, timeContext)} at ${clock}` }
+  }
+  return { passed: false, text: `at ${clock}` }
+}
+
+const USAGE_NON_WINDOWS = new Set(['provider', 'seen_at', 'session_id', 'status', 'is_using_overage', 'credits', 'planType', 'subscription_type', 'source', 'account', 'buckets', 'spend'])
+
+function windowResetMs(win) {
+  if (!win || typeof win !== 'object' || Array.isArray(win)) return null
+  if (typeof win.resets_at_epoch === 'number' && Number.isFinite(win.resets_at_epoch)) return win.resets_at_epoch * 1000
+  if (typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt)) return win.resetsAt * 1000
+  const t = Date.parse(win.resets_at ?? '')
+  return Number.isFinite(t) ? t : null
+}
+
+// Quiet pre-send composer indicator when the stored usage reading already
+// reports an exhausted account window whose reset time is still ahead.
+export function providerLimitNotice(provider, { now = Date.now(), timeContext, hasOtherProvider = false } = {}) {
+  if (!provider?.connected || !provider.usage || typeof provider.usage !== 'object') return null
+  const usage = provider.usage
+  const status = typeof usage.status === 'string' ? usage.status.trim().toLowerCase() : ''
+  const statusLimited = Boolean(status) && !['allowed', 'allowed_warning', 'ok', 'none'].includes(status)
+  const exhausted = [], future = []
+  for (const [key, win] of Object.entries(usage)) {
+    if (USAGE_NON_WINDOWS.has(key) || !win || typeof win !== 'object' || Array.isArray(win)) continue
+    const resetMs = windowResetMs(win)
+    if (resetMs === null || resetMs <= now) continue
+    if (typeof win.utilization === 'number' && Number.isFinite(win.utilization) && win.utilization >= 0.995) {
+      exhausted.push(resetMs)
+    } else {
+      future.push(resetMs)
+    }
+  }
+  let resetMs = null
+  if (exhausted.length) resetMs = Math.max(...exhausted)
+  else if (statusLimited && future.length) resetMs = Math.min(...future)
+  if (resetMs === null) return null
+  const reset = formatResetAt(resetMs, now, timeContext)
+  if (!reset || reset.passed || !reset.text) return null
+  const label = providerLabel(provider.id, [provider]) ?? provider.name ?? 'Provider'
+  return {
+    provider: label,
+    resetsAt: new Date(resetMs).toISOString().replace('.000Z', 'Z'),
+    text: `${label} limit reached · resets ${reset.text}`,
+    canSwitchModel: Boolean(hasOtherProvider),
+  }
+}
+
+export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () => null, providers = [], now = Date.now(), timeContext } = {}) {
   if (!message || message.streaming) return null
   let agent, raw, engine = message.engine ?? null
+  const explicitKind = message.failureKind ?? null
   if (message.kind === 'system') {
     if (message.text === 'Connect a provider in Settings › Connections to start a reply.') {
-      return { kind: 'setup', summary: message.text, raw: message.text, action: 'providers' }
+      return { kind: 'setup', summary: message.text, note: null, raw: message.text, action: 'providers', canSwitchModel: false, retryable: false }
     }
     const m = /^(.+?)['’]s turn failed:\s*([\s\S]+)$/.exec(String(message.text ?? '').trim())
-    if (!m) return null
-    agent = m[1].trim(); raw = m[2].trim(); engine ??= engineOf(agent)
+    if (!m && !explicitKind) return null
+    agent = m ? m[1].trim() : (message.persona ? agentName(message.persona) : 'The agent')
+    raw = (typeof message.error === 'string' && message.error.trim()) || (m ? m[2].trim() : String(message.text ?? '').trim())
+    engine ??= engineOf(agent)
   } else {
     const text = String(message.text ?? '').trim()
     if (message.model !== '<synthetic>') {
@@ -207,11 +288,73 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     agent = agentName(message.author)
     raw = text || 'The turn ended without a reply.'
   }
-  const provider = PROVIDER_WORDS[engine] ?? providers.find((p) => p.id === engine)?.name ?? null
+  const provider = providerLabel(engine, providers)
+  const providerRow = providers.find((p) => p.id === engine)
+  const plan = prettyPlan(message.plan ?? providerRow?.usage?.planType ?? providerRow?.usage?.subscription_type ?? providerRow?.login?.plan ?? null, provider)
+  const hasOtherProvider = providers.some((p) => p.connected && p.id && p.id !== engine)
+  const retryable = Boolean(message.retryable && message.persona)
   const reach = provider ? `${agent} couldn’t reach ${provider}.` : `${agent} couldn’t reach their AI provider.`
-  if (AUTH_ERROR_RE.test(raw)) return { kind: 'signin', agent, engine, provider, raw, summary: `${reach} Sign in again in Settings › Connections.`, action: 'providers' }
-  if (QUOTA_ERROR_RE.test(raw)) return { kind: 'limit', agent, engine, provider, raw, summary: `${provider ?? 'The provider'} has paused replies for now. Try again later, or see Settings › Connections.`, action: 'providers' }
-  return { kind: 'failed', agent, engine, provider, raw, summary: `${agent}’s turn didn’t finish. Send your message again, or ask another agent.`, action: null }
+
+  if (explicitKind === 'signin' || (!explicitKind && AUTH_ERROR_RE.test(raw))) {
+    return { kind: 'signin', agent, engine, provider, raw, summary: `${reach} Sign in again in Settings › Connections.`, note: null, action: 'providers', canSwitchModel: false, retryable }
+  }
+  if (explicitKind === 'limit' || (!explicitKind && QUOTA_ERROR_RE.test(raw))) {
+    const reset = formatResetAt(message.resets_at ?? null, now, timeContext)
+    const target = provider && plan ? `your ${provider} ${plan} plan` : provider ? provider : 'your provider'
+    const summary = `You’ve reached the usage limit on ${target}.`
+    let note
+    if (reset?.passed) {
+      note = 'The limit should have reset — you can try again now.'
+    } else if (reset?.text) {
+      note = hasOtherProvider
+        ? `Resets ${reset.text}. Wait until then, or choose another model for this chat to continue now.`
+        : `Resets ${reset.text}. Your message is saved — try again once it resets.`
+    } else {
+      note = hasOtherProvider
+        ? 'Wait for your quota to reset, or choose another model for this chat to continue now.'
+        : 'Your message is saved — try again once your quota resets, or check Settings › Connections.'
+    }
+    return {
+      kind: 'limit', agent, engine, provider, plan, resetsAt: message.resets_at ?? null, raw,
+      summary, note, action: hasOtherProvider ? 'model' : 'providers',
+      canSwitchModel: hasOtherProvider, retryable,
+    }
+  }
+  if (OVERLOAD_ERROR_RE.test(raw)) {
+    return {
+      kind: 'failed', agent, engine, provider, raw,
+      summary: `${provider ?? 'The provider'} is temporarily unavailable.`,
+      note: hasOtherProvider
+        ? 'Your message is saved — try again in a moment, or choose another model for this chat.'
+        : 'Your message is saved — try again in a moment.',
+      action: hasOtherProvider ? 'model' : null, canSwitchModel: hasOtherProvider, retryable,
+    }
+  }
+  if (NETWORK_ERROR_RE.test(raw)) {
+    return {
+      kind: 'failed', agent, engine, provider, raw,
+      summary: `${agent} couldn’t reach ${provider ?? 'the provider'}.`,
+      note: 'Your message is saved — try again in a moment.',
+      action: null, canSwitchModel: false, retryable,
+    }
+  }
+  if (CONTEXT_ERROR_RE.test(raw)) {
+    return {
+      kind: 'failed', agent, engine, provider, raw,
+      summary: `This message is too long for ${provider ?? 'this model'}’s current context.`,
+      note: 'Try a shorter message, or start a new chat.',
+      action: null, canSwitchModel: false, retryable: false,
+    }
+  }
+  if (explicitKind === 'provider_error') {
+    return {
+      kind: 'failed', agent, engine, provider, raw,
+      summary: `${agent}’s turn failed${provider ? ` on ${provider}` : ''}.`,
+      note: 'Your message is saved — try again, or open Details to see what the provider reported.',
+      action: null, canSwitchModel: hasOtherProvider, retryable,
+    }
+  }
+  return { kind: 'failed', agent, engine, provider, raw, summary: `${agent}’s turn didn’t finish. Send your message again, or ask another agent.`, note: null, action: null, canSwitchModel: false, retryable }
 }
 
 // Loam's lines include draft, thread and message IDs for the agents reading

@@ -2341,6 +2341,11 @@ class Server:
             writer.write(response(200, summary))
             await writer.drain()
             return
+        if rest == ["retry"] and method == "POST":
+            summary = engine.retry_turn(thread_id, payload.get("persona"), payload.get("message"))
+            writer.write(response(200, summary))
+            await writer.drain()
+            return
         if rest == ["branch"] and method == "POST":
             persona = payload.get("persona")
             if persona is not None and not isinstance(persona, str):
