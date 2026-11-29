@@ -431,7 +431,9 @@ wake automatically on the first request that needs them:
   or their loopback `LOAM_PLUGIN_URL`, and go back to sleep after ten quiet
   minutes with no active request, stream, or WebSocket in flight. Plugins that
   need to stay running continuously declare `server.always_on: true` (and
-  plugins declaring an external `box.listener` stay on by default). When a
+  plugins declaring an external `box.listener` stay on by default); plugins
+  whose workloads need more than the default `512M` memory cap declare
+  `server.memory_max` (whole-number `M` or `G`, from `64M` up to `8G`). When a
   plugin server uses a local Python virtual environment (such as `.venv/bin/python`),
   reconciliation and wake verify that the environment matches this server's
   Python and rebuild it automatically from `uv.lock`/`pyproject.toml`

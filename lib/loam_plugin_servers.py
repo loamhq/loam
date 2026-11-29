@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -44,6 +45,9 @@ PORTS = range(9100, 9300)           # front ports: stable across restarts (LOAM_
 BACKEND_PORTS = range(9300, 9500)   # backend ports for on-demand servers behind plugin-gateway
 BACKEND_PORT_OFFSET = 200
 MEMORY_MAX = "512M"
+MEMORY_MIN_MB = 64
+MEMORY_MAX_CEILING_MB = 8192        # 8G ceiling for manifest server.memory_max
+_MEMORY_RE = re.compile(r"^([1-9][0-9]*)([MG])$", re.I)
 TASKS_MAX = 256
 OOM_SCORE = 700                     # after agents (800), before core (100); lib/loam_config.py
 RESTART_SEC = 2
@@ -446,6 +450,23 @@ def run(args: list[str]) -> subprocess.CompletedProcess:
                           env=_env())
 
 
+def memory_max_for(want: dict | None) -> str:
+    """Effective MemoryMax for a plugin server: ``want["memory_max"]`` when
+    valid and within [64M, 8G], otherwise the default ``MEMORY_MAX`` (512M)."""
+    raw = want.get("memory_max") if isinstance(want, dict) else None
+    if not isinstance(raw, str):
+        return MEMORY_MAX
+    m = _MEMORY_RE.match(raw.strip())
+    if not m:
+        return MEMORY_MAX
+    amount = int(m.group(1))
+    unit = m.group(2).upper()
+    mb = amount * 1024 if unit == "G" else amount
+    if not (MEMORY_MIN_MB <= mb <= MEMORY_MAX_CEILING_MB):
+        return MEMORY_MAX
+    return f"{amount}{unit}"
+
+
 def environment(pid: str, want: dict, port: int) -> dict[str, str]:
     yours = _yours_root()
     data = yours / _DATA_DIR / pid
@@ -469,6 +490,7 @@ def environment(pid: str, want: dict, port: int) -> dict[str, str]:
         # keys, resolved; absent when it declares none (lib/loam_keys.py).
         "LOAM_PLUGIN_KEYS": str(private / "keys.env"),
         "LOAM_PLUGIN_FACTS": str(lc.ROOT / "bin" / "plugin-facts"),
+        "LOAM_PLUGIN_MEMORY_MAX": memory_max_for(want),
         "LOAM_LIB": str(lc.ROOT / "lib"),
         "LOAM_BROKER_URL": f"http://{cfg.BIND_ADDR}:{cfg.PORT}",
         "LOAM_BROKER_TOKEN_FILE": str(cfg.TOKEN_PATH),
@@ -492,10 +514,11 @@ def vault_data(pid: str) -> str:
 
 def argv(pid: str, want: dict, port: int) -> list[str]:
     restart = "always" if want.get("always_on") else "on-failure"
+    mem_max = memory_max_for(want)
     out = ["systemd-run", "--user", f"--unit={unit(pid)}",
            f"--description=Loam plugin server: {pid}",
            f"--property=WorkingDirectory={want['folder']}",
-           f"--property=MemoryMax={MEMORY_MAX}",
+           f"--property=MemoryMax={mem_max}",
            "--property=MemorySwapMax=0",
            f"--property=TasksMax={TASKS_MAX}",
            f"--property=OOMScoreAdjust={OOM_SCORE}",
@@ -573,6 +596,7 @@ def status(
     *,
     wanted: bool | None = None,
     always_on: bool | None = None,
+    memory_max: str | None = None,
 ) -> dict:
     props = props if props is not None else _show([pid]).get(pid, {})
     state = _state(props)
@@ -580,7 +604,7 @@ def status(
         state = "asleep"
     out = {"state": state, "unit": unit(pid), "port": read_ports().get(pid),
            "url": f"/x/{pid}/", "pid": None, "restarts": 0, "since": None,
-           "memory_max": MEMORY_MAX}
+           "memory_max": memory_max or MEMORY_MAX}
     if always_on is not None:
         out["always_on"] = bool(always_on)
     try:
@@ -698,7 +722,8 @@ def annotate(rows: list[dict], logs: bool = False) -> list[dict]:
         wanted = bool(r.get("on") and r.get("switch") == "plugin")
         always_on = bool(spec.get("always_on"))
         svc = status(r["id"], shown.get(r["id"], {}), with_logs=logs,
-                     wanted=wanted, always_on=always_on)
+                     wanted=wanted, always_on=always_on,
+                     memory_max=memory_max_for(spec))
         svc["wanted"] = wanted
         svc["run"] = spec["run"]
         if wanted:
@@ -731,7 +756,7 @@ def prepare_on_demand(pid: str, want: dict, reset: bool = False) -> dict:
         run(["systemctl", "--user", "stop", unit(pid)])
         run(["systemctl", "--user", "reset-failed", unit(pid)])
     notify_gateway()
-    return status(pid, wanted=True, always_on=False)
+    return status(pid, wanted=True, always_on=False, memory_max=memory_max_for(want))
 
 
 def start(pid: str, want: dict, fresh: bool = False, port: int | None = None) -> dict:
@@ -741,8 +766,10 @@ def start(pid: str, want: dict, fresh: bool = False, port: int | None = None) ->
         return {"state": "unmanaged"}
     props = _show([pid]).get(pid, {})
     state = _state(props)
+    mem_max = memory_max_for(want)
     if state in ("running", "starting") and not fresh:
-        return status(pid, props, wanted=True, always_on=bool(want.get("always_on")))
+        return status(pid, props, wanted=True, always_on=bool(want.get("always_on")),
+                      memory_max=mem_max)
     env_res = plugin_env.ensure_ready(pid, want["folder"], want["run"], force_retry=fresh)
     if not env_res["ok"]:
         raise ServerError(f"{pid}'s server cannot start: {env_res['reason']}")
@@ -755,7 +782,8 @@ def start(pid: str, want: dict, fresh: bool = False, port: int | None = None) ->
         raise ServerError(f"systemd-run refused {unit(pid)}: "
                           f"{(done.stderr or done.stdout).strip()[-400:]}")
     notify_gateway()
-    return status(pid, wanted=True, always_on=bool(want.get("always_on")))
+    return status(pid, wanted=True, always_on=bool(want.get("always_on")),
+                  memory_max=mem_max)
 
 
 def loaded_units() -> list[str]:

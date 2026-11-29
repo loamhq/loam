@@ -42,6 +42,12 @@ MEMORY_FILES = ("memory.md",)
 # server/main.js is run by python3 or node.
 SERVER_DEFAULTS = (("server/main.py", "python3 server/main.py"),
                    ("server/main.js", "node server/main.js"))
+# Server memory ceiling bounds (2026-11-28): default is 512M (loam_plugin_servers.MEMORY_MAX);
+# a plugin whose server or subprocesses genuinely need more declares `server.memory_max`
+# in M or G, within [64M, 8G].
+SERVER_MEMORY_MIN_MB = 64
+SERVER_MEMORY_MAX_MB = 8192
+SERVER_MEMORY_RE = re.compile(r"^([1-9][0-9]*)([MG])$", re.I)
 # A plugin's icon (Apps, Settings > Plugins): a picture inside its folder.
 ICON = re.compile(r"^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:svg|webp|avif|jpe?g|png)$",
                   re.I)
@@ -981,12 +987,34 @@ def words_of(data: dict, kind: list[str], folder: Path | None,
     return out
 
 
+def parse_server_memory_max(value) -> str:
+    """Validate and canonicalize ``server.memory_max`` (e.g. ``2G``, ``1536M``).
+    Accepts whole-number M or G sizes between 64M and 8G."""
+    if not isinstance(value, str):
+        raise ManifestError("`server.memory_max` is a size in M or G, between 64M and 8G "
+                            "(for example 1G or 2048M)")
+    raw = value.strip()
+    m = SERVER_MEMORY_RE.match(raw)
+    if not m:
+        raise ManifestError("`server.memory_max` is a size in M or G, between 64M and 8G "
+                            f"(for example 1G or 2048M), not {raw!r}")
+    amount = int(m.group(1))
+    unit = m.group(2).upper()
+    mb = amount * 1024 if unit == "G" else amount
+    if not (SERVER_MEMORY_MIN_MB <= mb <= SERVER_MEMORY_MAX_MB):
+        raise ManifestError(f"`server.memory_max` must be between {SERVER_MEMORY_MIN_MB}M "
+                            f"and {SERVER_MEMORY_MAX_MB // 1024}G (got {raw!r})")
+    return f"{amount}{unit}"
+
+
 def server_of(value, warnings: list[str]) -> dict | None:
-    """The manifest's ``server``: ``{run: "<command>", always_on: false}``.
+    """The manifest's ``server``: ``{run: "<command>", always_on: false, memory_max: "512M"}``.
     ``always_on: true`` keeps the server running instead of sleeping when idle
     (default: false — starts on first request and sleeps after a quiet period).
-    ``always_on`` may be given without ``run`` when a default server entry
-    point (server/main.py or server/main.js) exists. ``None`` when absent."""
+    ``memory_max`` raises (or lowers) the transient unit's ``MemoryMax`` within
+    64M..8G (default: 512M). ``always_on`` or ``memory_max`` may be given
+    without ``run`` when a default server entry point (server/main.py or
+    server/main.js) exists. ``None`` when absent."""
     if value is None:
         return None
     if isinstance(value, str):
@@ -998,18 +1026,20 @@ def server_of(value, warnings: list[str]) -> dict | None:
         if not isinstance(value["always_on"], bool):
             raise ManifestError("`server.always_on` is true or false")
         out["always_on"] = value["always_on"]
+    if "memory_max" in value:
+        out["memory_max"] = parse_server_memory_max(value["memory_max"])
     run = value.get("run")
     if run is not None:
         if not isinstance(run, str) or not run.strip() or "\n" in run.strip():
             raise ManifestError("`server.run` is the one line that starts its server, "
                                 "run in the plugin's folder (python3 server/main.py)")
         out["run"] = run.strip()
-    elif "always_on" not in value:
+    elif "always_on" not in value and "memory_max" not in value:
         raise ManifestError("`server.run` is the one line that starts its server, "
                             "run in the plugin's folder (python3 server/main.py)")
     for k, v in value.items():
-        if k not in ("run", "always_on"):
-            warnings.append(f"server.{k} is not a server field (run, always_on); kept as given")
+        if k not in ("run", "always_on", "memory_max"):
+            warnings.append(f"server.{k} is not a server field (run, always_on, memory_max); kept as given")
             out[k] = v
     return out
 
@@ -1058,21 +1088,22 @@ def _default_always_on(row: dict) -> bool:
 
 
 def server_spec(row: dict) -> dict | None:
-    """What a row would run: ``{"run", "default", "always_on"}``, or ``None``
-    when it has no ``server/`` or nothing to start it with. An agent or skill
-    package runs nothing."""
+    """What a row would run: ``{"run", "default", "always_on"}`` (plus
+    ``"memory_max"`` when declared), or ``None`` when it has no ``server/`` or
+    nothing to start it with. An agent or skill package runs nothing."""
     if row.get("broken") or not (row.get("has") or {}).get("server"):
         return None
     if any(k in LISTED_ONLY for k in row.get("kind") or []):
         return None
     srv = row.get("server") if isinstance(row.get("server"), dict) else {}
     always_on = srv["always_on"] if "always_on" in srv else _default_always_on(row)
+    extra = {"memory_max": srv["memory_max"]} if srv.get("memory_max") else {}
     if srv.get("run"):
-        return {"run": srv["run"], "default": False, "always_on": bool(always_on)}
+        return {"run": srv["run"], "default": False, "always_on": bool(always_on), **extra}
     folder = Path(row["folder"])
     for rel, run in SERVER_DEFAULTS:
         if (folder / rel).is_file():
-            return {"run": run, "default": True, "always_on": bool(always_on)}
+            return {"run": run, "default": True, "always_on": bool(always_on), **extra}
     return None
 
 
