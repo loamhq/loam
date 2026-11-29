@@ -73,8 +73,8 @@ export function buildAppThread(threads, agents = []) {
 export function createApps({ registry = createCoreRegistry(), api, redraw, wide, avatar, agentName, newThread,
   openBrowser = url => globalThis.open(url, '_blank', 'noopener,noreferrer'), copy, side = () => null, navigate = null, isCurrent = () => true, leave = null,
   historyButton = () => null, panel = 'main', panelControls = null }) {
-  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', selected: null, copied: false, copyError: '' }
-  let request = 0, copyRequest = 0, returnTo = null, mediaRequest = 0, mediaTimer, pressTimer, press, suppressedURL, suppressedUntil = 0
+  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', selected: null, copied: false, copyError: '', reload: 0 }
+  let request = 0, copyRequest = 0, refreshRequest = 0, returnTo = null, mediaRequest = 0, mediaTimer, pressTimer, press, suppressedURL, suppressedUntil = 0
   async function load({ list = false } = {}) {
     const ticket = ++request
     st.loading = true; st.error = ''; redraw()
@@ -95,12 +95,67 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     const embeddedPlugin = app.kind === 'plugin' && canFrame(app) && navigate
     if ((!wide() && !routed && !embeddedPlugin) || !canFrame(app)) return openBrowser(appURL(app.url))
     if (navigate && !routed) return navigate({ kind: 'app', app })
+    refreshRequest += 1
     st.selected = app; st.actionsFor = null; returnTo = node; resetCopy(); redraw()
   }
   function back() {
+    refreshRequest += 1
     if (leave) return leave()
     st.selected = null; redraw()
     requestAnimationFrame(() => (returnTo?.isConnected ? returnTo : document.querySelector('.apps-row'))?.focus?.())
+  }
+  function sameOrigin(href) {
+    if (!href) return false
+    if (href.startsWith('/')) return true
+    try {
+      return Boolean(globalThis.location?.origin) && new URL(href).origin === globalThis.location.origin
+    } catch { return false }
+  }
+  function currentFrame() {
+    const id = `app-embed-${panel}`
+    return document.getElementById?.(id)
+      ?? [...(document.querySelectorAll?.('.apps-embed') ?? [])].find(node => node.getAttribute?.('id') === id)
+      ?? null
+  }
+  async function refresh(app = st.selected, url = app?.url ?? st.selected?.url) {
+    st.actionsFor = null
+    const unavailable = app && appUnavailable(app)
+    const href = app && !unavailable ? appURL(app.url) : null
+    if (href) {
+      const frame = currentFrame()
+      if (frame && sameOrigin(href)) {
+        try {
+          const current = frame.contentWindow?.location?.href
+          const parsed = current ? new URL(current) : null
+          const expectedOrigin = globalThis.location?.origin
+          if (parsed && ['http:', 'https:'].includes(parsed.protocol) && (!expectedOrigin || parsed.origin === expectedOrigin)) {
+            frame.contentWindow.location.reload()
+            redraw()
+            return
+          }
+        } catch { /* Cross-origin, SecurityError, or error document: remount cleanly below. */ }
+      }
+      st.reload += 1
+      redraw()
+      return
+    }
+    st.reload += 1
+    const target = url ?? app?.url
+    if (!target) { redraw(); return }
+    const ticket = ++refreshRequest
+    await load()
+    if (ticket !== refreshRequest || st.error) return
+    const found = st.apps.find(item => item.url === target)
+    if (found && canFrame(found)) {
+      if ((!st.selected || st.selected.url === target) && isCurrent()) {
+        st.selected = found
+        redraw()
+      }
+    } else if (found) {
+      if (!st.selected && isCurrent()) { st.error = 'This app opens in a browser.'; redraw() }
+    } else if (!st.selected && isCurrent()) {
+      st.error = 'That app is no longer available.'; redraw()
+    }
   }
   function resetCopy() {
     st.copyError = ''; st.copied = false
@@ -232,25 +287,26 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
   }
   function frameView(app, url) {
     const name = app?.name?.trim() || url, unavailable = app && appUnavailable(app)
-    const hasActions = Boolean(app || panelControls)
     const menuOpen = st.actionsFor === url
     const anchor = `app-actions-${panel}`
     const closeMenu = () => { st.actionsFor = null; redraw() }
+    const refreshItem = h('button', { class: 'setrow', type: 'button', onclick: () => refresh(app, url) }, icon.refresh(16), 'Refresh')
     return h('div', { class: 'apps-frame', key: `app:${url}`, 'aria-label': name },
       h('header', { class: 'panel-history-head apps-toolbar' },
         historyButton() ?? historyBackButton({ title: 'Back', go: back, shortcut: false }),
         h('span', { class: 'apps-frame-name', text: name, title: name }),
-        hasActions ? h('button', { id: anchor, class: 'iconbtn ghost', type: 'button', title: 'App actions', 'aria-label': 'App actions',
+        h('button', { id: anchor, class: 'iconbtn ghost', type: 'button', title: 'App actions', 'aria-label': 'App actions',
           'aria-haspopup': 'dialog', 'aria-expanded': String(menuOpen), onclick: () => {
             st.actionsFor = menuOpen ? null : url; resetCopy(); redraw()
-          } }, icon.dots(18)) : null),
-      app && !unavailable ? h('iframe', { class: 'apps-embed', key: app.url, src: appURL(app.url), title: name, referrerpolicy: 'strict-origin-when-cross-origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads' })
+          } }, icon.dots(18))),
+      app && !unavailable ? h('iframe', { id: `app-embed-${panel}`, class: 'apps-embed', key: `${app.url}:${st.reload}`, src: appURL(app.url), title: name, referrerpolicy: 'strict-origin-when-cross-origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads' })
         : h('div', { class: 'apps-empty', role: 'status' },
           h('p', { text: unavailable ? `${name} · ${unavailable}` : st.error || 'Opening app…' }),
           unavailable ? h('p', { class: 'note', text: 'Manage this plugin in Settings › Plugins.' }) : null),
-      menuOpen && hasActions ? menuSurface(h('div', { class: 'popover apps-actions-menu' },
+      menuOpen ? menuSurface(h('div', { class: 'popover apps-actions-menu' },
+        refreshItem,
         ...(app ? actionItems(app, 'setrow', closeMenu) : []),
-        app && panelControls ? h('div', { class: 'popdiv' }) : null,
+        panelControls ? h('div', { class: 'popdiv' }) : null,
         ...(panelControls?.(closeMenu) ?? []), copyStatus()),
       { title: 'App actions', width: 280, anchor: `#${anchor}`, close: closeMenu }) : null)
   }
@@ -281,5 +337,5 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
       } }),
       none ? noApps() : null), detailsView())
   }
-  return { st, load, open, back, copyLink, view }
+  return { st, load, open, back, copyLink, refresh, view }
 }

@@ -137,11 +137,15 @@ panel icon or Alt/Option-click opens it to the side, following the shared
 [panel rules](wide-panels.md). Installed plugin apps with a local `/x/` URL
 also open in the phone workspace. The app viewer has a single row with Back,
 the catalog name (or the URL if the name is missing), and **App actions**.
-Long names truncate in the header. The viewer menu shares **Open in browser**
-and **Copy link** with the Apps card menu. On a phone it opens as a bottom
-sheet, and on desktop it anchors at the button. Opening in a browser closes
-the menu. Copy feedback appears in the menu. Back returns to the previous
-panel item or the list that opened the app.
+Long names truncate in the header. The viewer menu puts **Refresh** above
+**Open in browser** and **Copy link** (which it shares with the Apps card
+menu). On a phone it opens as a bottom sheet, and on desktop it anchors at the
+button. Refresh closes the menu immediately and reloads only the embedded app
+— reloading same-origin pages in place to preserve in-app routes, remounting
+cross-origin or blank/errored frames cleanly without errors, and retrying the
+catalog when the viewer is in a loading or unavailable state. Opening in a
+browser closes the menu. Copy feedback appears in the menu. Back returns to the
+previous panel item or the list that opened the app.
 The side viewer menu includes **Open as the main panel**, **Swap the two
 panels**, and **Close side panel**. [Browser captures](evidence/app-viewer/README.md)
 

@@ -82,7 +82,7 @@ test('plugin apps use local paths, all three source groups and icons; unavailabl
     assert.equal(all(apps.view(), 'apps-embed').length, 0)
     assert.match(text(apps.view()), /Off|Failing|Starting|Stopped/)
     all(find(apps.view(), 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
-    assert.equal(all(apps.view(), 'setrow').map(text).join(''), 'Copy link')
+    assert.deepEqual(all(apps.view(), 'setrow').map(text), ['Refresh', 'Copy link'])
   }
   assert.deepEqual(opened, [])
 })

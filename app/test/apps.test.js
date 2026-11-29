@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
-import { h } from '../public/ui.js'
+import { h, morph } from '../public/ui.js'
 import { createApps, appURL, canFrame, readApps, appLetter } from '../public/apps.js'
 import { fakeBroker, appAgainst, closing, TOKEN } from './harness.js'
 
@@ -98,7 +100,8 @@ test('the app viewer names its iframe and offers browser and copy actions in the
   all(toolbar, 'iconbtn')[1].fire('click')
   const menu = find(apps.view(), 'apps-actions-menu')
   assert.equal(menu.getAttribute('data-menu-anchor'), '#app-actions-main')
-  assert.match(text(menu), /Open in browserCopy link/)
+  assert.deepEqual(all(menu, 'setrow').map(text), ['Refresh', 'Open in browser', 'Copy link'])
+  assert.match(text(menu), /RefreshOpen in browserCopy link/)
   all(menu, 'setrow').find(node => text(node) === 'Copy link').fire('click')
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(copied, [catalog.apps[0].url]); assert.match(text(apps.view()), /Copied/)
@@ -174,4 +177,126 @@ test('a plugin supplies its own picture and opens in the phone workspace', async
   list.open(app)
   assert.deepEqual(selected, [{ kind: 'app', app }])
   assert.deepEqual(calls.at(-1), ['POST', '/apps/open', { url: app.url }])
+})
+
+test('Refresh reloads same-origin iframes in place, remounts blank/errored/cross-origin frames cleanly, and isolates panels', async () => {
+  const doc = installDom()
+  const prevLocation = globalThis.location
+  globalThis.location = { origin: 'https://app.example.com' }
+  try {
+    const plugin = { name: 'Notes', kind: 'plugin', source: 'installed', on: true, state: 'running', url: '/x/notes/' }
+    const site = catalog.apps[0]
+    const root = h('div'), framesById = new Map()
+    doc.getElementById = id => framesById.get(id) ?? null
+    const mount = (apps, target) => {
+      morph(target, apps.view())
+      const frame = find(target, 'apps-embed')
+      if (frame?.getAttribute('id')) framesById.set(frame.getAttribute('id'), frame)
+      return frame
+    }
+
+    // 1. Same-origin app on a sub-route reloads in place without remounting or leaving the menu open.
+    const main = createApps({ api: async () => ({ sources: ['installed'], apps: [plugin] }), redraw: () => mount(main, root), wide: () => true,
+      avatar: () => h('span'), agentName: id => id, newThread() {}, copy: async () => true, panel: 'main' })
+    main.open(plugin, null, { routed: true })
+    const firstFrame = mount(main, root)
+    let reloads = 0
+    firstFrame.contentWindow = { location: { href: 'https://app.example.com/x/notes/page/2?filter=open', reload() { reloads++ } } }
+    all(find(root, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
+    const menu = find(root, 'apps-actions-menu')
+    assert.deepEqual(all(menu, 'setrow').map(text), ['Refresh', 'Open in browser', 'Copy link'])
+    all(menu, 'setrow')[0].fire('click')
+    assert.equal(find(root, 'apps-actions-menu'), null, 'Refresh closes the menu immediately')
+    assert.equal(reloads, 1)
+    assert.equal(find(root, 'apps-embed'), firstFrame, 'same-origin reload keeps the iframe node and sub-route')
+
+    // 2. Blank same-origin iframe falls back cleanly to remounting with the app URL.
+    firstFrame.contentWindow = { location: { href: 'about:blank', reload() { throw new Error('must not reload about:blank') } } }
+    all(find(root, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
+    all(find(root, 'apps-actions-menu'), 'setrow')[0].fire('click')
+    const remountedAfterBlank = find(root, 'apps-embed')
+    assert.notEqual(remountedAfterBlank, firstFrame)
+    assert.equal(remountedAfterBlank.getAttribute('src'), '/x/notes/')
+
+    // 3. Same-origin iframe whose contentWindow.location throws SecurityError (e.g. browser error page) remounts without throwing.
+    remountedAfterBlank.contentWindow = { get location() { throw new DOMException('Blocked', 'SecurityError') } }
+    all(find(root, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
+    all(find(root, 'apps-actions-menu'), 'setrow')[0].fire('click')
+    const remountedAfterError = find(root, 'apps-embed')
+    assert.notEqual(remountedAfterError, remountedAfterBlank)
+    assert.equal(remountedAfterError.getAttribute('src'), '/x/notes/')
+
+    // 4. Cross-origin app remounts cleanly without touching contentWindow.location or throwing.
+    main.open(site, null, { routed: true })
+    const crossFrame = mount(main, root)
+    let touched = false
+    crossFrame.contentWindow = { get location() { touched = true; throw new DOMException('Blocked', 'SecurityError') } }
+    all(find(root, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
+    all(find(root, 'apps-actions-menu'), 'setrow')[0].fire('click')
+    assert.equal(touched, false)
+    const crossRemounted = find(root, 'apps-embed')
+    assert.notEqual(crossRemounted, crossFrame)
+    assert.equal(crossRemounted.getAttribute('src'), site.url)
+
+    // 5. Side-panel refresh reloads only the side iframe and leaves the main iframe alone.
+    const sideRoot = h('div')
+    const side = createApps({ api: async () => ({ sources: ['installed'], apps: [plugin] }), redraw: () => mount(side, sideRoot), wide: () => true,
+      avatar: () => h('span'), agentName: id => id, newThread() {}, copy: async () => true, panel: 'side' })
+    side.open(plugin, null, { routed: true })
+    const sideFrame = mount(side, sideRoot)
+    let sideReloads = 0
+    sideFrame.contentWindow = { location: { href: 'https://app.example.com/x/notes/side', reload() { sideReloads++ } } }
+    all(find(sideRoot, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
+    all(find(sideRoot, 'apps-actions-menu'), 'setrow')[0].fire('click')
+    assert.equal(sideReloads, 1)
+    assert.equal(find(root, 'apps-embed'), crossRemounted, 'main iframe stays untouched when side refreshes')
+  } finally {
+    if (prevLocation === undefined) delete globalThis.location
+    else globalThis.location = prevLocation
+  }
+})
+
+test('Refresh retries loading when the app viewer is in an error, loading, or unavailable plugin state', async () => {
+  installDom()
+  const url = '/x/waking/'
+  let phase = 0
+  const apps = createApps({
+    api: async (method, path) => {
+      if (path === '/apps/media') return { apps: [] }
+      phase += 1
+      if (phase === 1) throw Object.assign(new Error('Host waking'), { status: 503 })
+      if (phase === 2) return { sources: ['installed'], apps: [{ name: 'Waking', kind: 'plugin', source: 'installed', on: true, state: 'starting', url }] }
+      return { sources: ['installed'], apps: [{ name: 'Waking', kind: 'plugin', source: 'installed', on: true, state: 'running', url }] }
+    },
+    redraw() {}, wide: () => false, avatar: () => h('span'), agentName: id => id, newThread() {}, copy: async () => true,
+  })
+  await apps.load()
+  // Error state with no resolved app still exposes App actions with Refresh.
+  let view = apps.view({ embedded: true, url })
+  assert.match(text(view), /Host waking/)
+  all(find(view, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
+  let menu = find(apps.view({ embedded: true, url }), 'apps-actions-menu')
+  assert.deepEqual(all(menu, 'setrow').map(text), ['Refresh'])
+  all(menu, 'setrow')[0].fire('click')
+  // Menu closed synchronously before the async catalog load finishes.
+  assert.equal(find(apps.view({ embedded: true, url }), 'apps-actions-menu'), null)
+  await new Promise(resolve => setImmediate(resolve))
+  // Phase 2 returned state: starting (unavailable).
+  view = apps.view({ embedded: true, url })
+  assert.match(text(view), /Waking · Starting/)
+  assert.equal(find(view, 'apps-embed'), null)
+  // Refresh again once plugin finishes starting -> iframe mounts cleanly.
+  all(find(view, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
+  menu = find(apps.view({ embedded: true, url }), 'apps-actions-menu')
+  assert.deepEqual(all(menu, 'setrow').map(text), ['Refresh', 'Copy link'])
+  all(menu, 'setrow')[0].fire('click')
+  await new Promise(resolve => setImmediate(resolve))
+  view = apps.view({ embedded: true, url })
+  assert.equal(find(view, 'apps-embed')?.getAttribute('src'), url)
+})
+
+test('App actions Refresh reloads same-origin, cross-origin, waking, and side-panel apps cleanly in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
+  const { stdout } = await promisify(execFile)(process.execPath, ['test/app-refresh-browser.mjs'], { timeout: 80000 })
+  assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
+  t.diagnostic(stdout.trim())
 })

@@ -86,6 +86,7 @@ export function mountSidePanel(base, activityOptions) {
     leave: () => base.panels.close(),
   })
   own.apps = createApps({ registry: own.registry, api: base.api, redraw: base.schedule, wide: () => true,
+    isCurrent: () => state.screen === 'apps',
     panel: 'side', historyButton: () => base.backButton('side'), panelControls: closeMenu => base.panels.controls({ closeMenu }),
     avatar: id => blob(agentLook(id, state.agents), { size: 40, font: 18 }), agentName: id => state.agents.list.find(a => a.id === id)?.name ?? id,
     newThread: () => buildAppThread(base.threads, base.state.agents.list), copy: copyText, leave: () => base.panels.close(), navigate: item => base.panels.openSide(item), side: () => base.panels,

@@ -92,7 +92,7 @@ try {
         await page.getByRole('button', { name: 'App actions', exact: true }).click()
         const menu = page.getByRole('dialog', { name: 'App actions', exact: true })
         const rows = await menu.locator('.setrow').evaluateAll(nodes => nodes.map(node => { const css = getComputedStyle(node), r = node.getBoundingClientRect(); return { x: r.x, height: r.height, decoration: css.textDecorationLine, align: css.alignItems } }))
-        assert.equal(rows.length, 2); assert.equal(rows[0].x, rows[1].x); assert.equal(rows[0].height, rows[1].height)
+        assert.equal(rows.length, 3); assert.ok(rows.every(row => row.x === rows[0].x && row.height === rows[0].height))
         assert.ok(rows.every(row => row.decoration === 'none' && row.height >= 44 && row.align === 'center'))
         assertControls(await auditControls(page))
         await page.keyboard.press('Escape'); await menu.waitFor({ state: 'detached' })
