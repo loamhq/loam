@@ -22,6 +22,12 @@ Nothing in Loam relies on it; Iris may write into it with the owner during
 Hello, while each agent keeps its own reading of the owner in its own
 `understanding.md`.
 
+**Starter onboarding pages.** On a fresh vault only, `seed-vault` copies four
+self-contained HTML pages from `docs/starter/` into `Projects/Loam/`:
+`Start here.html`, `Loam becomes yours.html`, `Inside a Loam — slides.html`,
+and `How a Loam works.html`. Existing vaults and pre-existing files are left
+untouched.
+
 `seed-starter` makes Iris from `docs/starter/iris/` through
 `loam_agents.make`, the same step L10's create route ends in: her workspace,
 her soul, an empty `understanding.md`, her map, `agent.json`, and provisioning
@@ -93,7 +99,10 @@ to Iris. The preset introduces Chats, Files and Apps with the diagram from
 `app/public/three-places.svg`. When someone shares what they want remembered,
 Iris can show them their About me in Files. Once they have opened it she
 explains that the files are theirs. They might then leave something with her
-for morning, change the app, build something, or simply keep talking.
+for morning, change the app, build something, or simply keep talking. Once
+they have talked and the first visit is winding down, she mentions once — as
+a light pointer rather than a tour — that three short onboarding pieces live
+in Files › Projects › Loam beside `Start here.html`.
 
 When the person asks to make an agent, Iris's map points her to
 `loam-making-an-agent` in any thread, including Hello and Settings › Agents

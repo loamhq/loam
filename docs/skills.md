@@ -6,12 +6,14 @@ itself is `docs/library/`.*
 
 ## What was decided
 
-- **A blank install's vault starts small** (decision 2a; updated 2026-11-23):
+- **A blank install's vault starts small** (decision 2a; updated 2026-11-29):
   `Conversations/`, `Projects/`, `Attachments/`, `Boards/`, `System/`,
-  `About me.md`, and `Projects/Loam/Start here.html` (no vault-root `README.md`
-  or `Inbox/`). Plain names; every folder is read from `[vault]` in the
-  configuration (`docs/config.md`), so a vault with other names (numbered ones,
-  say) keeps them.
+  `About me.md`, and four self-contained onboarding pages in `Projects/Loam/`
+  (`Start here.html`, `Loam becomes yours.html`, `Inside a Loam — slides.html`,
+  and `How a Loam works.html`; no vault-root `README.md` or `Inbox/`). Plain
+  names; every folder is read from `[vault]` in the configuration
+  (`docs/config.md`), so a vault with other names (numbered ones, say) keeps
+  them.
 - **`System/Loam/` is the one corner of the vault an update owns.** It is a
   copy of this repository's `docs/library/`: skills in the Agent Skills format,
   and the docs written as skills, so every agent finds them the same way.

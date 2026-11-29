@@ -75,9 +75,16 @@ ABOUT_ME_TEXT = """# About me
 
 A note about me, mine to read and edit.
 """
-# The temporary visual explainer seeded at the top of <projects>/Loam/ on new installs.
+# The starter pages seeded into <projects>/Loam/ on new installs.
+STARTER_DIR = Path(__file__).resolve().parent.parent / "docs" / "starter"
 START_HERE = "Start here.html"
-START_HERE_SRC = Path(__file__).resolve().parent.parent / "docs" / "starter" / START_HERE
+START_HERE_SRC = STARTER_DIR / START_HERE
+STARTER_PAGES = (
+    START_HERE,
+    "Loam becomes yours.html",
+    "Inside a Loam — slides.html",
+    "How a Loam works.html",
+)
 # The one folder inside Loam's that an update keeps (2026-11-16): plugins'
 # data that belongs in the vault, `<system>/Loam/data/<plugin id>/` (the
 # doc-comments sidecars first). It is never in the library, never counted as
@@ -410,13 +417,16 @@ def seed_dictation_terms(system: Path) -> bool:
 def seed_vault(vault: Path, folders: dict[str, str] | None = None,
                library: Path | None = None) -> list[str]:
     """The starter vault a blank install gets, at ``vault``: ``About me.md``,
-    ``<projects>/Loam/Start here.html``, and the Loam files folders
-    (conversations, attachments, boards, system + library + skills shelf).
-    No vault-root ``README.md``, ``Inbox``, ``Daily`` or ``Images`` folders are
-    created on a new install. Writes only what is missing (the library
-    excepted, which is Loam's and installed whole), so on a vault that already
-    exists it moves nothing; ``About me.md`` and ``Start here.html`` only on a
-    fresh vault (one with no visible entries yet). Returns what it made."""
+    the starter pages in ``<projects>/Loam/`` (``Start here.html``,
+    ``Loam becomes yours.html``, ``Inside a Loam — slides.html``, and
+    ``How a Loam works.html``), and the Loam files folders (conversations,
+    attachments, boards, system + library + skills shelf). No vault-root
+    ``README.md``, ``Inbox``, ``Daily`` or ``Images`` folders are created on a
+    new install. Writes only what is missing (the library excepted, which is
+    Loam's and installed whole), so on a vault that already exists it moves
+    nothing; ``About me.md`` and the starter pages in ``<projects>/Loam/`` are
+    written only on a fresh vault (one with no visible entries yet). Returns
+    what it made."""
     f = {**lc.VAULT_FOLDERS, **(folders or {})}
     made = []
     # A brand-new vault has no visible files or folders yet; an existing vault
@@ -440,14 +450,17 @@ def seed_vault(vault: Path, folders: dict[str, str] | None = None,
     if fresh and not about.exists():
         about.write_text(ABOUT_ME_TEXT, encoding="utf-8")
         made.append(ABOUT_ME)
-    if fresh and START_HERE_SRC.is_file():
+    if fresh:
         loam_proj = vault / f["projects"] / LOAM_DIR
-        loam_proj.mkdir(parents=True, exist_ok=True)
-        explainer = loam_proj / START_HERE
-        if not explainer.exists():
-            explainer.write_text(START_HERE_SRC.read_text(encoding="utf-8"),
-                                 encoding="utf-8")
-            made.append(f"{f['projects']}/{LOAM_DIR}/{START_HERE}")
+        for name in STARTER_PAGES:
+            src = STARTER_DIR / name
+            if not src.is_file():
+                continue
+            loam_proj.mkdir(parents=True, exist_ok=True)
+            dst_page = loam_proj / name
+            if not dst_page.exists():
+                dst_page.write_bytes(src.read_bytes())
+                made.append(f"{f['projects']}/{LOAM_DIR}/{name}")
     dst = vault / f["system"] / LOAM_DIR
     before = dst.is_dir()
     diff = install_library(library or LIBRARY, dest=dst)

@@ -108,14 +108,14 @@ seed_persona("ada", "Ada")
 seed_persona("finn", "Finn")
 
 # ---------------------------------------------------------------------------
-# 1. New install seed: About me, Start here.html, Loam files only (no vault README)
+# 1. New install seed: About me, four starter pages, Loam files only (no vault README)
 # ---------------------------------------------------------------------------
 seed_vault = TMP / "fresh-seed-vault"
 created = skills.seed_vault(seed_vault)
 check(
-    "new install seed: About me.md and Start here.html exist, no vault-root README.md",
+    "new install seed: About me.md and all four Projects/Loam starter pages exist, no vault-root README.md",
     (seed_vault / "About me.md").is_file()
-    and (seed_vault / "Projects" / "Loam" / "Start here.html").is_file()
+    and all((seed_vault / "Projects" / "Loam" / name).is_file() for name in skills.STARTER_PAGES)
     and not (seed_vault / "README.md").exists(),
     created,
 )
@@ -132,6 +132,14 @@ explainer = (seed_vault / "Projects" / "Loam" / "Start here.html").read_text(enc
 check(
     "new install seed: Start here.html is self-contained with light+dark styles",
     "prefers-color-scheme: dark" in explainer and "http://" not in explainer and "https://" not in explainer,
+)
+check(
+    "new install seed: all four starter pages make zero external network references",
+    all(
+        "http://" not in (seed_vault / "Projects" / "Loam" / name).read_text(encoding="utf-8")
+        and "https://" not in (seed_vault / "Projects" / "Loam" / name).read_text(encoding="utf-8")
+        for name in skills.STARTER_PAGES
+    ),
 )
 
 # ---------------------------------------------------------------------------

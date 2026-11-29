@@ -109,12 +109,22 @@ def main() -> int:
     out = subprocess.run([sys.executable, str(ROOT / "bin" / "library"), "seed-vault"],
                          capture_output=True, text=True, env=dict(os.environ))
     check("bin/library seed-vault exits 0", (out.returncode, out.stderr), (0, ""))
+    starter_rel = [f"Projects/Loam/{name}" for name in sk.STARTER_PAGES]
+    check("bin/library seed-vault reports all four starter pages",
+          all(rel in out.stdout for rel in starter_rel), True)
     shape = [p for p in tree(lc.VAULT) if "/skills/loam-" not in p and "skills/loam-" not in p]
-    check("a blank install's vault: About me, Projects/Loam explainer, Loam files, no vault README or Inbox/Daily/Images",
+    check("a blank install's vault: About me, four Projects/Loam pages, Loam files, no vault README or Inbox/Daily/Images",
           shape, ["About me.md", "Attachments/", "Boards/", "Conversations/", "Projects/",
-                  "Projects/Loam/", "Projects/Loam/Start here.html",
+                  "Projects/Loam/",
+                  "Projects/Loam/How a Loam works.html",
+                  "Projects/Loam/Inside a Loam — slides.html",
+                  "Projects/Loam/Loam becomes yours.html",
+                  "Projects/Loam/Start here.html",
                   "System/", "System/Dictation terms.md", "System/Loam/", "System/Loam/README.md",
                   "System/Loam/skills/", "System/skills/", "System/skills/README.md"])
+    check("all four starter pages match docs/starter/ byte for byte",
+          all((lc.VAULT / "Projects" / "Loam" / name).read_bytes() == (sk.STARTER_DIR / name).read_bytes()
+              for name in sk.STARTER_PAGES), True)
     check("...and Loam's shelf is the library, file for file",
           sk.library_diff(), {"added": [], "removed": [], "changed": []})
     check("no vault-root README.md is created on a new install",
@@ -124,12 +134,33 @@ def main() -> int:
           "Marketplace skills install here" not in own_readme, True)
 
     (lc.VAULT / "System" / "skills" / "README.md").write_text("mine too\n")
+    (lc.VAULT / "Projects" / "Loam" / "How a Loam works.html").write_text("my copy\n")
     made = sk.seed_vault(lc.VAULT)
     check("seeding again makes nothing and does not create a vault-root README.md",
           (made, (lc.VAULT / "README.md").exists()), ([], False))
-    check("...and leaves the person's shelf README as they wrote it",
-          (lc.VAULT / "System" / "skills" / "README.md").read_text(),
-          "mine too\n")
+    check("...and leaves the person's shelf README and edited starter page as they wrote them",
+          ((lc.VAULT / "System" / "skills" / "README.md").read_text(),
+           (lc.VAULT / "Projects" / "Loam" / "How a Loam works.html").read_text()),
+          ("mine too\n", "my copy\n"))
+
+    # A fresh seed_vault() call directly reports all four starter pages in its return list.
+    direct = TMP / "fresh-direct"
+    made_direct = sk.seed_vault(direct)
+    check("fresh seed_vault returns all four Projects/Loam starter pages in made",
+          [p for p in made_direct if p.startswith("Projects/Loam/")],
+          starter_rel)
+
+    # A vault that already has one pre-existing starter file is left untouched (neither overwritten nor topped up).
+    pre = TMP / "preexisting-page"
+    pre_file = pre / "Projects" / "Loam" / "Loam becomes yours.html"
+    pre_file.parent.mkdir(parents=True)
+    pre_file.write_text("owner version\n")
+    made_pre = sk.seed_vault(pre)
+    check("a vault with a pre-existing starter file keeps it untouched and gets no other starter pages",
+          (pre_file.read_text(),
+           sorted(p.name for p in (pre / "Projects" / "Loam").iterdir()),
+           any(p.startswith("Projects/Loam/") for p in made_pre)),
+          ("owner version\n", ["Loam becomes yours.html"], False))
 
     numbered = TMP / "numbered"
     folders = {"inbox": "00_INBOX", "failure_log": "00_INBOX/from-agents/loam-wake-failures.md",
@@ -141,8 +172,9 @@ def main() -> int:
     check("numbered folder names are used as configured, nothing else made",
           made, ["15_CONVERSATIONS/", "40_PROJECTS/",
                  "98_ATTACHMENTS/", "Boards/", "99_SYSTEM/Dictation terms.md", "99_SYSTEM/skills/", "99_SYSTEM/Loam/ (installed)"])
-    check("...and an existing vault gets no About me.md",
-          (numbered / "About me.md").exists(), False)
+    check("...and an existing vault gets no About me.md or Projects/Loam starter pages",
+          ((numbered / "About me.md").exists(), (numbered / "40_PROJECTS" / "Loam").exists()),
+          (False, False))
     check("...an existing vault's own folders and owner README are untouched",
           ((numbered / "99_SYSTEM" / "conventions").is_dir(),
            (numbered / "README.md").read_text()), (True, "an old vault\n"))

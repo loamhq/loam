@@ -19,6 +19,7 @@ guidance on 2026-11-21.
 | `iris/how-i-am-here.md` | her conversation guidance, including the first visit and when to offer the Garden; her map tells her to read it before her first reply |
 | `iris/nights.md` | her nightly wake, including the first morning and the one-week occasion; her map tells her to read it when she wakes |
 | `hello.md` | the hello thread's title (frontmatter) and Iris's first message (the body), which greets the owner by name |
+| `Start here.html`, `Loam becomes yours.html`, `Inside a Loam — slides.html`, `How a Loam works.html` | self-contained starter pages copied into `Projects/Loam/` on a fresh vault only by `bin/library seed-vault` (`lib/loam_skills.py`) |
 
 In the text, `{owner}` is the owner's name and `@VAULT@`, `@WORKSPACES@` and
 `@SYSTEM@` are this install's vault, workspaces folder and the vault's

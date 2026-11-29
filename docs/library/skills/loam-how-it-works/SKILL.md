@@ -256,8 +256,9 @@ agent's workspace and the shared Commons: theirs to write, the owner's to read),
 and **Shared** when Sharing is on. `About me.md` at the top of the vault is an
 optional personal note the owner and Iris may write together (the owner's to read
 and edit; nothing in Loam relies on it, and each agent keeps its own reading in
-its own `understanding.md`). New installs seed `About me.md`,
-`Projects/Loam/Start here.html`, and
+its own `understanding.md`). New installs seed `About me.md`, four self-contained onboarding pages in
+`Projects/Loam/` (`Start here.html`, `Loam becomes yours.html`,
+`Inside a Loam — slides.html`, and `How a Loam works.html`), and
 the machinery folders (no vault-root `README.md`).
 
 Loam's machinery folders — conversations (saved chat records written by Loam;
