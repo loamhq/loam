@@ -536,6 +536,35 @@ ENTRIES: list[Entry] = [
           read="GET /v1/settings/composer",
           pick=lambda a, m: a["send_key"]),
 
+    # -- Settings: Notifications -------------------------------------------
+    Entry("notifications.level", "setting",
+          "Account-wide push notification level",
+          "PATCH /api/settings/notifications",
+          route="PATCH /v1/settings/notifications",
+          values="everything (default), needs_owner (Only what needs me), or off",
+          body=lambda v, m: {"level": v},
+          read="GET /v1/settings/notifications",
+          pick=lambda a, m: a.get("level")),
+    Entry("notifications.subscribe", "action",
+          "Turn on push notifications for a device",
+          "POST /api/notifications/subscriptions", reach=OWNER,
+          why=f"turning on notifications for a device requires a tap in "
+              f"{lc.OWNER_NAME}'s browser to grant permission and create a push subscription"),
+    Entry("notifications.device.enabled", "setting",
+          "Whether one subscribed device receives push notifications",
+          "PATCH /api/notifications/devices/{device}",
+          route="PATCH /v1/notifications/devices/{device}",
+          target="device id", values="true or false",
+          body=lambda v, m: {"enabled": v},
+          read="GET /v1/notifications/devices/{device}",
+          pick=lambda a, m: (a.get("device") or {}).get("enabled")),
+    Entry("notifications.device.remove", "action",
+          "Remove a subscribed notification device",
+          "DELETE /api/notifications/devices/{device}",
+          route="DELETE /v1/notifications/devices/{device}",
+          target="device id", values="true", unattended=False,
+          body=lambda v, m: {}),
+
     # -- Settings: Appearance (2026-11-11), kept on the host ---------------
     # Mode and theme keys are aliases for account settings. Size and Sun
     # transition still follow the primary pointer (coarse is phone).
@@ -805,6 +834,12 @@ PAGE_RELAY: dict[str, list[str] | str] = {
         "appearance.desktop.mode", "appearance.desktop.transition",
         "appearance.desktop.size", "appearance.desktop.theme",
         "appearance.location"],
+    "rest === '/settings/notifications'": ["notifications.level"],
+    "rest === '/notifications/subscriptions'": ["notifications.subscribe"],
+    "/^\\/notifications\\/devices\\/([^/]+)$/": [
+        "notifications.device.enabled", "notifications.device.remove"],
+    "rest === '/notifications/presence'":
+        "live visible-thread presence for a subscribed browser so open threads do not buzz",
     # Plugins (2026-11-12; docs/plugins.md), passed by loam-ui's relay
     # since its plugin host (moved up from PAGE_RELAY_AHEAD).
     "rest === '/plugin-updates'": "read installed plugin update status",

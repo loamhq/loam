@@ -130,6 +130,10 @@ own `thread.*` rows cover the same things.
 | `reviewer.effort` | The reviewer's thinking level | PATCH /api/system/reviewer | persona, conversation only | no |
 | `plugin.agent` | A plugin's settings for one agent (Read aloud's voice, once loam-ui reads it) | PATCH /api/plugins/{plugin}/agents/{agent} | persona, conversation only | no |
 | `composer.send_key` | The chat send shortcut. `enter` by default, or `modifier` for Command or Control + Enter. | PATCH /api/settings/composer | persona | no |
+| `notifications.level` | Account-wide push notification level: `everything` (default), `needs_owner` (Only what needs me), or `off` | PATCH /api/settings/notifications | persona | no |
+| `notifications.subscribe` | Turn on push notifications for a device (browser permission prompt and Web Push subscription) | POST /api/notifications/subscriptions | owner | no |
+| `notifications.device.enabled` | Whether one subscribed device receives push notifications (`true` or `false`) | PATCH /api/notifications/devices/{device} | persona | no |
+| `notifications.device.remove` | Remove a subscribed notification device | DELETE /api/notifications/devices/{device} | persona, conversation only | no |
 | `appearance.phone.mode` | The account's mode: light, dark, sun or system | PATCH /api/settings/appearance | persona | no |
 | `appearance.phone.transition` | The phone's Sun mode transition: fast (3 s), normal (10 s) or long (20 s) | PATCH /api/settings/appearance | persona | no |
 | `appearance.phone.size` | The phone's page size, 60–200 % in 5s | PATCH /api/settings/appearance | persona | no |

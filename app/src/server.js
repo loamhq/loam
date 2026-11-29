@@ -382,6 +382,28 @@ export function createApp({
       return await relayJson(res, method, '/v1/settings/appearance', method === 'PATCH' ? await readBody(req) : undefined)
     }
 
+    if (rest === '/settings/notifications') {
+      if (!['GET', 'PATCH'].includes(method)) return sendJson(res, 405, { error: 'Use GET or PATCH for notifications.' })
+      return await relayJson(res, method, '/v1/settings/notifications', method === 'PATCH' ? await readBody(req) : undefined)
+    }
+
+    if (rest === '/notifications/subscriptions') {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST to register a push subscription.' })
+      return await relayJson(res, 'POST', '/v1/notifications/subscriptions', await readBody(req))
+    }
+
+    const notificationDevice = /^\/notifications\/devices\/([^/]+)$/.exec(rest)
+    if (notificationDevice) {
+      if (!['PATCH', 'DELETE'].includes(method)) return sendJson(res, 405, { error: 'Use PATCH or DELETE for a notification device.' })
+      const body = method === 'PATCH' ? await readBody(req) : undefined
+      return await relayJson(res, method, `/v1/notifications/devices/${encodeURIComponent(dec(notificationDevice[1]))}`, body)
+    }
+
+    if (rest === '/notifications/presence') {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST for notification presence.' })
+      return await relayJson(res, 'POST', '/v1/notifications/presence', await readBody(req))
+    }
+
     // Resolve old session addresses before the generic thread-id route.
     if (rest === '/threads/imported') {
       if (method !== 'GET') return sendJson(res, 405, { error: 'Use GET for imported threads.' })

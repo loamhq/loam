@@ -677,6 +677,56 @@
           "type": "object",
           "title": "limitsOutput"
         }
+      },
+      {
+        "name": "notify",
+        "description_sha256": "0b0a54ec2b8c5ee59df1926d6f2c26f1b7c7760850760c857df5d7c92aae1fe7",
+        "inputSchema": {
+          "properties": {
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "needs_owner": {
+              "default": false,
+              "title": "Needs Owner",
+              "type": "boolean"
+            },
+            "thread": {
+              "default": "",
+              "title": "Thread",
+              "type": "string"
+            },
+            "file": {
+              "default": "",
+              "title": "File",
+              "type": "string"
+            },
+            "by": {
+              "default": "",
+              "title": "By",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "title": "notifyArguments",
+          "type": "object"
+        },
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "notifyOutput",
+          "type": "object"
+        }
       }
     ]
   },

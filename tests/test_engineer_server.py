@@ -236,9 +236,9 @@ def main() -> int:
             rid = server.send("tools/list")
             tools = (server.replies({rid}, 30).get(rid) or {}).get("result", {}).get("tools", [])
             brief = next((t for t in tools if t["name"] == "brief"), None)
-            check("the tools are `brief`, `cancel`, `limits`, `market`, `status`, `settings`, `site`, `thread`",
+            check("the tools are `brief`, `cancel`, `limits`, `market`, `notify`, `status`, `settings`, `site`, `thread`",
                   sorted(t["name"] for t in tools),
-                  ["brief", "cancel", "limits", "market", "settings", "site", "status", "thread"])
+                  ["brief", "cancel", "limits", "market", "notify", "settings", "site", "status", "thread"])
             rid = server.send("tools/call", {"name": "limits", "arguments": {
                 "days": 14, "kind": "oom_kill", "limit": 50}})
             got = tool_result(server.replies({rid}, 30).get(rid) or {})

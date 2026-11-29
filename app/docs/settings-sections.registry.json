@@ -42,6 +42,17 @@
       ]
     },
     {
+      "id": "notifications",
+      "route": "/v1/settings/notifications",
+      "routes": [
+        "/v1/settings/notifications",
+        "/v1/notifications/subscriptions",
+        "/v1/notifications/devices/:id",
+        "/v1/notifications/presence"
+      ],
+      "fields": ["level"]
+    },
+    {
       "id": "chats",
       "route": "/v1/settings/composer",
       "fields": ["send_key"]

@@ -1,6 +1,6 @@
 ---
 name: loam-what-you-can-reach
-description: What an agent can reach and use on its Loam server - its workspace, the vault, the shell, the browser, its own subdomains, threads, settings, the Market, the reviewer, and the limits on runs. Use when you need to know whether you can do something, where something is, or which tool does it.
+description: What an agent can reach and use on its Loam server - its workspace, the vault, the shell, the browser, its own subdomains, threads, notifications, settings, the Market, the reviewer, and the limits on runs. Use when you need to know whether you can do something, where something is, or which tool does it.
 ---
 
 # What you can reach
@@ -68,6 +68,8 @@ agent that hears when something in Loam needs attention (Settings ›
 Agents), a problem reaches you as the input of a run, a fact told once with
 where its evidence is. You decide whether to act on it, tell the owner, or record it in a thread, your memory or elsewhere.
 Mention a peer with `@Name` only when it adds a lot.
+
+**Notifications.** `mcp__engineer__notify` (or `bin/notify`) sends the owner a push notification on their enabled devices, carrying short text, an optional `needs_owner` flag, and a link to a thread or vault file.
 
 **Settings.** What the owner can change in the app, you can change when
 they ask: `mcp__engineer__settings` with `by` your name (which agent hears

@@ -48,6 +48,7 @@ export function registerPage(loam) {
   const sections = [
     ['account', 'Account', 'person', () => host.settingsAccount],
     ['appearance', 'Appearance', 'sun', () => host.settingsAppearance],
+    ['notifications', 'Notifications', 'bell', () => host.settingsNotifications],
     ['chats', 'Chats', 'chat', () => host.settingsChats],
     ['agents', 'Agents', 'users', () => host.settingsAgents],
     ['connections', 'Connections', 'link', () => host.settingsConnections],

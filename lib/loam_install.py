@@ -213,6 +213,7 @@ whether or how you can do something.
 - Thread records are in `{vault / lc.vault_folder("conversations")}/` (never
   edit one). Post with `mcp__engineer__thread`
   or `{root}/bin/thread post general "…"`.
+- Notifications: `mcp__engineer__notify`, or `{root}/bin/notify`.
 - Settings: `mcp__engineer__settings`, or `{root}/bin/settings`.
 - Whether everything is running: `loam status` in a shell.
 

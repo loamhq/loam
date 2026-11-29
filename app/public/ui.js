@@ -538,6 +538,11 @@ export const icon = {
       ['circle', { cx: 12, cy: 12, r: 4.4 }],
       ['path', { d: 'M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4' }],
     ]),
+  bell: (s = 18) =>
+    svg(s, [
+      ['path', { d: 'M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9' }],
+      ['path', { d: 'M13.73 21a2 2 0 0 1-3.46 0' }],
+    ]),
   moon: (s = 20) => svg(s, [['path', { d: 'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z' }]]),
   // The design's settings glyph: two sliders with their handles.
   sliders: (s = 20) =>

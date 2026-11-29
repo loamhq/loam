@@ -324,6 +324,7 @@ async def cancel(job_id: str, by: str) -> str:
 SITE = str(lc.ROOT / "bin" / "site")
 THREAD = str(lc.ROOT / "bin" / "thread")
 LIMITS = str(lc.ROOT / "bin" / "loam-limits")
+NOTIFY = str(lc.ROOT / "bin" / "notify")
 
 
 async def _hand_off(argv: list[str], value_stdin: bytes | None = None) -> str:
@@ -565,6 +566,42 @@ async def limits(days: int = 7, kind: str = "", limit: int = 200) -> str:
     argv = [LIMITS, "--json", "--days", str(days), "--limit", str(limit)]
     if kind:
         argv += ["--kind", kind]
+    return await _hand_off(argv)
+
+
+@mcp.tool(
+    name="notify",
+    description=(
+        f"Send {lc.OWNER_NAME} a push notification on their enabled devices. "
+        "The notification shows your name and `text`, and tapping it opens "
+        "the linked thread or vault file. "
+        "`text`: short message for the notification. "
+        "`needs_owner`: set true if this notification needs "
+        f"{lc.OWNER_NAME}'s attention (used when their notification level "
+        "is set to Only what needs me). "
+        "`thread`: thread id to link to (defaults to the current thread "
+        "when called from a conversation). "
+        "`file`: vault-relative file path to link to instead of a thread. "
+        "`by`: your name (defaults to LOAM_AGENT)."
+    ),
+)
+async def notify(
+    text: str,
+    needs_owner: bool = False,
+    thread: str = "",
+    file: str = "",
+    by: str = "",
+) -> str:
+    argv = [NOTIFY]
+    if needs_owner:
+        argv.append("--needs-owner")
+    if thread:
+        argv += ["--thread", thread]
+    if file:
+        argv += ["--file", file]
+    if by:
+        argv += ["--by", by]
+    argv += ["--", text]
     return await _hand_off(argv)
 
 

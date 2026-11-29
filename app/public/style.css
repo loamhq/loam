@@ -3496,6 +3496,29 @@ html.visual-view-open, html.visual-view-open body { overflow:hidden; }
 }
 @media (prefers-reduced-motion: reduce) { .visual-view, .reply-visual-frame, .reply-visual-dot { animation:none; transition:none; } }
 
+/* Settings › Notifications. */
+.notifications-sections { display:grid; gap:16px; }
+.notifications-card { padding:22px; margin:0; min-width:0; display:grid; gap:12px; }
+.notifications-card h3 { font-size:19px; margin:0; }
+.notifications-card h3.kicker { font-size:inherit; }
+.notifications-card p { margin:0; }
+.notifications-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; }
+.notifications-actions .pillbtn { display:inline-flex; align-items:center; justify-content:center; min-height:44px; }
+.notifications-device-list { list-style:none; margin:4px 0 0; padding:0; display:grid; gap:8px; }
+.notifications-device-item { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 14px; border-radius:14px; background:var(--paper-raised); border:1px solid var(--paper-rule); min-width:0; }
+.notifications-device-who { min-width:0; flex:1; }
+.notifications-device-name { font-weight:600; overflow-wrap:anywhere; }
+.notifications-device-item .note { margin:2px 0 0; }
+.notifications-device-controls { display:flex; align-items:center; gap:8px; flex:none; }
+.notifications-remove { display:inline-flex; align-items:center; justify-content:center; min-height:44px; flex:none; }
+.notifications-level-card { container-type:inline-size; }
+.notifications-levels { flex-wrap:wrap; }
+.notifications-levels button { min-height:44px; padding:9px 12px; }
+@container (max-width: 340px) {
+  .notifications-levels { gap:2px; padding:2px; }
+  .notifications-levels button { padding:9px 8px; font-size:13px; }
+}
+
 /* A heading the page focuses when a sheet opens (tabindex -1, for screen
    readers) draws no box: nobody can tab to it, so there is nothing to show. */
 :is(.sheet-title, [role="heading"], h1, h2, h3)[tabindex="-1"]:focus { outline:none; box-shadow:none; }

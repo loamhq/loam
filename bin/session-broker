@@ -68,6 +68,7 @@ import loam_storage  # noqa: E402
 import loam_settings  # noqa: E402
 import loam_appearance  # noqa: E402
 import loam_composer  # noqa: E402
+import loam_notifications  # noqa: E402
 import loam_git_identity  # noqa: E402
 import loam_apps  # noqa: E402
 import loam_plugins  # noqa: E402
@@ -239,6 +240,7 @@ class ApiServices:
         self.login_flows = {"claude-code": self.login,
                             "codex": self.codex_login,
                             "antigravity": self.antigravity_login}
+        self.notification_presence = loam_notifications.PresenceTracker()
 
     def job_roots(self) -> list[Path]:
         """Every project's jobs directory, read from disk each time."""
@@ -1490,6 +1492,131 @@ class Server:
                     raise BrokerError(405, "use GET or PATCH for composer settings")
             except ValueError as exc:
                 writer.write(response(400, {"error": str(exc)}, nocache))
+            else:
+                writer.write(response(200, value, nocache))
+            await writer.drain()
+            return
+
+        if parts == ["v1", "settings", "notifications"]:
+            nocache = "Cache-Control: no-store\r\n"
+            if method not in ("GET", "PATCH"):
+                writer.write(response(405, {"error": "use GET or PATCH for notifications"},
+                                      nocache))
+                await writer.drain()
+                return
+            try:
+                if method == "GET":
+                    value = await asyncio.to_thread(loam_notifications.read_settings)
+                else:
+                    by = author(payload)
+                    patch = {k: v for k, v in payload.items() if k != "by"}
+                    value = await asyncio.to_thread(loam_notifications.update_settings, patch)
+                    print(f"notifications: level={value['level']} by {by or lc.OWNER_ID}",
+                          file=sys.stderr, flush=True)
+            except loam_notifications.NotificationError as exc:
+                writer.write(response(exc.status, {"error": exc.message}, nocache))
+            else:
+                writer.write(response(200, value, nocache))
+            await writer.drain()
+            return
+
+        if parts == ["v1", "notifications", "subscriptions"]:
+            nocache = "Cache-Control: no-store\r\n"
+            if method != "POST":
+                writer.write(response(405, {"error": "use POST to register a subscription"},
+                                      nocache))
+                await writer.drain()
+                return
+            try:
+                value = await asyncio.to_thread(loam_notifications.subscribe_device, payload)
+                print(f"notifications: subscribed {value['device']['id']} ({value['device']['label']})",
+                      file=sys.stderr, flush=True)
+            except loam_notifications.NotificationError as exc:
+                writer.write(response(exc.status, {"error": exc.message}, nocache))
+            else:
+                writer.write(response(200, value, nocache))
+            await writer.drain()
+            return
+
+        if len(parts) == 4 and parts[:3] == ["v1", "notifications", "devices"]:
+            nocache = "Cache-Control: no-store\r\n"
+            device_id = unquote(parts[3])
+            if method not in ("GET", "PATCH", "DELETE"):
+                writer.write(response(405, {"error": "use GET, PATCH or DELETE for a notification device"},
+                                      nocache))
+                await writer.drain()
+                return
+            try:
+                by = author(payload) if isinstance(payload, dict) else None
+                if method == "GET":
+                    value = await asyncio.to_thread(loam_notifications.read_device, device_id)
+                elif method == "PATCH":
+                    patch = {k: v for k, v in payload.items() if k != "by"}
+                    value = await asyncio.to_thread(loam_notifications.update_device, device_id, patch)
+                    print(f"notifications: updated {device_id} enabled={value['device']['enabled']} by {by or lc.OWNER_ID}",
+                          file=sys.stderr, flush=True)
+                else:
+                    value = await asyncio.to_thread(loam_notifications.remove_device, device_id)
+                    print(f"notifications: removed {device_id} by {by or lc.OWNER_ID}",
+                          file=sys.stderr, flush=True)
+            except loam_notifications.NotificationError as exc:
+                writer.write(response(exc.status, {"error": exc.message}, nocache))
+            else:
+                writer.write(response(200, value, nocache))
+            await writer.drain()
+            return
+
+        if parts == ["v1", "notifications", "presence"]:
+            nocache = "Cache-Control: no-store\r\n"
+            if method != "POST":
+                writer.write(response(405, {"error": "use POST for notification presence"},
+                                      nocache))
+                await writer.drain()
+                return
+            try:
+                ep_hash = payload.get("endpoint_hash") if isinstance(payload, dict) else None
+                threads_open = payload.get("threads") if isinstance(payload, dict) else None
+                tracker = getattr(self.broker, "notification_presence", None)
+                if tracker is None:
+                    tracker = loam_notifications.PresenceTracker()
+                    self.broker.notification_presence = tracker
+                tracker.update(ep_hash, threads_open if threads_open is not None else [])
+            except loam_notifications.NotificationError as exc:
+                writer.write(response(exc.status, {"error": exc.message}, nocache))
+            else:
+                writer.write(response(200, {"ok": True}, nocache))
+            await writer.drain()
+            return
+
+        if parts == ["v1", "notifications", "send"]:
+            nocache = "Cache-Control: no-store\r\n"
+            if method != "POST":
+                writer.write(response(405, {"error": "use POST to send a notification"},
+                                      nocache))
+                await writer.drain()
+                return
+            try:
+                if not isinstance(payload, dict):
+                    raise loam_notifications.NotificationError(400, "expected a JSON object")
+                value = await asyncio.to_thread(
+                    loam_notifications.send,
+                    by=str(payload.get("by") or ""),
+                    text=str(payload.get("text") or ""),
+                    needs_owner=bool(payload.get("needs_owner")),
+                    thread=(str(payload["thread"]) if payload.get("thread") else None),
+                    file=(str(payload["file"]) if payload.get("file") else None),
+                    presence=getattr(self.broker, "notification_presence", None),
+                )
+                print(
+                    f"notifications: send by={payload.get('by') or '?'} "
+                    f"delivered={value.get('delivered', 0)} "
+                    f"suppressed={value.get('suppressed_visible', 0)} "
+                    f"expired={len(value.get('removed_expired') or [])}"
+                    + (f" skipped={value['skipped']}" if value.get("skipped") else ""),
+                    file=sys.stderr, flush=True,
+                )
+            except loam_notifications.NotificationError as exc:
+                writer.write(response(exc.status, {"error": exc.message}, nocache))
             else:
                 writer.write(response(200, value, nocache))
             await writer.drain()

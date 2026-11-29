@@ -3566,3 +3566,31 @@ listener for immediate notification in an open page.
   `reasoning` and `text` parts; `loam_opencode.Translator` gates streaming strictly on
   `part_types[partID] == "text"` and holds closing root text parts until `step-finish` so
   each `assistant` event carries that step's real token usage.
+
+## Web Push notifications (2026-11-29)
+
+- **Zero new dependencies (`lib/loam_notifications.py`):** RFC 8291 (`aes128gcm`) payload
+  encryption and RFC 8292 VAPID ES256 JWT signing use the already-installed `cryptography`
+  package (verified byte-for-byte against the RFC 8291 Section 5 test vector and live
+  against Google FCM). Per-install VAPID keys generate lazily into
+  `lc.SECRETS_ENV.parent / "vapid.json"` (`0o600` in `0o700` dir) and subscriptions +
+  account-wide `level` (`everything`, `needs_owner`, `off`) live in
+  `lc.STATE / "notifications" / "state.json"` (`0o600`); both are marked `secret=True` in
+  `lib/loam_host.py`.
+- **Declarative Web Push + dual-layer visible-thread suppression:** Payloads carry the
+  Safari 18.4+ Declarative Web Push envelope (`web_push: 8030`, `mutable: true`,
+  `notification: {title, body, navigate, icon, tag, data}`) over standard `aes128gcm`,
+  which classic Service Worker `push` handlers parse from the same JSON. Visible-thread
+  suppression runs in two layers: (1) an in-memory per-endpoint presence map on the broker
+  (`POST /v1/notifications/presence`, 45 s TTL, cleared with `keepalive: true` on
+  `visibilitychange -> hidden` / `pagehide`) so Safari Declarative Push never fires or
+  burns its 3-strike silent-push budget; and (2) `sw.js` `clients.matchAll` +
+  `MessageChannel` (`loam:notification-check`) as an immediate race-free fallback on
+  Chrome/Android/Firefox. Always `.close()` `MessageChannel` ports after settlement so
+  Node test workers exit cleanly.
+- **Browser push testing note:** Debian's `/usr/bin/chromium-headless-shell` lacks GCM/FCM
+  support (`AbortError: Registration failed - push service not available`) and defaults
+  `Notification.permission` to `"denied"`. Full Chromium (`--headless=new`, e.g.
+  `/ms-playwright/chromium-*/chrome-linux64/chrome`) subscribes against real
+  `fcm.googleapis.com` endpoints and decrypts/dispatches real Web Push payloads into
+  `sw.js`.

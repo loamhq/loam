@@ -295,6 +295,7 @@ function goSettings(page, provider = null) {
   if (page === 'account') { passkey.loadPasskeys(); loadAccount() }
   if (page === 'about') loadServer()
   if (page === 'connections' || page === 'api-key' || page === 'root') apiKeys.load(page === 'connections')
+  if (page === 'notifications' || page === 'root') host.notifications?.load({ quiet: page === 'root' })
   if (page === 'chats') host.sendKeys.refresh()
   host.registry.emit('settings.opened', { page })
   if (page === 'agents') host.settingsProfiles.directory()
@@ -349,6 +350,10 @@ function providerCount() {
   return connected ? `${connected} AI ${connected === 1 ? 'provider' : 'providers'}` : null
 }
 
+function settingsNotifications({ back = true } = {}) {
+  return host.notifications.view({ back, settingsBack, settingsHead })
+}
+
 function settingsChats({ back = true } = {}) {
   const keys = host.sendKeys
   return [back ? settingsBack('Settings', 'root') : null, settingsHead('Chats'),
@@ -373,6 +378,7 @@ function settingsRoot() {
   const version = updates.st.data?.current?.version
   const summaries = { account: who.username && who.username !== who.name ? `${who.name} · ${who.username}` : who.name,
     appearance: `${({ system: 'System', sun: 'Sun', dark: 'Dark', light: 'Light' })[host.theme.value.mode]} · ${host.theme.value.size}%`,
+    notifications: host.notifications?.summary?.() ?? 'Devices and level',
     chats: 'Message shortcuts', agents: `${host.state.agents.list.length} agents`,
     connections: [providerCount(), ...services, apiKeys.st.list ? apiKeys.summary() : null].filter(Boolean).join(' · ') || 'AI providers, services and API keys',
     files: 'Pinned, quick actions and exports', plugins: 'Themes and extensions',
@@ -1030,6 +1036,7 @@ return Object.defineProperties({}, {
     settingsDialog: { enumerable: true, get: () => settingsDialog },
     settingsPlugins: { enumerable: true, get: () => settingsPlugins },
     settingsAppearance: { enumerable: true, get: () => settingsAppearance },
+    settingsNotifications: { enumerable: true, get: () => settingsNotifications },
     settingsChats: { enumerable: true, get: () => settingsChats },
     goSettings: { enumerable: true, get: () => goSettings },
     settingsBack: { enumerable: true, get: () => settingsBack },

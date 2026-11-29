@@ -62,6 +62,7 @@ import { departureLine } from './asks.js'
 import { createStore, fileShortcuts, toggleFileShortcut } from './store.js'
 
 import { createSchedules, schedulePanel } from './schedules.js'
+import { createNotifications } from './notifications.js'
 import { createTheme } from './theme.js'
 import { agentLook, createAgents, providerGlyph, longAgo } from './sessions.js'
 import { connectedCount, providerRows, providerDetail, loginView, listedModelName } from './providers.js'
@@ -243,14 +244,16 @@ const moved = Object.fromEntries(Object.entries({
   accounts: "loadGithub githubStep keepGithub setupGithub connectOrg installGithub refreshGithub disconnectGithub githubReturn providerSignIn connectKeys orgField orgAppField",
   composer: "DRAFT_MAX_PX MAC draft editorDraft openEditor closeEditor sendFromEditor fileChooser imageChooser growDraft submitDraft attachStrip chipSub loginNotice activeThread composer expandGlyph editorNodes menuPage menuRootOf menuOpen openPage openMenu togglePlus closeMenus composerMenu menuRow menuSheet menuGroups menuPopover",
   transcript: "lineKeys lineCount keyOf MINE_MAX_PX MINE_SLACK_PX fitMine COPIED_MS copied copyWithCue copyButton stepItems stepChildren itemNode foldCard stepNode askLine openBlocks longToolDetails toggleOpen toolNode toolDetail fitToolOutputs answeredLine openTurns toggleTurn turnModelName turnFacts turnLine",
-  settings: "backInSettings settingsBody settingsSheet settingsItems settingsDialog settingsPlugins settingsAppearance settingsChats goSettings settingsBack settingsHead tile settingsRoot settingsFiles settingsAgents settingsProviders settingsApiKey settingsAccount settingsConnections settingsAbout apiKeys settingsProvider usageCard providersWarn integrationsWarn listWords settingsIntegrations githubOutcome connectCard githubCard GH_PILLS githubPills githubConfirm githubLinks openReviewerSettings",
+  settings: "backInSettings settingsBody settingsSheet settingsItems settingsDialog settingsPlugins settingsAppearance settingsNotifications settingsChats goSettings settingsBack settingsHead tile settingsRoot settingsFiles settingsAgents settingsProviders settingsApiKey settingsAccount settingsConnections settingsAbout apiKeys settingsProvider usageCard providersWarn integrationsWarn listWords settingsIntegrations githubOutcome connectCard githubCard GH_PILLS githubPills githubConfirm githubLinks openReviewerSettings",
   layout: "nav profileScreen profileBody desk rail filesList listColumn setCollapsed mainPane profilePane filesPane",
   sheets: "openSheet closeSheet sheetTop SHEET_SETTLE_MS pickerNodes filesSheetNodes sheetNodes",
   market: "backMarketOverlay marketCards marketState openMarket openMarketInstall openLinkInstall marketNodes marketInstallNodes marketSync marketDoor marketFindMore marketLinkDoor loadMarket"
 }).flatMap(([group, names]) => names.split(' ').map(name => [name, group])))
 const sendKeys = composerKeys({ api, changed: () => schedule(), initial: globalThis.__loamAppearance?.sendKey ?? null })
+const notifications = createNotifications({ api, changed: () => schedule() })
 const shell = Object.defineProperties({}, {
   sendKeys: { get: () => sendKeys },
+  notifications: { get: () => notifications },
   workspaceHistory: { get: () => workspaceHistory },
   recordSide: { get: () => recordSide },
   browseFiles: { get: () => browseFiles },
@@ -925,7 +928,7 @@ function render() {
   if (panels.visible()) sidePanel.afterRender()
   page.restoreFilePlace(); if (panels.visible()) sidePanel.host.restoreFilePlace()
   activity.syncDialog(); profileActivity.syncDialog(); engineerActivity.syncDialog(); profileUI.syncFocus(); settingsProfileUI.syncFocus()
-  running.syncDialog(); fitPreviewTables(root); page.fitMine(); landOnFragment(); menuSurfaces.sync(); for (const ctrl of filesControllers()) ctrl.focusRename(); files.revealOpen(root); revealThemeChoice(); registry.emit('rendered', { root, screen: state.screen })
+  running.syncDialog(); fitPreviewTables(root); page.fitMine(); landOnFragment(); menuSurfaces.sync(); for (const ctrl of filesControllers()) ctrl.focusRename(); files.revealOpen(root); revealThemeChoice(); notifications.syncPresence(activeVisibleThreads()); registry.emit('rendered', { root, screen: state.screen })
 }
 
 
@@ -1603,29 +1606,93 @@ if (landedOn && !globalThis.location?.href) {
 if (panels.st.side) panels.focus('side')
 appModalHistory.restore()
 
+function activeVisibleThreads() {
+  if (document.visibilityState !== 'visible') return []
+  if (authExpired() || onboarding.needed || state.sheet) return []
+  const ids = []
+  const mainVisible = isWide() || workspaceHistory.state.front === 'main'
+  if (mainVisible && state.mainItem?.kind === 'thread' && state.mainItem.id) {
+    ids.push(state.mainItem.id)
+  }
+  if (panels.visible() && panels.st.side?.kind === 'thread' && panels.st.side.id) {
+    if (!ids.includes(panels.st.side.id)) ids.push(panels.st.side.id)
+  }
+  return ids
+}
+
+function openNotificationTarget(data) {
+  if (!data || typeof data !== 'object') return false
+  if (state.sheet) page.closeSheet()
+  if (typeof data.thread === 'string' && data.thread) {
+    panels.openMain({ kind: 'thread', id: data.thread })
+    return true
+  }
+  if (typeof data.file === 'string' && data.file) {
+    page.goFiles('vault', data.file, { isFile: true })
+    return true
+  }
+  if (typeof data.url === 'string' && data.url) {
+    const pathname = data.url.split('?', 1)[0].split('#', 1)[0]
+    const tid = threadFromPath(pathname)
+    if (tid) {
+      panels.openMain({ kind: 'thread', id: tid })
+      return true
+    }
+    const parsedFile = parseFilesPath(pathname)
+    if (parsedFile?.root) {
+      page.goFiles(parsedFile.root, parsedFile.path, { isFile: Boolean(parsedFile.path) })
+      return true
+    }
+  }
+  return false
+}
+
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {})
+  navigator.serviceWorker.register('/sw.js')
+    .then(() => notifications.initPresence(activeVisibleThreads))
+    .catch(() => {})
 }
 
 window.addEventListener('loam:signin', () => {
   clearInterval(pageHeartbeat); clearInterval(loginHeartbeat)
+  notifications.stopPresence()
   running.stop(); threads.pause(); sidePanel.threads.pause(); registry.emit('page.leaving', {}); pluginLoader.dispose()
   schedule()
 })
 
 // App size uses the host preference rather than the browser's own zoom.
 document.addEventListener('keydown', (event) => theme.key(event, theme.kind === 'desktop'))
-window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
+window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') theme.save()
-  else theme.refresh()
+  if (document.visibilityState === 'hidden') {
+    theme.save()
+    notifications.syncPresence([], { keepalive: true })
+  } else {
+    theme.refresh()
+    notifications.syncPresence(activeVisibleThreads(), { force: true })
+  }
 })
 
-window.addEventListener('pagehide', () => theme.save())
+window.addEventListener('pagehide', () => {
+  theme.save()
+  notifications.syncPresence([], { keepalive: true })
+})
 
-// A notification may still carry a session ID from before history was imported.
+// A notification may carry a live visibility check, an open target, or a legacy session ID.
 navigator.serviceWorker?.addEventListener?.('message', (event) => {
-  const id = event.data?.session_id
+  const data = event.data
+  if (!data || typeof data !== 'object') return
+  if (data.type === 'loam:notification-check') {
+    const threadId = typeof data.thread === 'string' ? data.thread : ''
+    event.ports?.[0]?.postMessage?.({ visible: Boolean(threadId && activeVisibleThreads().includes(threadId)) })
+    return
+  }
+  if (data.type === 'loam:notification-open') {
+    const handled = openNotificationTarget(data)
+    event.ports?.[0]?.postMessage?.({ handled })
+    return
+  }
+  const id = data.session_id
   if (typeof id === 'string') openImportedSession(id)
 })
 

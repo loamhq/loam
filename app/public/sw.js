@@ -1,4 +1,4 @@
-// Loam service worker — installability plus Web Share Target relay.
+// Loam service worker — installability, Web Share Target relay, and Web Push.
 //
 // Deliberately no page/asset cache: this page is a window onto a session that
 // runs on the host, and a stale shell serving a stale transcript would be worse
@@ -6,7 +6,7 @@
 // payloads (which can arrive with Origin: null) are relayed via same-origin
 // fetch to the matching enabled plugin(s).
 
-const SW_VERSION = 'loam-sw-2'
+const SW_VERSION = 'loam-sw-3'
 const SHARE_ACTION = '/_share'
 const SHARE_DB_NAME = 'loam-share-v1'
 const SHARE_DB_STORE = 'pending'
@@ -293,6 +293,242 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(handleShare(event.request))
 })
 
+// ------------------------------------------------------------------ web push
+
+function threadIdFromPath(pathname) {
+  if (typeof pathname !== 'string') return null
+  const match = /^\/threads\/([^/?#]+)\/?$/.exec(pathname)
+  if (!match) return null
+  try {
+    return decodeURIComponent(match[1])
+  } catch {
+    return null
+  }
+}
+
+function sameOriginPathFromUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null
+  if (safeSameOriginPath(rawUrl)) return rawUrl
+  try {
+    const parsed = new URL(rawUrl, self.location.origin)
+    if (parsed.origin !== self.location.origin) return null
+    const rel = `${parsed.pathname}${parsed.search}${parsed.hash}`
+    return safeSameOriginPath(rel) ? rel : null
+  } catch {
+    return null
+  }
+}
+
+function extractPushNotification(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {}
+  const inner = obj.notification && typeof obj.notification === 'object' ? obj.notification : obj
+  const data = inner.data && typeof inner.data === 'object' ? { ...inner.data } : {}
+  const targetPath = sameOriginPathFromUrl(data.url)
+    || sameOriginPathFromUrl(inner.navigate)
+    || sameOriginPathFromUrl(obj.url)
+    || '/'
+  const thread = (typeof data.thread === 'string' && data.thread)
+    ? data.thread
+    : threadIdFromPath(targetPath)
+  const file = (typeof data.file === 'string' && data.file) ? data.file : null
+  const title = typeof inner.title === 'string' && inner.title.trim() ? inner.title.trim() : 'Loam'
+  const body = typeof inner.body === 'string' ? inner.body : ''
+  const tag = typeof inner.tag === 'string' && inner.tag.trim() ? inner.tag.trim() : undefined
+  const icon = sameOriginPathFromUrl(inner.icon) || '/icon-192.png'
+  const badge = '/icon-192.png'
+  return {
+    title,
+    body,
+    icon,
+    badge,
+    tag,
+    renotify: Boolean(tag),
+    data: { ...data, url: targetPath, thread, file },
+  }
+}
+
+function askClient(client, message, timeoutMs) {
+  return new Promise((resolve) => {
+    if (typeof MessageChannel === 'undefined' || typeof client?.postMessage !== 'function') {
+      resolve(null)
+      return
+    }
+    const channel = new MessageChannel()
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { channel.port1.close() } catch {}
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(null), timeoutMs)
+    channel.port1.onmessage = (ev) => finish(ev?.data ?? null)
+    try {
+      client.postMessage(message, [channel.port2])
+    } catch {
+      finish(null)
+    }
+  })
+}
+
+async function isThreadVisibleInAnyClient(threadId) {
+  if (!threadId || !self.clients?.matchAll) return false
+  const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  for (const client of list) {
+    if (client.visibilityState !== 'visible') continue
+    const reply = await askClient(client, { type: 'loam:notification-check', thread: threadId }, 350)
+    if (reply && typeof reply.visible === 'boolean') {
+      if (reply.visible) return true
+      continue
+    }
+    // Client did not answer in time: fall back to checking its URL.
+    const path = sameOriginPathFromUrl(client.url)
+    if (path && threadIdFromPath(path.split('?', 1)[0].split('#', 1)[0]) === threadId) {
+      return true
+    }
+  }
+  return false
+}
+
+async function handlePush(event) {
+  let raw = {}
+  if (event?.data) {
+    try {
+      raw = event.data.json()
+    } catch {
+      try {
+        const text = event.data.text()
+        raw = text ? { title: 'Loam', body: text } : {}
+      } catch {
+        raw = {}
+      }
+    }
+  }
+  const n = extractPushNotification(raw)
+  if (n.data.thread && await isThreadVisibleInAnyClient(n.data.thread)) {
+    return { suppressed: true, notification: n }
+  }
+  const opts = {
+    body: n.body,
+    icon: n.icon,
+    badge: n.badge,
+    data: n.data,
+  }
+  if (n.tag) {
+    opts.tag = n.tag
+    opts.renotify = n.renotify
+  }
+  await self.registration.showNotification(n.title, opts)
+  return { suppressed: false, notification: n }
+}
+
+async function handleNotificationClick(event) {
+  try {
+    event?.notification?.close?.()
+  } catch {}
+  const data = event?.notification?.data && typeof event.notification.data === 'object'
+    ? event.notification.data
+    : {}
+  const targetPath = safeSameOriginPath(data.url) ? data.url : '/'
+  const targetAbs = new URL(targetPath, self.location.origin).href
+  const list = self.clients?.matchAll
+    ? await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    : []
+  const candidates = list.filter((c) => {
+    try {
+      const u = new URL(c.url)
+      return u.origin === self.location.origin && u.pathname !== SHARE_ACTION
+    } catch {
+      return false
+    }
+  })
+  candidates.sort((a, b) => Number(Boolean(b.focused)) - Number(Boolean(a.focused))
+    || Number(b.visibilityState === 'visible') - Number(a.visibilityState === 'visible'))
+  const existing = candidates[0] || null
+  if (existing) {
+    try {
+      if (typeof existing.focus === 'function') await existing.focus()
+    } catch {}
+    const reply = await askClient(existing, {
+      type: 'loam:notification-open',
+      url: targetPath,
+      thread: typeof data.thread === 'string' ? data.thread : null,
+      file: typeof data.file === 'string' ? data.file : null,
+    }, 500)
+    if (reply && reply.handled === true) return { action: 'messaged', url: targetPath }
+    if (typeof existing.navigate === 'function') {
+      try {
+        await existing.navigate(targetAbs)
+        return { action: 'navigated', url: targetPath }
+      } catch {}
+    }
+  }
+  if (self.clients?.openWindow) {
+    await self.clients.openWindow(targetAbs)
+    return { action: 'opened', url: targetPath }
+  }
+  return { action: 'none', url: targetPath }
+}
+
+function b64uToUint8Array(value) {
+  const padded = value + '='.repeat((4 - (value.length % 4)) % 4)
+  const raw = atob(padded.replace(/-/g, '+').replace(/_/g, '/'))
+  const out = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
+  return out
+}
+
+async function handlePushSubscriptionChange(event) {
+  try {
+    let next = event?.newSubscription || null
+    if (!next && self.registration?.pushManager?.subscribe) {
+      let appKey = event?.oldSubscription?.options?.applicationServerKey || null
+      if (!appKey) {
+        const res = await fetch('/api/settings/notifications', { credentials: 'same-origin', cache: 'no-store' })
+        if (res.ok) {
+          const data = await res.json().catch(() => null)
+          if (typeof data?.vapid_public_key === 'string' && data.vapid_public_key) {
+            appKey = b64uToUint8Array(data.vapid_public_key)
+          }
+        }
+      }
+      if (appKey) {
+        next = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appKey,
+        })
+      }
+    }
+    if (!next) return
+    const sub = typeof next.toJSON === 'function' ? next.toJSON() : next
+    if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) return
+    await fetch('/api/notifications/subscriptions', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: sub.endpoint,
+        keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+        old_endpoint: event?.oldSubscription?.endpoint || undefined,
+        origin: self.location.origin,
+      }),
+    })
+  } catch {}
+}
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(handlePush(event))
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.waitUntil(handleNotificationClick(event))
+})
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(handlePushSubscriptionChange(event))
+})
+
 // Exposed only when evaluated in a test sandbox; inert in browser workers.
 if (typeof globalThis !== 'undefined' && globalThis.__LOAM_SW_TEST__) {
   globalThis.__LOAM_SW_EXPORTS__ = {
@@ -304,5 +540,11 @@ if (typeof globalThis !== 'undefined' && globalThis.__LOAM_SW_TEST__) {
     pickRedirect,
     relayToTarget,
     handleShare,
+    threadIdFromPath,
+    extractPushNotification,
+    isThreadVisibleInAnyClient,
+    handlePush,
+    handleNotificationClick,
+    handlePushSubscriptionChange,
   }
 }
