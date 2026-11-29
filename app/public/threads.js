@@ -2054,7 +2054,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     st.wide = wide
     const shell = h('div', { class: `tt-shell${wide ? ` desk${collapsed() ? ' collapsed' : ''}` : ''}${st.open ? ' has-thread' : ''}` },
       wide ? rail() : null, wide ? sidebar?.view?.() ?? list() : !st.open ? list() : null,
-      wide ? h('main', { class: 'pane', 'data-panel': 'main' }, collapsed() ? round('Show sidebar', icon.panelLeft(18), () => collapse(false), { class: 'iconbtn showbar', key: 'show-sidebar' }) : null, thread()) : st.open ? thread() : null,
+      wide ? h('main', { class: 'pane', 'data-panel': 'main' }, thread()) : st.open ? thread() : null,
       !wide && !st.open ? nav() : null)
     if (st.open?.tasksOpen) {
       for (const child of shell.childNodes) if (child.nodeType === 1) child.setAttribute('inert', '')

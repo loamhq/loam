@@ -57,7 +57,10 @@ Attention is transient and is not saved in the device store. See the
 The divider starts at **56%**, clamps to **32–68%**, and supports pointer drag,
 Left/Right arrow keys, and double-click/Home/Enter to reset. Below 1700 layout
 pixels, opening side automatically tucks the existing Chats/Files sidebar.
-Show sidebar overrides that tuck until side closes. This includes Apps.
+When the desktop sidebar is hidden (manually or by automatic tuck), a
+**Show sidebar** control appears in the left rail (above Activity and Settings,
+styled as a `.railround` icon button); clicking it reveals the sidebar and
+overrides that tuck until side closes. This includes Apps.
 An automatic tuck does
 not overwrite the device's manual hide preference. Below 1180 there is no
 side affordance or Alt-side action. The side surface disappears, retains its
@@ -171,7 +174,7 @@ page integration still assumed one open item:
 | One composer field and shared attachment/menu/editor state | Both mounts use `page/composer.js`. Side owns its fields, attachment state, expanded editor and menus. Input handlers close over that mount. DOM IDs are distinct. |
 | Closing a view parks drafts locally | Handover transfers composer text and attachments, plus a data-only visit and reading anchor. Prose DOM is rebuilt in the receiving mount so link callbacks cannot retain the previous destination. File transfers save through the existing edit guard and retain Preview/Edit mode. |
 | Thread focus, scrolling and selection use document-wide selectors | `panelDOM()` scopes stream, dock, listener, selection, focus and menu queries. The shared sidebar and global overlays belong to main. |
-| A section change replaces the desktop shell; removing Show sidebar moves its following pane | One keyed desktop shell, sidebar slot, main/side slot and divider keep unrelated iframe ancestors in place. The sidebar control has its own key. Browser checks keep a script's edited state through main section changes and opening/closing side. |
+| A section change replaces the desktop shell; toggling Show sidebar disturbs sibling panes | One keyed desktop shell, sidebar slot, main/side slot and divider keep unrelated iframe ancestors in place. The rail's **Show sidebar** control has its own key (`show-sidebar`), keeping rail siblings and main/side panes untouched when toggled. Browser checks keep a script's edited state through main section changes, sidebar toggles, and opening/closing side. |
 | The Files page owns history, default file links and unload | `mountFiles({navigation:false})` provides a second complete viewer/editor without a second history listener. One unload handler checks both mounts. Both retain the original save/conflict guard, source links, embeds, image/PDF validation and live HTML sandbox. |
 | Dictation and file speech close over the first field | Dictation owns a local controller per panel through `ui.extension({host, state, store, helpers})`; composer render contexts and field lifecycle events name their host. Core reads only the generic field-activity slot, and audio state stays inside the plugins. File speech receives the actual file, with one shared playback controller. |
 | Audio engine belongs to the page | It still does. Both mounts use the same takes and playback engine; starting one pauses the other. A recording in either mount suppresses playback. Visible side rows register before main asks for the floating player. Reveal finds a thread already on side instead of moving it. |
@@ -254,3 +257,5 @@ covers plain-click link following, hover/caret link-chip editing, and `Mod-K`
 across Editing, Suggesting, and Viewing in Files main and beside a chat.
 
 The [phone tab bar comparisons](evidence/phone-tab-bar/README.md) show the list roots and full-screen details at 390 and 1440 pixels.
+
+The [desktop rail sidebar control gallery](evidence/sidebar-rail/README.md) compares before and after at 1180, 1440, 1920 and 390 pixels in light and dark modes, verifying that **Show sidebar** lives in the left rail rather than the main pane header, reveals an automatically tucked sidebar beside a side panel, and keeps main threads and embedded app iframes mounted across toggles. Run `node test/sidebar-rail-browser.mjs` with `LOAM_PLAYWRIGHT` and `LOAM_CHROME`.

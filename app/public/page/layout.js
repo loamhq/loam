@@ -139,6 +139,9 @@ function builtinRail() {
         typeof section.icon === 'function' ? section.icon(20) : (icon[section.icon] ?? icon.apps)(20), h('span', { text: section.title })))),
     actions.length ? h('span', { class: 'rail-sep', 'aria-hidden': 'true' }) : null,
     actions.length ? h('div', { class: 'rail-actions' }, ...actions) : null,
+    host.state.collapsed
+      ? h('button', { type: 'button', class: 'iconbtn railround showbar', key: 'show-sidebar', title: 'Show sidebar', 'aria-label': 'Show sidebar', onclick: () => setCollapsed(false) }, icon.panelLeft(20))
+      : null,
     h(
       'div',
       { class: 'rail-foot' },
@@ -182,8 +185,7 @@ function mainPane() {
     host.registry.draw('app.overlay', { slot: 'player' }),
     emptyState({ object: 'window', title: 'Choose an item', body: 'Open a chat, file or app from the list.' }))
   const back = at && !['file', 'thread', 'profile', 'app', 'directory'].includes(at.kind) ? host.backButton('main') : null
-  return renderPanel({ host, item: at, empty, header: back ? h('header', { class: 'panel-history-head' }, back) : null,
-    before: host.state.collapsed ? [h('button', { class: 'iconbtn showbar', key: 'show-sidebar', title: 'Show sidebar', onclick: () => setCollapsed(false) }, icon.panelLeft(18))] : [] })
+  return renderPanel({ host, item: at, empty, header: back ? h('header', { class: 'panel-history-head' }, back) : null })
 }
 
 function profilePane() {

@@ -364,3 +364,19 @@ have never met.
   host accepts `60`–`200`. See `test/appearance.test.js`,
   `test/appearance-browser.mjs`, `test/app-size-browser.mjs`, and
   `docs/evidence/app-size/README.md`.
+- **Desktop Show sidebar lives in the left rail** (`public/page/layout.js`,
+  `public/threads.js`, `public/style.css`, `public/panels.css`,
+  `public/tokens.css`): when the desktop list column is hidden (manually or by
+  below-1700 side-panel auto-tuck), `builtinRail()` renders the keyed
+  **Show sidebar** control (`button.iconbtn.railround.showbar`,
+  `key: 'show-sidebar'`, `icon.panelLeft(20)`) directly in `.rail` above
+  `.rail-foot` (pushed down with `.rail > .showbar { margin-top: auto }` and
+  `.rail > .showbar + .rail-foot { margin-top: 0 }` so `.rail-foot` still holds
+  only Activity and Settings, labeled `.railtab`s stay grouped at the top, and
+  no rail sibling shifts when toggled). **Hide sidebar for a focused view**
+  remains in the list column header (`rail.section.list({ collapse })`). Main
+  pane headers no longer carry `.showbar`, `--pane-lead` padding for Show
+  sidebar, or `.panel-history-back` translate offsets, and toggling the sidebar
+  never remounts main/side panes or reloads embedded app iframes. See
+  `test/panels.test.js`, `test/sidebar-rail-browser.mjs`, and
+  `docs/evidence/sidebar-rail/README.md`.

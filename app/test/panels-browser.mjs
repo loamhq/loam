@@ -280,7 +280,7 @@ try {
       await page.evaluate(a => __panels.threads.open(a), a)
       await page.setViewportSize({ width, height: 1000 }); await side.waitFor()
       await until(() => readCount() > beforeHidden)
-      if (width < 1700) await main.getByRole('button', { name: 'Show sidebar', exact: true }).click()
+      if (width < 1700) await page.locator('.rail').getByRole('button', { name: 'Show sidebar', exact: true }).click()
       await page.waitForFunction(() => !document.querySelector('.desk').classList.contains('collapsed'))
       assert.equal(await page.locator('.desk').evaluate(node => node.classList.contains('collapsed')), false)
       // A plain row click keeps the side, including after explicitly showing the list.
@@ -356,7 +356,7 @@ try {
       // Files rows and their existing menu use exactly the same destination
       // rule as a thread row, including when both select the same file.
       await page.evaluate(() => __panels.goFiles('vault', 'Notes', { isFile: false }))
-      if (width < 1700) await main.getByRole('button', { name: 'Show sidebar', exact: true }).click()
+      if (width < 1700) await page.locator('.rail').getByRole('button', { name: 'Show sidebar', exact: true }).click()
       await page.locator('.listcol .fs-entry').filter({ hasText: 'plan.md' }).getByRole('button', { name: 'Open to the side', exact: true }).click()
       await side.locator('.fs-preview').waitFor()
       assert.equal(await main.locator('.fs-file').count(), 0)

@@ -135,7 +135,7 @@ try {
         await main.locator('iframe[title="Notebook"]').waitFor(); assert.equal(await side.count(), 0)
         await row('Notebook').click({ modifiers: ['Alt'] }); await side.locator('iframe[title="Notebook"]').waitFor()
         await main.locator('iframe[title="Notebook"]').waitFor()
-        if (width < 1700) await main.getByTitle('Show sidebar', { exact: true }).click()
+        if (width < 1700) await page.locator('.rail').getByTitle('Show sidebar', { exact: true }).click()
         await capture('apps-list-side')
         const popupPromise = page.waitForEvent('popup'); await page.getByRole('button', { name: 'Open Journal in browser', exact: true }).click()
         const popup = await popupPromise; await popup.close()

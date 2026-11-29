@@ -1824,19 +1824,15 @@ a.ghline { color: var(--paper-ink-2); font-weight: 600; text-decoration: none; }
 }
 /* Positioned because the chat's loading card is laid over it. */
 .pane-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
-/* With the list column hidden, the way back to it lives in the pane. The
- * headers below carry a spacer so nothing of theirs sits underneath it. */
-/* It arrives **after** the column has gone rather than on top of it closing:
- * the delay is the column's own 220ms, so the two movements read as one. */
+/* With the list column hidden, the way back to it lives in the rail as a
+ * `.railround` control. It arrives **after** the column has gone rather than
+ * while it is still closing: the delay is the column's own 220ms, so the two
+ * movements read as one. */
 .showbar {
-  position: absolute; left: 14px; top: 16px; width: 38px; height: 38px; z-index: 4;
   animation: loamFadeIn 160ms ease-out 220ms both;
 }
-.desk.collapsed .chat-head { padding-left: 62px; }
-/* The same room for a header core does not draw (a plugin's viewer): a pane
- * holding Show sidebar says how much, and the header pads by it. See
- * docs/design-system.md, "Pane lead". */
-.pane:has(> .showbar) { --pane-lead: 62px; }
+.rail > .showbar { margin-top: auto; }
+.rail > .showbar + .rail-foot { margin-top: 0; }
 
 /* Above the loading card, like the phone's own header: a chat being opened is
  * still a chat you can leave. */
@@ -2178,7 +2174,6 @@ a.ghline { color: var(--paper-ink-2); font-weight: 600; text-decoration: none; }
 .fs-livehead { gap: 8px; }
 .fs-livehead .iconbtn { flex: none; }
 .fs-livehead .fs-back { width: 32px; min-width: 44px; }
-.desk.collapsed .fs-livehead { padding-left: 62px; min-height: 68px; }
 @container (max-width: 440px) {
   .fs-livehead { padding: 0 8px; gap: 4px; }
   .fs-livehead .fs-htmlmark { display: none; }

@@ -7,6 +7,8 @@ import { createThreads } from '../public/threads.js'
 import { installDom } from './fakedom.js'
 import { createCoreRegistry } from '../public/core-registrations.js'
 import { registerPage } from '../public/page/registrations.js'
+import { mount as mountLayout } from '../public/page/layout.js'
+import { h, morph } from '../public/ui.js'
 
 const thread = id => ({ kind: 'thread', id })
 const file = path => ({ kind: 'file', root: 'vault', path })
@@ -155,6 +157,74 @@ test('moving a thread carries unsaved text, attachments and its reading anchor w
   assert.equal(Object.hasOwn(reading, 'proseCache'), false)
   assert.equal(source.dirty(), false, 'the vacated view must not retain an unsaved copy')
 })
+test('desktop Show sidebar lives in the rail with its own key and keeps pane/rail DOM identity across toggles', () => {
+  installDom()
+  const registry = createCoreRegistry(), core = registry.scope({ id: '@core' })
+  core.places.rail.section.add({ id: 'chats', title: 'Chats', icon: 'chat', list: ({ collapse }) => h('div', { class: 'list-head' }, collapse) })
+  core.places.panel.item.add({ id: 'note', render: ({ item }) => h('div', { class: 'pane-body', key: `note:${item.id}` }, item.id) })
+  const f = fixture()
+  f.panels.openSide(thread('side-thread'))
+  assert.equal(f.panels.tucked(), true)
+  const store = { sidebarHidden: false }
+  const host = {
+    registry,
+    panelId: 'main',
+    panels: f.panels,
+    store,
+    state: { navigator: 'chats', sheet: null, collapsed: true, mainItem: { kind: 'note', id: 'one' } },
+    commands: { run() {} },
+    openSheet() {},
+    goActivity() {},
+    schedule() {},
+    backButton: () => null,
+    workspaceHistory: { state: { front: 'list' } },
+    files: { st: {} },
+    threads: { st: {} },
+  }
+  const layout = mountLayout(host)
+  const root = document.createElement('div')
+  const walk = (node, fn) => { if (!node) return; fn(node); for (const child of node.childNodes ?? []) walk(child, fn) }
+  const byClass = (node, cls) => { const out = []; walk(node, n => { if ((n.className ?? '').split(' ').includes(cls)) out.push(n) }); return out }
+
+  const draw = () => morph(root, layout.desk(h('section', { class: 'pane side-pane', key: 'side-pane' }, 'Side')))
+  draw()
+  const rail = byClass(root, 'rail')[0]
+  const foot = byClass(root, 'rail-foot')[0]
+  const main = byClass(root, 'pane')[0]
+  const side = byClass(root, 'side-pane')[0]
+  const body = byClass(main, 'pane-body')[0]
+  assert.equal(byClass(main, 'showbar').length, 0, 'main pane header must not hold Show sidebar')
+  const show = byClass(rail, 'showbar')[0]
+  assert.ok(show, 'rail holds Show sidebar when collapsed')
+  assert.equal(show.__key, 'show-sidebar')
+  assert.equal(show.getAttribute('title'), 'Show sidebar')
+  assert.equal(show.getAttribute('aria-label'), 'Show sidebar')
+  assert.equal(byClass(foot, 'showbar').length, 0, 'Show sidebar stays outside .rail-foot')
+
+  // Clicking Show sidebar overrides automatic tuck and keeps all sibling DOM nodes in place.
+  show.fire('click')
+  assert.equal(host.state.collapsed, false)
+  assert.equal(store.sidebarHidden, false)
+  assert.equal(f.panels.tucked(), false)
+  draw()
+  assert.equal(byClass(rail, 'showbar').length, 0)
+  assert.equal(byClass(root, 'rail')[0], rail)
+  assert.equal(byClass(root, 'rail-foot')[0], foot)
+  assert.equal(byClass(root, 'pane')[0], main)
+  assert.equal(byClass(root, 'side-pane')[0], side)
+  assert.equal(byClass(main, 'pane-body')[0], body)
+
+  // Hiding again from the list column restores the rail button without disturbing panes or rail-foot.
+  layout.setCollapsed(true)
+  draw()
+  assert.equal(byClass(rail, 'showbar').length, 1)
+  assert.equal(byClass(main, 'showbar').length, 0)
+  assert.equal(byClass(root, 'rail-foot')[0], foot)
+  assert.equal(byClass(root, 'pane')[0], main)
+  assert.equal(byClass(root, 'side-pane')[0], side)
+  assert.equal(byClass(main, 'pane-body')[0], body)
+  core.dispose()
+})
 test('two live threads keep their streams, composers, width rules and reload state in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 240000 }, async t => {
   const { stdout } = await promisify(execFile)(process.execPath, ['test/panels-browser.mjs'], { timeout: 230000, maxBuffer: 1024 * 1024 })
   assert.equal(JSON.parse(stdout).result, 'passed'); t.diagnostic('Chromium panel interaction and theme matrix passed')
@@ -192,5 +262,14 @@ test('one navigation model covers Places, links, overlays, deep links and reload
 test('open apps keep one header row, share menu dismissal and return to the opening panel in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
   const { stdout } = await promisify(execFile)(process.execPath, ['test/app-viewer-browser.mjs'], { timeout: 80000 })
   assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
+  t.diagnostic(stdout.trim())
+})
+
+test('desktop Show sidebar lives in the left rail across 1180/1440/1920 without remounting main panes in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 120000 }, async t => {
+  const { stdout } = await promisify(execFile)(process.execPath, ['test/sidebar-rail-browser.mjs'], { timeout: 110000 })
+  assert.match(stdout, /PASS 1180 light/)
+  assert.match(stdout, /PASS 1440 dark/)
+  assert.match(stdout, /PASS 1920 dark/)
+  assert.match(stdout, /PASS 390 dark/)
   t.diagnostic(stdout.trim())
 })

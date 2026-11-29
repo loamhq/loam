@@ -37,7 +37,6 @@
 .side-pane .tt-details-head .display,.side-pane .tt-rename { font-family:var(--font-body); font-size:16px; }
 .side-pane .tt-details-head .iconbtn { width:38px; height:40px; }
 .side-pane .tt-head .headtitle-text > .display { font-family:var(--font-body); font-size:16px; font-weight:600; }
-.desk.collapsed .side-pane .chat-head { padding-left:16px; }
 .side-pane .tt-head { gap:6px; padding:12px 16px; min-height:72px; }
 .side-pane .tt-head .iconbtn { width:38px; height:40px; }
 .side-pane .tt-head .agentbtn { flex:none; }
@@ -114,7 +113,6 @@
 
 .panel-history-back { flex:none; }
 .panel-history-head { display:flex; align-items:center; min-height:64px; padding:8px 16px 8px max(16px,var(--pane-lead,0px)); }
-.pane:has(> .showbar) :is(.fs-edhead,.fs-livehead,.apps-toolbar) { padding-inline-start:var(--pane-lead); }
 @media (prefers-reduced-motion:no-preference) {
   .pane .panel-history-back { animation:panel-back-arrive 150ms ease-out; }
   @keyframes panel-back-arrive { from { opacity:0; margin-inline-end:-32px; } to { opacity:1; margin-inline-end:0; } }
@@ -126,9 +124,6 @@
 .fs-custom-view > .panel-history-back + .fs-custom-rename { padding-inline-start:calc(var(--viewer-back-left) + 46px); }
 .screen.files .fs-custom-view { --viewer-back-left:2px; }
 .screen.files .fs-custom-view > .panel-history-back { top:5px; width:44px; height:44px; }
-/* The history action leads even when Show sidebar shares the header. */
-.pane:has(> .showbar):has(.panel-history-back) > .showbar { left:62px; }
-.pane:has(> .showbar) .panel-history-back:not([role="dialog"] *) { translate:-48px 0; }
 .fs-custom-view > .panel-history-back svg { width:15px; height:15px; stroke-width:1.8px; }
 @container pane (max-width:760px) {
   .fs-custom-view > .panel-history-back { top:6px; }

@@ -388,9 +388,13 @@ test('hiding the list column is a transition, and the pane grows into the space'
   // transition can run between.
   assert.match(CSS, /\.listcol\.away\s*\{[^}]*width:\s*0/)
   assert.match(CSS, /\.listcol\.away\s*\{[^}]*opacity:\s*0/)
-  // And the way back in arrives after the column has gone rather than over it.
+  // And the way back in lives in the rail (never floating over the pane header)
+  // and arrives after the column has gone rather than while it is still closing.
   const showbar = /\.showbar\s*\{([^}]*)\}/.exec(CSS)
   assert.match(showbar[1], /animation:\s*loamFadeIn/)
+  assert.doesNotMatch(showbar[1], /position:\s*absolute/)
+  assert.doesNotMatch(CSS, /\.desk\.collapsed\s+\.chat-head\s*\{/)
+  assert.doesNotMatch(CSS, /\.desk\.collapsed\s+\.fs-livehead\s*\{/)
 })
 
 test('a person who asked for less motion gets no transition either', () => {

@@ -62,9 +62,10 @@ ring; inputs and textareas keep the 2px `--signal-crema` ring from
 ## Pane lead
 
 The shell places Back at the leading edge of a panel whenever that panel has
-history. If the desktop list is hidden, Show sidebar shares that space, after
-Back. A phone uses the same slot for returning to the enclosing list on a
-direct link.
+history. A phone uses the same slot for returning to the enclosing list on a
+direct link. On desktop, **Show sidebar** lives in the left rail rather than in
+the pane header, so headers keep their normal leading padding whether the
+sidebar is open or hidden.
 
 Specialized file viewers inherit `--pane-lead` from their host. Use
 `padding-inline-start: max(<your padding>, var(--pane-lead, 0px))` on the
