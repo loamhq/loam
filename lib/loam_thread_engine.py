@@ -3268,6 +3268,8 @@ class ThreadEngine:
             self._finish_auto_title(turn.thread_id, turn.persona, raw_title)
             turn.auto_title = False
         if created:
+            if not active.pop("notified", False):
+                self._schedule_auto_notify(turn.thread_id, msg)
             seen_refs = {u["ref"] for u in unkept}
             for att in msg.get("attachments") or []:
                 if isinstance(att, dict) and att.get("missing"):
@@ -3476,6 +3478,60 @@ class ThreadEngine:
             self.publish(turn.thread_id, {"type": "message.done", "message": msg})
             if raw_title is not None:
                 self._finish_auto_title(turn.thread_id, turn.persona, raw_title)
+            if created:
+                active = self.turns.get(turn.key) or {}
+                if not active.pop("notified", False):
+                    self._schedule_auto_notify(turn.thread_id, msg)
+
+    def mark_turn_notified(self, thread_id: str | None, persona: str | None) -> bool:
+        """Record that `persona` explicitly sent a notification for `thread_id`
+        during its active turn so finishing that reply does not send a second
+        automatic notification."""
+        tid = (thread_id or "").strip()
+        who = (persona or "").strip().lower()
+        if not tid or not who:
+            return False
+        active = self.turns.get((tid, who))
+        if active is None:
+            return False
+        active["notified"] = True
+        return True
+
+    def _schedule_auto_notify(self, thread_id: str, msg: dict) -> None:
+        """Fire an automatic push notification for a newly persisted agent
+        message when level is `everything`, never blocking or failing the
+        thread-message write path."""
+        import loam_notifications  # noqa: PLC0415
+
+        broker = getattr(self, "broker", None)
+        presence = getattr(broker, "notification_presence", None)
+        sender = getattr(broker, "notification_sender", None)
+
+        def _deliver() -> None:
+            try:
+                out = loam_notifications.notify_thread_message(
+                    thread_id, msg, presence=presence, sender=sender,
+                )
+                if out.get("delivered") or out.get("failed"):
+                    steps.log(
+                        f"notifications: auto thread={thread_id} by={msg.get('author') or '?'} "
+                        f"delivered={out.get('delivered', 0)} "
+                        f"suppressed={out.get('suppressed_visible', 0)} "
+                        f"expired={len(out.get('removed_expired') or [])}"
+                        + (f" failed={len(out['failed'])}" if out.get("failed") else "")
+                    )
+            except Exception as exc:  # noqa: BLE001 - push errors must never fail replies
+                steps.log(f"notifications: auto failed for {thread_id}: {exc}")
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _deliver()
+            return
+        task = loop.create_task(asyncio.to_thread(_deliver))
+        tasks = self.__dict__.setdefault("_notify_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def posted(self, thread_id: str, message_id: str, by: str) -> dict:
         """Broadcast an external post after it is durable. Schedule its mentions once under
@@ -3491,6 +3547,9 @@ class ThreadEngine:
             return {"woke": [], "already": True}
         seen.add((thread_id, message_id))
         self.publish(thread_id, {"type": "message.done", "message": msg})
+        active = self.turns.get((thread_id, by)) or {}
+        if not active.pop("notified", False):
+            self._schedule_auto_notify(thread_id, msg)
         text = msg.get("text") or ""
         live = self.turn_live.get((thread_id, by))
         since = 0

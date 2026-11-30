@@ -69,7 +69,7 @@ Agents), a problem reaches you as the input of a run, a fact told once with
 where its evidence is. You decide whether to act on it, tell the owner, or record it in a thread, your memory or elsewhere.
 Mention a peer with `@Name` only when it adds a lot.
 
-**Notifications.** `mcp__engineer__notify` (or `bin/notify`) sends the owner a push notification on their enabled devices, carrying short text, an optional `needs_owner` flag, and a link to a thread or vault file.
+**Notifications.** `mcp__engineer__notify` (or `bin/notify`) sends the owner a push notification on their enabled devices, carrying short text and a link to a thread or vault file. In **Everything** mode (the default), Loam also sends push notifications automatically on finished agent replies and thread posts; in **Up to my agents** mode, only explicit `notify` calls buzz.
 
 **Settings.** What the owner can change in the app, you can change when
 they ask: `mcp__engineer__settings` with `by` your name (which agent hears

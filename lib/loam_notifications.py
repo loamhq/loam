@@ -1,9 +1,15 @@
 """Web Push notifications (VAPID + RFC 8291 aes128gcm + Declarative Web Push).
 
-One ability for every persona: send the owner a push notification on their
-enabled devices, optionally marked as needing the owner, linking to a thread
-or a vault file. Loam fires nothing automatically; the agent's judgment decides
-when to send, and the owner controls devices and level in Settings > Notifications.
+Three account-wide notification levels controlled in Settings > Notifications:
+- `everything` (default): Loam automatically sends a push notification whenever
+  an agent finishes a reply or posts a message in a thread, plus any explicit
+  `notify` call from an agent.
+- `agents` ("Up to my agents"): no automatic reply pings; delivers every
+  explicit `notify` call from an agent.
+- `off`: drops all notifications on every device.
+
+Legacy `"needs_owner"` values in state or API/settings calls map cleanly to
+`"agents"`.
 
 Secrets (the per-install VAPID private key) live beside secrets.env under
 `lc.SECRETS_ENV.parent` (0700 dir, 0600 file), never in the repository.
@@ -41,16 +47,29 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import loam_config as lc
 
-LEVELS = ("everything", "needs_owner", "off")
+LEVELS = ("everything", "agents", "off")
+LEGACY_LEVEL_ALIASES = {"needs_owner": "agents"}
 DEFAULT_LEVEL = "everything"
 DEVICE_ID_RE = re.compile(r"^dev-[0-9a-f]{12,32}$")
 TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 MAX_TEXT_CHARS = 1200
+PREVIEW_MAX_CHARS = 240
 MAX_LABEL_CHARS = 80
 MAX_PAYLOAD_BYTES = 3600
 PUSH_TIMEOUT_S = 10
 PUSH_TTL_S = 86400
 PRESENCE_TTL_S = 45.0
+
+
+def normalize_level(value: Any, *, default: str | None = None) -> str:
+    """Normalize a notification level, mapping legacy `needs_owner` to `agents`."""
+    if isinstance(value, str):
+        cleaned = LEGACY_LEVEL_ALIASES.get(value.strip(), value.strip())
+        if cleaned in LEVELS:
+            return cleaned
+    if default is not None:
+        return default
+    raise NotificationError(400, f"level must be one of: {', '.join(LEVELS)}")
 
 
 class NotificationError(Exception):
@@ -308,9 +327,7 @@ def _load_state_unlocked() -> dict[str, Any]:
         raw = {}
     if not isinstance(raw, dict):
         raw = {}
-    level = raw.get("level")
-    if level not in LEVELS:
-        level = DEFAULT_LEVEL
+    level = normalize_level(raw.get("level"), default=DEFAULT_LEVEL)
     devices = raw.get("devices")
     if not isinstance(devices, list):
         devices = []
@@ -422,9 +439,7 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
         raise NotificationError(400, f"unknown notification setting: {', '.join(sorted(unknown))}")
     if "level" not in patch:
         raise NotificationError(400, "level is required")
-    level = patch["level"]
-    if level not in LEVELS:
-        raise NotificationError(400, f"level must be one of: {', '.join(LEVELS)}")
+    level = normalize_level(patch["level"])
     vapid = ensure_vapid()
     path = state_path()
     with _file_lock(path.with_name(".state.lock")):
@@ -662,16 +677,152 @@ def _topic_for(thread_id: str | None) -> str | None:
     return "t-" + hashlib.sha256(thread_id.encode("utf-8")).hexdigest()[:24]
 
 
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp"})
+_THREAD_TITLE_RE = re.compile(r"<thread-title>.*?</thread-title>", re.IGNORECASE | re.DOTALL)
+_REPLY_MARK_RE = re.compile(r"^\s*↩\s*m\d+\b[ \t]*\r?\n?")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_VISUAL_FENCE_RE = re.compile(
+    r"(?ms)^[ \t]*(`{3,}|~{3,})[ \t]*visual\b[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)"
+)
+_CODE_FENCE_LINE_RE = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[^\n]*$")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_EMBED_WIKI_RE = re.compile(r"!\[\[([^\]]+)\]\]")
+_WIKI_LINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_HR_RE = re.compile(r"(?m)^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+_TABLE_SEP_RE = re.compile(r"(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$")
+_HEADING_RE = re.compile(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+")
+_QUOTE_RE = re.compile(r"(?m)^[ \t]{0,3}>[ \t]?")
+_BULLET_RE = re.compile(r"(?m)^[ \t]*[-*+][ \t]+")
+
+
+def _wiki_display(match: re.Match[str]) -> str:
+    inner = match.group(1).strip()
+    if "|" in inner:
+        target, alias = inner.split("|", 1)
+        alias = alias.strip()
+        if alias:
+            return alias
+        inner = target.strip()
+    inner = inner.split("#", 1)[0].strip()
+    base = inner.rsplit("/", 1)[-1].strip()
+    if base.lower().endswith(".md"):
+        base = base[:-3]
+    return base
+
+
+def _has_image_attachment(attachments: list[Any] | None) -> bool:
+    for att in attachments or []:
+        if not isinstance(att, dict):
+            continue
+        mime = str(att.get("mime") or att.get("content_type") or "").lower()
+        if mime.startswith("image/"):
+            return True
+        if str(att.get("kind") or "").lower() == "image":
+            return True
+        for key in ("name", "path", "filename"):
+            val = str(att.get(key) or "")
+            if val and Path(val).suffix.lower() in _IMAGE_EXTS:
+                return True
+    return False
+
+
+def format_preview(
+    text: str,
+    *,
+    attachments: list[Any] | None = None,
+    max_chars: int = PREVIEW_MAX_CHARS,
+) -> str:
+    """Turn a thread message into a clean, readable single-line plain-text preview."""
+    raw = text if isinstance(text, str) else ""
+    had_visual = False
+    had_image = _has_image_attachment(attachments)
+
+    s = _THREAD_TITLE_RE.sub("", raw)
+    s = _REPLY_MARK_RE.sub("", s)
+    s = _HTML_COMMENT_RE.sub(" ", s)
+
+    def _drop_visual(_m: re.Match[str]) -> str:
+        nonlocal had_visual
+        had_visual = True
+        return " "
+
+    s = _VISUAL_FENCE_RE.sub(_drop_visual, s)
+    s = _CODE_FENCE_LINE_RE.sub("", s)
+
+    def _drop_image(_m: re.Match[str]) -> str:
+        nonlocal had_image
+        had_image = True
+        return " "
+
+    s = _MD_IMAGE_RE.sub(_drop_image, s)
+
+    def _drop_embed(m: re.Match[str]) -> str:
+        nonlocal had_image
+        target = m.group(1).split("|", 1)[0].strip()
+        if Path(target).suffix.lower() in _IMAGE_EXTS:
+            had_image = True
+        return " "
+
+    s = _EMBED_WIKI_RE.sub(_drop_embed, s)
+    s = _WIKI_LINK_RE.sub(_wiki_display, s)
+    s = _MD_LINK_RE.sub(r"\1", s)
+    s = _INLINE_CODE_RE.sub(r"\1", s)
+
+    s = _HR_RE.sub(" ", s)
+    s = _TABLE_SEP_RE.sub(" ", s)
+    s = _HEADING_RE.sub("", s)
+    s = _QUOTE_RE.sub("", s)
+    s = _QUOTE_RE.sub("", s)
+    s = _BULLET_RE.sub("", s)
+
+    # Unwrap common inline emphasis while preserving snake_case identifiers.
+    s = re.sub(r"\*\*\*([^*\n]+)\*\*\*", r"\1", s)
+    s = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", s)
+    s = re.sub(r"~~([^~\n]+)~~", r"\1", s)
+    s = re.sub(r"(?<!\w)__([^_\n]+)__(?!\w)", r"\1", s)
+    s = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", s)
+    s = re.sub(r"(?<!\w)_([^_\n]+)_(?!\w)", r"\1", s)
+
+    # Clean table pipes into spaces.
+    lines = []
+    for line in s.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1:
+            stripped = " ".join(part.strip() for part in stripped.strip("|").split("|") if part.strip())
+        if stripped:
+            lines.append(stripped)
+    cleaned = re.sub(r"\s+", " ", " ".join(lines)).strip()
+
+    if not cleaned:
+        if had_image:
+            return "Sent an image"
+        if had_visual:
+            return "Shared a visual"
+        if attachments:
+            return "Sent an attachment"
+        return "Replied"
+
+    if max_chars > 1 and len(cleaned) > max_chars:
+        cut = cleaned[: max_chars - 1]
+        space = cut.rfind(" ")
+        if space > max(20, max_chars - 45):
+            cut = cut[:space]
+        return cut.rstrip(" ,;:-") + "…"
+    return cleaned
+
+
 def build_push_payload(
     *,
     agent_id: str,
     agent_name: str,
     text: str,
-    needs_owner: bool,
     thread_id: str | None = None,
     thread_title: str | None = None,
     file_path: str | None = None,
     origin: str = "",
+    source: str = "agent",
 ) -> dict[str, Any]:
     """Build a Declarative Web Push payload (RFC 8030 / Safari 18.4+ `web_push: 8030`,
     `mutable: true`) that also carries everything our classic SW `push` handler needs."""
@@ -698,7 +849,7 @@ def build_push_payload(
             "file": file_path,
             "agent": agent_id,
             "agent_name": agent_name,
-            "needs_owner": bool(needs_owner),
+            "source": source,
         },
     }
     if tag:
@@ -722,8 +873,8 @@ def _post_one(
     envelope: dict[str, Any],
     vapid: dict[str, str],
     *,
-    needs_owner: bool,
     topic: str | None = None,
+    urgency: str = "high",
     timeout: float = PUSH_TIMEOUT_S,
 ) -> dict[str, Any]:
     plaintext = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -735,7 +886,8 @@ def _post_one(
         "Content-Type": "application/octet-stream",
         "Content-Length": str(len(encrypted)),
         "TTL": str(PUSH_TTL_S),
-        "Urgency": "high" if needs_owner else "normal",
+        # High urgency ensures timely delivery through Android Doze (FCM) and iOS APNs.
+        "Urgency": urgency,
     }
     if topic:
         headers["Topic"] = topic
@@ -773,14 +925,21 @@ def send(
     *,
     by: str,
     text: str,
-    needs_owner: bool = False,
     thread: str | None = None,
     file: str | None = None,
+    source: str = "agent",
+    needs_owner: bool = False,
     presence: PresenceTracker | None = None,
     sender=None,
 ) -> dict[str, Any]:
-    """Validate and send a notification from persona `by` to enabled devices."""
-    import loam_broker as broker_cfg  # noqa: PLC0415
+    """Validate and send a notification from persona `by` to enabled devices.
+
+    `source` is `"agent"` for explicit `notify` calls (delivered in both
+    `everything` and `agents` levels) or `"auto"` for automatic thread-reply
+    notifications (delivered only in `everything`). `needs_owner` is accepted
+    and ignored for backward compatibility with older callers.
+    """
+    del needs_owner
     import loam_threads as threads_mod  # noqa: PLC0415
 
     who = (by or "").strip().lower()
@@ -806,8 +965,7 @@ def send(
     elif raw_file:
         file_path = normalize_vault_file(raw_file)
 
-    card = broker_cfg.agent_card(who)
-    agent_name = str(card.get("name") or who.capitalize())
+    agent_name = threads_mod.display(who) or who.capitalize()
 
     vapid = ensure_vapid()
     path = state_path()
@@ -824,13 +982,13 @@ def send(
             "skipped": "level_off",
             "level": level,
         }
-    if level == "needs_owner" and not needs_owner:
+    if source == "auto" and level != "everything":
         return {
             "ok": True,
             "delivered": 0,
             "suppressed_visible": 0,
             "removed_expired": [],
-            "skipped": "filtered_needs_owner",
+            "skipped": "level_agents",
             "level": level,
         }
 
@@ -871,13 +1029,13 @@ def send(
             agent_id=who,
             agent_name=agent_name,
             text=body_text,
-            needs_owner=bool(needs_owner),
             thread_id=thread_id,
             thread_title=thread_title,
             file_path=file_path,
             origin=d.get("origin") or "",
+            source=source,
         )
-        return dispatch(d, env, vapid, needs_owner=bool(needs_owner), topic=topic)
+        return dispatch(d, env, vapid, topic=topic, urgency="high")
 
     results: list[dict[str, Any]]
     if len(targets) == 1:
@@ -905,3 +1063,44 @@ def send(
     if failed:
         out["failed"] = failed
     return out
+
+
+def notify_thread_message(
+    thread_id: str,
+    msg: dict[str, Any],
+    *,
+    presence: PresenceTracker | None = None,
+    sender=None,
+) -> dict[str, Any]:
+    """Send an automatic push notification for a newly persisted agent thread message
+    when the account level is `everything`. Ignores owner/system/preset/non-message rows."""
+    import loam_threads as threads_mod  # noqa: PLC0415
+
+    if not isinstance(msg, dict):
+        return {"ok": True, "delivered": 0, "skipped": "not_message"}
+    if (msg.get("kind") or "message") != "message" or msg.get("preset"):
+        return {"ok": True, "delivered": 0, "skipped": "not_message"}
+    author = str(msg.get("author") or "").strip().lower()
+    if not author or author == "system" or threads_mod.is_owner(author) or author not in threads_mod.roster():
+        return {"ok": True, "delivered": 0, "skipped": "not_agent"}
+
+    path = state_path()
+    with _file_lock(path.with_name(".state.lock")):
+        state = _load_state_unlocked()
+    level = state["level"]
+    if level == "off":
+        return {"ok": True, "delivered": 0, "suppressed_visible": 0, "removed_expired": [], "skipped": "level_off", "level": level}
+    if level != "everything":
+        return {"ok": True, "delivered": 0, "suppressed_visible": 0, "removed_expired": [], "skipped": "level_agents", "level": level}
+    if not any(d.get("enabled") for d in state["devices"]):
+        return {"ok": True, "delivered": 0, "suppressed_visible": 0, "removed_expired": [], "skipped": "no_devices", "level": level}
+
+    preview = format_preview(msg.get("text") or "", attachments=msg.get("attachments"))
+    return send(
+        by=author,
+        text=preview,
+        thread=thread_id,
+        source="auto",
+        presence=presence,
+        sender=sender,
+    )

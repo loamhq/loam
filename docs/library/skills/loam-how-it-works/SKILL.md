@@ -210,7 +210,7 @@ connected provider those runs support. An explicit unsupported provider
 pauses those runs. The nightly reviewer and engineer jobs can use Claude Code, Codex or
 Antigravity.
 
-**Notifications.** Every agent can send the owner a push notification (`mcp__engineer__notify`, or `bin/notify`) linking to a thread or vault file; the owner manages enabled devices and the account-wide level (Everything, Only what needs me, Off) in Settings › Notifications.
+**Notifications.** The owner manages enabled devices and the account-wide level in Settings › Notifications: **Everything** (default — automatic push notifications on every finished agent reply or post in a thread, plus explicit agent `notify` calls), **Up to my agents** (no automatic reply notifications; explicit agent `notify` calls only), or **Off**. Every agent can call `mcp__engineer__notify` (or `bin/notify`) to send a push notification linking to a thread or vault file; notifications targeting a thread the owner currently has open and visible on a device are suppressed on that device.
 
 **When something needs attention.** The app shows a turn’s status in its thread when it is waiting for room,
 hit a provider usage limit or error (with when a limit resets and a way to switch models or try again),

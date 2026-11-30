@@ -199,7 +199,7 @@ function builtinSettingsDialog(sheet) {
     h('div', { class: 'setmain' },
       h('header', { class: 'app-modal-head settings-modal-close' },
         h('button', { class: 'iconbtn ghost', title: 'Close', 'aria-label': 'Close settings', onclick: () => host.closeSheet({ animate: true }) }, icon.close(14))),
-      h('div', { class: 'app-modal-body', key: `settings:${page}:${sheet.detail?.kind ?? ''}:${sheet.detail?.id ?? ''}:${sheet.provider ?? ''}:${sheet.account ?? ''}` }, host.runNotice(), ...settingsBody({ ...sheet, page }, sheet.page !== 'root'))))
+      h('div', { class: 'app-modal-body', key: `settings:${page}:${sheet.detail?.kind ?? ''}:${sheet.detail?.id ?? ''}:${sheet.provider ?? ''}:${sheet.account ?? ''}` }, host.runNotice(), ...settingsBody({ ...sheet, page }, false))))
 }
 
 function settingsPlugins(options = {}) { return host.pluginSettingsUI.view(options) }

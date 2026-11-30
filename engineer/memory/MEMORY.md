@@ -3587,9 +3587,20 @@ listener for immediate notification in an open page.
   package (verified byte-for-byte against the RFC 8291 Section 5 test vector and live
   against Google FCM). Per-install VAPID keys generate lazily into
   `lc.SECRETS_ENV.parent / "vapid.json"` (`0o600` in `0o700` dir) and subscriptions +
-  account-wide `level` (`everything`, `needs_owner`, `off`) live in
-  `lc.STATE / "notifications" / "state.json"` (`0o600`); both are marked `secret=True` in
-  `lib/loam_host.py`.
+  account-wide `level` (`everything`, `agents`, `off`; legacy `needs_owner` maps to `agents`)
+  live in `lc.STATE / "notifications" / "state.json"` (`0o600`); both are marked `secret=True`
+  in `lib/loam_host.py`. All user-visible pushes send `Urgency: high` so replies do not sit
+  deferred behind Android Doze or iOS APNs power-saving windows.
+- **Three tiers & automatic reply notifications (2026-11-30):** In `everything` (default),
+  `ThreadEngine` (`post_reply`, `recover_late`, `posted`) schedules non-blocking automatic push
+  notifications via `loam_notifications.notify_thread_message` (plain-text preview stripped of
+  reply markers, markdown/wiki-link plumbing, and visual fences; agent display name from
+  `threads.display`), after any first-reply auto-title runs. Explicit `POST /v1/notifications/send`
+  for a thread marks `self.turns[(thread_id, persona)]["notified"] = True` so finishing that turn
+  does not emit a duplicate automatic push. In `agents` ("Up to my agents"), automatic thread
+  pushes do not fire and explicit `notify` calls deliver; `off` drops all pushes. `needs_owner`
+  is removed from the primary `notify` schema/usage while silently accepted and ignored for
+  older callers.
 - **Declarative Web Push + dual-layer visible-thread suppression:** Payloads carry the
   Safari 18.4+ Declarative Web Push envelope (`web_push: 8030`, `mutable: true`,
   `notification: {title, body, navigate, icon, tag, data}`) over standard `aes128gcm`,

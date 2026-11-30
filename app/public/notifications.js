@@ -1,15 +1,31 @@
 import { h } from './ui.js'
-import { segmentedControl } from './chat-ui.js'
 import { formatDate } from './time.js'
 
 const DEVICE_ID_KEY = 'loam-ui.notifications.deviceId'
 const PRESENCE_REFRESH_MS = 25000
 
 export const NOTIFICATION_LEVELS = [
-  { id: 'everything', label: 'Everything' },
-  { id: 'needs_owner', label: 'Only what needs me' },
-  { id: 'off', label: 'Off' },
+  {
+    id: 'everything',
+    label: 'Everything',
+    description: 'Every reply or finished update from an agent, plus anything an agent pings you about directly.',
+  },
+  {
+    id: 'agents',
+    label: 'Up to my agents',
+    description: 'Your agents decide what’s worth a buzz. Tell them what you want to hear about.',
+  },
+  {
+    id: 'off',
+    label: 'Off',
+    description: 'No notifications on any device.',
+  },
 ]
+
+export function normalizeLevel(level) {
+  if (level === 'needs_owner') return 'agents'
+  return NOTIFICATION_LEVELS.some((o) => o.id === level) ? level : 'everything'
+}
 
 export function isIosDevice(nav = globalThis.navigator) {
   if (!nav) return false
@@ -99,7 +115,8 @@ function writeStoredDeviceId(storage, id) {
 }
 
 function levelLabel(level) {
-  return NOTIFICATION_LEVELS.find((o) => o.id === level)?.label ?? 'Everything'
+  const norm = normalizeLevel(level)
+  return NOTIFICATION_LEVELS.find((o) => o.id === norm)?.label ?? 'Everything'
 }
 
 function deviceAddedDate(value) {
@@ -191,7 +208,7 @@ export function createNotifications({
 
   function applyServerState(data) {
     if (!data || typeof data !== 'object') return
-    if (typeof data.level === 'string') st.level = data.level
+    if (typeof data.level === 'string') st.level = normalizeLevel(data.level)
     if (typeof data.vapid_public_key === 'string') st.vapidPublicKey = data.vapid_public_key
     if (Array.isArray(data.devices)) st.devices = data.devices
     st.loaded = true
@@ -351,14 +368,15 @@ export function createNotifications({
   }
 
   async function setLevel(level) {
-    if (st.busy || st.level === level) return
+    const next = normalizeLevel(level)
+    if (st.busy || st.level === next) return
     const prev = st.level
-    st.level = level
+    st.level = next
     st.busy = 'level'
     st.error = ''
     changed()
     try {
-      const data = await api('PATCH', '/settings/notifications', { level })
+      const data = await api('PATCH', '/settings/notifications', { level: next })
       applyServerState(data)
     } catch (e) {
       st.level = prev
@@ -438,7 +456,7 @@ export function createNotifications({
     if (currentDevice()) return null
     return h('section', { class: 'card notifications-card', 'aria-labelledby': 'notifications-this-device' },
       h('h3', { id: 'notifications-this-device', text: 'This device' }),
-      h('p', { text: 'Get a notification on this device when an agent sends you one.' }),
+      h('p', { text: 'Get push notifications on this device for agent replies and updates.' }),
       h('div', { class: 'notifications-actions' },
         h('button', {
           class: 'pillbtn primary',
@@ -489,16 +507,43 @@ export function createNotifications({
   }
 
   function levelCard() {
+    const active = normalizeLevel(st.level)
+    const busy = st.busy === 'level'
+    const onKeyDown = (event, idx) => {
+      const len = NOTIFICATION_LEVELS.length
+      let next = null
+      if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (idx + 1) % len
+      else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (idx - 1 + len) % len
+      if (next === null) return
+      event.preventDefault()
+      const opt = NOTIFICATION_LEVELS[next]
+      setLevel(opt.id)
+      const list = event.currentTarget?.parentElement
+      const buttons = list?.querySelectorAll?.('.notifications-level-opt')
+      buttons?.[next]?.focus?.()
+    }
     return h('section', { class: 'card notifications-card notifications-level-card', 'aria-labelledby': 'notifications-level' },
       h('h3', { class: 'kicker', id: 'notifications-level', text: 'Level' }),
       h('p', { class: 'note', text: 'Applies to all your devices.' }),
-      segmentedControl({
-        label: 'Notification level',
-        value: st.level,
-        options: NOTIFICATION_LEVELS,
-        choose: (id) => setLevel(id),
-        props: { class: 'notifications-levels', 'aria-labelledby': 'notifications-level' },
-      }))
+      h('div', { class: 'notifications-levels', role: 'radiogroup', 'aria-labelledby': 'notifications-level' },
+        ...NOTIFICATION_LEVELS.map((opt, idx) => {
+          const selected = active === opt.id
+          return h('button', {
+            key: opt.id,
+            type: 'button',
+            role: 'radio',
+            class: `notifications-level-opt${selected ? ' on' : ''}`,
+            'aria-checked': String(selected),
+            tabindex: selected ? '0' : '-1',
+            disabled: busy,
+            onclick: () => setLevel(opt.id),
+            onkeydown: (event) => onKeyDown(event, idx),
+          },
+            h('span', { class: `notifications-radio${selected ? ' on' : ''}`, 'aria-hidden': 'true' }),
+            h('span', { class: 'notifications-level-text' },
+              h('span', { class: 'notifications-level-label', text: opt.label }),
+              h('span', { class: 'notifications-level-desc', text: opt.description })))
+        })))
   }
 
   function view({ back = true, settingsBack, settingsHead } = {}) {

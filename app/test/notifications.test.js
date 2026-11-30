@@ -98,7 +98,7 @@ test('sw.js handles Declarative Web Push envelope and calls showNotification wit
         file: null,
         agent: 'ada',
         agent_name: 'Ada',
-        needs_owner: true,
+        source: 'auto',
       },
     },
   }
@@ -341,15 +341,26 @@ test('createNotifications never prompts on load, subscribes on button tap, and r
 
   const head = (t) => h('h2', { text: t })
   const back = () => null
-  const renderText = () => text(h('div', {}, ...ctrl.view({ back: false, settingsBack: back, settingsHead: head })))
+  const renderRoot = () => h('div', {}, ...ctrl.view({ back: false, settingsBack: back, settingsHead: head }))
+  const renderText = () => text(renderRoot())
 
   // State 1: not on
-  const t1 = renderText()
+  const tree1 = renderRoot()
+  const t1 = text(tree1)
   assert.match(t1, /Turn on for this device/)
   assert.match(t1, /Everything/)
-  assert.match(t1, /Only what needs me/)
+  assert.match(t1, /Every reply or finished update from an agent, plus anything an agent pings you about directly\./)
+  assert.match(t1, /Up to my agents/)
+  assert.match(t1, /Your agents decide what’s worth a buzz\. Tell them what you want to hear about\./)
   assert.match(t1, /Off/)
-  assert.doesNotMatch(t1, /quiet hours|lock.?screen|preview/i)
+  assert.match(t1, /No notifications on any device\./)
+  assert.doesNotMatch(t1, /Only what needs me|quiet hours|lock.?screen|preview/i)
+  const radios = tree1.querySelectorAll('.notifications-level-opt')
+  assert.equal(radios.length, 3)
+  assert.equal(radios[0].getAttribute('role'), 'radio')
+  assert.equal(radios[0].getAttribute('aria-checked'), 'true')
+  assert.equal(radios[1].getAttribute('aria-checked'), 'false')
+  assert.equal(radios[2].getAttribute('aria-checked'), 'false')
 
   // Enable on button tap
   await ctrl.enableThisDevice()
@@ -360,9 +371,15 @@ test('createNotifications never prompts on load, subscribes on button tap, and r
   assert.match(t2, /This device/)
   assert.doesNotMatch(t2, /Turn on for this device/)
 
-  // Level change + device toggle + remove
+  // Level change (including legacy `needs_owner` normalization) + device toggle + remove
+  await ctrl.setLevel('agents')
+  assert.equal(ctrl.st.level, 'agents')
+  assert.equal(ctrl.summary(), '1 device · Up to my agents')
+  await ctrl.setLevel('off')
+  assert.equal(ctrl.st.level, 'off')
+  assert.equal(ctrl.summary(), 'Off')
   await ctrl.setLevel('needs_owner')
-  assert.equal(ctrl.st.level, 'needs_owner')
+  assert.equal(ctrl.st.level, 'agents')
   await ctrl.toggleDevice('dev-1111222233334444', false)
   assert.equal(ctrl.st.devices[0].enabled, false)
   await ctrl.removeDevice('dev-1111222233334444')
@@ -401,10 +418,10 @@ test('server.js relays notification settings, subscriptions, devices, presence, 
   const r2 = await fetch(`${app.url}/api/settings/notifications`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ level: 'needs_owner' }),
+    body: JSON.stringify({ level: 'agents' }),
   })
   assert.equal(r2.status, 200)
-  assert.equal((await r2.json()).level, 'needs_owner')
+  assert.equal((await r2.json()).level, 'agents')
 
   const r3 = await fetch(`${app.url}/api/notifications/subscriptions`, {
     method: 'POST',

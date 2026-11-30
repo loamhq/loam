@@ -680,17 +680,12 @@
       },
       {
         "name": "notify",
-        "description_sha256": "0b0a54ec2b8c5ee59df1926d6f2c26f1b7c7760850760c857df5d7c92aae1fe7",
+        "description_sha256": "31c809554c21740bb33390cdef8e64d1f98cc7f92b9ffaf0e481dbdf17ab6a10",
         "inputSchema": {
           "properties": {
             "text": {
               "title": "Text",
               "type": "string"
-            },
-            "needs_owner": {
-              "default": false,
-              "title": "Needs Owner",
-              "type": "boolean"
             },
             "thread": {
               "default": "",

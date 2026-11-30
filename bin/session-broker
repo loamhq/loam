@@ -1598,17 +1598,22 @@ class Server:
             try:
                 if not isinstance(payload, dict):
                     raise loam_notifications.NotificationError(400, "expected a JSON object")
+                req_by = str(payload.get("by") or "")
+                req_thread = str(payload["thread"]) if payload.get("thread") else None
                 value = await asyncio.to_thread(
                     loam_notifications.send,
-                    by=str(payload.get("by") or ""),
+                    by=req_by,
                     text=str(payload.get("text") or ""),
-                    needs_owner=bool(payload.get("needs_owner")),
-                    thread=(str(payload["thread"]) if payload.get("thread") else None),
+                    thread=req_thread,
                     file=(str(payload["file"]) if payload.get("file") else None),
+                    source="agent",
+                    needs_owner=bool(payload.get("needs_owner")),
                     presence=getattr(self.broker, "notification_presence", None),
                 )
+                if req_thread and value.get("ok") and value.get("skipped") != "level_off":
+                    self.threads.mark_turn_notified(req_thread, req_by)
                 print(
-                    f"notifications: send by={payload.get('by') or '?'} "
+                    f"notifications: send by={req_by or '?'} "
                     f"delivered={value.get('delivered', 0)} "
                     f"suppressed={value.get('suppressed_visible', 0)} "
                     f"expired={len(value.get('removed_expired') or [])}"

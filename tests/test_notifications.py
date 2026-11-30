@@ -43,7 +43,7 @@ os.environ["LOAM_VAPID_FILE"] = str(TMP / "secrets" / "vapid.json")
 os.environ["LOAM_NOTIFICATIONS_FILE"] = str(TMP / "state" / "notifications" / "state.json")
 os.environ["LOAM_ALLOW_LOCAL_PUSH"] = "1"
 
-for who, display in (("ada", "Ada"), ("iris", "Iris")):
+for who, display in (("ada", "Ada Lovelace"), ("iris", "Iris")):
     (TMP / "ai-labs" / who).mkdir(parents=True)
     (TMP / "ai-labs" / who / "agent.json").write_text(
         json.dumps({"name": who, "display": display}), encoding="utf-8")
@@ -55,6 +55,7 @@ sys.path.insert(0, str(AGENTS / "lib"))
 import loam_broker as cfg  # noqa: E402
 import loam_notifications as ln  # noqa: E402
 import loam_settings as settings  # noqa: E402
+import loam_thread_engine as thread_engine  # noqa: E402
 import loam_threads as threads  # noqa: E402
 
 cfg.memory = lambda: {"available": None, "cgroup_room": None, "reserve": cfg.MEMORY_RESERVE_MB}
@@ -175,6 +176,30 @@ except ln.NotificationError as exc:
     check("non-HTTPS push endpoint rejected by default", exc.status == 400, exc.message)
 os.environ["LOAM_ALLOW_LOCAL_PUSH"] = "1"
 
+# -- 1b. Plain-text preview formatting for automatic reply notifications ------
+
+check("format_preview strips reply marker, markdown, links, wiki-links & preserves snake_case",
+      ln.format_preview(
+          "↩ m12\n## **Done!**\n\nSee [[40_PROJECTS/Loam/notes|the notes]] and "
+          "[[40_PROJECTS/Loam/plan.md]] plus [status](https://example.com) in `lib/loam_notifications.py`."
+      ) == "Done! See the notes and plan plus status in lib/loam_notifications.py.")
+
+check("format_preview strips fenced visual blocks and keeps surrounding prose",
+      ln.format_preview(
+          "Summary ready.\n\n```visual Chart\n<svg><rect width='10' height='10'/></svg>\n```\nAll green."
+      ) == "Summary ready. All green.")
+
+check("format_preview handles visual-only, image-only, and empty messages",
+      ln.format_preview("```visual Only\n<div>hi</div>\n```") == "Shared a visual"
+      and ln.format_preview("![shot](attachments/a.png)") == "Sent an image"
+      and ln.format_preview("", attachments=[{"name": "shot.png", "mime": "image/png"}]) == "Sent an image"
+      and ln.format_preview("   ") == "Replied")
+
+long_msg = " ".join(f"word{i}" for i in range(80))
+trunc = ln.format_preview(long_msg, max_chars=80)
+check("format_preview truncates long messages cleanly on word boundary",
+      len(trunc) <= 80 and trunc.endswith("…") and not trunc[:-1].endswith(" "), trunc)
+
 
 # -- 2. Mock push service + real loopback session-broker ---------------------
 
@@ -228,12 +253,48 @@ def api_call(base: str, method: str, path: str, body: dict | None = None) -> tup
 
 
 async def run_broker_tests() -> None:
+    loop = asyncio.get_running_loop()
     broker = broker_mod.Broker()
     srv = broker_mod.Server(broker)
     server = await asyncio.start_server(srv.handle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     base = f"http://127.0.0.1:{port}"
     os.environ["LOAM_BROKER_URL"] = base
+
+    def drain_notify_tasks() -> None:
+        async def _drain() -> None:
+            while True:
+                pending = list(getattr(srv.threads, "_notify_tasks", ()) or ())
+                if not pending:
+                    break
+                await asyncio.gather(*pending, return_exceptions=True)
+
+        asyncio.run_coroutine_threadsafe(_drain(), loop).result(timeout=15)
+
+    def post_agent_reply(
+        tid: str,
+        persona: str,
+        text: str,
+        *,
+        auto_title: bool = False,
+        seq: int = 1,
+    ) -> dict:
+        class _FakeSession:
+            id = f"sess-auto-{seq}"
+            provider = "claude-code"
+            last_activity = None
+
+        reply = thread_engine.Reply()
+        reply.ordered = [{"text": text}]
+        reply.events = [{"type": "result", "seq": seq}]
+        turn = thread_engine.Turn(tid, persona, 0, f"m{seq}", auto_title=auto_title)
+
+        async def _do() -> dict:
+            return srv.threads.post_reply(turn, _FakeSession(), reply, "claude-code", "claude-sonnet", "done", mentions=False)
+
+        msg = asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=15)
+        drain_notify_tasks()
+        return msg
 
     def work() -> None:
         threads.ensure_general()
@@ -297,19 +358,91 @@ async def run_broker_tests() -> None:
         by_path = {p["path"]: p for p in received_pushes}
         phone_msg = json.loads(decrypt_aes128gcm(by_path["/push/phone"]["body"], phone_priv, phone_auth))
         claims = verify_vapid_header(by_path["/push/phone"]["headers"]["authorization"], vapid1["public_key"], push_origin)
-        check("decrypted payload is valid Declarative Web Push with agent name, text, thread link & tag",
+        check("decrypted payload uses display name, Declarative Web Push, tag & high urgency",
               phone_msg["web_push"] == 8030
               and phone_msg["mutable"] is True
-              and phone_msg["notification"]["title"] == "Ada · Notifications check"
+              and phone_msg["notification"]["title"] == "Ada Lovelace · Notifications check"
               and phone_msg["notification"]["body"] == "Deploy finished — ready to check."
               and phone_msg["notification"]["navigate"] == f"https://loam.example.com/threads/{tid}"
               and phone_msg["notification"]["tag"] == f"loam-thread-{tid}"
               and phone_msg["notification"]["data"]["agent"] == "ada"
+              and phone_msg["notification"]["data"]["agent_name"] == "Ada Lovelace"
               and phone_msg["notification"]["data"]["thread"] == tid
+              and phone_msg["notification"]["data"]["source"] == "agent"
               and by_path["/push/phone"]["headers"]["content-encoding"] == "aes128gcm"
               and by_path["/push/phone"]["headers"]["ttl"] == "86400"
-              and by_path["/push/phone"]["headers"]["urgency"] == "normal"
+              and by_path["/push/phone"]["headers"]["urgency"] == "high"
               and bool(claims["aud"]))
+
+        # --- Automatic reply notifications in `everything` ---
+        # 1) Auto-notify on agent reply with auto-title & markdown preview cleanup.
+        t_new = threads.create(persona="ada")
+        tid_new = t_new["id"]
+        owner_msg = threads.append(tid_new, threads.OWNER, "Check the deploy please.")
+        received_pushes.clear()
+        post_agent_reply(
+            tid_new,
+            "ada",
+            f"<thread-title>Deploy status</thread-title>\n↩ {owner_msg['id']}\n**All green!** See [[40_PROJECTS/Loam/notes|notes]] and [diff](https://example.com).",
+            auto_title=True,
+            seq=10,
+        )
+        check("everything auto-notifies on agent reply to both enabled devices",
+              len(received_pushes) == 2)
+        auto_by_path = {p["path"]: p for p in received_pushes}
+        auto_phone = json.loads(decrypt_aes128gcm(auto_by_path["/push/phone"]["body"], phone_priv, phone_auth))
+        check("auto-reply push carries display name, auto-titled thread, clean preview & high urgency",
+              auto_phone["notification"]["title"] == "Ada Lovelace · Deploy status"
+              and auto_phone["notification"]["body"] == "All green! See notes and diff."
+              and auto_phone["notification"]["navigate"] == f"https://loam.example.com/threads/{tid_new}"
+              and auto_phone["notification"]["tag"] == f"loam-thread-{tid_new}"
+              and auto_phone["notification"]["data"]["source"] == "auto"
+              and auto_by_path["/push/phone"]["headers"]["urgency"] == "high", auto_phone)
+
+        # 2) Owner and system messages never trigger automatic push notifications.
+        received_pushes.clear()
+        out_owner = ln.notify_thread_message(tid_new, owner_msg, presence=broker.notification_presence)
+        sys_msg = threads.append(tid_new, "system", "Ada Lovelace joined.", kind="system")
+        out_sys = ln.notify_thread_message(tid_new, sys_msg, presence=broker.notification_presence)
+        check("owner and system messages never trigger auto-notifications",
+              out_owner.get("skipped") == "not_agent"
+              and out_sys.get("skipped") == "not_message"
+              and len(received_pushes) == 0)
+
+        # 3) External `thread post` (/v1/threads/<tid>/posted) auto-notifies in `everything`.
+        received_pushes.clear()
+        ext_msg, _ = threads.append_once(tid, "ada", "**Heads up:** build is live.")
+        st, posted_res = api_call(base, "POST", f"/v1/threads/{tid}/posted", {"message": ext_msg["id"], "by": "ada"})
+        drain_notify_tasks()
+        check("everything auto-notifies on external thread post",
+              st == 200 and len(received_pushes) == 2, (st, posted_res, len(received_pushes)))
+        post_phone = json.loads(decrypt_aes128gcm(
+            {p["path"]: p for p in received_pushes}["/push/phone"]["body"], phone_priv, phone_auth))
+        check("external thread post push strips markdown cleanly",
+              post_phone["notification"]["body"] == "Heads up: build is live."
+              and post_phone["notification"]["data"]["source"] == "auto", post_phone)
+
+        # 4) Same-turn deduplication: explicit `notify` during an active turn suppresses the auto-reply when that turn finishes.
+        received_pushes.clear()
+        srv.threads.turns[(tid, "ada")] = {"persona": "ada", "engine": "claude-code", "started_ts": 0}
+        proc = subprocess.run(
+            [str(AGENTS / "bin" / "notify"), "--thread", tid, "--", "Explicit ping during turn."],
+            env={**os.environ, "LOAM_AGENT": "ada"},
+            capture_output=True, text=True, check=False,
+        )
+        out = json.loads(proc.stdout or "{}")
+        check("explicit notify during active turn delivers once",
+              proc.returncode == 0 and out.get("delivered") == 2 and len(received_pushes) == 2)
+        received_pushes.clear()
+        post_agent_reply(tid, "ada", "Finishing the same turn after explicit notify.", seq=11)
+        check("same-turn deduplication suppresses second auto-reply push",
+              len(received_pushes) == 0, len(received_pushes))
+        # Next turn without explicit notify DOES auto-notify.
+        srv.threads.turns[(tid, "ada")] = {"persona": "ada", "engine": "claude-code", "started_ts": 1}
+        post_agent_reply(tid, "ada", "Fresh turn reply.", seq=12)
+        srv.threads.turns.pop((tid, "ada"), None)
+        check("next turn without explicit notify auto-notifies normally",
+              len(received_pushes) == 2, len(received_pushes))
 
         # Switch laptop off -> only phone buzzes.
         st, upd = api_call(base, "PATCH", f"/v1/notifications/devices/{laptop_id}", {"enabled": False})
@@ -324,20 +457,14 @@ async def run_broker_tests() -> None:
         check("disabled laptop stays quiet while enabled phone buzzes",
               out.get("delivered") == 1 and [p["path"] for p in received_pushes] == ["/push/phone"])
 
-        # Re-enable laptop, then test visible-thread presence suppression on laptop only.
+        # Re-enable laptop, then test visible-thread presence suppression on both explicit & auto pushes.
         api_call(base, "PATCH", f"/v1/notifications/devices/{laptop_id}", {"enabled": True})
         st, _ = api_call(base, "POST", "/v1/notifications/presence", {"endpoint_hash": laptop_hash, "threads": [tid]})
         check("POST /v1/notifications/presence succeeds", st == 200)
         received_pushes.clear()
-        proc = subprocess.run(
-            [str(AGENTS / "bin" / "notify"), "--thread", tid, "--", "Visible on laptop."],
-            env={**os.environ, "LOAM_AGENT": "ada"},
-            capture_output=True, text=True, check=False,
-        )
-        out = json.loads(proc.stdout or "{}")
-        check("visible thread suppressed on laptop while phone still receives push",
-              out.get("delivered") == 1 and out.get("suppressed_visible") == 1
-              and [p["path"] for p in received_pushes] == ["/push/phone"], out)
+        post_agent_reply(tid, "ada", "Auto-reply while thread open on laptop.", seq=13)
+        check("visible thread suppressed on laptop for auto-reply while phone still receives push",
+              [p["path"] for p in received_pushes] == ["/push/phone"], [p["path"] for p in received_pushes])
 
         # Mark phone also visible on that thread -> 0 delivered, 2 suppressed.
         api_call(base, "POST", "/v1/notifications/presence", {"endpoint_hash": phone_hash, "threads": [tid]})
@@ -356,22 +483,42 @@ async def run_broker_tests() -> None:
         api_call(base, "POST", "/v1/notifications/presence", {"endpoint_hash": laptop_hash, "threads": []})
         api_call(base, "POST", "/v1/notifications/presence", {"endpoint_hash": phone_hash, "threads": []})
 
-        # Level filtering: Only what needs me (`needs_owner`) via bin/settings parity.
-        res_lvl = settings.change("notifications.level", "needs_owner", by="ada")
-        check("settings CLI sets notifications.level=needs_owner",
-              res_lvl["ok"] and res_lvl["value"] == "needs_owner")
+        # --- Legacy state.json & API migration: `needs_owner` -> `agents` ---
+        raw_state = json.loads(ln.state_path().read_text(encoding="utf-8"))
+        raw_state["level"] = "needs_owner"
+        ln.state_path().write_text(json.dumps(raw_state), encoding="utf-8")
+        st, migrated = api_call(base, "GET", "/v1/settings/notifications")
+        check("legacy state.json level=needs_owner reads cleanly as agents",
+              st == 200 and migrated["level"] == "agents", migrated)
 
+        # Setting legacy `needs_owner` via settings CLI maps cleanly to `agents`.
+        api_call(base, "PATCH", "/v1/settings/notifications", {"level": "everything"})
+        res_lvl = settings.change("notifications.level", "needs_owner", by="ada")
+        check("settings CLI maps legacy notifications.level=needs_owner to agents",
+              res_lvl["ok"] and res_lvl["value"] == "agents", res_lvl)
+
+        # --- Middle tier: `agents` ("Up to my agents") ---
+        # 1) Auto-replies and external `thread post` stay completely silent.
+        received_pushes.clear()
+        post_agent_reply(tid, "ada", "Routine reply in agents mode.", seq=14)
+        ext_agents_msg, _ = threads.append_once(tid, "ada", "Routine thread post in agents mode.")
+        st, _ = api_call(base, "POST", f"/v1/threads/{tid}/posted", {"message": ext_agents_msg["id"], "by": "ada"})
+        drain_notify_tasks()
+        check("level=agents suppresses auto-notifications on replies and thread posts",
+              st == 200 and len(received_pushes) == 0, len(received_pushes))
+
+        # 2) Explicit `notify` calls DO deliver in `agents` (without needing any flag).
         received_pushes.clear()
         proc = subprocess.run(
-            [str(AGENTS / "bin" / "notify"), "--thread", tid, "--", "FYI update."],
+            [str(AGENTS / "bin" / "notify"), "--thread", tid, "--", "Worth a buzz from Ada."],
             env={**os.environ, "LOAM_AGENT": "ada"},
             capture_output=True, text=True, check=False,
         )
         out = json.loads(proc.stdout or "{}")
-        check("level=needs_owner filters out routine notification",
-              out.get("delivered") == 0 and out.get("skipped") == "filtered_needs_owner"
-              and len(received_pushes) == 0, out)
+        check("level=agents delivers explicit bin/notify calls",
+              proc.returncode == 0 and out.get("delivered") == 2 and len(received_pushes) == 2, out)
 
+        # 3) Legacy `--needs-owner` CLI flag is silently accepted and delivers with vault file link & high urgency.
         received_pushes.clear()
         proc = subprocess.run(
             [str(AGENTS / "bin" / "notify"), "--needs-owner", "--file", "40_PROJECTS/Loam/notes.md", "--", "Need your call on notes."],
@@ -379,7 +526,7 @@ async def run_broker_tests() -> None:
             capture_output=True, text=True, check=False,
         )
         out = json.loads(proc.stdout or "{}")
-        check("level=needs_owner delivers needs_owner=True from wake with vault file link & high urgency",
+        check("level=agents accepts legacy --needs-owner and delivers wake vault-file push",
               out.get("delivered") == 2 and len(received_pushes) == 2
               and out.get("target") == "/files/vault/40_PROJECTS/Loam/notes.md", out)
         wake_msg = json.loads(decrypt_aes128gcm(received_pushes[0]["body"], phone_priv if received_pushes[0]["path"] == "/push/phone" else laptop_priv,
@@ -388,23 +535,23 @@ async def run_broker_tests() -> None:
               wake_msg["notification"]["title"] == "Iris · notes.md"
               and wake_msg["notification"]["navigate"] == "https://loam.example.com/files/vault/40_PROJECTS/Loam/notes.md"
               and wake_msg["notification"]["data"]["file"] == "40_PROJECTS/Loam/notes.md"
-              and wake_msg["notification"]["data"]["needs_owner"] is True
               and received_pushes[0]["headers"]["urgency"] == "high")
 
-        # Level filtering: Off
+        # --- Tier 3: `off` ---
         api_call(base, "PATCH", "/v1/settings/notifications", {"level": "off"})
         received_pushes.clear()
+        post_agent_reply(tid, "ada", "Silent reply when off.", seq=15)
         proc = subprocess.run(
-            [str(AGENTS / "bin" / "notify"), "--needs-owner", "--thread", tid, "--", "Even urgent is silent."],
+            [str(AGENTS / "bin" / "notify"), "--thread", tid, "--", "Silent explicit ping when off."],
             env={**os.environ, "LOAM_AGENT": "ada"},
             capture_output=True, text=True, check=False,
         )
         out = json.loads(proc.stdout or "{}")
-        check("level=off suppresses even needs_owner notifications",
+        check("level=off suppresses both auto-replies and explicit notify calls",
               out.get("delivered") == 0 and out.get("skipped") == "level_off"
               and len(received_pushes) == 0, out)
 
-        # Restore level=everything and test MCP engineer_server.py `notify` tool call over stdio!
+        # Restore level=everything and test MCP engineer_server.py `notify` schema + calls over stdio!
         api_call(base, "PATCH", "/v1/settings/notifications", {"level": "everything"})
         status_by_path["/push/laptop"] = 410  # simulate expired laptop subscription
         received_pushes.clear()
@@ -427,12 +574,26 @@ async def run_broker_tests() -> None:
             rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                  "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}})
             rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            res = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                       "params": {"name": "notify", "arguments": {"text": "Via MCP tool!", "needs_owner": True, "thread": tid}}})
+            tools_res = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            notify_tool = next(t for t in tools_res["result"]["tools"] if t["name"] == "notify")
+            check("MCP `notify` schema omits needs_owner and exposes text/thread/file/by",
+                  sorted(notify_tool["inputSchema"]["properties"].keys()) == ["by", "file", "text", "thread"],
+                  notify_tool["inputSchema"]["properties"])
+
+            res = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                       "params": {"name": "notify", "arguments": {"text": "Via MCP tool!", "thread": tid}}})
             tool_json = json.loads(res["result"]["content"][0]["text"])
             check("MCP engineer_server `notify` delivers to phone & cleans up 410 expired laptop",
                   tool_json.get("ok") and tool_json.get("delivered") == 1
                   and tool_json.get("removed_expired") == [laptop_id], tool_json)
+
+            # Legacy `needs_owner` argument on MCP `tools/call` is silently accepted & ignored.
+            res_legacy = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                              "params": {"name": "notify", "arguments": {"text": "Legacy arg!", "needs_owner": True, "thread": tid}}})
+            legacy_json = json.loads(res_legacy["result"]["content"][0]["text"])
+            check("MCP `notify` silently accepts legacy needs_owner argument",
+                  not res_legacy["result"].get("isError") and legacy_json.get("ok") and legacy_json.get("delivered") == 1,
+                  res_legacy)
         finally:
             mcp_proc.stdin.close()
             mcp_proc.wait(timeout=10)

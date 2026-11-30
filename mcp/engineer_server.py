@@ -576,9 +576,6 @@ async def limits(days: int = 7, kind: str = "", limit: int = 200) -> str:
         "The notification shows your name and `text`, and tapping it opens "
         "the linked thread or vault file. "
         "`text`: short message for the notification. "
-        "`needs_owner`: set true if this notification needs "
-        f"{lc.OWNER_NAME}'s attention (used when their notification level "
-        "is set to Only what needs me). "
         "`thread`: thread id to link to (defaults to the current thread "
         "when called from a conversation). "
         "`file`: vault-relative file path to link to instead of a thread. "
@@ -587,14 +584,11 @@ async def limits(days: int = 7, kind: str = "", limit: int = 200) -> str:
 )
 async def notify(
     text: str,
-    needs_owner: bool = False,
     thread: str = "",
     file: str = "",
     by: str = "",
 ) -> str:
     argv = [NOTIFY]
-    if needs_owner:
-        argv.append("--needs-owner")
     if thread:
         argv += ["--thread", thread]
     if file:

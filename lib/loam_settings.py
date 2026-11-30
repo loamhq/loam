@@ -541,7 +541,7 @@ ENTRIES: list[Entry] = [
           "Account-wide push notification level",
           "PATCH /api/settings/notifications",
           route="PATCH /v1/settings/notifications",
-          values="everything (default), needs_owner (Only what needs me), or off",
+          values="everything (default), agents (Up to my agents), or off",
           body=lambda v, m: {"level": v},
           read="GET /v1/settings/notifications",
           pick=lambda a, m: a.get("level")),
