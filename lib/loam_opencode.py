@@ -1240,6 +1240,8 @@ def env(base: dict | None = None, *, extra_config: dict | None = None,
     out = dict(os.environ if base is None else base)
     for name in STRIPPED_ENV:
         out.pop(name, None)
+    # OpenCode's CLI prefers $PWD over process.cwd() when --dir is omitted.
+    out.pop("PWD", None)
 
     fkey, _ = fireworks_key()
     if fkey and not _fireworks_key_refused():

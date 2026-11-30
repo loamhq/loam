@@ -11,6 +11,11 @@ import loam_codex as codex
 import loam_opencode as opencode
 from loam_provider_session import first_to_go
 
+# Hard ceiling for a single private handoff turn across all providers.
+# A summary is background housekeeping and must never sit open indefinitely
+# or hold back a session-host restart.
+TIMEOUT_S = 180.0
+
 
 def command(session, prompt, scratch):
     """Fork durable provider history where supported. The foreground keeps its own cursor."""
@@ -41,15 +46,31 @@ def command(session, prompt, scratch):
     if session.provider == "opencode":
         split = opencode.split_model(model)
         oc_choice = ["--model", f"{split[0]}/{split[1]}"] if split else []
-        argv = [opencode.OPENCODE, "run", "--pure", "--format", "json", *oc_choice]
+        # OpenCode `run` subscribes to the event bus of `--dir` (or $PWD/cwd),
+        # while `--session <id> --fork` executes inside the source session's
+        # directory. Point `--dir` at the session workspace so the event bus
+        # matches the forked Instance and `session.status: idle` is delivered;
+        # disable project config so the summary does not boot the workspace's
+        # MCP servers, while keeping the persona's rendered instructions.
+        ws = getattr(session, "workspace", None)
+        target = Path(ws) if (session.thread_id and ws and Path(ws).is_dir()) else scratch
+        argv = [opencode.OPENCODE, "run", "--pure", "--format", "json",
+                "--dir", str(target), *oc_choice]
         if session.thread_id:
             argv.extend(["--session", session.thread_id, "--fork"])
         argv.append(prompt)
-        return argv, scratch, opencode.env(extra_config={"permission": "deny"}), None
+        extra = {"permission": "deny"}
+        agent = getattr(session, "agent", None)
+        if isinstance(agent, str) and agent and opencode.has_instructions(agent):
+            extra["instructions"] = [str(opencode.instructions_path(agent))]
+        oc_env = opencode.env(extra_config=extra)
+        oc_env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+        oc_env.pop("PWD", None)
+        return argv, target, oc_env, None
     raise ValueError("provider has no private summary adapter")
 
 
-async def ask(session, prompt):
+async def ask(session, prompt, *, timeout: float = TIMEOUT_S):
     with tempfile.TemporaryDirectory(prefix="thread-summary-") as tmp:
         scratch = Path(tmp)
         argv, cwd, env, stdin = command(session, prompt, scratch)
@@ -59,10 +80,16 @@ async def ask(session, prompt):
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL))
         try:
-            proc = await asyncio.shield(launch)
-            stdout, _ = await proc.communicate(stdin.encode() if stdin else b"")
+            async with asyncio.timeout(timeout):
+                proc = await asyncio.shield(launch)
+                stdout, _ = await proc.communicate(stdin.encode() if stdin else b"")
+        except TimeoutError:
+            raise TimeoutError(
+                f"private {session.provider} turn timed out after {timeout:g}s"
+            ) from None
         finally:
-            # Even if foreground input arrived during spawn, reap this exact child.
+            # Even if foreground input arrived or the ceiling expired during
+            # spawn, reap this exact child and its process group.
             proc = await launch
             if proc.returncode is None:
                 codex.kill_group(proc.pid)

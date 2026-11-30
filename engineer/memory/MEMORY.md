@@ -3566,6 +3566,19 @@ listener for immediate notification in an open page.
   `reasoning` and `text` parts; `loam_opencode.Translator` gates streaming strictly on
   `part_types[partID] == "text"` and holds closing root text parts until `step-finish` so
   each `assistant` event carries that step's real token usage.
+- **`opencode run --session <id> --fork` event-bus directory match (2026-11-30):** without
+  `--attach`, `opencode run` subscribes to the event bus of `--dir` (or `$PWD`, falling back
+  to `process.cwd()`), whereas `--session <id> --fork` runs the prompt on the `Instance` for
+  the source session's stored directory. If `--dir` (or inherited `$PWD`) differs from the
+  source session's workspace, the LLM completes (`exiting loop`), zero JSON lines reach stdout,
+  and `opencode run` hangs forever waiting for `session.status: idle` on the wrong bus.
+  `loam_private_summary` passes `--dir <workspace>`, clears `$PWD` (also cleared in
+  `loam_opencode.env()`), sets `OPENCODE_DISABLE_PROJECT_CONFIG=1` so the tool-less summary
+  does not spawn the workspace's MCP servers, and forwards the persona's rendered instructions
+  file via `OPENCODE_CONFIG_CONTENT`. All private summaries also carry a hard ceiling
+  (`loam_private_summary.TIMEOUT_S = 180.0`, with a `TIMEOUT_S + 30` client-side ceiling in
+  `loam_thread_summaries`) that kills the process group, surfaces 504, and clears `summary_due`
+  so a hung provider cannot hold back `loam-session-host` restarts.
 
 ## Web Push notifications (2026-11-29)
 

@@ -396,6 +396,10 @@ class SessionHost:
         self._starting.add(reservation)
         try:
             return await loam_private_summary.ask(session, prompt)
+        except TimeoutError as exc:
+            print(f"summary: {session.agent}/{session.id[:8]} ({session.provider}): {exc}",
+                  file=sys.stderr, flush=True)
+            raise BrokerError(504, str(exc)) from None
         finally:
             self._starting.discard(reservation)
             self._summaries.pop(sid, None)

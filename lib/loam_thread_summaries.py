@@ -4,9 +4,14 @@ import hashlib
 import time
 
 import loam_agents
+import loam_private_summary
 import loam_session_fence as fence
 import loam_thread_steps as steps
 import loam_threads as threads
+
+# Client-side ceiling slightly above the host's per-provider ceiling so even a
+# stuck or older host cannot hold a summary RPC (or the admission lock) open.
+RPC_TIMEOUT_S = loam_private_summary.TIMEOUT_S + 30.0
 
 
 def prior(key, saved=None):
@@ -94,8 +99,21 @@ class Summaries:
         if self.running.get(key) is task:
             del self.running[key]
 
+    @staticmethod
+    def _clear_due(tid, persona, sid, due):
+        with threads.locked(threads.VAULT):
+            sessions = threads.load_state("sessions.json")
+            current = sessions.get(tid, {}).get(persona, {})
+            if (current.get("session_id"), current.get("summary_due")) != (sid, due):
+                return False
+            del current["summary_due"]
+            threads.save_state("sessions.json", sessions)
+            return True
+
     async def run(self, key):
         tid, persona = key
+        sid = None
+        due = None
         try:
             row = threads.session_for(*key) or {}
             if "summary_due" not in row or loam_agents.is_archived(persona, threads.AI_LABS):
@@ -114,23 +132,30 @@ class Summaries:
             prior_text, through, digest = prior(key, saved)
             prompt = prompt_for(key, meta, messages, prior_text, through)
             sid = row["session_id"]
+            due = row["summary_due"]
             with fence.admission() as admitted:
                 if not admitted:
                     self.arm(key, time.time() + 60)
                     return
                 steps.log(f"{tid} {persona}: private summary requested ({row['engine']}, session {sid[:8]})")
-                text = await self.engine.broker.private_summary(sid, prompt)
+                try:
+                    async with asyncio.timeout(RPC_TIMEOUT_S):
+                        text = await self.engine.broker.private_summary(sid, prompt)
+                except TimeoutError:
+                    raise TimeoutError(
+                        f"private {row['engine']} summary timed out after {RPC_TIMEOUT_S:g}s"
+                    ) from None
             if not text or len(text) > threads.SUMMARY_CHARS:
                 raise ValueError("empty or oversized handoff")
             with threads.locked(threads.VAULT):
                 sessions = threads.load_state("sessions.json")
                 current = sessions.get(tid, {}).get(persona, {})
-                if (current.get("session_id"), current.get("summary_due")) != (sid, row["summary_due"]):
+                if (current.get("session_id"), current.get("summary_due")) != (sid, due):
                     return
                 saved = threads.load_state("handoffs.json")
                 saved.setdefault(tid, {})[persona] = {
                     "text": text, "through": messages[-1]["id"], "at": threads.now_iso(),
-                    "session_id": sid, "source_due": row["summary_due"], "workspace_digest": digest}
+                    "session_id": sid, "source_due": due, "workspace_digest": digest}
                 threads.save_state("handoffs.json", saved)
                 del current["summary_due"]
                 threads.save_state("sessions.json", sessions)
@@ -141,11 +166,20 @@ class Summaries:
             steps.log(f"{tid} {persona}: private summary deferred")
             raise
         except Exception as exc:
-            # Admission failures are transient. A failed provider turn keeps the
-            # last good handoff and waits for a new turn instead of billing in a loop.
-            if getattr(exc, "status", None) in (429, 503):
+            # Admission failures are transient. A timed-out turn clears its due
+            # marker so a stuck provider does not loop across restarts or keep
+            # holding back session-host restarts; the next real turn re-arms it.
+            # Other provider failures keep the last good handoff without looping.
+            status = getattr(exc, "status", None)
+            if status in (429, 503):
                 self.arm(key, time.time() + 60)
-            steps.log(f"{tid} {persona}: private summary deferred ({exc})")
+                steps.log(f"{tid} {persona}: private summary deferred ({exc})")
+            elif status == 504 or isinstance(exc, TimeoutError):
+                if sid is not None and due is not None:
+                    self._clear_due(tid, persona, sid, due)
+                steps.log(f"{tid} {persona}: private summary timed out; skipped ({exc})")
+            else:
+                steps.log(f"{tid} {persona}: private summary deferred ({exc})")
 
     async def close(self):
         self.closed = True

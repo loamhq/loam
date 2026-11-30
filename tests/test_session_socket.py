@@ -87,8 +87,15 @@ async def check():
                 assert session.seq == 83
             await reaped.wait()
             assert host.seats_taken() == 0 and session.seq == 83
+        with patch("loam_private_summary.ask", side_effect=TimeoutError("private opencode turn timed out after 180s")):
+            try:
+                await client.call("private_summary", session_id=session.id, prompt="private fixture")
+                raise AssertionError("timed-out private summary did not return 504")
+            except BrokerError as exc:
+                assert exc.status == 504 and "timed out" in str(exc)
+            assert host.seats_taken() == 0 and not host._summaries
         print("PASS hidden RPC honors memory, leaves journal and status alone, "
-              "cancels on disconnect and releases its reservation")
+              "cancels on disconnect, surfaces 504 on timeout and releases its reservation")
 
         written = asyncio.Event()
         finish = asyncio.Event()

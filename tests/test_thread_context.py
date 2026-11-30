@@ -422,6 +422,48 @@ async def main():
     new_session.turns = [{"context": {"used": 150_000}}]
     check("a known rotation is due immediately", engine.summary_due(fixture_turn, new_session)
           <= time.time(), True)
+
+    # A summary that hits its ceiling (504) clears summary_due so it is skipped
+    # until the next real turn, keeps the last good handoff, and leaves no timer.
+    from loam_provider_session import BrokerError
+    async def timed_out_summary(sid, prompt):
+        raise BrokerError(504, "private opencode turn timed out after 180s")
+    fake.private_summary = timed_out_summary
+    with threads.locked(threads.VAULT):
+        all_s = threads.load_state("sessions.json")
+        all_s[tid]["ada"]["summary_due"] = time.time() - 5
+        threads.save_state("sessions.json", all_s)
+    hk.expedite(key)
+    await asyncio.sleep(.05)
+    check("timed-out summary clears summary_due and leaves no retry timer",
+          ("summary_due" not in (threads.session_for(*key) or {}), not hk.timers, not hk.running),
+          (True, True, True))
+    check("timed-out summary preserves the last good handoff",
+          threads.load_state("handoffs.json")[tid]["ada"]["text"],
+          "Private handoff: @Iris should remember the beds.")
+    hk.restore()
+    check("restore does not re-arm a summary skipped after timeout", not hk.timers, True)
+
+    # Belt-and-suspenders client-side ceiling cancels an unresponsive host RPC.
+    rpc_cancelled = asyncio.Event()
+    async def stuck_rpc(sid, prompt):
+        try:
+            await asyncio.Future()
+        finally:
+            rpc_cancelled.set()
+    fake.private_summary = stuck_rpc
+    with threads.locked(threads.VAULT):
+        all_s = threads.load_state("sessions.json")
+        all_s[tid]["ada"]["summary_due"] = time.time() - 5
+        threads.save_state("sessions.json", all_s)
+    with patch("loam_thread_summaries.RPC_TIMEOUT_S", 0.05):
+        hk.expedite(key)
+        await asyncio.wait_for(rpc_cancelled.wait(), 1)
+        await asyncio.sleep(.05)
+    check("client-side RPC ceiling cancels stuck summary and clears summary_due",
+          (rpc_cancelled.is_set(), "summary_due" not in (threads.session_for(*key) or {}),
+           not hk.timers, not hk.running),
+          (True, True, True, True))
     await hk.close()
 
     # -- the broker never writes into a persona workspace ------------------------
