@@ -115,7 +115,7 @@ try {
     assert.equal(await page.getByRole('button', { name: /^Sign in/ }).count(), 1)
     connected = true; supportsThreads = true
     await page.goto(app.url)
-    await page.locator('.tt-row').filter({ hasText: 'General' }).click()
+    await page.locator('.tt-row').filter({ hasText: 'Morning notes' }).click()
     await page.getByTitle('Thread details', { exact: true }).click()
     const engine = page.getByRole('button', { name: 'Provider for Sprout', exact: true })
     await engine.click()
@@ -135,7 +135,7 @@ try {
       if (await remove.count()) { const a = await remove.boundingBox(), b = await member.locator('.blob').boundingBox(); assert.ok(Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 1, 'remove stays centred beside the person') }
     }
     await shot('members')
-    assert.equal(JSON.parse(broker.seen.filter((r) => r.method === 'PATCH' && r.path === '/v1/threads/general' && r.body.includes('antigravity')).at(-1).body).engine.sprout, 'antigravity')
+    assert.equal(JSON.parse(broker.seen.filter((r) => r.method === 'PATCH' && r.path === '/v1/threads/morning-notes' && r.body.includes('antigravity')).at(-1).body).engine.sprout, 'antigravity')
     await page.getByRole('button', { name: 'Chat', exact: true }).click()
     if (width === 1440) {
       assert.equal(await page.locator('.tt-member-strip').count(), 0)
@@ -159,7 +159,7 @@ try {
   await page.locator('.provider-chip').filter({ hasText: 'The next engine' }).click()
   supportsThreads = true
   await page.goto(app.url)
-  await page.locator('.tt-row').filter({ hasText: 'General' }).click()
+  await page.locator('.tt-row').filter({ hasText: 'Morning notes' }).click()
   await page.getByTitle('Thread details', { exact: true }).click()
   await chooseThreadOption(page, 'Provider for Sprout', 'future')
   assert.equal(broker.seen.some((r) => r.method === 'POST' && r.path.endsWith('/antigravity/login')), false)

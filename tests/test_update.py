@@ -241,7 +241,7 @@ check("...what the release changes in System/Loam, by name",
 check("...the working tree untouched by the check",
       git(INSTALL, "status", "--porcelain", "--ignored"), "")
 told = notices()
-check("...one notice for the person's agent: a newer release, in General, its notes named",
+check("...one notice for the person's agent: a newer release, its notes named",
       [(n["kind"], n["thread"], n["persona"]) for n in told], [("available", None, None)])
 check("...the notice's turn input names the notes file, which holds the release's notes",
       (str(up.STATE / "notes" / "1.1.0.md") in told[0]["note"],
@@ -699,8 +699,7 @@ async def broker_checks():
 
     def facts():
         return [json.loads(f.read_text()) for f in sorted(attention.glob("2*.json"))]
-    threads.ensure_general()
-    general_before = len(threads.read(threads.GENERAL_ID)[1])
+    threads_before = dict(threads.index())
     got = server.threads.deliver_note(note)
     told = facts()
     check("deliver_note: a fact for the system persona, the line and its note",
@@ -712,8 +711,8 @@ async def broker_checks():
           ("Open Files to read" in prompt, "Find the updated library" in prompt,
            "Internal migration details" in prompt, "what they have asked for" in prompt),
           (True, True, False, True))
-    check("...nothing posted in General and no turn given (2026-11-19)",
-          (len(threads.read(threads.GENERAL_ID)[1]) - general_before, len(sent)), (0, 0))
+    check("...nothing posted to any thread and no turn given (2026-11-19)",
+          (dict(threads.index()) == threads_before, len(sent)), (True, 0))
     up.notice_done(note, got)
     check("...and a delivered notice is gone", notices(), [])
 
@@ -737,9 +736,10 @@ async def broker_checks():
         threads.delete(hello)
         up.tell_applied({"to_tag": "9.1.0", "to_version": "9.1.0", "from_version": "9.0.0"})
         applied = notices()[0]
-        check("applied release news after deleting Hello goes to General",
-              ("post in General" in applied["note"], hello in applied["note"],
-               "leave the release unannounced" in applied["note"]), (True, False, True))
+        check("applied release news after deleting Hello names thread or notification (not General)",
+              ("in a thread or with a notification" in applied["note"], "General" in applied["note"],
+               hello in applied["note"], "leave the release unannounced" in applied["note"]),
+              (True, False, False, True))
         up.notice_done(applied, "delivered")
     with patch.object(starter, "status", return_value={"thread": hello}):
         check("a legacy starter keeps the original notice",
@@ -752,14 +752,15 @@ async def broker_checks():
     again = notices()[0]
     check("...a new notice is its own fact",
           server.threads.deliver_note(again), "delivered")
-    check("...still nothing in General and no turn",
-          (len(threads.read(threads.GENERAL_ID)[1]) - general_before, len(sent), len(facts())),
-          (0, 0, 2))
+    check("...still nothing posted to threads and no turn",
+          (len(sent), len(facts())),
+          (0, 2))
     server.threads._system_turns = None   # as after a broker restart: read from disk
     check("...and the record outlives the broker",
           server.threads.deliver_note(note), "already delivered")
 
-    job = {"job": "j1", "thread": threads.GENERAL_ID, "persona": "iris"}
+    job_tid = threads.create("iris", "Update job thread")["id"]
+    job = {"job": "j1", "thread": job_tid, "persona": "iris"}
     # The provider matrix tests sign-in. This fixture exercises deduplication.
     with patch.object(threads, "member_engine", return_value="claude-code"):
         check("the same guard holds for a job's delivery",

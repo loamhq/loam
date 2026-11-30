@@ -305,12 +305,13 @@ The update never shows the person a changelog. It leaves a notice in
 - hands it to the agent the owner chose to hear when something in Loam
   needs attention (Settings › Agents; the first agent on a fresh install),
   as a fact (`lib/loam_attention.py`): the notice's `line` is the fact and
-  its `note` what it comes with. Nothing is posted in General or anywhere
-  else automatically. That agent decides what the owner needs to hear.
+  its `note` what it comes with. Nothing is posted to any thread
+  automatically. That agent decides what the owner needs to hear.
 
 For installs with the first-weeks starter marker, available and applied
 release notices name the original Hello by its thread ID. Renaming Hello
-keeps news there. Deleting the thread sends subsequent news to General.
+keeps news there. Deleting the thread lets the chosen agent share subsequent
+news in another thread or with a notification.
 Older installs keep their previous delivery instructions.
 The note names `<state>/update/notes/<version>.md`. The agent reads it and
 gets the **For your agent** section inline when the release has one. It

@@ -49,8 +49,8 @@ const listing = await app.f.api('GET', '/threads')
 const nowMs = Date.now()
 const ago = (mins) => new Date(nowMs - mins * 60000).toISOString()
 const realTitleThreads = listing.threads.map((t, i) => {
-  if (t.id === 'general') {
-    return { ...t, title: 'General', last: { ...(t.last || {}), at: ago(125) } }
+  if (t.id === 'morning-notes') {
+    return { ...t, title: 'Morning notes', last: { ...(t.last || {}), at: ago(125) } }
   }
   if (t.id === 'a-quieter-week') {
     return { ...t, title: 'Hosted Loam: sign up, pick a plan, get a box', last: { ...(t.last || {}), at: ago(1500) } }

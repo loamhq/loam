@@ -297,7 +297,6 @@ async def run_broker_tests() -> None:
         return msg
 
     def work() -> None:
-        threads.ensure_general()
         t_meta = threads.create(title="Notifications check", persona="ada")
         tid = t_meta["id"]
 

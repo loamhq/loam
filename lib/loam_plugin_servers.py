@@ -836,6 +836,12 @@ def reconcile() -> dict:
         loam_contributions.apply_units()
     except Exception:  # noqa: BLE001 -- the servers' reconcile never fails for it
         pass
+    try:
+        import loam_contributions  # noqa: PLC0415
+        import loam_threads  # noqa: PLC0415
+        loam_threads.configure_standing(loam_contributions.active())
+    except Exception:  # noqa: BLE001 -- the servers' reconcile never fails for it
+        pass
     # And each plugin's resolved keys (2026-11-18, lib/loam_keys.py): a
     # plugin edited in place to declare a provider gets its key within five
     # minutes, and one that stopped declaring it loses it.

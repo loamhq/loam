@@ -173,7 +173,7 @@ try {
     await page.getByTitle('Thread details', { exact: true }).click()
     await page.getByRole('button', { name: 'Delete thread', exact: true }).click()
     await page.getByRole('button', { name: 'Delete permanently', exact: true }).click()
-    await page.locator('.tt-row').filter({ hasText: 'General' }).click()
+    await page.locator('.tt-row').filter({ hasText: 'Morning notes' }).click()
     await page.getByTitle('Thread details', { exact: true }).click()
     assert.equal(await page.getByRole('textbox', { name: 'Thread title' }).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Delete thread', exact: true }).count(), 0)
@@ -186,11 +186,11 @@ try {
   oldModels = true
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } }), page = await context.newPage()
   await page.goto(app.url)
-  await page.locator('.tt-row').filter({ hasText: 'General' }).click()
+  await page.locator('.tt-row').filter({ hasText: 'Morning notes' }).click()
   await page.locator('#draft[contenteditable=true]').waitFor()
   assert.equal(await page.locator('.tt-composer .modelbtn').count(), 1)
   expire = true
-  for (const stream of streams.get('general') ?? []) stream.end()
+  for (const stream of streams.get('morning-notes') ?? []) stream.end()
   await page.getByRole('link', { name: 'Sign in again', exact: true }).waitFor({ timeout: 10000 })
   const count = broker.seen.length
   await page.clock.install()

@@ -47,16 +47,16 @@ test('Chats renders rows while the line starts and releases an unused saved heig
   assert.equal(find(threads.list(true), 'tt-chats-line').style.height, '0px')
   assert.equal(saved.has(key), false)
 })
-test('every thread state, including General, puts unread below time and keeps state on the icon', (t) => {
+test('every thread state, including a standing thread, puts unread below time and keeps state on the icon', (t) => {
   const threads = setup(t)
-  for (const general of [false, true]) for (const [extra, subtitle, layer] of [
+  for (const standing of [false, true]) for (const [extra, subtitle, layer] of [
     [{ members: [member({ working: true })], working: 1 }, 'Sprout working', 'working'],
     [{ members: [member({ background: 12 })], background: 12 }, 'Sprout waiting', null],
     [{ members: [member({ asking: true, working: true })] }, 'Sprout is asking you', 'asking'],
     [{ unread: 3 }, 'Sprout replied', null],
     [{}, 'Quiet', null],
   ]) {
-    threads.st.threads = [row({ ...extra, ...(general ? { id: 'general', title: 'General', general: true, pinned: true } : {}) })]
+    threads.st.threads = [row({ ...extra, ...(standing ? { id: 'standing', title: 'Standing', pinned: true, pin_first: true, locked: ['rename', 'archive', 'unpin', 'delete', 'icon'] } : {}) })]
     const tree = threads.view(true), node = find(tree, 'tt-row')
     for (const removed of ['box', 'box-text', 'beating', 'srow-bg', 'ring', 'breathe']) assert.equal(all(node, removed).length, 0, removed)
     assert.doesNotMatch(text(node), /preview|LATEST|WORKING|DONE|12/)
@@ -79,7 +79,7 @@ test('every thread state, including General, puts unread below time and keeps st
 })
 test('rows keep their main icon and name the default accessibly without a trailing face', (t) => {
   const threads = setup(t)
-  for (const extra of [{}, { members: [member(), member({ persona: 'quill' })] }, { icon: 'glyph:code' }, { id: 'general', general: true }, { default: null }]) {
+  for (const extra of [{}, { members: [member(), member({ persona: 'quill' })] }, { icon: 'glyph:code' }, { id: 'standing', locked: ['icon'] }, { default: null }]) {
     threads.st.threads = [row(extra)]
     const node = find(threads.view(true), 'tt-row')
     assert.equal(all(node, 'tt-default-face').length, 0)

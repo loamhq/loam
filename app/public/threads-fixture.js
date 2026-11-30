@@ -11,10 +11,10 @@ export function createThreadFixture({ modern = true } = {}) {
   let counter = 10
   const members = agents.map((a) => ({ persona: a.id, engine: 'claude-code', ...(modern ? { model: null, last_spoke_at: a.id === 'sprout' || a.id === 'quill' ? now() : null, busy: false } : {}) }))
   const thread = (id, title, persona, extra = {}) => ({ id, title, default: persona, members: persona ? [{ persona, engine: 'claude-code', ...(modern ? { model: null, last_spoke_at: null, busy: false } : {}) }] : [], last: { author: persona, text: 'A little progress, and a clear next step.', at: now() }, unread: 0, pinned: false, ...(modern ? { icon: null, archived: false } : {}), created: now(), ...extra })
-  const general = thread('general', 'General', 'sprout', { pinned: true, members: structuredClone(members), unread: 2 })
+  const morning = thread('morning-notes', 'Morning notes', 'sprout', { pinned: true, members: structuredClone(members), unread: 2 })
   const plan = thread('a-quieter-week', 'A little room for the week', 'sprout', { members: members.slice(0, 3), unread: 2 })
-  const records = new Map([general, plan, thread('small-details', 'The small details that make a difference', 'quill'), thread('weekend', 'Somewhere new for the weekend', 'scout')].map((t) => [t.id, { thread: t,
-    has_more: false, turn: null, messages: t.id === 'general' ? [
+  const records = new Map([morning, plan, thread('small-details', 'The small details that make a difference', 'quill'), thread('weekend', 'Somewhere new for the weekend', 'scout')].map((t) => [t.id, { thread: t,
+    has_more: false, turn: null, messages: t.id === 'morning-notes' ? [
       { id: 'm1', author: 'sprout', at: now(), kind: 'bulletin', text: 'Good morning. The week’s notes are gathered, and there are two small decisions to make when you have a moment.', did: [] },
       { id: 'm2', author: 'quill', at: now(), kind: 'bulletin', text: 'The first draft is ready to read. I left a link and the one decision it needs here.', did: [] },
     ] : [

@@ -18,9 +18,9 @@ app.routes['PATCH /v1/settings/appearance'] = (req, res, url, raw) => { for (con
 const listing = await app.f.api('GET', '/threads'), base = listing.threads[0]
 const member = { ...base.members[0], working: false, busy: false, running: false, background: 0, asking: false }
 const rows = [
-  { ...base, id: 'quiet-long', title: 'A little more room for the unexpected ideas we want to keep exploring together', pinned: false, general: false, members: [member], working: 0, background: 0, unread: 0 },
-  { ...base, id: 'quiet-short', title: 'Room to think', pinned: false, general: false, members: [member], working: 0, background: 0, unread: 0 },
-  { ...base, id: 'working', title: 'Gather the next steps', pinned: false, general: false, members: [{ ...member, working: true }], working: 1, background: 0, unread: 0 },
+  { ...base, id: 'quiet-long', title: 'A little more room for the unexpected ideas we want to keep exploring together', pinned: false, members: [member], working: 0, background: 0, unread: 0 },
+  { ...base, id: 'quiet-short', title: 'Room to think', pinned: false, members: [member], working: 0, background: 0, unread: 0 },
+  { ...base, id: 'working', title: 'Gather the next steps', pinned: false, members: [{ ...member, working: true }], working: 1, background: 0, unread: 0 },
   listing.threads.find((r) => r.id === 'a-quieter-week'),
 ]
 app.routes['GET /v1/threads'] = (req, res) => json(res, { ...listing, threads: rows })

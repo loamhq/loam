@@ -565,7 +565,7 @@ def _choice_row(provider, model, effort, tiers=None) -> dict:
 
 
 def tier_words(patch) -> str:
-    """A tiers change as General says it: "hard tier to X, quick tier back
+    """A tiers change in plain words: "hard tier to X, quick tier back
     to the engineer's model"."""
     if not isinstance(patch, dict):
         return f"tiers to {patch}"

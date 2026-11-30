@@ -3618,3 +3618,26 @@ listener for immediate notification in an open page.
   `/ms-playwright/chromium-*/chrome-linux64/chrome`) subscribes against real
   `fcm.googleapis.com` endpoints and decrypts/dispatches real Web Push payloads into
   `sw.js`.
+
+## Standing threads & removing General from core (2026-11-30)
+
+- **Core creates no built-in standing thread:** `lib/loam_threads.py`, `bin/session-broker`,
+  `bin/thread`, `mcp/engineer_server.py`, and `app/public/` no longer special-case any
+  thread by id (`general`). Fresh installs start with an empty thread list; any existing
+  `General.md` in a vault stays an ordinary thread with its history, members, and pin intact.
+- **Extension point (`contributes.thread.standing`):** Plugins declare standing threads with
+  `id`, `title`, `all_agents`, `pinned` (`none` | `initial` | `always`), `pin_first`,
+  `locked` (`rename`, `archive`, `unpin`, `delete`, `icon`), `notices`, and optional `when`.
+  Active specs are synced to `state/threads/standing-threads.json` by
+  `loam_contributions.apply()`, `set_setting()`, `loam_plugin_servers.reconcile()`, and
+  broker startup. Thread summaries expose `locked` and `pin_first` so UI guards and pin-first
+  sorting stay policy-driven rather than id-driven.
+- **Setting-change notice routing (`announce_change`):** Broker setting-change notices route
+  to (1) any standing thread with `notices: true`, else (2) Boards' `Chat board.md` under
+  `## From the agents · other` when active, else (3) Web Push (`loam_notifications.send`),
+  and always record a durable `setting-change` item in Activity
+  (`state/schedules/setting-changes.jsonl`) so fresh boxes without push devices or Boards
+  still have a visible audit trail.
+- **Monotonic `last_id` floor:** `loam_threads.append_once`, `replace_message`, and
+  `insert_after` take `max(threads.json[tid]["last_id"], file_max)` so external retention
+  sweeps that trim all messages from a thread file never reset message IDs back to `m1`.

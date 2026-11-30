@@ -17,6 +17,7 @@ switch on); turning it off takes every entry away. The places:
 | `settings.secret` | `{name, label, check?}`: a credential the person pastes (an API key), checked on entry | the plugin's private `secrets.env`, through `PUT /v1/plugins/<id>/secrets/<name>` |
 | `vault.folder` | `{path \| setting, when?}`: a vault folder the plugin uses | made when the plugin is on (never removed) |
 | `thread.file` | `{label, suffix?, initial?, when?}`: one Markdown file per thread | `loam_thread_files` registry (`file-types.json`) |
+| `thread.standing` | `{id, title, all_agents?, pinned?, pin_first?, locked?, notices?, when?}`: a standing thread with policy and optional system notices | `loam_threads` registry (`standing-threads.json`) |
 
 A `schedule.kind` entry may also name `setting:`, one of its own
 `settings.entry` keys: the timer then follows that value when it is a valid
@@ -66,6 +67,9 @@ PLACES = ("agent.tool", "agent.prompt", "schedule.kind", "settings.entry",
           # First release L9 (2026-11-14): a key the person pastes, checked on
           # entry; a vault folder the plugin uses.
           "settings.secret", "vault.folder", "thread.file",
+          # 2026-11-30: a standing thread a plugin maintains (pinning, locks,
+          # auto-membership, and optional system setting-change notices).
+          "thread.standing",
           # First release L6 (2026-11-14): a command run at a job's launch
           # whose output is that job's environment: what carries a project's
           # cloud credentials, written fresh for each job, which a fixed
@@ -95,6 +99,9 @@ SHARE_EXT = re.compile(r"^\.[a-z0-9][a-z0-9._-]{0,15}$")
 SHARE_FIELD = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 VAR = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 KEY = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
+STANDING_ID = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+STANDING_PINNED = ("none", "initial", "always")
+STANDING_LOCKS = ("rename", "archive", "unpin", "delete", "icon")
 PROMPT_MAX = 2000
 DRIFT_TIMEOUT_S = 60
 JOB_HOOK_TIMEOUT_S = 30
@@ -225,6 +232,48 @@ def contributes_of(value, folder: Path | None, warnings: list[str]) -> dict:
                 if not isinstance(initial, str) or len(initial) > 160 or "\n" in initial:
                     raise ContributionError(f"{where}: initial needs one short heading")
                 item = {"label": label, "suffix": suffix, "initial": initial}
+                when = _parse_when(e, where)
+                if when is not None:
+                    item["when"] = when
+                items.append(item)
+            elif place == "thread.standing":
+                tid = e.get("id")
+                if not isinstance(tid, str) or not STANDING_ID.match(tid):
+                    raise ContributionError(f"{where}: `id` is lower-case letters, digits and dashes")
+                if tid in names:
+                    raise ContributionError(f"{where}: two standing threads with id {tid!r}")
+                names.add(tid)
+                title = e.get("title")
+                if not isinstance(title, str) or not title.strip() or "\n" in title or len(title.strip()) > 80:
+                    raise ContributionError(f"{where}: `title` is a single line of at most 80 characters")
+                all_agents = e.get("all_agents", False)
+                if not isinstance(all_agents, bool):
+                    raise ContributionError(f"{where}: `all_agents` is true or false")
+                pinned = e.get("pinned", "none")
+                if pinned not in STANDING_PINNED:
+                    raise ContributionError(f"{where}: `pinned` is one of {', '.join(STANDING_PINNED)}")
+                pin_first = e.get("pin_first", False)
+                if not isinstance(pin_first, bool):
+                    raise ContributionError(f"{where}: `pin_first` is true or false")
+                raw_locked = e.get("locked", [])
+                if not isinstance(raw_locked, list) or not all(isinstance(v, str) and v in STANDING_LOCKS for v in raw_locked):
+                    raise ContributionError(f"{where}: `locked` is a list of {', '.join(STANDING_LOCKS)}")
+                locked_set = set(raw_locked)
+                if pinned == "always":
+                    locked_set.add("unpin")
+                locked = [v for v in STANDING_LOCKS if v in locked_set]
+                notices = e.get("notices", False)
+                if not isinstance(notices, bool):
+                    raise ContributionError(f"{where}: `notices` is true or false")
+                item = {
+                    "id": tid,
+                    "title": title.strip(),
+                    "all_agents": all_agents,
+                    "pinned": pinned,
+                    "pin_first": pin_first,
+                    "locked": locked,
+                    "notices": notices,
+                }
                 when = _parse_when(e, where)
                 if when is not None:
                     item["when"] = when
@@ -593,6 +642,10 @@ def declared(contrib: dict) -> dict:
                               for f in contrib["vault.folder"])
     if contrib.get("thread.file"):
         out.setdefault("vault", []).append("Manages a Markdown file for each thread")
+    if contrib.get("thread.standing"):
+        out["standing_threads"] = sorted(
+            f"{t['id']} ({t['title']})" for t in contrib["thread.standing"]
+        )
     if contrib.get("box.listener"):
         out["inbound"] = sorted(f"{l['process']}: {l['why']}" for l in contrib["box.listener"])
     if contrib.get("web.door"):
@@ -851,6 +904,12 @@ def set_setting(pid: str, key: str, value) -> dict:
             import loam_thread_files  # noqa: PLC0415
             loam_thread_files.configure(active())
             out["thread_files"] = True
+    if plugin and any((st.get("when") or {}).get("setting") == key
+                      for st in plugin["contributes"].get("thread.standing") or []):
+        if real_layer() or not lc.is_install_config():
+            import loam_threads  # noqa: PLC0415
+            loam_threads.configure_standing(active())
+            out["standing_threads"] = True
     if plugin and any((ap.get("when") or {}).get("setting") == key
                       and "persona" in ap.get("lanes", ())
                       for ap in plugin["contributes"].get("agent.prompt") or []):
@@ -1069,6 +1128,32 @@ def thread_files(plugins: list[dict] | None = None) -> dict[str, dict]:
                 vals = setting_values(p["id"])
             if _when_matches(p, spec, vals):
                 out[p["id"]] = spec
+    return out
+
+
+# -- thread.standing ---------------------------------------------------------------
+
+def standing_threads(plugins: list[dict] | None = None) -> dict[str, dict]:
+    """Standing threads declared by enabled plugins, keyed by thread id.
+
+    Plugins are scanned in deterministic id order; the first enabled plugin
+    claiming a given thread id wins. Each returned spec includes ``plugin``
+    and ``order`` (registration order for sorting multiple ``pin_first`` threads).
+    """
+    out: dict[str, dict] = {}
+    order = 0
+    for p in sorted(active() if plugins is None else plugins, key=lambda x: x["id"]):
+        vals = None
+        for spec in p["contributes"].get("thread.standing") or []:
+            if spec.get("when") is not None and vals is None:
+                vals = setting_values(p["id"])
+            if not _when_matches(p, spec, vals):
+                continue
+            tid = spec["id"]
+            if tid in out:
+                continue
+            out[tid] = {**spec, "plugin": p["id"], "order": order}
+            order += 1
     return out
 
 
@@ -1453,12 +1538,23 @@ def apply(reason: str = "") -> dict:
     theirs at launch. Never raises: what failed is in the answer."""
     out: dict = {"reason": reason, "units": [], "rendered": [], "errors": []}
     if not real_layer():
+        if not lc.is_install_config():
+            try:
+                import loam_threads
+                loam_threads.configure_standing(active())
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append(f"standing threads: {exc}")
         return {**out, "skipped": "Yours is not the box's (a test)"}
     try:
         import loam_thread_files
         loam_thread_files.configure(active())
     except Exception as exc:
         out["errors"].append(f"thread files: {exc}")
+    try:
+        import loam_threads
+        loam_threads.configure_standing(active())
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append(f"standing threads: {exc}")
     try:
         out["units"] = apply_units()
     except Exception as exc:  # noqa: BLE001

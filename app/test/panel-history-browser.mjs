@@ -124,7 +124,7 @@ try {
         assert.match(page.url(), /files\/vault/)
       }
       if (wide) {
-        await page.evaluate(() => testPage.panels.openSide({ kind: 'thread', id: 'general' }))
+        await page.evaluate(() => testPage.panels.openSide({ kind: 'thread', id: 'morning-notes' }))
         await page.locator('[data-panel=side] .tt-head').waitFor()
         await page.evaluate(() => testPage.panels.openSide({ kind: 'file', root: 'vault', path: 'Notes/page.html' }))
         await page.locator('.side-head').waitFor()
@@ -202,7 +202,7 @@ try {
         await docReady()
         await docBack.click()
         await list.filter({ hasText: 'plan.md' }).waitFor()
-        await open('/threads/general')
+        await open('/threads/morning-notes')
         await chatReady()
         assert.equal(await docBack.count(), 1)
         if (wide) await page.getByRole('button', { name: 'Settings', exact: true }).click()
@@ -210,7 +210,7 @@ try {
         await page.waitForURL('**/*modal=settings*')
         await nativeBack()
         await page.locator('.sheet.settings').waitFor({ state: 'detached' })
-        assert.match(page.url(), /threads\/general$/)
+        assert.match(page.url(), /threads\/morning-notes$/)
 
         // Browser gestures cannot ask for a save until after traversal.
         // Keep editing restores the source entry and leaves Forward intact.
@@ -229,7 +229,7 @@ try {
         await main.locator('.fs-field').waitFor()
         assert.notEqual(await main.locator('.fs-field').inputValue(), 'Keep these edits')
       }
-      await open('/threads/general')
+      await open('/threads/morning-notes')
       await chatReady()
       await main.getByTitle('Thread details', { exact: true }).click()
       await main.locator('.tt-details-head').waitFor()
@@ -260,7 +260,7 @@ try {
           await main.locator('.tt-details-head').waitFor()
         }
       }
-      await open('/threads/general')
+      await open('/threads/morning-notes')
       await chatReady()
       await page.evaluate(() => testPage.goProfile(testPage.state.agents.list[0].id))
       await main.locator('.profile-body').waitFor()

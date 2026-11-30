@@ -141,6 +141,15 @@ demand if re-enabled). Read and save it with its revision through
 `/api/threads/<id>/files/<plugin>`. The interface may change. See
 `docs/plugins.md`.
 
+**A standing thread.** The `thread.standing` contribution registers a named
+thread that Loam creates and keeps in sync while the plugin is on: it can
+auto-include every active agent (`all_agents: true`), pin it (`pinned: initial`
+or `always`, with `pin_first: true` to lead the pinned list), guard mutations
+(`locked: [rename, archive, unpin, delete, icon]`), and opt into runtime
+setting-change notices (`notices: true`). When the plugin is turned off, the
+thread's file, members, and history stay in the vault as an ordinary thread.
+See `docs/plugins.md`.
+
 **When it needs the owner to know something** (a check failed, a spend
 passed a mark, a credential is about to expire), a plugin tells the agent
 the owner chose in Settings › Agents. Call `loam tell "what happened" --by

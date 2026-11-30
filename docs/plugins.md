@@ -401,6 +401,17 @@ contributes:
       when:                    # optional: active only while setting matches
         setting: thread_boards
         in: ["on"]
+  thread.standing:             # a standing thread with policy and optional system notices (new, 2026-11-30)
+    - id: team-room            # thread slug (lower-case letters, digits, dashes)
+      title: Team room         # display title (max 80 chars)
+      all_agents: true         # optional (default false): create with and auto-add every awake agent
+      pinned: always           # optional: none (default), initial, or always
+      pin_first: true          # optional (default false): lead pinned threads in the list
+      locked: [rename, archive, unpin, delete, icon]   # optional locked thread actions
+      notices: true            # optional (default false): receive broker setting-change notices
+      when:                    # optional: active only while setting matches
+        setting: enabled
+        in: ["on"]
   plugin.service:              # a versioned loopback interface offered to peer plugins (new, 2026-11-22)
     - interface: share.remote
       version: 1
@@ -772,10 +783,35 @@ the path from thread prompts, `files`, and `owned_paths()`, returns 404 from
 `/api/threads/<thread>/files/<plugin>` without creating a file, makes
 `existing_documents(plugin_id)` yield nothing, and leaves existing notes and
 reservations untouched on disk as ordinary vault files (so they can be deleted,
-moved, or renamed freely); turning it back on restores prompt injection, the
+moved, or renamed freely); Turning it back on restores prompt injection, the
 guard, and access to preserved files (handling any file deleted or moved while
 inactive cleanly, including rename catch-up and on-demand recreation via
 `document()`). This interface may change.
+
+## Standing threads (`thread.standing`, 2026-11-30)
+
+An extension may declare one or more standing threads under
+`contributes.thread.standing`. While the plugin is on (and any optional `when:`
+setting matches), Loam records the active specs in
+`state/threads/standing-threads.json` and:
+
+- creates the thread on demand (when at least one agent is awake) and, when
+  `all_agents: true`, keeps every awake agent in its `members` (adding newly
+  created or restored agents automatically);
+- enforces `locked` actions (`rename`, `archive`, `unpin`, `delete`, `icon`) on
+  both the broker and `bin/thread`, and exposes `locked` and `pin_first` on
+  thread summaries so the app hides locked controls and orders `pin_first`
+  threads at the top of the Pinned section;
+- routes broker agent-initiated setting-change notices (`announce_change`:
+  agent profile, archive/restore, face, engineer, reviewer, and plugin-agent
+  writes) to any standing thread declaring `notices: true` as system lines
+  (otherwise those notices land on Boards' Chat board when enabled, or as a
+  Web Push notification, while always recording a durable `setting-change`
+  item in Activity).
+
+Turning the plugin off removes its standing policy immediately without deleting
+or modifying the thread's Markdown file, which remains an ordinary thread the
+owner can unpin, rename, archive, or delete.
 
 ## Telling an agent that something needs attention (2026-11-19)
 

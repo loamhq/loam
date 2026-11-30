@@ -81,7 +81,7 @@ with **Not sent yet** below it. The browser tries again after a failed send.
 Use **Retry** to try sooner. You can keep writing and sending other messages
 while it waits. A retry keeps the same message ID so a lost confirmation
 doesn't create a second copy.
-General always stays pinned. Hello can be unpinned.
+Hello starts pinned and can be unpinned.
 
 Attach MP4, MOV or WebM by choosing, dropping or pasting a file in a chat.
 Each video can be up to 512 MB. The composer shows upload progress and the
@@ -162,7 +162,7 @@ close the page and return to the same address. Usernames are saved in
 lowercase and work with any capitalization. A passkey signs in to the
 same account without typing the username.
 
-Claiming starts the owner’s first day. General starts empty, and health notices begin with checks of the claimed install. Updates refresh the original Hello until the owner replies. Each starter file keeps local edits.
+Claiming starts the owner’s first day. Health notices begin with checks of the claimed install. Updates refresh the original Hello until the owner replies. Each starter file keeps local edits.
 
 On a fresh install, a phone opens Chats with an unread Hello. A wide screen
 opens Hello. Iris greets the owner by name and shows how Chats, Files and Apps
@@ -222,7 +222,7 @@ Settings › Agents (the first agent, unless they change it), as the input of
 a run of its own, told once. That agent decides whether to act, tell the owner, or record
 what happened in a thread, its memory or elsewhere. On installs with the first-weeks starter, release news
 worth sharing goes to the original Hello thread. If the owner deletes Hello,
-the chosen agent shares news in General. The failure log and Activity keep the quiet record.
+the chosen agent shares news in another thread or with a notification. The failure log and Activity keep the quiet record.
 
 **Activity.** Open Activity from the desktop rail or from Settings on a phone.
 Server resources shows memory, the estimated number of additional sessions that

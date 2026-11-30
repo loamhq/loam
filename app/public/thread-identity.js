@@ -18,8 +18,16 @@ export function threadGlyph(value, size = 20) {
   return choice?.[2] ? icon[choice[2]](size) : value ?? icon.users(size)
 }
 
+export function threadLocked(thread, action) {
+  return Array.isArray(thread?.locked) && thread.locked.includes(action)
+}
+
+export function threadCanUnpin(thread) {
+  return !(thread?.pinned && threadLocked(thread, 'unpin'))
+}
+
 export function threadPersona(thread) {
-  return !thread.icon && !thread.general && thread.id !== 'general'
+  return !thread.icon && !threadLocked(thread, 'icon')
     && thread.members.length === 1 && thread.members[0].persona === thread.default ? thread.default : null
 }
 

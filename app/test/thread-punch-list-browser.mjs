@@ -19,7 +19,7 @@ try {
     const app = await oneProductFixture(), errors = [], listStreams = new Set()
     const json = (res, value) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
     app.f.agents.push(...['brook', 'fern', 'arbor'].map((id) => ({ id, name: id[0].toUpperCase() + id.slice(1), emoji: null })))
-    await app.f.api('PATCH', '/threads/general', { add: ['brook', 'fern'] })
+    await app.f.api('PATCH', '/threads/morning-notes', { add: ['brook', 'fern'] })
     const empty = await app.f.api('POST', '/threads', {})
     app.routes[`GET /v1/threads/${empty.id}`] = async (req, res) => json(res, await app.f.api('GET', `/threads/${empty.id}`))
     app.routes[`PATCH /v1/threads/${empty.id}`] = async (req, res, url, raw) => json(res, await app.f.api('PATCH', `/threads/${empty.id}`, JSON.parse(raw)))
@@ -62,7 +62,7 @@ try {
       await app.f.api('PATCH', '/threads/weekend', { title: 'Recovered after silence' })
       await page.getByTitle('Recovered after silence', { exact: true }).waitFor()
       await page.clock.resume()
-      await page.getByTitle('General', { exact: true }).click()
+      await page.getByTitle('Morning notes', { exact: true }).click()
       await page.locator('.tt-stream .tt-message').first().waitFor()
       assert.equal(await page.locator('.tt-member-strip, .tt-head .tt-engine-select, .tt-head .tt-engine-chip').count(), 0)
       assert.equal(await page.locator('.tt-head').getByText('Claude Code', { exact: true }).count(), 0)

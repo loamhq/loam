@@ -145,7 +145,7 @@ try {
       await page.locator('.playerbar-rate').focus(); await page.keyboard.press('Enter')
       assert.equal(await page.evaluate(() => __oldAudio.playbackRate), 2)
       if (width === 1440) {
-        await page.evaluate(() => __sticky.panels.openSide({ kind: 'thread', id: 'general' }))
+        await page.evaluate(() => __sticky.panels.openSide({ kind: 'thread', id: 'morning-notes' }))
         await page.locator('[data-panel="side"] .tt-thread').waitFor()
         for (const focused of ['side', 'main']) {
           await page.evaluate(focused => __sticky.panels.focus(focused), focused)

@@ -375,11 +375,9 @@ def check_retirement(ws: Path) -> None:
     import loam_claim_start as claim
     import loam_attention as attention
     import loam_inbox as inbox
-    threads.ensure_general()
-    threads.append("general", "iris", "Before the claim")
-    general = threads.VAULT / "Inbox" / "History.md"
-    general.parent.mkdir(parents=True, exist_ok=True)
-    general.write_text("An old drift finding")
+    inbox_note = threads.VAULT / "Inbox" / "History.md"
+    inbox_note.parent.mkdir(parents=True, exist_ok=True)
+    inbox_note.write_text("An old drift finding")
     log = lc.VAULT / inbox.FAILURE_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("An old wake failure")
@@ -387,16 +385,16 @@ def check_retirement(ws: Path) -> None:
     with patch.object(claim, "unclaimed", return_value=True), patch.object(
             subprocess, "check_output", return_value=""):
         claim.prepare()
-    check("claim clears the old facts, General message and failure log and preserves inbox notes",
-          (attention.pending(), threads.read("general")[1], general.read_text(), log.exists()),
-          ([], [], "An old drift finding", False))
-    general.write_text("The owner read this.")
+    check("claim clears old facts and failure log, creates no General, and preserves inbox notes",
+          (attention.pending(), "general" in threads.index(), inbox_note.read_text(), log.exists()),
+          ([], False, "An old drift finding", False))
+    inbox_note.write_text("The owner read this.")
     try:
         claim.prepare()
     except RuntimeError:
         pass
     check("an already claimed install keeps the note it could have read",
-          general.read_text(), "The owner read this.")
+          inbox_note.read_text(), "The owner read this.")
 
 
 if __name__ == "__main__":

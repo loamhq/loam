@@ -113,7 +113,7 @@ ENTRIES: list[Entry] = [
     # -- a thread's details page -------------------------------------------
     Entry("thread.title", "setting", "A thread's title",
           "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
-          target="thread id", values="text; General can't be renamed",
+          target="thread id", values="text",
           body=lambda v, m: {"title": v}, read=THREAD_READ,
           pick=lambda a, m: _thread(a)["title"]),
     Entry("thread.icon", "setting", "A thread's icon",
@@ -163,12 +163,12 @@ ENTRIES: list[Entry] = [
           pick=lambda a, m: _member_row(_thread(a), m).get("model")),
     Entry("thread.pinned", "setting", "A thread pinned to the top of the list",
           "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
-          target="thread id", values="true or false; General is always pinned",
+          target="thread id", values="true or false",
           body=lambda v, m: {"pinned": v}, read=THREAD_READ,
           pick=lambda a, m: _thread(a).get("pinned")),
     Entry("thread.archived", "setting", "A thread archived out of the list",
           "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
-          target="thread id", values="true or false; General can't be archived",
+          target="thread id", values="true or false",
           body=lambda v, m: {"archived": v}, read=THREAD_READ,
           pick=lambda a, m: _thread(a).get("archived")),
     Entry("thread.seen", "action", "Mark a thread read",
@@ -186,7 +186,7 @@ ENTRIES: list[Entry] = [
           target="thread id", values="true", unattended=False,
           body=lambda v, m: {},
           note=f"Only on {lc.OWNER_NAME}'s word in the conversation; the page confirms "
-               "first. General can't be deleted."),
+               "first."),
 
     # -- Sessions (Running now) ---------------------------------------------
     # A classic chat's name, pin, archive, read mark, model and effort, and
@@ -335,7 +335,7 @@ ENTRIES: list[Entry] = [
     # -- Settings > Agents: an agent's profile (2026-11-13) ----------------
     # lib/loam_profile.py. Each is the agent's agent.json; done only in a
     # conversation, on the owner's word (a persona's config is Permission
-    # first), and a persona's change is said in General. agent.emoji retired
+    # first), and a persona's change is recorded in Activity and announced. agent.emoji retired
     # 2026-11-16 (the owner: "We should remove the concept of persona face
     # emoji"): a face is the theme's or agent.face's image.
     *[Entry(f"agent.{field}", "setting", label,
@@ -492,9 +492,9 @@ ENTRIES: list[Entry] = [
           note="Loam hands this agent each problem that is no one agent's "
                "(drift, memory pressure, the account refusing runs, a "
                "plugin's event, an update) as the input of a run, told once; "
-               "it decides what to do and whether to tell the owner, in "
-               "General, in its own words. A persona's own failed run is "
-               "still told to that persona at its next turn."),
+               "it decides what to do and whether to tell the owner, in a "
+               "thread or with a notification, in its own words. A persona's "
+               "own failed run is still told to that persona at its next turn."),
 
     # -- Settings > Agents > System: the nightly reviewer (2026-11-13) ------
     *[Entry(f"reviewer.{field}", "setting", label,

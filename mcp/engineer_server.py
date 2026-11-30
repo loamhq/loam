@@ -393,17 +393,17 @@ async def site(action: str = "list", name: str = "", by: str = "", root: str = "
     description=(
         "Post into, rename or branch a Loam thread, from a turn, a wake or a "
         "cron.\n"
-        "- action `post` with `thread` (an id, or `general`), `text` and `by` "
+        "- action `post` with `thread` (a thread id), `text` and `by` "
         "(your name): appends your message to the thread's record. `bulletin` "
-        "true marks a wake bulletin (\"woke\"), which goes in General, short, "
-        "and only when there is something worth saying. An @mention in a post "
+        "true marks a wake bulletin (\"woke\"), short, and only when there is "
+        "something worth saying. An @mention in a post "
         "wakes the agent it names, as one in a reply does (capped like replies "
         "between agents); a post with no mention gives nobody a turn. `reply_to` (a message id like `m12`, from that thread) makes it "
         "a reply to that message, quoted above yours as the app's reply is; "
         "an id the thread does not hold is refused.\n"
         "- action `rename` with `thread` (an id), `title` and `by`: renames "
         "the thread as the app's details page does (record, file names and "
-        f"contributed files together; General can't be), for when {lc.OWNER_NAME} asks or a "
+        f"contributed files together; locked threads refuse), for when {lc.OWNER_NAME} asks or a "
         "thread's auto-title is clearly wrong.\n"
         "- action `branch` with `thread` (an id), `message` (the id of the "
         "message to branch from), `persona` (who the new thread is with; the "
@@ -416,7 +416,7 @@ async def site(action: str = "list", name: str = "", by: str = "", root: str = "
         "- action `list`: the threads, their members and any contributed thread files."
     ),
 )
-async def thread(action: str = "list", thread: str = "general", text: str = "",
+async def thread(action: str = "list", thread: str = "", text: str = "",
                  by: str = "", bulletin: bool = False, title: str = "",
                  reply_to: str = "", message: str = "", persona: str = "") -> str:
     argv = [THREAD, action]

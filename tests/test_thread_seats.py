@@ -290,11 +290,12 @@ async def main():
     gate.set()
     await settle(server, tid)
 
-    # General: a member who never spoke says so.
+    # Quiet thread: a member who never spoke says so.
+    quiet = threads.create("cleo", "Quiet room", members=["cleo", "ada", "iris"])["id"]
     status, listing = await call(server, "GET", "/v1/threads")
-    general = [t for t in listing["threads"] if t["id"] == "general"][0]
+    quiet_row = [t for t in listing["threads"] if t["id"] == quiet][0]
     check("a member who never spoke has a null last_spoke_at",
-          {m["persona"]: m["last_spoke_at"] for m in general["members"]},
+          {m["persona"]: m["last_spoke_at"] for m in quiet_row["members"]},
           {"cleo": None, "ada": None, "iris": None})
 
 

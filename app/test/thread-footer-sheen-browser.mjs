@@ -23,7 +23,7 @@ try {
     const row = (key, title, members, extra = {}) => ({ ...original.thread, id: key, title, members, default: members[0].persona,
       pinned: false, unread: 0, icon: null, working: members.filter((m) => m.working).length,
       background: members.reduce((n, m) => n + m.background, 0), ...extra })
-    const rows = [row('general', 'General', [member('sprout')], { pinned: true, general: true }),
+    const rows = [row('morning-notes', 'Morning notes', [member('sprout')], { pinned: true, pin_first: true, locked: ['rename', 'archive', 'unpin', 'delete', 'icon'] }),
       row(id, 'A little room to think', [member('sprout', { working: true })]),
       row('waiting', 'Checking the loose ends', [member('scout', { background: 2 })]),
       row('asking', 'Before the next step', [member('pip', { working: true, asking: true })]),

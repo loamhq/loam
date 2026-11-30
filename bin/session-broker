@@ -2275,7 +2275,7 @@ class Server:
         engine = self.threads
         if not tail:
             if method == "GET":
-                threads_rec.ensure_general()
+                threads_rec.ensure_standing()
                 body = {"threads": engine.listing(
                             archived=truthy(params.get("archived"))),
                         "agents": thread_agent_cards()}
@@ -2602,7 +2602,7 @@ class Server:
             return out
 
         try:
-            threads_rec.ensure_general()
+            threads_rec.ensure_standing()
             seen = stamps()
             quiet = 0.0
             await self._send_event(writer, {
@@ -3083,17 +3083,93 @@ class Server:
 
     # Agent, engineer and reviewer profiles
 
-    def say_in_general(self, text: str) -> None:
-        """Announce a persona's change in General when the setting belongs to no thread."""
+    def _post_chat_board_notice(self, text: str, by: str | None) -> bool:
+        """Append a dated agent notice to Boards' Chat board when Boards + chat_board are on."""
+        import loam_contributions as contrib  # noqa: PLC0415
+        import loam_thread_files as tf  # noqa: PLC0415
+        from datetime import datetime, timedelta  # noqa: PLC0415
+        from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+        if not any(p["id"] == "boards" for p in contrib.active()):
+            return False
         try:
-            threads_rec.ensure_general()
-            line = threads_rec.append(threads_rec.GENERAL_ID, "system", text,
-                                      kind="system")
-            self.threads.publish(threads_rec.GENERAL_ID,
-                                 {"type": "message.done", "message": line})
+            if contrib.get_setting("boards", "chat_board") != "on":
+                return False
+        except contrib.ContributionError:
+            return False
+        today = datetime.now(ZoneInfo(lc.TIMEZONE)).date()
+        until = today + timedelta(days=14)
+        who = threads_rec.display(by) if by else "Loam"
+        bullet = f"- {today.isoformat()} · {text} <!-- {who} · new · until {until.isoformat()} -->"
+        heading = "## From the agents · other"
+        path = threads_rec.VAULT / tf._boards_folder() / "Chat board.md"
+        with threads_rec.locked(threads_rec.VAULT):
+            if path.is_file():
+                raw = path.read_text(encoding="utf-8")
+                lines = raw.splitlines()
+                idx = next((i for i, ln in enumerate(lines) if ln.strip() == heading), None)
+                if idx is not None:
+                    lines.insert(idx + 1, bullet)
+                    updated = "\n".join(lines) + ("\n" if raw.endswith("\n") or not raw else "\n")
+                else:
+                    sep = "\n\n" if raw.strip() else ""
+                    updated = raw.rstrip("\n") + sep + f"{heading}\n{bullet}\n"
+            else:
+                updated = (
+                    '---\ncreated_by: "[[Loam]]"\nlast_modified_by: "[[Loam]]"\n---\n\n'
+                    f"# Chat board\n\n{heading}\n{bullet}\n"
+                )
+            threads_rec._write_atomic(path, updated)
+        return True
+
+    def announce_change(self, text: str, *, by: str | None = None) -> str:
+        """Announce a persona's setting change when it belongs to no thread.
+
+        Always records a durable Activity item (``setting-change``), then
+        delivers to: (1) any standing thread opting into ``notices: true``;
+        (2) Boards' Chat board when enabled; else (3) a Web Push notification.
+        """
+        delivered = "activity"
+        try:
+            tids = threads_rec.notice_threads()
+            if tids:
+                threads_rec.ensure_standing()
+                for tid in tids:
+                    line = threads_rec.append(tid, "system", text, kind="system")
+                    self.threads.publish(tid, {"type": "message.done", "message": line})
+                delivered = f"thread:{tids[0]}"
+            elif self._post_chat_board_notice(text, by):
+                delivered = "chat_board"
+            elif by:
+                sender = loam_agents.resolve_id(by, threads_rec.AI_LABS)
+                res = loam_notifications.send(
+                    by=sender, text=text, needs_owner=False,
+                    presence=getattr(self.broker, "notification_presence", None))
+                if res.get("delivered", 0) > 0:
+                    delivered = "notification"
         except Exception as exc:  # noqa: BLE001 -- the change stands
-            print(f"profile: could not say in General ({exc}): {text}",
+            print(f"profile: could not announce change ({exc}): {text}",
                   file=sys.stderr, flush=True)
+        try:
+            actor = loam_agents.resolve_id(by, threads_rec.AI_LABS) if by else lc.OWNER_ID
+            activity.record_setting_change(actor, text, delivered_to=delivered)
+        except Exception as exc:  # noqa: BLE001 -- the change stands
+            print(f"profile: could not record setting change in activity ({exc}): {text}",
+                  file=sys.stderr, flush=True)
+        return delivered
+
+    def _sync_standing_rows(self, before: set[str]) -> None:
+        """Ensure standing threads exist and broadcast updated rows on plugin changes."""
+        try:
+            after = set(threads_rec.standing_specs())
+            changed = set(threads_rec.ensure_standing())
+            for tid in sorted(before | after | changed):
+                try:
+                    self.threads.publish_row(tid)
+                except threads_rec.ThreadError:
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            print(f"threads: standing sync failed ({exc})", file=sys.stderr, flush=True)
 
     def profile_check(self, provider: str, field: str, value):
         """A model or a thinking level as ``provider`` takes it, by the
@@ -3283,6 +3359,8 @@ class Server:
                 self.agents_line(made["draft"].get("thread"), (
                     f"Made {say(agent)} ({agent}): their first thread is "
                     f"{first['id']}"))
+                for stid in threads_rec.ensure_standing():
+                    self.threads.publish_row(stid)
                 print(f"agents: made {agent} from {tail[1]} by {by or lc.OWNER_ID}",
                       file=sys.stderr, flush=True)
                 body = {**made, "agent": cfg.agent_card(agent),
@@ -3296,16 +3374,18 @@ class Server:
                 print(f"agents: archived {agent} by {by or lc.OWNER_ID}",
                       file=sys.stderr, flush=True)
                 if by:
-                    self.say_in_general(f"{say(by)} archived {say(agent)} on "
-                                        f"{lc.OWNER_NAME}'s yes")
+                    self.announce_change(f"{say(by)} archived {say(agent)} on "
+                                         f"{lc.OWNER_NAME}'s yes", by=by)
             elif len(tail) == 2 and tail[1] == "restore" and method == "POST":
                 agent = tail[0]
                 body = await asyncio.to_thread(loam_agents.restore, agent, payload, by)
+                for stid in threads_rec.ensure_standing():
+                    self.threads.publish_row(stid)
                 print(f"agents: restored {agent} by {by or lc.OWNER_ID}",
                       file=sys.stderr, flush=True)
                 if by:
-                    self.say_in_general(f"{say(by)} restored {say(agent)} on "
-                                        f"{lc.OWNER_NAME}'s yes")
+                    self.announce_change(f"{say(by)} restored {say(agent)} on "
+                                         f"{lc.OWNER_NAME}'s yes", by=by)
             elif len(tail) == 2 and tail[1] == "face":
                 agent = tail[0]
                 if method == "GET":
@@ -3335,9 +3415,9 @@ class Server:
                 print(f"agents: {agent}'s face {'set' if body.get('face') else 'removed'} "
                       f"by {by or lc.OWNER_ID}", file=sys.stderr, flush=True)
                 if by:
-                    self.say_in_general(
+                    self.announce_change(
                         f"{say(by)} {'changed' if body.get('face') else 'removed'} "
-                        f"{say(agent)}'s face")
+                        f"{say(agent)}'s face", by=by)
             else:
                 raise BrokerError(405, f"no route for {method} /v1/agents/"
                                        + "/".join(tail))
@@ -3420,16 +3500,16 @@ class Server:
                           file=sys.stderr, flush=True)
                     if by and (changed or new_id != agent):
                         if new_id != agent and set(changed) <= {"display"}:
-                            self.say_in_general(
+                            self.announce_change(
                                 f"{threads_rec.display(by)} renamed {old_display} to "
-                                f"{threads_rec.display(new_id)}")
+                                f"{threads_rec.display(new_id)}", by=by)
                         else:
                             words = ", ".join(
                                 f"{k} to {after.get(k)}" if after.get(k) is not None
                                 else f"{k} back to its default" for k in changed)
-                            self.say_in_general(
+                            self.announce_change(
                                 f"{threads_rec.display(by)} changed "
-                                f"{threads_rec.display(new_id)}'s {words}")
+                                f"{threads_rec.display(new_id)}'s {words}", by=by)
                     body = await asyncio.to_thread(self.profile, new_id)
                     if new_id != agent:
                         body["renamed_from"] = agent
@@ -3456,10 +3536,10 @@ class Server:
                             loam_profile.tier_words(payload[k]) if k == "tiers"
                             else f"{k} to {payload[k]}" if payload[k] is not None
                             else f"{k} back to its default" for k in fields)
-                        self.say_in_general(
+                        self.announce_change(
                             f"{threads_rec.display(by)} changed the "
                             f"{'default engineer' if name == 'default' else name + ' engineer'}"
-                            f"'s {words}")
+                            f"'s {words}", by=by)
                     running = await asyncio.to_thread(self.running_by_project)
                     body = await asyncio.to_thread(loam_profile.engineers, running)
                 else:
@@ -3478,8 +3558,8 @@ class Server:
                     if by:
                         words = ", ".join(f"{k} to {payload[k]}" if payload[k] is not None
                                           else f"{k} back to its default" for k in fields)
-                        self.say_in_general(f"{threads_rec.display(by)} changed the "
-                                            f"nightly reviewer's {words}")
+                        self.announce_change(f"{threads_rec.display(by)} changed the "
+                                             f"nightly reviewer's {words}", by=by)
                 else:
                     raise BrokerError(405, "use GET or PATCH for the reviewer")
             writer.write(response(200, body, nocache))
@@ -3551,9 +3631,12 @@ class Server:
                     body = await asyncio.to_thread(loam_plugins.listing)
                 elif method == "POST":
                     by = author(payload)
+                    before_standing = set(threads_rec.standing_specs())
                     body = await asyncio.to_thread(
                         loam_plugins.install,
                         {k: v for k, v in payload.items() if k != "by"}, by)
+                    if body.get("installed"):
+                        self._sync_standing_rows(before_standing)
                     print(f"plugins: install {payload.get('url') or payload.get('repo')}"
                           f"{' confirmed' if payload.get('confirm') else ' (preview)'}"
                           f"{' -> ' + body['id'] if body.get('installed') else ''} by "
@@ -3574,7 +3657,9 @@ class Server:
                         import loam_plugin_review
                         body = await asyncio.to_thread(loam_plugin_review.action, pid, fields)
                     elif set(fields) == {"on"}:
+                        before_standing = set(threads_rec.standing_specs())
                         body = await asyncio.to_thread(loam_plugins.set_on, pid, fields["on"], by)
+                        self._sync_standing_rows(before_standing)
                     elif "auto_update" in fields and set(fields) <= {"auto_update", "replace_changes"}:
                         body = await asyncio.to_thread(loam_plugins.set_auto_update, pid,
                                                        fields["auto_update"], fields.get("replace_changes"))
@@ -3582,7 +3667,9 @@ class Server:
                         raise BrokerError(400, "Send `on` or `auto_update` as a boolean.")
                 elif method == "DELETE":
                     by = author(payload)
+                    before_standing = set(threads_rec.standing_specs())
                     body = await asyncio.to_thread(loam_plugins.remove, pid, by)
+                    self._sync_standing_rows(before_standing)
                     print(f"plugins: removed {pid} by {by or lc.OWNER_ID}",
                           file=sys.stderr, flush=True)
                 else:
@@ -3653,11 +3740,13 @@ class Server:
                     values = payload.get("values")
                     if not isinstance(values, dict) or not values:
                         raise BrokerError(400, "the body is {\"values\": {key: value}}")
+                    before_standing = set(threads_rec.standing_specs())
                     try:
                         for key, value in values.items():
                             await asyncio.to_thread(contrib.set_setting, pid, key, value)
                     except contrib.ContributionError as exc:
                         raise BrokerError(400, str(exc))
+                    self._sync_standing_rows(before_standing)
                     print(f"plugins: {pid} settings {json.dumps(values, sort_keys=True)} "
                           f"by {by or lc.OWNER_ID}", file=sys.stderr, flush=True)
                     body = {"id": pid, "values": {k: contrib.get_setting(pid, k)
@@ -3686,10 +3775,10 @@ class Server:
                           f"{json.dumps(fields['values'], sort_keys=True)} by "
                           f"{by or lc.OWNER_ID}", file=sys.stderr, flush=True)
                     if by:
-                        self.say_in_general(
+                        self.announce_change(
                             f"{threads_rec.display(by)} set {body.get('name') or pid}'s "
                             f"{', '.join(sorted(fields['values']))} for "
-                            f"{threads_rec.display(agent)}")
+                            f"{threads_rec.display(agent)}", by=by)
                 else:
                     raise BrokerError(405, "use GET for a plugin's agent settings, "
                                            "PATCH /v1/plugins/<id>/agents/<agent> "
@@ -4051,6 +4140,12 @@ async def serve(addr: str, port: int, remote_path=None) -> int:
                   file=sys.stderr, flush=True)
     except Exception as exc:  # noqa: BLE001 - never the reason a broker is down
         print(f"appearance: size migration failed ({exc!r})",
+              file=sys.stderr, flush=True)
+    # Sync standing-thread contributions from enabled plugins before serving.
+    try:
+        threads_rec.configure_standing()
+    except Exception as exc:  # noqa: BLE001 - never the reason a broker is down
+        print(f"threads: standing-thread sync failed ({exc!r})",
               file=sys.stderr, flush=True)
     # Recover persisted member inputs before accepting new thread work.
     try:

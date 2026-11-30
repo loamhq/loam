@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Post into a Loam thread from a wake, a cron or a turn (2026-11-08).
 
-    thread post <thread-id|general> <text> [--bulletin] [--by <persona>]
+    thread post <thread-id> <text> [--bulletin] [--by <persona>]
                 [--reply-to <message-id>] [--starter-week]
     thread rename <thread-id> <title> [--by <persona>]
     thread branch <thread-id> <message-id> [--persona <p>] [--title <t>]
@@ -9,26 +9,25 @@
     thread list
 
 The author is ``LOAM_AGENT`` (or ``--by``). ``--bulletin`` marks a wake
-bulletin ("woke"), which belongs in General, short, and only when there is
-something worth saying. A post is appended to the thread's record in the
-vault, then told to the broker (0.2.1): it shows in an open page at once,
-and an @mention wakes the member it names as a reply's would, under the
-same cap on turns between agents (until 0.2.1 a post gave nobody a turn).
-A bulletin gives no turn. ``rename`` (2026-11-10) is the app's own rename -- the
-details page's PATCH -- through ``loam_threads.update``: the record's
-``title:``, its file name and active contributed files move
-together, General refuses, and the open app sees it on its list stream's
-two-second look at the records. Like the app's, it leaves no line in the
-thread. ``--reply-to m12`` (2026-11-11) makes the post a reply to message
-m12 of that thread, as the app's reply does; a text opening with ``↩ m12``
-means the same, the marker taken off. An id the thread does not hold is
-refused. Ids are Loam's linkage: the app shows the quoted words, and a
-post names an earlier message by its words, never by its id (2026-11-17). ``branch`` (2026-11-11) is the app's Branch into a new thread:
-a new thread with ``--persona`` (the source's default if not given) and the
-source message attached to the owner's composer. An explicit ``--text`` can
-be left there unsent. The source gains a link when the owner sends with the
-quote still attached. Prints one
-JSON object. ``mcp__engineer__thread`` calls this.
+bulletin ("woke"), short, and only when there is something worth saying. A post
+is appended to the thread's record in the vault, then told to the broker (0.2.1):
+it shows in an open page at once, and an @mention wakes the member it names as a
+reply's would, under the same cap on turns between agents (until 0.2.1 a post
+gave nobody a turn). A bulletin gives no turn. ``rename`` (2026-11-10) is the
+app's own rename -- the details page's PATCH -- through ``loam_threads.update``:
+the record's ``title:``, its file name and active contributed files move
+together, a thread locked against rename refuses, and the open app sees it on
+its list stream's two-second look at the records. Like the app's, it leaves no
+line in the thread. ``--reply-to m12`` (2026-11-11) makes the post a reply to
+message m12 of that thread, as the app's reply does; a text opening with
+``↩ m12`` means the same, the marker taken off. An id the thread does not hold
+is refused. Ids are Loam's linkage: the app shows the quoted words, and a post
+names an earlier message by its words, never by its id (2026-11-17). ``branch``
+(2026-11-11) is the app's Branch into a new thread: a new thread with
+``--persona`` (the source's default if not given) and the source message
+attached to the owner's composer. An explicit ``--text`` can be left there
+unsent. The source gains a link when the owner sends with the quote still
+attached. Prints one JSON object. ``mcp__engineer__thread`` calls this.
 """
 
 from __future__ import annotations
@@ -93,7 +92,7 @@ def main() -> int:
     sub.add_parser("list")
     args = ap.parse_args()
     try:
-        threads.ensure_general()
+        threads.ensure_standing()
         if args.action == "list":
             rows = [{"id": r["id"], "title": r["title"],
                      "members": [m["persona"] for m in r["members"]],
@@ -118,8 +117,6 @@ def main() -> int:
                               "record": str(threads.record_path(meta["id"]))}))
             return 0
         if args.action == "rename":
-            if args.thread.strip().lower() == threads.GENERAL_ID:
-                raise threads.ThreadError(400, "General can't be renamed")
             if not args.title.strip():
                 raise threads.ThreadError(400, "the title is empty")
             before = threads.read(args.thread)[0]["title"]
