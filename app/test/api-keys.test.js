@@ -60,3 +60,37 @@ test('a server without shared keys says so plainly', async () => {
   assert.match(said, /does not hold shared keys yet/)
   assert.doesNotMatch(said, /Reading keys/)
 })
+
+test('provider note, checked subject, and validated https action link render cleanly', async () => {
+  installDom()
+  const bot = {
+    id: 'discord', name: 'Discord (bot token)', where: 'https://discord.com/developers/applications',
+    note: 'Turn on Message Content Intent and Server Members Intent in the Developer Portal.',
+    checks: true, fields: [{ name: 'DISCORD_BOT_TOKEN', label: 'Bot token', secret: true }],
+    set: true, source: 'saved', shown: { DISCORD_BOT_TOKEN: '…7890' },
+    checked: {
+      ok: true, why: 'Discord accepted the bot token (Loam Bot).', subject: 'Loam Bot',
+      link: { label: 'Add the bot to your server', href: 'https://discord.com/oauth2/authorize?client_id=123&permissions=1116960058390&scope=bot' },
+    },
+    refused: null,
+    plugins: [{ id: 'discord', name: 'Discord', on: false, why: 'Connects to Discord', optional: false, uses: 'shared', has_key: true, checked: null }],
+  }
+  assert.equal(providerLine(bot), 'Key saved · Loam Bot · Discord')
+  const keys = createApiKeys({ api: async () => ({ providers: [bot] }) })
+  await keys.load()
+  const page = h('div', {}, keys.view({ provider: 'discord', back: null }))
+  assert.ok(text(page).includes('Saved · Loam Bot · …7890'))
+  assert.ok(text(page).includes('Message Content Intent'))
+  const link = find(page, 'keys-link')
+  assert.ok(link)
+  assert.equal(link.getAttribute('href'), 'https://discord.com/oauth2/authorize?client_id=123&permissions=1116960058390&scope=bot')
+  assert.equal(link.getAttribute('target'), '_blank')
+  assert.ok(text(link).includes('Add the bot to your server'))
+
+  // Non-https link is never rendered.
+  const unsafe = { ...bot, checked: { ...bot.checked, link: { label: 'Bad', href: 'javascript:alert(1)' } } }
+  const keys2 = createApiKeys({ api: async () => ({ providers: [unsafe] }) })
+  await keys2.load()
+  const page2 = h('div', {}, keys2.view({ provider: 'discord', back: null }))
+  assert.equal(find(page2, 'keys-link'), null)
+})

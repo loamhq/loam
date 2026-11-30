@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import loam_config as lc
 
@@ -167,8 +168,13 @@ def _load_local_providers() -> dict[str, dict]:
         if projects and (len(fields) != 1 or fields[0].get("optional")
                          or not fields[0]["secret"]):
             raise ValueError(f"keys.providers.{pid}: project keys require a single secret field")
+        note = raw.get("note")
+        if note is not None:
+            if not isinstance(note, str) or len(note.strip()) > 500:
+                raise ValueError(f"keys.providers.{pid}: note must be a string of at most 500 characters")
+            note = note.strip() or None
         out[pid] = {"name": name, "fields": fields, "where": raw.get("where"),
-                    "check_command": command, "projects": projects}
+                    "note": note, "check_command": command, "projects": projects}
     return out
 
 
@@ -298,7 +304,8 @@ def provider(pid: str, rows: list[dict] | None = None) -> dict:
         p = PROVIDERS[pid]
         return {"id": pid, "name": p["name"], "fields": p["fields"],
                 "check": p.get("check"), "check_command": p.get("check_command"),
-                "where": p.get("where"), "shown": bool(p.get("shown")),
+                "where": p.get("where"), "note": p.get("note"),
+                "shown": bool(p.get("shown")),
                 "projects": bool(p.get("projects"))}
     users = declared_by(rows).get(pid) or []
     if not users:
@@ -543,6 +550,7 @@ def listing(*, include: str | None = None) -> dict:
                             **({"shared_only": True} if _shared_only(pid) else {})})
         core_users = [dict(u) for u in (PROVIDERS.get(pid, {}).get("core_users") or ())]
         out.append({"id": pid, "name": prov["name"], "where": prov["where"],
+                    **({"note": prov["note"]} if prov.get("note") else {}),
                     "checks": bool(prov["check"] or prov.get("check_command")),
                     "fields": [{k: f[k] for k in ("name", "label", "secret")}
                                | ({"optional": True} if f.get("optional") else {})
@@ -603,8 +611,41 @@ def _clean(fields: list[dict], body) -> dict[str, str]:
     return out
 
 
+def _redact_values(text: str, values: dict[str, str]) -> str:
+    for value in values.values():
+        if value:
+            text = text.replace(value, "[redacted]")
+    return text
+
+
+def _clean_check_extra(answer: dict, values: dict[str, str]) -> dict:
+    """Extract optional safe display metadata (``subject`` and ``link``) from a
+    ``check_command`` result, redacting any secret values and validating URLs."""
+    extra: dict = {}
+    subject = answer.get("subject")
+    if isinstance(subject, str) and subject.strip():
+        cleaned = _redact_values(subject.strip(), values)[:120]
+        if cleaned:
+            extra["subject"] = cleaned
+    link = answer.get("link")
+    if isinstance(link, dict):
+        label = link.get("label")
+        href = link.get("href")
+        if (isinstance(label, str) and label.strip()
+                and isinstance(href, str) and href.strip()):
+            clean_label = _redact_values(label.strip(), values)[:120]
+            raw_href = href.strip()
+            clean_href = _redact_values(raw_href, values)
+            parsed = urlsplit(clean_href)
+            if (clean_label and clean_href == raw_href and len(clean_href) <= 1000
+                    and parsed.scheme == "https" and parsed.netloc
+                    and not any(ord(c) <= 32 or ord(c) >= 127 for c in clean_href)):
+                extra["link"] = {"label": clean_label, "href": clean_href}
+    return extra
+
+
 def _merge_check(pid: str, prov: dict, values: dict[str, str],
-                 before: dict[str, str]) -> tuple[dict[str, str], bool, str]:
+                 before: dict[str, str]) -> tuple[dict[str, str], bool, str, dict]:
     """Fill a partial paste from what was there (an email kept while a key is
     replaced), then check it."""
     merged = {**before, **values}
@@ -612,11 +653,11 @@ def _merge_check(pid: str, prov: dict, values: dict[str, str],
                and not merged.get(f["name"])]
     if missing:
         raise KeyError_(f"{prov['name']} needs its {' and '.join(missing)} too")
-    ok, why = check_values(prov, merged)
-    return merged, ok, why
+    ok, why, extra = _check_values_full(prov, merged)
+    return merged, ok, why, extra
 
 
-def check_values(prov: dict, values: dict[str, str]) -> tuple[bool, str]:
+def _check_values_full(prov: dict, values: dict[str, str]) -> tuple[bool, str, dict]:
     name = prov.get("check")
     if command := prov.get("check_command"):
         try:
@@ -627,14 +668,20 @@ def check_values(prov: dict, values: dict[str, str]) -> tuple[bool, str]:
             if not isinstance(ok, bool) or not isinstance(why, str):
                 raise ValueError("invalid key check response")
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            return False, f"Could not run the key check for {prov['name']}. Try again."
-        for value in values.values():
-            why = why.replace(value, "[redacted]")
-        return ok, why[:300]
+            return False, f"Could not run the key check for {prov['name']}. Try again.", {}
+        why = _redact_values(why, values)
+        extra = _clean_check_extra(answer, values) if ok else {}
+        return ok, why[:300], extra
     if not name:
-        return True, f"Saved. Loam has no check for a {prov['name']} key, so it was not tried."
-    return check(name, values if len(prov["fields"]) > 1 else
-                 values[prov["fields"][0]["name"]])
+        return True, f"Saved. Loam has no check for a {prov['name']} key, so it was not tried.", {}
+    ok, why = check(name, values if len(prov["fields"]) > 1 else
+                    values[prov["fields"][0]["name"]])
+    return ok, why, {}
+
+
+def check_values(prov: dict, values: dict[str, str]) -> tuple[bool, str]:
+    ok, why, _ = _check_values_full(prov, values)
+    return ok, why
 
 
 def set_shared(pid: str, body, by: str | None = None) -> dict:
@@ -642,12 +689,12 @@ def set_shared(pid: str, body, by: str | None = None) -> dict:
     of ``pid``. A refusal keeps nothing and raises with the check's sentence."""
     prov = provider(pid)
     values = _clean(prov["fields"], body)
-    merged, ok, why = _merge_check(pid, prov, values, shared_values(pid, prov["fields"]))
+    merged, ok, why, extra = _merge_check(pid, prov, values, shared_values(pid, prov["fields"]))
     if not ok:
         _record(f"{pid}:refused", {"at": _now(), "ok": False, "why": why, "by": by})
         raise KeyError_(why, 422)
     _write_env(keys_dir() / f"{pid}.env", merged, keep_other=False)
-    _record(pid, {"at": _now(), "ok": True, "why": why, "by": by})
+    _record(pid, {"at": _now(), "ok": True, "why": why, "by": by, **extra})
     _record(f"{pid}:refused", None)
     sync()
     return one(pid)
@@ -672,8 +719,8 @@ def recheck(pid: str, by: str | None = None) -> dict:
     if source is None:
         raise KeyError_(f"no {prov['name']} key is set", 404)
     values = shared_values(pid, prov["fields"]) if source == "saved" else box_values(prov["fields"])
-    ok, why = check_values(prov, values)
-    _record(pid, {"at": _now(), "ok": ok, "why": why, "by": by, "source": source})
+    ok, why, extra = _check_values_full(prov, values)
+    _record(pid, {"at": _now(), "ok": ok, "why": why, "by": by, "source": source, **extra})
     return one(pid)
 
 
@@ -693,12 +740,12 @@ def set_own(pid: str, plugin_id: str, body, by: str | None = None) -> dict:
     like a shared one, kept in its private ``secrets.env``."""
     prov = _user(pid, plugin_id)
     values = _clean(prov["fields"], body)
-    merged, ok, why = _merge_check(pid, prov, values, own_values(plugin_id, prov["fields"]))
+    merged, ok, why, extra = _merge_check(pid, prov, values, own_values(plugin_id, prov["fields"]))
     if not ok:
         _record(f"{pid}@{plugin_id}:refused", {"at": _now(), "ok": False, "why": why})
         raise KeyError_(why, 422)
     _write_env(_private(plugin_id) / "secrets.env", merged)
-    _record(f"{pid}@{plugin_id}", {"at": _now(), "ok": True, "why": why, "by": by})
+    _record(f"{pid}@{plugin_id}", {"at": _now(), "ok": True, "why": why, "by": by, **extra})
     sync()
     return one(pid)
 
@@ -772,10 +819,10 @@ def set_project(pid: str, project: str, body, by: str | None = None) -> dict:
     path = _named_project_path(pid, project)
     values = _clean(prov["fields"], body)
     token = values[prov["fields"][0]["name"]]
-    ok, why = check_values(prov, values)
+    ok, why, extra = _check_values_full(prov, values)
     if not ok:
         raise KeyError_(why, 422)
-    checked = {"at": _now(), "ok": True, "why": why, "by": by}
+    checked = {"at": _now(), "ok": True, "why": why, "by": by, **extra}
     _write_private(path, json.dumps({"token": token, "checked": checked}) + "\n")
     return one(pid)
 

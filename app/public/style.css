@@ -3343,7 +3343,7 @@ a.filelink { color: var(--paper-ink-2); text-decoration: underline; cursor: poin
 .card > .kicker + .spend-block { border-top:0; padding-top:0; }
 .spend-amount { font-weight:600; color:var(--paper-ink); }
 .keys-where { display:inline-flex; align-items:center; gap:6px; min-height:44px; margin-inline-start:auto; }
-.keys-check, .keys-done { margin:0; }
+.keys-check, .keys-done, .keys-note { margin:0; }
 .keys-users { display:flex; flex-direction:column; gap:8px; }
 .keys-users > .kicker { padding:0 6px; color:var(--paper-ink-2); }
 .keys-user > .setrow { width:100%; }

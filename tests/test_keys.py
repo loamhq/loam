@@ -41,6 +41,31 @@ checker.write_text("""import json, sys
 token = json.load(sys.stdin)["EXAMPLE_TOKEN"]
 print(json.dumps({"ok": token == "fixture-project-token", "why": f"Checked {token}"}))
 """)
+meta_checker = TMP / "check-meta.py"
+meta_checker.write_text("""import json, sys
+token = json.load(sys.stdin)["BOT_TOKEN"]
+if token == "good-bot-token-0001":
+    print(json.dumps({
+        "ok": True,
+        "why": f"Accepted bot for {token}",
+        "subject": "Sample Bot",
+        "link": {"label": "Add the bot to your server", "href": "https://example.com/oauth2/authorize?client_id=123"}
+    }))
+elif token == "bad-link-token-0002":
+    print(json.dumps({
+        "ok": True,
+        "why": "Accepted with unsafe link",
+        "subject": f"Bot {token}",
+        "link": {"label": "Unsafe", "href": "javascript:alert(1)"}
+    }))
+else:
+    print(json.dumps({
+        "ok": False,
+        "why": f"Rejected {token}",
+        "subject": "Should Not Keep",
+        "link": {"label": "Should Not Keep", "href": "https://example.com/nope"}
+    }))
+""")
 config = TMP / "loam.toml"
 original = os.environ.get("LOAM_CONFIG")
 config.write_text((Path(original).read_text() if original else "") + f"""
@@ -49,6 +74,13 @@ name = "Example Cloud"
 fields = [{{name = "EXAMPLE_TOKEN", label = "API token"}}]
 check_command = [{json.dumps(sys.executable)}, {json.dumps(str(checker))}]
 projects = true
+
+[keys.providers.example-bot]
+name = "Example Bot"
+where = "https://example.com/portal"
+note = "Enable both bot intents in the portal."
+fields = [{{name = "BOT_TOKEN", label = "Bot token"}}]
+check_command = [{json.dumps(sys.executable)}, {json.dumps(str(meta_checker))}]
 """)
 os.environ["LOAM_CONFIG"] = str(config)
 
@@ -327,6 +359,38 @@ asyncio.run(routes())
 check("stock providers are OpenAI, Google Gemini, and Fireworks AI",
       {pid for pid, prov in k.PROVIDERS.items() if prov.get("check")} == {"openai", "google", "fireworks"},
       sorted(k.PROVIDERS))
+
+# -- local provider note + check_command subject & https link -----------------------
+bot_before = k.one("example-bot")
+check("local provider note appears on the provider listing",
+      bot_before.get("note") == "Enable both bot intents in the portal.", bot_before)
+try:
+    k.set_shared("example-bot", {"value": "rejected-token"})
+    check("failed check_command refuses without saving subject or link", False)
+except k.KeyError_ as exc:
+    refused = k.one("example-bot").get("refused") or {}
+    check("failed check_command refuses without saving subject or link",
+          exc.status == 422 and "subject" not in refused and "link" not in refused
+          and "[redacted]" in str(exc), refused)
+
+bot_saved = k.set_shared("example-bot", {"value": "good-bot-token-0001"})
+check("accepted check_command keeps redacted subject and validated https link",
+      bot_saved["set"]
+      and bot_saved["checked"]["subject"] == "Sample Bot"
+      and bot_saved["checked"]["link"] == {
+          "label": "Add the bot to your server",
+          "href": "https://example.com/oauth2/authorize?client_id=123",
+      }
+      and "good-bot-token-0001" not in json.dumps(bot_saved), bot_saved.get("checked"))
+
+bot_unsafe = k.set_shared("example-bot", {"value": "bad-link-token-0002"})
+check("unsafe link scheme is dropped and secret in subject is redacted",
+      bot_unsafe["checked"].get("link") is None
+      and bot_unsafe["checked"]["subject"] == "Bot [redacted]", bot_unsafe.get("checked"))
+
+bot_forgot = k.forget_shared("example-bot")
+check("forgetting clears checked subject and link",
+      not bot_forgot["set"] and bot_forgot["checked"] is None, bot_forgot)
 
 # -- the shipped plugins --------------------------------------------------------------
 for name in ("read-aloud", "dictation"):

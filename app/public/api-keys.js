@@ -35,6 +35,11 @@ export function names(list) {
   return list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`
 }
 
+function safeHttps(raw) {
+  if (typeof raw !== 'string' || !raw) return null
+  try { const u = new URL(raw); return u.protocol === 'https:' ? u.href : null } catch { return null }
+}
+
 // One line under a provider's name in the list.
 export function providerLine(p) {
   const core = (p.core_users ?? []).map(u => u.name)
@@ -43,7 +48,8 @@ export function providerLine(p) {
   if (!p.set) return needs.length ? `No key · ${names(needs)} needs one` : users.length ? `No key · for ${names(users)}` : 'No key'
   const failed = p.checked && p.checked.ok === false
   const head = failed ? 'Key refused when last checked' : p.source === 'box' ? 'Set on this server' : 'Key saved'
-  return users.length ? `${head} · ${names(users)}` : head
+  const subject = !failed && typeof p.checked?.subject === 'string' && p.checked.subject.trim() ? p.checked.subject.trim() : null
+  return [head, subject, users.length ? names(users) : null].filter(Boolean).join(' · ')
 }
 
 // Whether the Connections row should carry the "needs you" dot.
@@ -146,13 +152,21 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null, open
     if (!p.set) return 'No key yet.'
     const shown = Object.values(p.shown ?? {}).filter(v => v && v !== 'set')
     const where = p.source === 'box' ? 'Set on this server' : 'Saved'
-    return shown.length ? `${where} · ${shown.join(' · ')}` : where
+    const subject = p.checked?.ok !== false && typeof p.checked?.subject === 'string' && p.checked.subject.trim() ? p.checked.subject.trim() : null
+    return [where, subject, ...shown].filter(Boolean).join(' · ')
   }
 
   function checkedLine(rec) {
     if (!rec?.why) return null
     const when = rec.at ? formatDate(rec.at, { month: 'short', day: 'numeric' }) : null
     return h('p', { class: `note keys-check${rec.ok ? '' : ' warn'}`, text: when ? `${rec.why} · ${when}` : rec.why })
+  }
+
+  function checkLink(rec, cls = 'pillbtn primary keys-link') {
+    if (!rec?.ok || !rec.link?.label) return null
+    const href = safeHttps(rec.link.href)
+    if (!href) return null
+    return h('a', { class: cls, href, target: '_blank', rel: 'noopener noreferrer' }, rec.link.label, icon.external(12))
   }
 
   function usedBy(p) {
@@ -184,6 +198,7 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null, open
                 : own ? h('p', { class: 'note', text: `${u.name} uses a key of its own, not the shared one.` })
                 : h('p', { class: 'note', text: `${u.name} uses the shared ${p.name} key. Give it a different key to keep its use apart.` }),
               checkedLine(u.checked),
+              checkLink(u.checked, 'quietlink keys-link'),
               u.shared_only ? null : keyForm(p, { own: u }),
               own ? h('button', { class: 'pillbtn', type: 'button', disabled: Boolean(st.busy), text: st.busy === `shared:${u.id}` ? 'Switching…' : 'Use the shared key', onclick: () => useShared(p, u) }) : null,
               openPlugin ? h('button', { class: 'quietlink', type: 'button', text: `${u.name} settings`, onclick: () => openPlugin(u.id) }) : null) : null)
@@ -248,8 +263,10 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null, open
             checkedLine(p.checked) ?? h('p', { class: 'note keys-check', text: p.source === 'box' ? 'Set in this server’s own settings file.' : 'Not checked yet.' }),
             p.checks ? h('button', { class: 'quietlink keys-recheck', type: 'button', disabled: Boolean(st.busy), text: st.busy === `check:${p.id}` ? 'Checking…' : 'Check again', onclick: () => recheck(p) }) : null),
           h('div', { class: 'keys-actions' },
+            checkLink(p.checked),
             h('button', { class: 'pillbtn secondary', type: 'button', disabled: Boolean(st.busy), text: 'Replace key', onclick: () => { st.editing = p.id; st.failure = ''; st.message = ''; changed() } }),
             p.source === 'saved' ? h('button', { class: 'pillbtn', type: 'button', disabled: Boolean(st.busy), text: st.busy === `forget:${p.id}` ? 'Forgetting…' : 'Forget', onclick: () => forget(p) }) : null)],
+        p.note ? h('p', { class: 'note keys-note', text: p.note }) : null,
         p.refused?.why && p.refused.why !== p.checked?.why && editing ? h('p', { class: 'note warn', text: p.refused.why }) : null,
         !st.projectFeedback && st.message ? h('p', { class: 'note keys-done', role: 'status', text: st.message }) : null,
         !st.projectFeedback && st.failure ? h('p', { class: 'note warn', role: 'alert', text: st.failure }) : null),
