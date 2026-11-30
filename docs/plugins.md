@@ -471,9 +471,11 @@ any of these three places may carry `when: {setting: <key>, in: [<values>]}`.
 Only matching entries are active: `lane_prompt()` omits non-matching prompts
 (changing the referenced setting re-renders persona instructions),
 `ensure_vault_folders()` creates only matching folders, and `thread.file`
-omits non-matching entries from thread prompt headers and the thread-file
-registry while leaving existing files and reservations untouched (changing the
-referenced setting reconfigures `loam_thread_files` immediately).
+omits non-matching entries from thread prompt headers, the thread-file
+registry, and `owned_paths()`, releasing the Files rename/move/delete guard on
+existing files while leaving those files and their reservations untouched on
+disk (changing the referenced setting reconfigures `loam_thread_files`
+immediately).
 
 **A plugin may draw its own settings** (2026-11-18, Git backup): page
 code that adds a `settings.section` with `group: 'plugin'` and
@@ -757,17 +759,23 @@ command returns active paths under `files`, keyed by plugin ID. The first
 `GET /api/threads/<thread>/files/<plugin>` creates the file in the plugin's folder
 and returns `path`, `markdown`, and `revision`. PUT to
 the same URL with `markdown` and `base_revision`. A stale revision returns 409.
-Thread IDs reserve distinct paths even before any file exists. A rename moves
-the file, a branch gets its own, and confirmed thread deletion removes its active
-file. Thread file reservations are backed up with the Yours layer in `_data/thread-files.json`. Scheduled commands can import `loam_thread_files` from `LOAM_LIB` and
-iterate `existing_documents(plugin_id)` for pairs of thread ID and document,
-then call `document(plugin_id, thread_id, payload)` with a base revision.
-Switching off the extension — or changing a setting so its `when:` condition is
-false — omits the path from thread prompts and `files`, returns 404 from
+Thread IDs reserve distinct paths even before any file exists. While the entry
+is active, Files and vault deletion guard bound thread files from rename, move,
+and delete (`owned_paths()`), a thread rename moves the file, a branch gets its
+own, and confirmed thread deletion removes its active file. Thread file
+reservations are backed up with the Yours layer in `_data/thread-files.json`.
+Scheduled commands can import `loam_thread_files` from `LOAM_LIB` and iterate
+`existing_documents(plugin_id)` for pairs of thread ID and document, then call
+`document(plugin_id, thread_id, payload)` with a base revision. Switching off
+the extension — or changing a setting so its `when:` condition is false — omits
+the path from thread prompts, `files`, and `owned_paths()`, returns 404 from
 `/api/threads/<thread>/files/<plugin>` without creating a file, makes
 `existing_documents(plugin_id)` yield nothing, and leaves existing notes and
-reservations untouched on disk; turning it back on restores prompt injection and
-access to the preserved files. This interface may change.
+reservations untouched on disk as ordinary vault files (so they can be deleted,
+moved, or renamed freely); turning it back on restores prompt injection, the
+guard, and access to preserved files (handling any file deleted or moved while
+inactive cleanly, including rename catch-up and on-demand recreation via
+`document()`). This interface may change.
 
 ## Telling an agent that something needs attention (2026-11-19)
 
