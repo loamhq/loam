@@ -1351,7 +1351,7 @@ class Session:
             obj["context"] = dict(context)
             # Point 5 of the brief: what the envelope reports, per turn, kept
             # where the listing can read it without parsing the event log.
-            self.turns.append({
+            turn_record = {
                 "ts": now_iso(),
                 "session_id": obj.get("session_id"),
                 "subtype": obj.get("subtype"),
@@ -1364,7 +1364,14 @@ class Session:
                 "context": context,
                 "usage": obj.get("usage"),
                 "permission_denials": obj.get("permission_denials"),
-            })
+            }
+            if obj.get("provider") == "antigravity" and obj.get("is_error"):
+                err_msg = obj.get("result")
+                if isinstance(err_msg, str) and err_msg.strip():
+                    turn_record["error"] = err_msg.strip()[:240]
+                if agy.is_poisoned_result(obj):
+                    turn_record["poisoned"] = True
+            self.turns.append(turn_record)
             # The next turn's model and the next turn's context are the next
             # turn's to state. A turn whose top-level messages named neither
             # records null rather than inheriting the last turn's, because
@@ -2984,13 +2991,16 @@ class AntigravitySession(Session):
         env.pop("LOAM_WAKE", None)
         env[loam_waiters.SESSION_ENV] = self.id
         env[loam_transcript.SURFACE_ENV_VAR] = loam_transcript.SURFACE_LOAM_UI
-        self._agy = agy.Translator(self.id)
+        self._agy = agy.Translator(self.id, started_at=time.monotonic())
         self._agy.model = self.model
+        resume_id = self.thread_id
+        if resume_id and await asyncio.to_thread(self._conversation_poisoned, resume_id):
+            resume_id = None
         try:
             await asyncio.to_thread(agy.write_instructions, self.workspace)
             extra_dirs = await asyncio.to_thread(agy.skill_dirs, self.workspace)
             self.proc = await asyncio.create_subprocess_exec(
-                *first_to_go(agy.argv(prompt, self.thread_id, self.model,
+                *first_to_go(agy.argv(prompt, resume_id, self.model,
                                       self.effort, extra_dirs=extra_dirs)),
                 cwd=str(self.workspace), stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -3004,6 +3014,19 @@ class AntigravitySession(Session):
         asyncio.create_task(self._pump_turn(previews))
         asyncio.create_task(self._pump_stderr())
         return event["seq"]
+
+    def _conversation_poisoned(self, conversation: str | None) -> bool:
+        """True when resuming ``conversation`` would keep inheriting an earlier
+        terminal error in ``agy`` 1.5.12."""
+        if self.turns and isinstance(self.turns[-1], dict):
+            last = self.turns[-1]
+            if last.get("poisoned") or agy.is_not_found_error(last.get("error")):
+                return True
+        if conversation:
+            import loam_agy_files  # noqa: PLC0415
+            if loam_agy_files.has_terminal_error(conversation):
+                return True
+        return False
 
     async def _pump_turn(self, previews) -> None:
         try:

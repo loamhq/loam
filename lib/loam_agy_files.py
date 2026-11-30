@@ -467,3 +467,121 @@ def cleared_refusal(job_dir: Path, job_id: str, conversation: str) -> str | None
             f"Antigravity files are kept a week. There is nothing to resume. "
             f"Send the brief without `continue_job`, restating what that job "
             f"had found (its receipt is in the vault).")
+
+
+# -- poisoned trajectory detection (2026-11-30) ---------------------------------
+#
+# Antigravity 1.5.12 records a step_type=17 (ERROR_MESSAGE) row in
+# ``conversations/<id>.db`` both for retried transient hook errors
+# (``Model produced invalid output.``, error_message subfield 4 = 1) and for
+# terminal execution failures (``Agent execution terminated due to error.``,
+# error_message subfield 5 = 1). Once a terminal error step is in the DB,
+# ``agy --print --conversation <id>`` scans the whole trajectory on every
+# subsequent turn and emits ``status: "ERROR"`` with that old error forever,
+# even when later turns complete cleanly.
+
+ERROR_STEP_TYPE = 17
+_TERMINAL_ERROR_MARKER = b"Agent execution terminated due to error."
+
+
+def _pb_fields(buf: bytes) -> list[tuple[int, int, object]]:
+    """Minimal protobuf wire reader: returns ``[(field_number, wire_type, value)]``."""
+    out: list[tuple[int, int, object]] = []
+    i = 0
+    n = len(buf)
+    while i < n:
+        tag = 0
+        shift = 0
+        while i < n:
+            b = buf[i]
+            i += 1
+            tag |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+            if shift > 63:
+                return out
+        fnum, wt = tag >> 3, tag & 7
+        if fnum == 0:
+            break
+        if wt == 0:
+            val = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                val |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+                if shift > 63:
+                    return out
+            out.append((fnum, wt, val))
+        elif wt == 2:
+            ln = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                ln |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+                if shift > 63:
+                    return out
+            if i + ln > n:
+                break
+            out.append((fnum, wt, buf[i:i + ln]))
+            i += ln
+        elif wt == 1:
+            if i + 8 > n:
+                break
+            out.append((fnum, wt, buf[i:i + 8]))
+            i += 8
+        elif wt == 5:
+            if i + 4 > n:
+                break
+            out.append((fnum, wt, buf[i:i + 4]))
+            i += 4
+        else:
+            break
+    return out
+
+
+def _error_step_is_terminal(payload: bytes | None) -> bool:
+    if not payload:
+        return False
+    for fnum, wt, val in _pb_fields(payload):
+        if fnum == 24 and wt == 2 and isinstance(val, bytes):
+            sub = _pb_fields(val)
+            has_shown = any(sf == 5 and swt == 0 and sval == 1 for sf, swt, sval in sub)
+            has_hidden = any(sf == 4 and swt == 0 and sval == 1 for sf, swt, sval in sub)
+            if has_shown and not has_hidden:
+                return True
+            if has_hidden and not has_shown:
+                return False
+    return _TERMINAL_ERROR_MARKER in payload
+
+
+def has_terminal_error(conversation: str | None) -> bool:
+    """True when ``conversations/<conversation>.db`` carries a terminal
+    ``ERROR_MESSAGE`` step that poisons subsequent ``agy --print --conversation``
+    resumptions. Missing or unreadable DBs answer False."""
+    if not conversation:
+        return False
+    db = root() / "conversations" / f"{conversation}.db"
+    if not db.is_file():
+        return False
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        rows = con.execute(
+            "SELECT step_payload FROM steps WHERE step_type = ?",
+            (ERROR_STEP_TYPE,),
+        ).fetchall()
+    except (OSError, sqlite3.Error):
+        return False
+    finally:
+        if con is not None:
+            con.close()
+    return any(_error_step_is_terminal(row[0]) for row in rows)

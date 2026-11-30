@@ -17,6 +17,7 @@ import time
 from itertools import groupby
 
 import loam_agents
+import loam_antigravity as agy
 import loam_config as lc
 import loam_lane_notice as lane_notice
 import loam_limits as limits
@@ -178,10 +179,20 @@ def step_label(block: dict) -> str:
 # Bounded self-healing retries when Loam's own unload (room/idle/pressure)
 # raced an arriving turn before any reply or tool step ran.
 RECLAIM_RETRIES = 3
+FRESH_RETRIES = 1
 
 
 class _Reclaimed(Exception):
     """The session was intentionally unloaded by Loam before this turn replied."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _RetryFresh(Exception):
+    """A provider turn failed on a stale/broken conversation before replying;
+    retry once on a fresh session carrying the thread summary and recent window."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -225,6 +236,8 @@ class Turn:
         self.reclaim_reason: str | None = None
         self.reclaim_memory: dict | None = None
         self.reclaim_recorded = False
+        self.fresh_retries = 0
+        self.force_fresh = False
         # Words for this persona alone, after the thread in its prompt
         # (2026-11-12): a job's receipt the persona is to read
         # (`ThreadEngine.deliver_job`). Never posted in the thread.
@@ -1758,6 +1771,39 @@ class ThreadEngine:
                 retry_turns.append(t)
             if retry_turns and not getattr(self.broker, "stopping", False):
                 self._unclaim(key, retry_turns)
+        except _RetryFresh as exc:
+            # Antigravity failed with NOT_FOUND before replying. Re-queue the
+            # durable input(s) once on a fresh session carrying the thread
+            # summary and recent exchange so the turn neither errors forever nor
+            # silently posts nothing.
+            turn.settle = False
+            steps.log(f"{thread_id} {turn.persona}: Antigravity turn failed "
+                      f"before reply ({exc.reason}); retrying once on a fresh session")
+            retry_turns: list[Turn] = []
+            if turn.input_id:
+                ids = [turn.input_id, *turn.carried]
+                inputs.keep(thread_id, turn.persona, ids)
+                by_id = {e["id"]: e for e in inputs.items(*key)}
+                for idx, iid in enumerate(ids):
+                    item = by_id.get(iid)
+                    if item is not None:
+                        t = Turn.of_entry(*key, item)
+                        t.held = turn.held
+                        t.fresh_retries = turn.fresh_retries + 1
+                        if idx == 0:
+                            t.force_fresh = True
+                        retry_turns.append(t)
+            else:
+                t = Turn(turn.thread_id, turn.persona, turn.chain, turn.reason,
+                         model=turn.model, attachments=list(turn.attachments),
+                         note=turn.note, briefed_at=turn.briefed_at,
+                         auto_title=turn.auto_title)
+                t.held = turn.held
+                t.fresh_retries = turn.fresh_retries + 1
+                t.force_fresh = True
+                retry_turns.append(t)
+            if retry_turns and not getattr(self.broker, "stopping", False):
+                self._unclaim(key, retry_turns)
         except OSError as exc:
             if not turn.dispatch and not getattr(self.broker, "remote", False):
                 self._record_turn_retried(turn, "failed")
@@ -1896,6 +1942,45 @@ class ThreadEngine:
         db = loam_agy_files.root() / "conversations" / f"{conversation}.db"
         return None if db.exists() else conversation
 
+    def agy_conversation_poisoned(self, turn: Turn, engine: str, inspected=None) -> tuple[str, str] | None:
+        """``(conversation_or_session_id, reason)`` when a kept Antigravity
+        session's conversation carries a terminal error step or ended its last
+        turn with a poisoning error (such as ``NOT_FOUND``): ``agy`` 1.5.12
+        would otherwise emit ``status: "ERROR"`` on every subsequent turn
+        forever. Starting a fresh session hands the persona its thread summary
+        and recent exchange cleanly."""
+        if engine != "antigravity":
+            return None
+        kept = threads.session_for(turn.thread_id, turn.persona)
+        if not kept or kept.get("engine") != engine or not kept.get("session_id"):
+            return None
+        sid = kept["session_id"]
+        live = (getattr(self.broker, "sessions", None) or {}).get(sid)
+        source = inspected or live
+        conversation = getattr(source, "thread_id", None)
+        turns = getattr(source, "turns", None)
+        if (conversation is None or turns is None) and not getattr(self.broker, "remote", False):
+            try:
+                disk = json.loads((cfg.SESSION_DIR / f"{sid}.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError, AttributeError):
+                disk = None
+            if isinstance(disk, dict):
+                if conversation is None:
+                    conversation = disk.get("thread_id")
+                if turns is None:
+                    turns = disk.get("turns")
+        if isinstance(turns, list) and turns and isinstance(turns[-1], dict):
+            last = turns[-1]
+            if last.get("poisoned") or agy.is_not_found_error(last.get("error")):
+                return (conversation or sid,
+                        "previous Antigravity turn failed and poisoned the conversation")
+        if conversation:
+            import loam_agy_files  # noqa: PLC0415
+            if loam_agy_files.has_terminal_error(conversation):
+                return (conversation,
+                        "carries a terminal error step in its trajectory")
+        return None
+
     async def _session(self, turn: Turn, meta: dict, engine: str,
                        model: str | None = None, fresh: bool = False,
                        effort: str | None = None):
@@ -1909,13 +1994,16 @@ class ThreadEngine:
         wait_reason = "memory"
         wait_mem: dict | None = None
         recorded_wait = False
+        start_key = f"{turn.thread_id}/{turn.persona}/{turn.input_id}/{engine}"
+        if getattr(turn, "fresh_retries", 0):
+            start_key += f"/fresh-{turn.fresh_retries}"
         try:
             while True:
                 try:
                     session = await self.broker.start_session(
                         turn.persona, kept["session_id"] if resume else None,
                         resume=resume, provider=engine,
-                        **({"start_key": f"{turn.thread_id}/{turn.persona}/{turn.input_id}/{engine}"}
+                        **({"start_key": start_key}
                            if getattr(self.broker, "remote", False) else {}),
                         **({"model": model} if model else {}),
                         **({"effort": effort} if effort else {}))
@@ -2028,8 +2116,9 @@ class ThreadEngine:
                       f"{str(old.get('session_id'))[:8]} holds {rotated['used']} "
                       f"tokens (rotates at {rotate_at(rotated)}); this turn starts "
                       f"a fresh one")
+        force_fresh = bool(getattr(turn, "force_fresh", False))
         inspected = None
-        if rotated is None and engine == "antigravity" and getattr(self.broker, "remote", False):
+        if rotated is None and not force_fresh and engine == "antigravity" and getattr(self.broker, "remote", False):
             kept = threads.session_for(*turn.key) or {}
             sid = kept.get("session_id")
             if sid and kept.get("engine") == engine and sid not in self.broker.sessions:
@@ -2038,14 +2127,21 @@ class ThreadEngine:
                 except Exception as exc:
                     if getattr(exc, "status", None) != 404:
                         raise
-        gone = None if rotated is not None else self.agy_conversation_gone(turn, engine, inspected)
+        gone = None if (rotated is not None or force_fresh) else self.agy_conversation_gone(turn, engine, inspected)
         if gone:
             steps.log(f"{turn.thread_id} {turn.persona}: Antigravity conversation "
                       f"{gone[:8]} was cleared after a week idle; this turn "
                       f"starts a fresh session")
-        session, kept = await self._session(turn, meta, engine, model,
-                                            fresh=rotated is not None or bool(gone),
-                                            effort=effort)
+        poisoned = (None if (rotated is not None or force_fresh or gone)
+                    else self.agy_conversation_poisoned(turn, engine, inspected))
+        if poisoned:
+            cid, why = poisoned
+            steps.log(f"{turn.thread_id} {turn.persona}: Antigravity conversation "
+                      f"{cid[:8]} {why}; this turn starts a fresh session")
+        session, kept = await self._session(
+            turn, meta, engine, model,
+            fresh=rotated is not None or force_fresh or bool(gone) or bool(poisoned),
+            effort=effort)
         # The thread as it stands now the session is open: another member may
         # have spoken while this one waited for its seat.
         meta, msgs, _ = threads.read(turn.thread_id)
@@ -2611,6 +2707,15 @@ class ThreadEngine:
                     raise _Reclaimed(exit_reason)
                 self._record_turn_retried(turn, "exhausted", session=session,
                                           provider=engine, reason=exit_reason)
+            if (engine == "antigravity"
+                    and failure is not None
+                    and agy.is_not_found_error(failure.get("error"))
+                    and not getattr(self.broker, "stopping", False)):
+                if turn.fresh_retries < FRESH_RETRIES:
+                    threads.remember_session(turn.thread_id, turn.persona, session.id,
+                                             engine, seen, seq=turn.cursor,
+                                             context=session_context(session), watch=False)
+                    raise _RetryFresh(failure["error"])
             why_unseen = failure["kind"] if failure is not None else ended
             steps.log(f"{turn.thread_id} {turn.persona}: turn ended ({why_unseen}) "
                       f"before any reply; its messages stay new to the next turn")

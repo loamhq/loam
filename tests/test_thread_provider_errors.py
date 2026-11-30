@@ -16,6 +16,7 @@ TMP = Path(tempfile.mkdtemp())
 os.environ["LOAM_VAULT"] = str(TMP / "vault")
 os.environ["LOAM_AI_LABS"] = str(TMP / "ai-labs")
 os.environ["LOAM_THREADS_STATE"] = str(TMP / "state")
+os.environ["LOAM_AGY_CLI_HOME"] = str(TMP / "agy-cli")
 for who in ("ada", "iris"):
     (TMP / "ai-labs" / who).mkdir(parents=True)
     (TMP / "ai-labs" / who / "agent.json").write_text(
@@ -130,6 +131,7 @@ class FakeBroker:
     def __init__(self):
         self.sessions = {}
         self.scripts = []
+        self.starts = []
         self.stopping = False
 
     def queue_script(self, events):
@@ -140,6 +142,7 @@ class FakeBroker:
 
     async def start_session(self, agent, sid=None, resume=False, provider=None,
                             model=None, effort=None):
+        self.starts.append({"agent": agent, "sid": sid, "resume": resume, "provider": provider})
         script = self.scripts.pop(0) if self.scripts else []
         sess = FakeSession(agent, provider or "codex", script)
         sess.model = model
@@ -446,6 +449,122 @@ async def main():
         await wait_idle(eng, t_quiet, "ada")
         check("quiet job turn hitting usage limit leaves no chat mark",
               eng.marks_for(t_quiet), [])
+
+        # 9. Antigravity NOT_FOUND before replying retries once on a fresh
+        # session carrying the persona's prior thread summary and posts clean.
+        import hashlib
+        empty_digest = hashlib.sha256(b"").hexdigest()
+        t_agy = make_thread("Agy NotFound", "antigravity")
+        threads.save_state("handoffs.json", {
+            t_agy: {"ada": {"text": "SUMMARY_CANARY: prior General notes",
+                            "through": "m0", "workspace_digest": empty_digest}}
+        })
+        not_found_result = {
+            "type": "result",
+            "parent_tool_use_id": None,
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "provider": "antigravity",
+            "antigravity_status": "ERROR",
+            "result": "NOT_FOUND (code 404): Requested entity was not found.",
+        }
+        broker.starts.clear()
+        broker.queue_script([not_found_result])
+        broker.queue_script([
+            {
+                "type": "assistant",
+                "parent_tool_use_id": None,
+                "message": {"role": "assistant", "model": "gemini-4-neon-high",
+                            "content": [{"type": "text", "text": "Recovered cleanly on fresh session."}]},
+            },
+            {
+                "type": "result",
+                "parent_tool_use_id": None,
+                "subtype": "success",
+                "is_error": False,
+                "provider": "antigravity",
+                "antigravity_status": "SUCCESS",
+                "result": "Recovered cleanly on fresh session.",
+            },
+        ])
+        eng.post_person(t_agy, "Check in please")
+        await wait_idle(eng, t_agy, "ada")
+        _, agy_msgs, _ = threads.read(t_agy)
+        check("Antigravity NOT_FOUND before reply retries on a fresh session (2 starts, both resume=False)",
+              [(s["provider"], s["resume"]) for s in broker.starts],
+              [("antigravity", False), ("antigravity", False)])
+        check("fresh retry replies cleanly and posts to thread",
+              [m["text"].strip() for m in agy_msgs if m["author"] == "ada"],
+              ["Recovered cleanly on fresh session."])
+        check("fresh retry leaves no failure mark", eng.marks_for(t_agy), [])
+        retry_sess = broker.sessions[threads.session_for(t_agy, "ada")["session_id"]]
+        check("fresh retry prompt carries the persona's thread summary",
+              any("SUMMARY_CANARY: prior General notes" in p for p in retry_sess.prompts), True)
+
+        # 10. Antigravity NOT_FOUND on both initial and fresh retry stops after
+        # one retry and surfaces a visible retryable failure mark (never silent).
+        t_agy2 = make_thread("Agy NotFound Persistent", "antigravity")
+        broker.starts.clear()
+        broker.queue_script([not_found_result])
+        broker.queue_script([not_found_result])
+        eng.post_person(t_agy2, "Still broken?")
+        await wait_idle(eng, t_agy2, "ada")
+        check("persistent Antigravity NOT_FOUND caps at 1 fresh retry (2 starts total)",
+              len(broker.starts), 2)
+        agy2_marks = eng.marks_for(t_agy2)
+        check("persistent Antigravity NOT_FOUND surfaces visible retryable error mark",
+              (len(agy2_marks), agy2_marks[0].get("kind"), agy2_marks[0].get("retryable"),
+               "NOT_FOUND" in (agy2_marks[0].get("error") or "")),
+              (1, "provider_error", True, True))
+
+        # 11. A kept Antigravity session whose previous turn ended poisoned
+        # starts a fresh session on the next turn instead of resuming forever.
+        t_agy3 = make_thread("Agy Poisoned Prior", "antigravity")
+        threads.save_state("handoffs.json", {
+            t_agy3: {"ada": {"text": "SUMMARY_CANARY_POISONED",
+                             "through": "m1", "workspace_digest": empty_digest}}
+        })
+        conv_db = TMP / "agy-cli" / "conversations" / "conv-poisoned-1.db"
+        conv_db.parent.mkdir(parents=True, exist_ok=True)
+        conv_db.write_bytes(b"")
+        poisoned_sess = FakeSession("ada", "antigravity", [])
+        poisoned_sess.thread_id = "conv-poisoned-1"
+        poisoned_sess.turns = [{
+            "subtype": "error_during_execution",
+            "poisoned": True,
+            "error": "NOT_FOUND (code 404): Requested entity was not found.",
+        }]
+        broker.sessions[poisoned_sess.id] = poisoned_sess
+        threads.remember_session(t_agy3, "ada", poisoned_sess.id, "antigravity", "m0")
+        broker.starts.clear()
+        broker.queue_script([
+            {
+                "type": "assistant",
+                "parent_tool_use_id": None,
+                "message": {"role": "assistant", "model": "gemini-4-neon-high",
+                            "content": [{"type": "text", "text": "Clean fresh reply."}]},
+            },
+            {
+                "type": "result",
+                "parent_tool_use_id": None,
+                "subtype": "success",
+                "is_error": False,
+                "provider": "antigravity",
+                "antigravity_status": "SUCCESS",
+                "result": "Clean fresh reply.",
+            },
+        ])
+        eng.post_person(t_agy3, "Next turn after poisoned session")
+        await wait_idle(eng, t_agy3, "ada")
+        check("poisoned Antigravity session rotates to a fresh session (resume=False)",
+              [(s["provider"], s["resume"]) for s in broker.starts],
+              [("antigravity", False)])
+        fresh_sess = broker.sessions[threads.session_for(t_agy3, "ada")["session_id"]]
+        check("fresh replacement session differs from poisoned session and receives summary",
+              (fresh_sess.id != poisoned_sess.id,
+               any("SUMMARY_CANARY_POISONED" in p for p in fresh_sess.prompts)),
+              (True, True))
+        check("fresh replacement session leaves no error mark", eng.marks_for(t_agy3), [])
     finally:
         threads.persona_defaults = orig_defaults
         shutil.rmtree(TMP, ignore_errors=True)

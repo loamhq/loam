@@ -376,6 +376,54 @@ try:
               engine.agy_conversation_gone(turn, "antigravity"), "IDLE")
         check("engine: another provider is never asked",
               engine.agy_conversation_gone(turn, "codex"), None)
+
+        # -- poisoned trajectory detection (2026-11-30) ------------------------
+        def write_steps_db(cid: str, rows: list[tuple[int, int, bytes]]) -> None:
+            db_path = af.root() / "conversations" / f"{cid}.db"
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(str(db_path))
+            con.execute("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, step_payload blob)")
+            con.executemany("INSERT INTO steps VALUES (?, ?, ?)", rows)
+            con.commit()
+            con.close()
+
+        # Protobuf field 24 (tag 0xc2 0x01) holding sub 4=1 (hidden/retried) vs sub 5=1 (terminal).
+        hidden_sub = b"\x20\x01"   # field 4 varint 1
+        terminal_sub = b"\x28\x01"  # field 5 varint 1
+        hidden_payload = b"\xc2\x01" + bytes([len(hidden_sub)]) + hidden_sub
+        terminal_payload = b"\xc2\x01" + bytes([len(terminal_sub)]) + terminal_sub
+
+        write_steps_db("OK-RETRIED", [(0, 14, b""), (29, 17, hidden_payload), (30, 15, b"")])
+        write_steps_db("POISONED", [(0, 14, b""), (38, 17, terminal_payload), (41, 15, b"")])
+        check("has_terminal_error: missing DB is False",
+              af.has_terminal_error("NO-SUCH-DB"), False)
+        check("has_terminal_error: retried ModelOutputError (sub 4=1) is False",
+              af.has_terminal_error("OK-RETRIED"), False)
+        check("has_terminal_error: terminal error step (sub 5=1) is True",
+              af.has_terminal_error("POISONED"), True)
+
+        (te.cfg.SESSION_DIR / "S-ok.json").write_text(json.dumps(
+            {"provider": "antigravity", "thread_id": "OK-RETRIED",
+             "turns": [{"subtype": "success"}]}))
+        (te.cfg.SESSION_DIR / "S-poisoned-db.json").write_text(json.dumps(
+            {"provider": "antigravity", "thread_id": "POISONED",
+             "turns": [{"subtype": "error_during_execution"}]}))
+        (te.cfg.SESSION_DIR / "S-poisoned-turn.json").write_text(json.dumps(
+            {"provider": "antigravity", "thread_id": "OK-RETRIED",
+             "turns": [{"subtype": "error_during_execution", "poisoned": True,
+                        "error": "NOT_FOUND (code 404): Requested entity was not found."}]}))
+
+        threads_mod.session_for = lambda t, p: {"session_id": "S-ok", "engine": "antigravity"}
+        check("engine: healthy Antigravity conversation is not poisoned",
+              engine.agy_conversation_poisoned(turn, "antigravity"), None)
+        threads_mod.session_for = lambda t, p: {"session_id": "S-poisoned-db", "engine": "antigravity"}
+        check("engine: DB with terminal error step triggers fresh start",
+              (engine.agy_conversation_poisoned(turn, "antigravity") or (None,))[0], "POISONED")
+        threads_mod.session_for = lambda t, p: {"session_id": "S-poisoned-turn", "engine": "antigravity"}
+        check("engine: session whose last turn was poisoned triggers fresh start",
+              (engine.agy_conversation_poisoned(turn, "antigravity") or (None,))[0], "OK-RETRIED")
+        check("engine: poisoned check ignores other providers",
+              engine.agy_conversation_poisoned(turn, "codex"), None)
     finally:
         threads_mod.session_for, te.cfg.SESSION_DIR = saved_for, saved_dir
 finally:

@@ -956,6 +956,36 @@ EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 TEXT_STEPS = ("agent_response",)
 SILENT_STEPS = ("user_input", "checkpoint")
 
+# Antigravity 1.5.12 builds its print-mode ``result`` summary across the whole
+# conversation trajectory from step 0 rather than only the current turn:
+# ``duration_seconds`` grows across resumptions from conversation creation, and
+# a terminal ``ERROR_MESSAGE`` step (such as a mid-turn HTTP 404 NOT_FOUND)
+# stays in ``conversations/<id>.db`` so every subsequent ``--conversation`` turn
+# reports ``status: "ERROR"`` with that same error forever even when the turn
+# completes cleanly.
+NOT_FOUND_RE = re.compile(
+    r"\bNOT_FOUND\b|\bcode\s*404\b|Requested entity was not found"
+    r"|conversation\b[^\n]*\bnot found",
+    re.I,
+)
+
+
+def is_not_found_error(text: str | None) -> bool:
+    return bool(isinstance(text, str) and text and NOT_FOUND_RE.search(text))
+
+
+def is_poisoned_result(event: dict) -> bool:
+    """True when an Antigravity turn's ``result`` indicates a stale/missing
+    conversation or a terminal execution error that poisons future resumptions
+    of that conversation."""
+    if not isinstance(event, dict) or event.get("provider") != "antigravity":
+        return False
+    if not event.get("is_error") or event.get("subtype") != "error_during_execution":
+        return False
+    if is_not_found_error(event.get("result")):
+        return True
+    return bool(event.get("conversation_id"))
+
 
 def _usage(raw) -> dict | None:
     if not isinstance(raw, dict):
@@ -992,12 +1022,13 @@ class Translator:
     """One turn's translation state. ``feed(event)`` answers the broker
     events (without ``seq``) one ``agy`` stream-json line becomes."""
 
-    def __init__(self, session_id: str) -> None:
+    def __init__(self, session_id: str, *, started_at: float | None = None) -> None:
         self.session_id = session_id
         self.model: str | None = None
         self.conversation_id: str | None = None
         self._text: dict = {}       # step_index -> text so far
         self._tools: set = set()    # step indexes whose call was drawn
+        self._started_at = started_at
         self.done = False
 
     def _base(self, kind: str, **rest) -> dict:
@@ -1094,14 +1125,22 @@ class Translator:
         self.done = True
         self.conversation_id = res.get("conversation_id") or self.conversation_id
         status = res.get("status")
+        err_text = res.get("error") if isinstance(res.get("error"), str) else ""
         ok = status == "SUCCESS"
+        interrupted = (
+            status in ("CANCELED", "INTERRUPTED")
+            or (not ok and err_text.strip().lower() == "interrupted")
+        )
         subtype = "success" if ok else (
-            "error_interrupted" if status in ("CANCELED", "INTERRUPTED")
-            else "error_during_execution")
-        seconds = res.get("duration_seconds")
+            "error_interrupted" if interrupted else "error_during_execution")
+        if self._started_at is not None:
+            duration_ms = max(0, int((time.monotonic() - self._started_at) * 1000))
+        else:
+            seconds = res.get("duration_seconds")
+            duration_ms = int(seconds * 1000) if isinstance(seconds, (int, float)) else None
         return self._base(
             "result", subtype=subtype, is_error=not ok,
-            duration_ms=int(seconds * 1000) if isinstance(seconds, (int, float)) else None,
+            duration_ms=duration_ms,
             num_turns=res.get("num_turns"), total_cost_usd=None,
             usage=_usage(res.get("usage")), modelUsage={},
             result=res.get("response") if ok else (res.get("error") or status),

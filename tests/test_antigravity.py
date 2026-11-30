@@ -81,6 +81,81 @@ def test_unauthenticated_result() -> None:
     [res] = agy.Translator("s2").feed(UNAUTH)
     assert res["is_error"] and res["subtype"] == "error_during_execution"
     assert res["result"] == "authentication failed or timed out"
+    assert agy.is_poisoned_result(res) is False
+
+
+def test_turn_duration_uses_turn_clock() -> None:
+    import time
+    # A resumed Antigravity turn's result.duration_seconds spans from conversation
+    # creation (days ago); Translator with started_at reports this turn's span.
+    t = agy.Translator("s3", started_at=time.monotonic() - 0.25)
+    [res] = t.feed({"event": "result", "result": {
+        "conversation_id": "c9", "status": "SUCCESS", "response": "ok",
+        "duration_seconds": 316107.5, "num_turns": 4, "usage": {"input_tokens": 1},
+    }})
+    assert 150 <= res["duration_ms"] < 5000, res["duration_ms"]
+
+
+def test_error_classification_and_poisoning() -> None:
+    assert agy.is_not_found_error("NOT_FOUND (code 404): Requested entity was not found.")
+    assert agy.is_not_found_error('conversation "abc" not found')
+    assert not agy.is_not_found_error("authentication failed or timed out")
+
+    # Interrupted error text maps to error_interrupted and does not poison the conversation.
+    [interrupted] = agy.Translator("s4").feed({"event": "result", "result": {
+        "conversation_id": "c9", "status": "ERROR", "error": "interrupted",
+        "duration_seconds": 1.0, "num_turns": 3,
+    }})
+    assert interrupted["subtype"] == "error_interrupted", interrupted
+    assert agy.is_poisoned_result(interrupted) is False
+
+    # A terminal execution error on a conversation poisons future resumptions.
+    [not_found] = agy.Translator("s5").feed({"event": "result", "result": {
+        "conversation_id": "c9", "status": "ERROR",
+        "error": "NOT_FOUND (code 404): Requested entity was not found.",
+        "duration_seconds": 138.2, "num_turns": 1,
+    }})
+    assert not_found["subtype"] == "error_during_execution"
+    assert agy.is_poisoned_result(not_found) is True
+
+
+def test_session_records_poisoned_and_turn_duration() -> None:
+    import asyncio
+    import time
+    import loam_provider_session as ps  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as tmp:
+        saved_dir = cfg.SESSION_DIR
+        cfg.SESSION_DIR = Path(tmp)
+        try:
+            sess = ps.AntigravitySession("alpha", session_id="s-agy-test")
+            sess._agy = agy.Translator(sess.id, started_at=time.monotonic() - 0.15)
+            asyncio.run(sess._handle({"event": "result", "result": {
+                "conversation_id": "conv-bad", "status": "ERROR",
+                "error": "NOT_FOUND (code 404): Requested entity was not found.",
+                "duration_seconds": 316107.5, "num_turns": 4,
+                "usage": {"input_tokens": 10},
+            }}))
+            assert sess.thread_id == "conv-bad"
+            last = sess.turns[-1]
+            assert 50 <= last["duration_ms"] < 5000, last["duration_ms"]
+            assert last.get("poisoned") is True, last
+            assert "NOT_FOUND" in (last.get("error") or ""), last
+            assert sess._conversation_poisoned("conv-bad") is True
+
+            # An interrupted turn does not mark the conversation poisoned.
+            sess2 = ps.AntigravitySession("alpha", session_id="s-agy-int")
+            sess2._agy = agy.Translator(sess2.id, started_at=time.monotonic() - 0.05)
+            asyncio.run(sess2._handle({"event": "result", "result": {
+                "conversation_id": "conv-int", "status": "ERROR",
+                "error": "interrupted",
+                "duration_seconds": 9999.0, "num_turns": 3,
+            }}))
+            assert sess2.turns[-1]["subtype"] == "error_interrupted"
+            assert not sess2.turns[-1].get("poisoned")
+            assert sess2._conversation_poisoned("conv-int") is False
+        finally:
+            cfg.SESSION_DIR = saved_dir
 
 
 def test_argv() -> None:
