@@ -425,7 +425,7 @@ clear_notices()
 
 DEV = TMP / "dev"
 install(DEV)
-git(DEV, "checkout", "-q", "-b", "mike")
+git(DEV, "checkout", "-q", "-b", "sam")
 write(DEV / "docs" / "logs.md", "Logs.\nSam's line.\n")
 git(DEV, "commit", "-qam", "Sam: a local change")
 local = git(DEV, "rev-parse", "HEAD")
@@ -433,7 +433,7 @@ up_root, lc.ROOT = lc.ROOT, DEV
 st = up.status()
 check("a checkout with a local commit is a development install",
       (st["current"]["kind"], st["current"]["local_commits"], st["current"]["branch"]),
-      ("development", 1, "mike"))
+      ("development", 1, "sam"))
 st = up.check(tell=False)
 check("...its check finds 1.2.0 mergeable", (st["check"]["latest"]["version"],
                                              st["check"]["blocked"]), ("1.2.0", None))
@@ -447,7 +447,7 @@ rec = up.apply(box=FakeBox(), accept_library_edits=True)
 check("...clean, it merges: applied, on its branch, its local commit kept",
       (rec["outcome"], up.branch(), git(DEV, "merge-base", "--is-ancestor", local, "HEAD") == "",
        up.running_version(), "Sam's line." in (DEV / "docs" / "logs.md").read_text()),
-      ("applied", "mike", True, "1.2.0", True))
+      ("applied", "sam", True, "1.2.0", True))
 applied_news = next(n for n in notices() if n["kind"] == "applied")
 check("applied news includes the incoming and crossed agent sections only",
       ("Open Files to read" in applied_news["note"],
@@ -464,7 +464,7 @@ check("a notice queued by the old updater uses the release commit from the apply
 DEVC = TMP / "devc"
 install(DEVC)
 lc.ROOT = DEVC
-git(DEVC, "checkout", "-q", "-b", "mike")
+git(DEVC, "checkout", "-q", "-b", "sam")
 write(DEVC / "docs" / "library" / "README.md", "# Loam's library\n\nEach page is a skill.\n")
 git(DEVC, "commit", "-qam", "Sam: reword the library")
 mine = git(DEVC, "rev-parse", "HEAD")

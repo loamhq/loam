@@ -42,11 +42,10 @@ On a fresh server, as root:
 curl -fsSL https://raw.githubusercontent.com/loamhq/loam/main/install.sh | sudo bash
 ```
 
-It asks where your Loam will live on the web (below), your first name and
-your time zone. It can be run again at any time, and ends with a one-time
-link that makes you the owner. It installs the newest release, and a
-firewall that lets in only SSH and the web (a firewall the server already
-has is left as it is).
+It asks for your domain (below), your first name and your time zone. It can
+be run again at any time, and ends with a one-time link that makes you the
+owner. It installs the newest release, and a firewall that lets in only SSH
+and the web (a firewall the server already has is left as it is).
 
 **What it checks.** Before anything from the release runs, the installer
 checks that the release is signed by a Loam maintainer key it carries, and
@@ -57,34 +56,26 @@ carry no key, and the installer and `loam update` say they are not checked.
 `docs/signing.md` says exactly what is checked, and how to check the script
 too.
 
-**Where your Loam lives.** One of two ways:
+**Where your Loam lives.** A self-hosted install lives on a domain you own,
+for example `loam.example.com`, or `example.com` itself. Give it when asked,
+or pass it in the command:
 
-- **On a domain you have**, for example `loam.example.com`, or `example.com`
-  itself. Choose it when asked, or say it in the command:
+```sh
+curl -fsSL https://raw.githubusercontent.com/loamhq/loam/main/install.sh | sudo bash -s -- --domain loam.example.com
+```
 
-  ```sh
-  curl -fsSL https://raw.githubusercontent.com/loamhq/loam/main/install.sh | sudo bash -s -- --domain loam.example.com
-  ```
-
-  You make two DNS records where you manage the domain (usually the
-  company you bought it from), both type A, pointing at your server:
-  `loam.example.com` and `*.loam.example.com`. The installer prints them
-  with your server's address, checks them, says plainly which one is still
-  missing or wrong, and can wait while you make them. Certificates are
-  made by Let's Encrypt for each address by themselves; nothing else to
-  set up.
-- **On a name we give you** under Loam's own domain, like `sam.<Loam's
-  domain>`. Ask Loam's makers for a name first, in an issue at
-  https://github.com/loamhq/loam/issues/new; they make its records.
-  Then choose it when asked, or end the command with `-s -- --name sam`
-  instead. Loam waits for the records and goes on the web by itself.
+You make two DNS records where you manage the domain (usually the company
+you bought it from), both type A, pointing at your server:
+`loam.example.com` and `*.loam.example.com`. The installer prints them with
+your server's address, checks them, says plainly which one is still missing
+or wrong, and can wait while you make them. Certificates are made by Let's
+Encrypt for each address by themselves; nothing else to set up.
 
 **What you need:**
 
 - **A server** running Debian 12 or 13, or Ubuntu 24.04 or 26.04, with a
   public IPv4 address, at least 4 GB of memory and 15 GB of free disk.
-- **A name on the web**: a domain of your own whose DNS you can change, or
-  a name from Loam's makers (above).
+- **A domain of your own** whose DNS you can change.
 - **An account with an AI provider**: Claude (Claude Code), ChatGPT (Codex)
   or Google (Antigravity). You sign in from the app; Loam signs in to nothing
   on your behalf.

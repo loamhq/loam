@@ -32,12 +32,10 @@ from pathlib import Path
 # The provider builds this release was tested on are lib/loam_pins.py's
 # PINS, the one place (2026-11-19); step 7 installs exactly those.
 
-# The base domain every person's name lives under (decision 1, 11-14). The one
-# place the product's domain is written; every other file reads `edge.domain`.
+# The base domain for Loams hosted by Loam (`--name <name>`). Self-hosted
+# installs bring their own domain (`--domain`). The one place the hosted
+# base domain is written; every other file reads `edge.domain`.
 BASE_DOMAIN = "myloam.space"
-# Where a name under BASE_DOMAIN is asked for: an issue on Loam's own
-# repository, the one public way to reach Loam's makers.
-ASK_FOR_A_NAME = "https://github.com/loamhq/loam/issues/new"
 
 USER = "loam"                                  # the Unix user an install runs as
 STATE_DIR = Path("/var/lib/loam")              # root's: the installer's own record
@@ -315,11 +313,11 @@ def records_to_ask_for(name: str, address: str, base: str = BASE_DOMAIN) -> list
 # A domain of the owner's own (Loam 0.2.8)
 # ---------------------------------------------------------------------------
 #
-# Instead of a name under BASE_DOMAIN, which Loam's makers make the records
-# for, an install can live on a domain its owner has: `loam.example.com`, or
-# `example.com` itself. The owner makes the same two A records at their DNS
-# provider; the installer says which, checks them, says plainly what is
-# still missing, and goes on the web by itself once they are right.
+# A self-hosted install lives on a domain its owner has: `loam.example.com`,
+# or `example.com` itself (names under BASE_DOMAIN are for Loams hosted by
+# Loam). The owner makes the two A records at their DNS provider; the
+# installer says which, checks them, says plainly what is still missing, and
+# goes on the web by itself once they are right.
 #
 # Certificates are Caddy's default: one Let's Encrypt certificate per host,
 # by the HTTP-01 / TLS-ALPN-01 challenges on ports 80 and 443. No wildcard
@@ -343,9 +341,8 @@ def valid_domain(domain: str) -> str | None:
             or not re.match(r"^[a-z][a-z0-9-]*$", labels[-1]):
         return "that is not a domain name (for example loam.example.com)"
     if d == BASE_DOMAIN or d.endswith("." + BASE_DOMAIN):
-        return (f"names under {BASE_DOMAIN} are Loam's makers' to give: ask them for "
-                f"one in an issue at {ASK_FOR_A_NAME} and run the install with --name "
-                f"instead")
+        return (f"names under {BASE_DOMAIN} are for Loams hosted by Loam; "
+                "self-hosted installs use your own domain (for example loam.example.com)")
     return None
 
 

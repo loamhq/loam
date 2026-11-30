@@ -406,6 +406,14 @@ def cases() -> int:
            ("loam.example.com", "example.com", "https://x.example.com", "*.example.com",
             "localhost", f"sam.{li.BASE_DOMAIN}", li.BASE_DOMAIN, "a.b.123", "bad_.example.com")],
           [True, True, False, False, False, False, False, False, False])
+    hosted_refusal = li.valid_domain(f"sam.{li.BASE_DOMAIN}") or ""
+    check("base-domain refusal says it is for hosted Loams with no issue link or --name",
+          (li.BASE_DOMAIN in hosted_refusal, "hosted" in hosted_refusal.lower(),
+           "issues" not in hosted_refusal.lower(), "--name" not in hosted_refusal,
+           not hasattr(li, "ASK_FOR_A_NAME")),
+          (True, True, True, True, True))
+    check("apex of BASE_DOMAIN gets the same hosted-only refusal",
+          li.valid_domain(li.BASE_DOMAIN), hosted_refusal)
     text = li.render_config(name="", owner="Sam", timezone="UTC", address="203.0.113.7",
                             home="/home/loam", domain="Loam.Example.com.")
     import tomllib  # noqa: PLC0415
@@ -564,6 +572,92 @@ def cases() -> int:
                       "This server is Ubuntu 25.10.")
             else:
                 check("Ubuntu 25.10 is refused", False)
+
+    # Self-hosted installs ask for a domain directly and omit --name from public help/README;
+    # hosted installs keep --name working for fresh installs and re-runs.
+    res_sh_help = subprocess.run(["bash", str(ROOT / "install.sh"), "--help"],
+                                 capture_output=True, text=True, check=False)
+    res_py_help = subprocess.run([sys.executable, str(ROOT / "bin" / "loam-install"), "--help"],
+                                 capture_output=True, text=True, check=False)
+    for label, res_help in (("install.sh --help", res_sh_help), ("bin/loam-install --help", res_py_help)):
+        check(f"{label} shows --domain and hides --name, {li.BASE_DOMAIN} and issues/new",
+              (res_help.returncode == 0, "--domain" in res_help.stdout,
+               "--name" not in res_help.stdout, li.BASE_DOMAIN not in res_help.stdout,
+               "issues/new" not in res_help.stdout),
+              (True, True, True, True, True))
+    readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
+    check("README.md has no makers-name offer, --name or issues/new",
+          ("--domain" in readme_text, "--name" not in readme_text,
+           "issues/new" not in readme_text, "name we give you" not in readme_text.lower()),
+          (True, True, True, True))
+
+    with patch.object(inst, "LOG", TMP / "install-ask.log"):
+        with patch("builtins.open", side_effect=OSError("no tty")):
+            try:
+                inst.ask_domain()
+            except inst.Stop as stop:
+                check("ask_domain without a tty points to --domain only",
+                      ("--domain" in stop.fix, "--name" not in stop.fix,
+                       li.BASE_DOMAIN not in stop.fix, "issues" not in stop.fix.lower()),
+                      (True, True, True, True))
+            else:
+                check("ask_domain without a tty stops", False)
+        asked_prompts: list[str] = []
+        with patch("builtins.open", return_value=StringIO("")), \
+                patch.object(inst, "ask", side_effect=lambda q, **kw: (asked_prompts.append(q), "Loam.Example.Com.")[1]), \
+                redirect_stdout(StringIO()):
+            got_dom = inst.ask_domain()
+        check("ask_domain asks for the domain directly (no 1-or-2 choice) and normalizes it",
+              (got_dom, len(asked_prompts), "1 or 2" not in asked_prompts[0]),
+              ("loam.example.com", 1, True))
+
+    from types import SimpleNamespace  # noqa: PLC0415
+    hosted_dir = TMP / "hosted-preflight"
+    hosted_dir.mkdir()
+    hosted_cfg = hosted_dir / "loam.toml"
+    hosted_ans = hosted_dir / "answers.json"
+    hosted_args = SimpleNamespace(
+        domain=None, name="sam", owner="Sam", timezone="UTC", data_dir=None, yes=True,
+        source=None, version=None, address="203.0.113.7", resolver="public",
+        local_certs=False, base=None,
+    )
+    real_read_text = Path.read_text
+
+    def fake_read_text(self, *args, **kwargs):
+        if str(self) == "/proc/meminfo":
+            return "MemTotal: 4194304 kB\n"
+        return real_read_text(self, *args, **kwargs)
+
+    with patch.object(inst, "LOG", TMP / "install-hosted.log"), \
+            patch.object(inst, "CONFIG", hosted_cfg), \
+            patch.object(inst, "ANSWERS", hosted_ans), \
+            patch.object(inst, "STATE", hosted_dir), \
+            patch.object(inst, "os_release", return_value={"ID": "debian", "VERSION_ID": "13"}), \
+            patch.object(inst.Path, "read_text", fake_read_text), \
+            patch.object(inst.shutil, "disk_usage", return_value=SimpleNamespace(free=50 * 10**9)), \
+            patch.object(inst, "listeners", return_value=[]), \
+            redirect_stdout(StringIO()):
+        ans_hosted: dict = {}
+        inst.step_preflight(hosted_args, ans_hosted)
+    parsed_hosted = tomllib.loads(hosted_cfg.read_text(encoding="utf-8"))["edge"]
+    check("hosted --name preflight still works and writes no own_domain",
+          (parsed_hosted["domain"], parsed_hosted["name"], "own_domain" in parsed_hosted),
+          (f"sam.{li.BASE_DOMAIN}", "sam", False))
+    # Re-running preflight on an existing hosted install carries on without flags.
+    rerun_args = SimpleNamespace(**{**vars(hosted_args), "name": None, "owner": None, "timezone": None})
+    with patch.object(inst, "LOG", TMP / "install-hosted.log"), \
+            patch.object(inst, "CONFIG", hosted_cfg), \
+            patch.object(inst, "ANSWERS", hosted_ans), \
+            patch.object(inst, "STATE", hosted_dir), \
+            patch.object(inst, "os_release", return_value={"ID": "debian", "VERSION_ID": "13"}), \
+            patch.object(inst.Path, "read_text", fake_read_text), \
+            patch.object(inst.shutil, "disk_usage", return_value=SimpleNamespace(free=50 * 10**9)), \
+            patch.object(inst, "listeners", return_value=[]), \
+            redirect_stdout(StringIO()):
+        ans_rerun: dict = {}
+        inst.step_preflight(rerun_args, ans_rerun)
+    check("re-running preflight on an existing hosted install carries on cleanly",
+          (ans_rerun["name"], ans_rerun["owner"]), ("sam", "Sam"))
 
     # Select a preview browser available on each supported distribution.
     check("Debian takes the headless shell from its archive, Ubuntu does not ask for it",

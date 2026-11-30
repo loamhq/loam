@@ -8,15 +8,9 @@
 # it carries on from the first step that has not finished, and does nothing
 # when all of them have.
 #
-# Your Loam lives on the web in one of two ways; without either option the
-# installer asks which:
-#   --domain DOMAIN    on a domain you have, e.g. loam.example.com: you add two
-#                      DNS records there, and the installer says which and
-#                      checks them
-#   --name NAME        on a name Loam's makers give you under their domain
-#                      (NAME.<their domain>): ask them first; they add the records
-#
-# Other options (everything else is asked, or passed to bin/loam-install):
+# Options (everything not given is asked, or passed to bin/loam-install):
+#   --domain DOMAIN    your own domain, e.g. loam.example.com: you add two DNS
+#                      records there, and the installer says which and checks them
 #   --owner "NAME"     your first name, as Loam should call you
 #   --timezone ZONE    for example Europe/Berlin
 #   --data-dir DIR     put all of your data on an existing mounted disk at DIR
@@ -58,7 +52,7 @@ while [ $# -gt 0 ]; do
     --version=*) VERSION=${1#*=}; shift ;;
     -h|--help)
       if [ -f "$0" ]; then sed -n '2,/^set -E/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
-      else echo "Usage: install.sh [--domain DOMAIN | --name NAME] [--owner \"NAME\"] [--timezone ZONE] [--data-dir DIR]"; fi
+      else echo "Usage: install.sh [--domain DOMAIN] [--owner \"NAME\"] [--timezone ZONE] [--data-dir DIR]"; fi
       exit 0 ;;
     *) shift ;;
   esac

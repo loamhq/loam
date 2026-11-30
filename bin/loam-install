@@ -2,16 +2,17 @@
 """The installer's eleven steps (first release L12). Started by install.sh,
 which fetched this release; run as root.
 
-  loam-install [--domain DOMAIN | --name NAME] [--owner "NAME"]
+  loam-install [--domain DOMAIN] [--owner "NAME"]
                [--timezone ZONE] [--data-dir DIR] [--yes]
                [--source URL] [--version TAG]
+  hosted only: [--name NAME]
   rehearsal only: [--address IP] [--resolver system] [--local-certs]
                   [--base DOMAIN]
 
-Where it lives on the web is one of two (docs/install.md, "Where your Loam
-lives"): `--domain loam.example.com`, a domain the person has, for which they
-make two DNS records; or `--name sam`, a name under Loam's own domain, whose
-records Loam's makers make (ask them first). Without either, it asks.
+A self-hosted install lives on a domain its owner brings (`--domain
+loam.example.com`), for which they make two DNS records (docs/install.md,
+"Where your Loam lives"). Without `--domain`, step 1 asks for it. Hosted
+installs pass `--name <name>` for a name under Loam's hosted domain.
 
 Each step writes /var/lib/loam/install/<n>-<step>.done when it has finished,
 and a run starts at the first step without one, so running the install
@@ -411,12 +412,12 @@ def step_preflight(a, ans: dict) -> None:
     base = a.base or ans.get("base") or li.BASE_DOMAIN
     if a.name and a.domain:
         raise Stop("--name and --domain were both given; Loam lives at one of them.",
-                   "run it again with --domain for your own domain, or --name for a "
-                   f"name under {base}")
+                   "run it again with --domain for a self-hosted install, or --name for "
+                   f"a hosted install under {base}")
     domain = (a.domain or ans.get("domain") or "").strip().lower().rstrip(".")
     name = "" if domain else (a.name or ans.get("name") or "")
     if not domain and not name:
-        domain, name = ask_where(base)
+        domain = ask_domain()
     if domain:
         why = li.valid_domain(domain)
         if why:
@@ -474,30 +475,19 @@ def step_preflight(a, ans: dict) -> None:
         say(f"Your Loam will be {where}, for {owner}, in {tz}.", 2)
 
 
-def ask_where(base: str) -> tuple[str, str]:
-    """The first question of an install given neither --domain nor --name:
-    which of the two ways. Returns (domain, "") or ("", name)."""
+def ask_domain() -> str:
+    """The first question of a self-hosted install given no --domain: ask for
+    the owner's domain directly."""
     try:
         open("/dev/tty", "r", encoding="utf-8").close()
     except OSError:
-        raise Stop("The installer needs to know where your Loam will live on the web, "
-                   "and has no way to ask.",
-                   "run it again with --domain loam.example.com (a domain you have) or "
-                   f"--name <name> (a name under {base} from Loam's makers)") from None
-    say("Where will your Loam live on the web? Either:", 2)
-    say("1. On a domain you have, for example loam.example.com (or example.com "
-        "itself). You add two DNS records where you bought the domain; the "
-        "installer says which, and checks them.", 4)
-    say(f"2. On a name under {base}, like sam.{base}. Loam's makers add its "
-        "records, so ask them for a name first, in an issue at "
-        f"{li.ASK_FOR_A_NAME}", 4)
-    choice = ask("Type 1 or 2", check=lambda x: None if x.strip() in ("1", "2")
-                 else "type 1 for your own domain, or 2 for a name we give you")
-    if choice.strip() == "1":
-        return ask("Your domain (for example loam.example.com)",
-                   check=li.valid_domain).strip().lower().rstrip("."), ""
-    return "", ask(f"The name Loam's makers gave you (your Loam will be at <name>.{base})",
-                   check=li.valid_name)
+        raise Stop("The installer needs a domain for your Loam, and has no way to ask.",
+                   "run it again with --domain loam.example.com (a domain you own)") from None
+    say("Your Loam will live on a domain you own, for example loam.example.com "
+        "(or example.com itself). You add two DNS records where you manage the "
+        "domain; the installer says which, and checks them.", 2)
+    return ask("Your domain (for example loam.example.com)",
+               check=li.valid_domain).strip().lower().rstrip(".")
 
 
 def valid_zone(zone: str) -> str | None:
@@ -1391,9 +1381,7 @@ def main() -> int:
     p = argparse.ArgumentParser(prog="install.sh", description="Install Loam on this server.")
     p.add_argument("--domain", help="your own domain, for example loam.example.com: "
                    "you make two DNS records there, and the installer says which")
-    p.add_argument("--name", help=f"or a name under {li.BASE_DOMAIN} (<name>.{li.BASE_DOMAIN}), "
-                   "whose records Loam's makers make: ask them first, in an "
-                   f"issue at {li.ASK_FOR_A_NAME}")
+    p.add_argument("--name", help=argparse.SUPPRESS)          # hosted installs only
     p.add_argument("--owner", help="your first name, as Loam should call you")
     p.add_argument("--timezone", help="for example Europe/Berlin")
     p.add_argument("--data-dir", help="existing mounted directory for all of your data "

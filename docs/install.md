@@ -18,10 +18,9 @@ recommended for parallel work) and 15 GB of free disk.
 curl -fsSL https://<where the release is>/install.sh | sudo bash -s -- --domain loam.example.com
 ```
 
-or `--name sam` in place of `--domain` (below, "Where your Loam lives").
 Add `--data-dir /mnt/loam-data` to place all of the owner's data on an
 existing, mounted disk (below, "Putting your data on its own disk").
-It asks for anything not given (where it lives, `--owner "Sam"`,
+It asks for anything not given (`--domain`, `--owner "Sam"`,
 `--timezone Europe/Berlin`), from the terminal even though the script came
 down a pipe.
 It takes a few minutes (about two on a fresh Debian 12 or
@@ -52,7 +51,7 @@ passed in the environment and written nowhere:
 curl -fsSL -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/vnd.github.raw" \
   "https://api.github.com/repos/loamhq/loam/contents/install.sh?ref=<tag>" \
-  | sudo LOAM_INSTALL_TOKEN="$TOKEN" bash -s -- --name sam
+  | sudo LOAM_INSTALL_TOKEN="$TOKEN" bash -s -- --domain loam.example.com
 ```
 
 `install.sh` hands the token to git as an `http.extraHeader` in its own
@@ -175,7 +174,7 @@ curl -fsSL https://<where the release is>/install.sh \
   | sudo bash -s -- --data-dir /mnt/loam-data
 ```
 
-No `--domain`, `--name`, `--owner` or `--timezone` is needed:
+No `--domain`, `--owner` or `--timezone` (or `--name` on a hosted install) is needed:
 
 1. Step 1 validates that `DIR` is a separate mounted filesystem, recognizes
    `loam-data.json`, refuses to touch any unrecognized non-empty directory,
@@ -259,28 +258,27 @@ SSH).
   the disk. An upstream provider may still ask for re-authentication after a
   long period offline or if a refresh token expires or is invalidated remotely.
 
-## Where your Loam lives: your own domain, or a name we give you
+## Where your Loam lives
 
-*Loam 0.2.8 (2026-11-18). Before it, an own domain was a hidden `--base`
-flag that made `<name>.<base>`; that flag is still there, for rehearsals
-only.*
+*A self-hosted install brings its own domain (`--domain`). Names under
+`BASE_DOMAIN` are for Loams hosted by Loam only (since 2026-11-30). Before
+Loam 0.2.8 (2026-11-18), an own domain was a hidden `--base` flag that made
+`<name>.<base>`; that flag is still there, for rehearsals only.*
 
-Given neither `--domain` nor `--name`, step 1 asks first:
+Given no `--domain`, step 1 asks for your domain directly:
 
 ```
-Where will your Loam live on the web? Either:
-    1. On a domain you have, for example loam.example.com (or example.com
-    itself). You add two DNS records where you bought the domain; the
-    installer says which, and checks them.
-    2. On a name under <BASE_DOMAIN>, like sam.<BASE_DOMAIN>. Loam's makers
-    add its records, so ask them for a name first, in an issue at
-    https://github.com/loamhq/loam/issues/new
-Type 1 or 2:
+Your Loam will live on a domain you own, for example loam.example.com (or
+example.com itself). You add two DNS records where you manage the domain;
+the installer says which, and checks them.
+
+Your domain (for example loam.example.com):
 ```
 
 **A domain of the owner's own** (`--domain loam.example.com`;
 `lib/loam_install.valid_domain`): any domain name, a host under one or the
-apex itself, except names under `BASE_DOMAIN`, which are the other way.
+apex itself, except names under `BASE_DOMAIN`, which are reserved for Loams
+hosted by Loam.
 The `[edge]` table gets `own_domain = true`, `domain` as given (lowercase,
 no trailing dot) and `name` its first label. The person makes two records
 at their DNS provider, both type A, not proxied:
@@ -328,9 +326,11 @@ certificates per registered domain per week, which one person's Loam does
 not come near. A CAA record on the domain that names another authority
 would refuse Let's Encrypt; the domain's DNS page is where to check.
 
-**A name under `BASE_DOMAIN`** (`--name sam`) is exactly as before: the
-makers make `sam.<base>` and `*.sam.<base>`, and "The name, and DNS later"
-below is its account.
+**Hosted installs (`--name sam`)**: left out of `--help` and the README, and
+used for Loams hosted by Loam (and rehearsals with `--base`). A hosted
+install lives at `sam.<BASE_DOMAIN>` with no `own_domain` key; "Hosted names,
+and DNS later" below is its account. Existing installs on a name keep
+re-running, adopting and updating unchanged.
 
 What else knows the domain does not care which way it came: the deploy
 layer, the app (`APPS_DOMAIN`), `reach.md`, and `loam update` (which never
@@ -341,8 +341,8 @@ reads it).
 | # | Step | What it does |
 |---|---|---|
 | — | bootstrap (`install.sh`) | root; git, curl, Python and certificates if missing; finds the newest release tag (`git ls-remote`), clones it to `/var/lib/loam/install/release`; runs that release's `bin/loam-install` |
-| 1 | preflight | Debian 12 or 13, or Ubuntu 24.04 or 26.04; memory, disk; ports 80 and 443 free (Caddy itself excepted, for a re-run); the box's public IPv4 from its route; where it lives (`--domain`, `--name`, or asked) and the owner's name and the zone; writes `/etc/loam/loam.toml` (never rewritten after: it is the person's) |
-| 2 | the name | a name: `lib/loam_install.name_check` (below). Taken: stop. Here: go on. Not yet: print the two records and go on. An own domain: `domain_check`; never stops; prints what is missing and the two records |
+| 1 | preflight | Debian 12 or 13, or Ubuntu 24.04 or 26.04; memory, disk; ports 80 and 443 free (Caddy itself excepted, for a re-run); the box's public IPv4 from its route; where it lives (`--domain`, asked if omitted, or `--name` for hosted installs) and the owner's name and the zone; writes `/etc/loam/loam.toml` (never rewritten after: it is the person's) |
+| 2 | the name | own domain: `lib/loam_install.domain_check`; never stops; prints what is missing and the two records. Hosted `--name`: `lib/loam_install.name_check` (below); taken stops, here goes on, unset prints the two records and goes on |
 | 3 | packages | git, python3 and python3-yaml, sqlite3, ripgrep, ffmpeg, nftables, iptables, sudo, bind9-dnsutils and the rest, `redis-server` (or `valkey-server`, with its default TCP service left disabled so only Loam's private Unix-socket unit runs), `fonts-noto-core` and a Chromium headless shell for the app's page previews (Debian's `chromium-headless-shell` package; on Ubuntu, which has none, Playwright's at a pinned version, linked as `/usr/local/bin/chromium-headless-shell`); Caddy, Docker CE (for the agents' browser and any containerized apps; neither the app nor the login runs in it) and Node 24 from their own apt repositories |
 | 4 | the user | `loam`, with lingering, `sudo` (NOPASSWD: the agents get the whole machine); the zone; `PYTHONPYCACHEPREFIX` for its services, shells and sudo, so Python never writes into the checkout; Docker's `daemon.json` before anything uses Docker |
 | 5 | Loam | the release cloned to `paths.root` (`/home/loam/loam`), `origin` set to the source; the vault, workspaces, projects and plugins folders (plugins a git repo); uv; the MCP servers' Python; `/usr/local/bin/loam` |
@@ -371,7 +371,7 @@ apps = ["loam-ui", "files", "vault"]  # the records this install serves, no othe
 resolver = "public"                   # DNS over HTTPS to 1.1.1.1 / 8.8.8.8 ("system": /etc/hosts too)
 tls = "acme"                          # "internal": Caddy's own authority (rehearsals)
 dns_gate = true                       # no host block until the name resolves here
-own_domain = true                     # only on an own domain (--domain); absent for a name
+own_domain = true                     # only on an own domain (--domain); absent for a hosted --name
 ```
 
 The hosts: the app at `sam.example.com`, the portal at `auth.`, the
@@ -384,7 +384,7 @@ name itself. The app's compose file is handed the install's own origins by
 `LOAM_CONTENT_ORIGIN_<APP>`), which on the first install are the literals
 they replaced.
 
-## The name, and DNS later (a second user's case)
+## Hosted names, and DNS later
 
 Two A records, not proxied, per person: `<name>.<base>` and
 `*.<name>.<base>`, both to the box. The check asks for `<name>` and
@@ -566,8 +566,8 @@ neither marker nor failure is somebody's and is left alone, as before.
 - **Updates** are L13's `loam update` (`loam update` once it lands: `bin/loam`
   runs `bin/loam-<verb>`). An install leaves `git status --porcelain
   --ignored` in the checkout empty, which L13's clean-tree rule needs.
-- **The base domain's DNS**: two A records per person, each one the owner's
-  yes (it makes a name reachable on the open web).
+- **Hosted names' DNS**: two A records per hosted Loam, created by the
+  hosted provisioner.
 
 ## Supported server releases (rehearsed 2026-11-20)
 
@@ -640,10 +640,10 @@ asks it), and the certificates were Caddy's own authority
 (`--local-certs`). The release was this branch tagged `0.2.8` in a bare
 repository served by `git daemon` on 127.0.0.1.
 
-- **The question**: run with neither `--domain` nor `--name`, on a pty, step
-  1 asked "Type 1 or 2", then the domain, and wrote `own_domain = true`.
-  (Before this, the installer could ask nothing at all; see the release
-  notes.)
+- **The question**: in 0.2.8, run with neither `--domain` nor `--name` on a
+  pty, step 1 asked "Type 1 or 2", then the domain, and wrote `own_domain = true`.
+  (Since 2026-11-30, names under `BASE_DOMAIN` are hosted-only, so step 1 asks
+  for the domain directly.)
 - **No records yet**: step 2 said both were missing and printed the two
   records; steps 3 to 9 went on.
 - **Making them while it waits**: at step 10 the installer waited. A script
@@ -663,9 +663,9 @@ repository served by `git daemon` on 127.0.0.1.
   elsewhere showed both sentences under *Name*; restored, all ok.
 - **`loam update`**: a walk-only `0.2.9` tag in the VM's repository was
   seen, applied, and the hosts answered after.
-- **The name path**, on a second VM: `--name sam --base loam-proof.test`
-  with the owner and the time zone asked at the terminal, as the README's
-  command does; installed as before, no `own_domain` key.
+- **The hosted `--name` path**, on a second VM: `--name sam --base loam-proof.test`
+  with the owner and the time zone asked at the terminal; installed as before,
+  no `own_domain` key.
 
 What this does not prove: Let's Encrypt itself on a real domain. The
 certificate route is the one every install on a name already uses (one
