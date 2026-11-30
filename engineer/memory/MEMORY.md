@@ -3681,3 +3681,22 @@ listener for immediate notification in an open page.
 - **Dark screenshots of the live app** without touching the saved mode: route the
   page's own `GET /api/settings/appearance` in Playwright and set `mode` in the
   response. The real setting (`sun`) is untouched.
+
+## 2026-11-30 — 0.2.47 held at the audit: what an updating install's General becomes
+
+- **An install updating past `6e7f5e5` keeps `General.md` as an ordinary
+  thread**: file, history, members and pin survive (core has written
+  `pinned: true` into General's frontmatter since 0.1.0). What goes is its
+  *standing*: it no longer leads the pinned list, can be renamed, unpinned,
+  archived and deleted, takes any icon, new agents no longer join it, and
+  setting-change notices go to Boards, then Web Push, then Activity instead
+  of a system line there. Only a plugin contributing `thread.standing` with
+  `id: general` gives it back. `tests/test_standing_threads.py` proves each
+  half ("legacy General ..." checks). Ask before a release ships that.
+- **A job's sandbox mounts the other job trees read-only**
+  (the worktrees directory under the engineer state is `ro` inside a job), so
+  a job cannot remove a kept tree from an earlier job. Do it from outside a
+  job session, after checking it holds nothing `main` lacks. Run the push
+  gate against the canonical checkout (`push_gate(<agents>, "main",
+  head=<branch>, objects=<job tree>)`): a job clone has no
+  `loam.pushDeny` in its config, so the gate run there passes everything.
