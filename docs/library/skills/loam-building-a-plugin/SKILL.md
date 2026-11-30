@@ -131,9 +131,12 @@ has a value, its page leads with its controls. `docs/plugins.md` has each
 field; Loam's demo world for screenshots is `app/tools/capture-plugin-shots.mjs`.
 
 **A file beside each thread.** The experimental `thread.file` contribution
-registers one named Markdown document per thread. Its path appears in the turn
-and follows a rename. Read and save it with its revision through
-`/api/threads/<id>/files/<plugin>`. The interface may change. See `docs/plugins.md`.
+registers one named Markdown document per thread, with an optional
+`when: {setting: <key>, in: [<values>]}` guard. While active, its path appears
+in the turn prompt and follows a rename; when `when:` is false (or the plugin is
+off), the path is omitted from prompts and existing files stay untouched on disk.
+Read and save it with its revision through `/api/threads/<id>/files/<plugin>`.
+The interface may change. See `docs/plugins.md`.
 
 **When it needs the owner to know something** (a check failed, a spend
 passed a mark, a credential is about to expire), a plugin tells the agent
@@ -200,6 +203,6 @@ These API 0 slots are new and may change.
 - Register a `thread.header.action` with `slot: 'control'` to draw a button in the thread header. A side panel gives it `placement: 'menu'` in the thread actions menu. Call `closeMenu()` when choosing that item. Both placements receive the current `thread` and `wide`. A control can open an existing `panel.item` or call `selectView(name)` for a contributed view. A view can supply `dirty(context)` to protect a pending edit when its thread closes. These interfaces are experimental. Omitting the slot keeps an action below the header.
 - Register a `thread.list.action` to draw an action button in the Chats list top bar (when not viewing Archived threads). Its `render({wide, archived, state})` returns a button node or `null`.
 - Register a `rail.action` to add a workspace action button to the desktop navigation rail (below the section tabs, above Activity and Settings). Provide `{id, title, label?, icon, active?, badge?, onclick}` for a native rail button (or `render({wide, host})` for custom DOM). Use `host.openSheet({kind: '<plugin>:<name>'})` with an `app.overlay` (`slot: 'sheet'`) to open an app-level modal over whatever is on screen without leaving the active chat or list.
-- In `contributes['settings.entry']`, add `control: switch` alongside `choices: ["on", "off"]` to draw a native toggle switch in Settings › Plugins instead of a dropdown; changing a plugin's settings emits `plugin.settings.changed` (`{id, values}`). In `contributes['agent.prompt']`, add `when: {setting: <key>, in: [<values>]}` to vary the agent instructions by a plugin setting (changing that setting re-renders persona instructions).
+- In `contributes['settings.entry']`, add `control: switch` alongside `choices: ["on", "off"]` to draw a native toggle switch in Settings › Plugins instead of a dropdown; changing a plugin's settings emits `plugin.settings.changed` (`{id, values}`). In `contributes['agent.prompt']`, `contributes['vault.folder']`, and `contributes['thread.file']`, add `when: {setting: <key>, in: [<values>]}` to gate each contribution on a plugin setting (changing that setting re-renders persona instructions and reconfigures active thread files).
 - In `contributes['web.share_target']`, a server plugin can register to receive files or links shared to Loam from Android's Share sheet (`endpoint`, `accept` list of MIME types/`.ext` and/or `accepts_text: true`, optional `field`, `multiple`, `label`, `description`, `redirect` template such as `/?added={book.id}`, and `error_redirect`, all relative to `/x/<id>`). Loam dynamically merges all enabled plugins into `/manifest.webmanifest`'s single `POST /_share` target; `sw.js` relays matching shares via same-origin `POST /x/<id><endpoint>`, or opens the `/_share` chooser when multiple enabled plugins accept the same type. Turning the plugin off removes its share types; with none enabled, `/manifest.webmanifest` stays unchanged.
 - Register a `files.viewer` with `slot: 'projection'` to edit a Markdown file through a different text view. Match `{root, path, row}` with `when`. Return `{show(raw), write(raw, edited), offsets(raw)}`. The offset map supplies `toSource(offset, assoc)` and `fromSource(offset)` for annotations. The last matching projection is selected when the file opens and stays with that edit. Preserve hidden bytes, line endings and unedited text. Files continues to own the revision check and conflict handling.

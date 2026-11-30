@@ -15,7 +15,8 @@ switch on); turning it off takes every entry away. The places:
 | `drift.check` | `{run, timeout?}`: exit 0 is "nothing wrong", else each line of its output is a finding | `check-drift` |
 | `box.listener` | `{process, why}`: a process allowed to answer off loopback | `check-drift`'s listener check |
 | `settings.secret` | `{name, label, check?}`: a credential the person pastes (an API key), checked on entry | the plugin's private `secrets.env`, through `PUT /v1/plugins/<id>/secrets/<name>` |
-| `vault.folder` | `{path \| setting}`: a vault folder the plugin uses | made when the plugin is on (never removed) |
+| `vault.folder` | `{path \| setting, when?}`: a vault folder the plugin uses | made when the plugin is on (never removed) |
+| `thread.file` | `{label, suffix?, initial?, when?}`: one Markdown file per thread | `loam_thread_files` registry (`file-types.json`) |
 
 A `schedule.kind` entry may also name `setting:`, one of its own
 `settings.entry` keys: the timer then follows that value when it is a valid
@@ -223,7 +224,11 @@ def contributes_of(value, folder: Path | None, warnings: list[str]) -> dict:
                     raise ContributionError(f"{where}: suffix needs plain filename characters")
                 if not isinstance(initial, str) or len(initial) > 160 or "\n" in initial:
                     raise ContributionError(f"{where}: initial needs one short heading")
-                items.append({"label": label, "suffix": suffix, "initial": initial})
+                item = {"label": label, "suffix": suffix, "initial": initial}
+                when = _parse_when(e, where)
+                if when is not None:
+                    item["when"] = when
+                items.append(item)
             elif place == "agent.prompt":
                 text, file = e.get("text"), e.get("file")
                 if (text is None) == (file is None):
@@ -831,7 +836,7 @@ def set_setting(pid: str, key: str, value) -> dict:
     tmp.write_text(json.dumps(values, indent=2) + "\n")
     os.replace(tmp, path)
     out = {"key": key, "value": value}
-    # A timer, vault folder, or conditional agent prompt that follows this setting moves with it.
+    # A timer, vault folder, conditional thread file, or conditional agent prompt that follows this setting moves with it.
     plugin = next((p for p in active() if p["id"] == pid), None)
     if plugin and any(s.get("setting") == key
                       for s in plugin["contributes"].get("schedule.kind") or []):
@@ -840,6 +845,12 @@ def set_setting(pid: str, key: str, value) -> dict:
                       for f in plugin["contributes"].get("vault.folder") or []):
         if real_layer():
             out["folders_made"] = ensure_vault_folders([plugin])
+    if plugin and any((tf.get("when") or {}).get("setting") == key
+                      for tf in plugin["contributes"].get("thread.file") or []):
+        if real_layer() or not lc.is_install_config():
+            import loam_thread_files  # noqa: PLC0415
+            loam_thread_files.configure(active())
+            out["thread_files"] = True
     if plugin and any((ap.get("when") or {}).get("setting") == key
                       and "persona" in ap.get("lanes", ())
                       for ap in plugin["contributes"].get("agent.prompt") or []):
@@ -1044,6 +1055,21 @@ def ensure_vault_folders(plugins: list[dict] | None = None) -> list[str]:
             folder.mkdir(parents=True, exist_ok=True)
             made.append(rel)
     return made
+
+
+# -- thread.file -------------------------------------------------------------------
+
+def thread_files(plugins: list[dict] | None = None) -> dict[str, dict]:
+    """The `thread.file` specs in force, keyed by plugin id, honouring `when:`."""
+    out: dict[str, dict] = {}
+    for p in active() if plugins is None else plugins:
+        vals = None
+        for spec in p["contributes"].get("thread.file") or []:
+            if spec.get("when") is not None and vals is None:
+                vals = setting_values(p["id"])
+            if _when_matches(p, spec, vals):
+                out[p["id"]] = spec
+    return out
 
 
 def _secret_in(path: Path, name: str) -> str | None:

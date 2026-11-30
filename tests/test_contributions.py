@@ -478,10 +478,24 @@ sw = c.contributes_of({
         {"text": "Thread board instructions.", "when": {"setting": "thread_boards", "in": ["on"]}},
         {"text": "Chat board instructions.", "when": {"setting": "chat_board", "in": ["on"]}},
     ],
+    "thread.file": [
+        {"label": "board", "suffix": " — board", "initial": "# {title} — board",
+         "when": {"setting": "thread_boards", "in": ["on"]}},
+    ],
 }, None, [])
 check("control: switch is kept on [on, off] settings.entry",
       sw["settings.entry"][0].get("control") == "switch"
-      and sw["agent.prompt"][0].get("when") == {"setting": "thread_boards", "in": ["on"]}, sw)
+      and sw["agent.prompt"][0].get("when") == {"setting": "thread_boards", "in": ["on"]}
+      and sw["thread.file"][0].get("when") == {"setting": "thread_boards", "in": ["on"]}, sw)
+sw_plain = c.contributes_of({
+    "thread.file": [{"label": "board", "suffix": " — board", "initial": "# {title} — board"}],
+}, None, [])
+sw_when = c.contributes_of({
+    "thread.file": [{"label": "board", "suffix": " — board", "initial": "# {title} — board",
+                     "when": {"setting": "thread_boards", "in": ["on"]}}],
+}, None, [])
+check("adding when: to thread.file does not alter declared() capabilities",
+      c.declared(sw_plain) == c.declared(sw_when), (c.declared(sw_plain), c.declared(sw_when)))
 for bad in ({"control": "checkbox", "choices": ["on", "off"]},
             {"control": "switch", "choices": ["yes", "no"]},
             {"control": "switch"}):
@@ -496,6 +510,11 @@ for bad_when in ({"setting": "BAD", "in": ["on"]}, {"setting": "ok", "in": []}, 
         check(f"agent.prompt invalid when {bad_when} is refused", False)
     except c.ContributionError:
         check(f"agent.prompt invalid when {bad_when!r} is refused", True)
+    try:
+        c.contributes_of({"thread.file": [{"label": "board", "when": bad_when}]}, None, [])
+        check(f"thread.file invalid when {bad_when} is refused", False)
+    except c.ContributionError:
+        check(f"thread.file invalid when {bad_when!r} is refused", True)
 
 # Conditional agent.prompt reflects all four toggle states and set_setting accepts bools.
 with tempfile.TemporaryDirectory() as tmp:
@@ -528,6 +547,11 @@ with tempfile.TemporaryDirectory() as tmp:
         "      when: {setting: thread_boards, in: [\"on\"]}\n"
         "    - text: Chat board instructions.\n"
         "      when: {setting: chat_board, in: [\"on\"]}\n"
+        "  thread.file:\n"
+        "    - label: board\n"
+        "      suffix: \" — board\"\n"
+        "      initial: \"# {title} — board\"\n"
+        "      when: {setting: thread_boards, in: [\"on\"]}\n"
         "---\n",
         encoding="utf-8",
     )
@@ -542,8 +566,14 @@ with tempfile.TemporaryDirectory() as tmp:
         both = c.lane_prompt("persona")
         check("conditional agent.prompt: both on includes both texts",
               "Thread board instructions." in both and "Chat board instructions." in both, both)
+        check("conditional thread.file: active by default when setting matches",
+              "switcher" in c.thread_files(), c.thread_files())
         res = c.set_setting("switcher", "thread_boards", False)
         check("set_setting normalizes False to 'off' for switch entry", res["value"] == "off", res)
+        check("set_setting reports thread_files reconfigured when its when setting changes",
+              res.get("thread_files") is True, res)
+        check("conditional thread.file: omitted when setting is off",
+              "switcher" not in c.thread_files(), c.thread_files())
         chat_only = c.lane_prompt("persona")
         check("conditional agent.prompt: thread_boards off omits thread instructions",
               "Thread board instructions." not in chat_only and "Chat board instructions." in chat_only, chat_only)
@@ -553,6 +583,8 @@ with tempfile.TemporaryDirectory() as tmp:
               "**switcher**" not in neither, neither)
         res_on = c.set_setting("switcher", "thread_boards", True)
         check("set_setting normalizes True to 'on' for switch entry", res_on["value"] == "on", res_on)
+        check("conditional thread.file: restored when setting turns back on",
+              "switcher" in c.thread_files(), c.thread_files())
         thread_only = c.lane_prompt("persona")
         check("conditional agent.prompt: thread_boards on, chat_board off includes only thread instructions",
               "Thread board instructions." in thread_only and "Chat board instructions." not in thread_only, thread_only)

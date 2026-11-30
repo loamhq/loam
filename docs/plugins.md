@@ -393,7 +393,14 @@ contributes:
       label: Gemini API key
       check: builtin:gemini    # or a line run in the folder, the key on stdin
   vault.folder:                # a vault folder it uses (2026-11-14, L9)
-    - setting: folder          # or path: Daily
+    - setting: folder          # or path: Daily; optional when: {setting: <key>, in: [<values>]}
+  thread.file:                 # one Markdown file beside each thread (experimental)
+    - label: board
+      suffix: " — board"
+      initial: "# {title} — board"
+      when:                    # optional: active only while setting matches
+        setting: thread_boards
+        in: ["on"]
   plugin.service:              # a versioned loopback interface offered to peer plugins (new, 2026-11-22)
     - interface: share.remote
       version: 1
@@ -459,10 +466,14 @@ dropdown menu; saving a plugin setting emits `plugin.settings.changed`
 (`{id, values}`) on the page. Hosts before these fields ignore them, so a
 plugin that uses them still installs there and shows its plain controls.
 
-**Conditional `agent.prompt`**: an `agent.prompt` entry may carry
-`when: {setting: <key>, in: [<values>]}` (the same shape as `vault.folder`'s
-`when`). Only matching entries are included in `lane_prompt()`, and changing a
-setting named in a persona prompt's `when` re-renders persona instructions.
+**Conditional `agent.prompt`, `vault.folder`, and `thread.file`**: entries in
+any of these three places may carry `when: {setting: <key>, in: [<values>]}`.
+Only matching entries are active: `lane_prompt()` omits non-matching prompts
+(changing the referenced setting re-renders persona instructions),
+`ensure_vault_folders()` creates only matching folders, and `thread.file`
+omits non-matching entries from thread prompt headers and the thread-file
+registry while leaving existing files and reservations untouched (changing the
+referenced setting reconfigures `loam_thread_files` immediately).
 
 **A plugin may draw its own settings** (2026-11-18, Git backup): page
 code that adds a `settings.section` with `group: 'plugin'` and
@@ -740,18 +751,23 @@ and Back. The context also supplies `panel` and `backButton()`.
 ## Thread files (experimental)
 
 An extension can contribute one `thread.file` entry with a short `label`, an optional
-filename `suffix` before `.md`, and an optional one-line `initial` heading containing
-`{title}`. The thread's opening context names the labeled path. The thread list
-command returns these paths under `files`, keyed by plugin ID. The first
+filename `suffix` before `.md`, an optional one-line `initial` heading containing
+`{title}`, and an optional `when: {setting: <key>, in: [<values>]}` guard. The thread's opening context names the labeled path while the entry is active. The thread list
+command returns active paths under `files`, keyed by plugin ID. The first
 `GET /api/threads/<thread>/files/<plugin>` creates the file in the plugin's folder
-under the configured inbox and returns `path`, `markdown`, and `revision`. PUT to
+and returns `path`, `markdown`, and `revision`. PUT to
 the same URL with `markdown` and `base_revision`. A stale revision returns 409.
 Thread IDs reserve distinct paths even before any file exists. A rename moves
 the file, a branch gets its own, and confirmed thread deletion removes its active
 file. Thread file reservations are backed up with the Yours layer in `_data/thread-files.json`. Scheduled commands can import `loam_thread_files` from `LOAM_LIB` and
 iterate `existing_documents(plugin_id)` for pairs of thread ID and document,
 then call `document(plugin_id, thread_id, payload)` with a base revision.
-Switching off the extension leaves the notes in place. This interface may change.
+Switching off the extension — or changing a setting so its `when:` condition is
+false — omits the path from thread prompts and `files`, returns 404 from
+`/api/threads/<thread>/files/<plugin>` without creating a file, makes
+`existing_documents(plugin_id)` yield nothing, and leaves existing notes and
+reservations untouched on disk; turning it back on restores prompt injection and
+access to the preserved files. This interface may change.
 
 ## Telling an agent that something needs attention (2026-11-19)
 

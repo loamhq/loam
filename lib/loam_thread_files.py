@@ -22,8 +22,8 @@ BINDINGS = "file-bindings.json"
 
 
 def configure(plugins):
-    types = {p["id"]: spec for p in plugins
-             for spec in p["contributes"].get("thread.file", [])}
+    import loam_contributions as contrib  # noqa: PLC0415
+    types = contrib.thread_files(plugins)
     with threads.locked(threads.STATE):
         if not _binding_file().exists() and (threads.STATE / BINDINGS).is_file():
             _save_bindings(_bindings())
@@ -255,9 +255,12 @@ def owned_paths():
 
 
 def existing_documents(pid):
-    """Yield materialized documents for an enabled extension's scheduled work."""
+    """Yield materialized documents for an enabled extension's active thread file.
+    Yields nothing when the extension has no active thread file (for instance when
+    a `thread.file` `when:` condition is false)."""
     with threads.locked(threads.STATE):
-        _spec(pid)
+        if pid not in threads.load_state(REGISTRY):
+            return
         rows = list(_bindings().get(pid, {}).items())
     for tid, row in rows:
         path = _path(row["path"])
