@@ -606,6 +606,54 @@ def test_four_states_and_workflows(env: TestEnv):
     check("turning Comments off downgrades active comment link cleanly to view", (st, f_now["mode"], f_now["collab"]), (200, "view", False))
     env.comments_on = True
 
+    # -- Shared-with-me HTML whole-file comments (Comment access vs downgraded View read-only) --
+    st, _, _, c_html = http_req(env.s_port, "POST", "/file/links",
+                                body={"root": "vault", "path": "notes/mockup.html", "mode": "comment", "name": "Casey"})
+    check("create comment link for HTML file (201)", st, 201)
+    html_tok, html_pw, html_lid = c_html["link"]["url_path"].split("/")[-1], c_html["password"], c_html["link"]["id"]
+    st, _, _, wm_html = http_req(env.s_port, "POST", "/withme",
+                                 body={"link": f"https://loam.example/s/{html_tok}", "password": html_pw})
+    check("add HTML share link to Shared with me (201)",
+          (st, wm_html["item"]["kind"], wm_html["item"]["mode"], wm_html["item"]["collab"]),
+          (201, "html", "comment", True))
+    wid_html = wm_html["item"]["id"]
+    st, _, _, wm_file = http_req(env.s_port, "GET", f"/withme/{wid_html}/file")
+    check("read Shared-with-me HTML file metadata", (st, wm_file["kind"], wm_file["mode"], wm_file["collab"]), (200, "html", "comment", True))
+    st, _, _, hdoc = http_req(env.c_port, "GET", f"/remote/{wid_html}/doc")
+    check("remote HTML doc allows comment for recipient", (st, hdoc["can"]["comment"], hdoc["notes"]), (200, True, []))
+    st, _, _, hadded = http_req(env.c_port, "POST", f"/remote/{wid_html}/doc/notes",
+                                body={"kind": "comment", "text": "Shared HTML review note."})
+    check("recipient posts whole-file comment on Shared-with-me HTML (201)",
+          (st, len(hadded["notes"]), hadded["notes"][0]["text"]), (201, 1, "Shared HTML review note."))
+    hnote_id = hadded["note"]
+    st, _, _, hrep = http_req(env.c_port, "POST", f"/remote/{wid_html}/doc/notes/{hnote_id}/replies",
+                              body={"text": "Follow-up on HTML layout."})
+    check("recipient replies to Shared-with-me HTML comment (201)",
+          (st, len(hrep["notes"][0]["replies"])), (201, 1))
+    hrep_id = hrep["reply"]
+    st, _, _, hedit = http_req(env.c_port, "PATCH", f"/remote/{wid_html}/doc/notes/{hnote_id}",
+                               body={"reply": None, "text": "Shared HTML review note (edited)."})
+    check("recipient edits own Shared-with-me HTML comment (200)",
+          (st, hedit["notes"][0]["text"]), (200, "Shared HTML review note (edited)."))
+    st, _, _, hres = http_req(env.c_port, "POST", f"/remote/{wid_html}/doc/notes/{hnote_id}/resolve", body={})
+    check("recipient resolves own Shared-with-me HTML comment (200)", (st, hres["notes"][0]["state"]), (200, "resolved"))
+    st, _, _, hreop = http_req(env.c_port, "POST", f"/remote/{wid_html}/doc/notes/{hnote_id}/reopen", body={})
+    check("recipient reopens own Shared-with-me HTML comment (200)", (st, hreop["notes"][0]["state"]), (200, "open"))
+    # Downgrade HTML link to View -> recipient can still read comments, but all mutations (add, reply, edit, delete reply, resolve) return 403!
+    st, _, _, _ = http_req(env.s_port, "PATCH", f"/file/links/{html_lid}",
+                           body={"root": "vault", "path": "notes/mockup.html", "mode": "view"})
+    check("downgrade HTML link to view mode (200)", st, 200)
+    st, _, _, hview = http_req(env.c_port, "GET", f"/remote/{wid_html}/doc")
+    check("downgraded view link returns can.comment=False while keeping notes readable",
+          (st, hview["can"]["comment"], len(hview["notes"])), (200, False, 1))
+    st_add, _, _, _ = http_req(env.c_port, "POST", f"/remote/{wid_html}/doc/notes", body={"kind": "comment", "text": "Nope"})
+    st_rep, _, _, _ = http_req(env.c_port, "POST", f"/remote/{wid_html}/doc/notes/{hnote_id}/replies", body={"text": "Nope"})
+    st_ed, _, _, _ = http_req(env.c_port, "PATCH", f"/remote/{wid_html}/doc/notes/{hnote_id}", body={"reply": None, "text": "Nope"})
+    st_dr, _, _, _ = http_req(env.c_port, "DELETE", f"/remote/{wid_html}/doc/notes/{hnote_id}/replies/{hrep_id}")
+    st_rs, _, _, _ = http_req(env.c_port, "POST", f"/remote/{wid_html}/doc/notes/{hnote_id}/resolve", body={})
+    check("view-only link refuses add, reply, edit, delete_reply, and resolve (403)",
+          (st_add, st_rep, st_ed, st_dr, st_rs), (403, 403, 403, 403, 403))
+
     # -- Visitor identity: view-only skips name; group links reuse browser name; named links keep theirs --
     st, _, _, c_zip = http_req(env.s_port, "POST", "/file/links", body={"root": "vault", "path": "notes/bundle.zip", "mode": "view"})
     ztok, zpw = c_zip["link"]["url_path"].split("/")[-1], c_zip["password"]

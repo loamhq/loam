@@ -414,6 +414,18 @@ export function resolveFilePanels(files, file, options = {}) {
   return { actions, hosted }
 }
 
+export function hostFilePanels(files, file, options = {}) {
+  const { actions, hosted } = resolveFilePanels(files, file, options)
+  const wide = Boolean(options.wide)
+  return {
+    actions,
+    hosted,
+    hasPanel: hosted.length > 0,
+    anyOpen: hosted.some(p => p.open),
+    render: (contentParts) => renderHostedPanels(hosted, { wide, contentParts }),
+  }
+}
+
 function gripDragHandler(close) {
   return (e) => {
     if (e.button && e.button !== 0) return

@@ -81,6 +81,7 @@ button, [role="button"], .pillbtn[href] { min-width: 44px; }
   width: 40px; height: 40px; border-radius: 999px; border: 0; flex: none;
   display: flex; align-items: center; justify-content: center;
   background: var(--latte-foam); color: var(--latte-foam-ink);
+  text-decoration: none;
 }
 @media (hover: hover) { .iconbtn:hover { background: var(--latte-hover);  color:var(--latte-foam-ink); } }
 .iconbtn.ghost { background: var(--latte-foam); color: var(--latte-foam-ink); }
@@ -101,6 +102,7 @@ button, [role="button"], .pillbtn[href] { min-width: 44px; }
   height: 40px; padding: 0 16px; border-radius: 999px; border: 0;
   background: var(--latte-foam); color: var(--latte-foam-ink); font-weight: 600; font-size: 15px;
 }
+a.pillbtn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; }
 @media (hover: hover) { .pillbtn:not(.primary):hover { background: var(--latte-hover);  color:var(--latte-foam-ink); } }
 
 .primary {

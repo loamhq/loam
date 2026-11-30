@@ -216,3 +216,61 @@ test('hosted file panel renders unified toggle with count, close button, Escape-
   const rendered = renderHostedPanels(res.hosted, { wide: true, contentParts: [h('div', { text: 'img' })] })
   assert.equal(rendered.length, 1)
 })
+
+test('files.hostPanels shares the core companion-panel controller with custom viewers', () => {
+  installDom()
+  let pref = null
+  let draws = 0
+  const files = createFiles({
+    api: async () => ({}),
+    schedule: () => { draws += 1 },
+    panelPref: { get: () => pref, set: (v) => { pref = v } },
+  })
+  const panelDom = makeFakeCommentsDom({ loading: false, count: 2, resolved: 0 })
+  files.registry.scope({ id: 'comments' }).places['files.viewer'].add({
+    id: 'comments.panel',
+    slot: 'panel',
+    when: (c) => c.file?.root === '@sharing' && !/\.md$/i.test(c.file.path),
+    render: () => ({ action: null, node: kept(panelDom) }),
+  })
+  files.st.file = {
+    id: 1,
+    root: '@sharing',
+    path: 'with-me/w-abcdefghij.html',
+    view: 'html',
+    row: { kind: 'file', root: '@sharing', path: 'with-me/w-abcdefghij.html', name: 'Demo.html', withme: { collab: true, mode: 'comment' } },
+    caps: {},
+    loading: false,
+    error: '',
+  }
+
+  // Fresh desktop device auto-opens when unresolved notes exist and exposes the toggle with count badge.
+  const desk = files.hostPanels(files.st.file, { wide: true })
+  assert.equal(desk.hasPanel, true)
+  assert.equal(desk.anyOpen, true)
+  assert.equal(desk.actions.length, 1)
+  assert.equal(desk.actions[0].getAttribute('aria-pressed'), 'true')
+  assert.equal(desk.actions[0].getAttribute('aria-label'), 'Comments (2 open)')
+  const deskNodes = desk.render([h('div', { class: 'fs-htmlframe' })])
+  const deskAside = walk(deskNodes[0], n => String(n.className).includes('fs-side-panel'))[0]
+  assert.ok(deskAside)
+  assert.equal(String(deskAside.className).includes('open'), true)
+
+  // Clicking the toggle closes it and persists 'closed'.
+  desk.actions[0].__on.click({})
+  assert.equal(files.st.panel.open, false)
+  assert.equal(pref, 'closed')
+  assert.ok(draws > 0)
+
+  // Phone view renders the hosted bottom sheet closed initially and opens via the toggle button.
+  const phone1 = files.hostPanels(files.st.file, { wide: false })
+  assert.equal(phone1.hasPanel, true)
+  assert.equal(phone1.anyOpen, false)
+  phone1.actions[0].__on.click({})
+  const phone2 = files.hostPanels(files.st.file, { wide: false })
+  assert.equal(phone2.anyOpen, true)
+  const phoneNodes = phone2.render([h('div', { class: 'fs-htmlframe' })])
+  const sheetWrap = phoneNodes.find(n => String(n.className).includes('fs-panel-sheet-wrap'))
+  assert.ok(sheetWrap)
+  assert.equal(String(sheetWrap.className).includes('open'), true)
+})

@@ -422,19 +422,24 @@ class Service:
         return out
 
     def edit(self, who, root, path, tid, rid, body) -> dict:
+        self._need(who, "comment", markdown=is_markdown(path))
         return self._note_op(who, root, path, lambda d, sc: sc_mod.edit_reply(sc, tid, rid, body, who))
 
     def delete_reply(self, who, root, path, tid, rid) -> dict:
+        self._need(who, "comment", markdown=is_markdown(path))
         return self._note_op(who, root, path, lambda d, sc: sc_mod.delete_reply(sc, tid, rid, who))
 
     def resolve(self, who, root, path, tid) -> dict:
         md = is_markdown(path)
+        if not self.may(who, "resolve_any", markdown=md):
+            self._need(who, "comment", markdown=md)
         return self._note_op(who, root, path, lambda d, sc: sc_mod.resolve(
             sc, tid, who, self.may(who, "resolve_any", markdown=md)))
 
     def reopen(self, who, root, path, tid) -> dict:
         md = is_markdown(path)
-        self._need(who, "view", markdown=md)
+        if not self.may(who, "resolve_any", markdown=md):
+            self._need(who, "comment", markdown=md)
         if md:
             def go_unaccept():
                 with self._lock(root, path):

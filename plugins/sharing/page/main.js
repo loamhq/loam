@@ -165,9 +165,14 @@ export function activate(loam) {
     icon: (size) => icon('people', size),
     when: () => allowed(),
     load: () => Promise.all([loadShared(), withMeOn() ? withme.load() : null]),
-    menu: (path) => {
-      const d = withme.byId(withmeId(path))
-      return d ? withme.menuItems(d, (r, p, o) => (host.goFiles || (() => {}))(r, p, o)) : []
+    menu: (path, opts = {}) => {
+      const wid = withmeId(path)
+      const d = wid ? withme.byId(wid) : null
+      if (d) return withme.menuItems(d, (r, p, o) => (host.goFiles || (() => {}))(r, p, o), { side: Boolean(opts?.side), inViewer: true })
+      if (wid) {
+        return [{ id: 'download', label: 'Download', icon: (s) => icon('download', s), run: () => withme.triggerDownload(wid, 'file') }]
+      }
+      return []
     },
     row: (path) => {
       const d = withme.byId(withmeId(path))
@@ -281,10 +286,36 @@ export function activate(loam) {
 
   const wmViews = new Map()
 
+  function syncWithMeRow(file, info, d) {
+    if (!file || !info) return
+    const owner = info.owner || d?.owner || ''
+    const hostName = d?.host || ''
+    const placeWho = owner ? `${owner}’s Loam` : (hostName || 'Another Loam')
+    if (!file.row) file.row = { kind: 'file', root: file.root, path: file.path, capabilities: {} }
+    file.row.name = info.title || info.filename || file.row.name || 'Shared file'
+    file.row.place = `Shared with me · ${placeWho}`
+    if (info.size != null) file.row.size = info.size
+    const wid = withmeId(file.path)
+    file.row.withme = {
+      ...(d || {}),
+      ...(file.row.withme || {}),
+      ...(wid ? { id: wid } : {}),
+      title: info.title || d?.title || file.row.name,
+      filename: info.filename || d?.filename || '',
+      kind: info.kind || d?.kind || '',
+      label: info.label || d?.label || '',
+      size: info.size ?? d?.size,
+      owner,
+      mode: info.mode || d?.mode || 'view',
+      collab: Boolean(info.collab),
+      state: 'ok',
+    }
+  }
+
   function loadWithMeFile(files, file) {
     const key = `${file.root}:${file.path}`
     const wid = withmeId(file.path)
-    const entry = { key, wid, status: 'loading', info: null, error: '' }
+    const entry = { key, fileId: file.id, wid, status: 'loading', info: null, error: '' }
     wmViews.set(files, entry)
     const cur = () => wmViews.get(files)
     if (!wid) { entry.status = 'missing'; return entry }
@@ -302,9 +333,7 @@ export function activate(loam) {
         d.filename = info.filename || d.filename
         d.title = info.title || d.title
       }
-      if (file.row?.withme) {
-        Object.assign(file.row.withme, { collab: Boolean(info.collab), mode: info.mode || file.row.withme.mode })
-      }
+      syncWithMeRow(file, info, d)
       host.schedule?.()
     }).catch((err) => {
       if (disposed || cur() !== entry) return
@@ -320,23 +349,51 @@ export function activate(loam) {
     return entry
   }
 
+  function renderSideHeader(c, { label, location, actions = [], includeMenu = true } = {}) {
+    const sp = c.options?.sideChrome
+    if (!sp) return null
+    if (typeof sp.header === 'function') {
+      return sp.header({ label, location, actions, includeMenu })
+    }
+    const H = loam.ui.h
+    const controls = typeof sp.controls === 'function' ? sp.controls() : [null, null, sp.closeButton?.() || null]
+    return H('header', { class: 'side-head' },
+      sp.back?.() || null,
+      H('span', { class: 'side-face', 'aria-hidden': 'true' }, icon('file', 20)),
+      H('div', { class: 'side-heading' },
+        H('strong', { text: label ?? sp.label ?? 'Shared file' }),
+        H('span', { text: location ?? sp.location ?? '', title: location ?? sp.location ?? '' })),
+      ...(actions || []).filter(Boolean),
+      ...controls.filter(Boolean))
+  }
+
   function withMeState(entry, c) {
     const H = loam.ui.h
     const d = withme.byId(entry.wid)
+    const side = Boolean(c.options?.side && c.options?.sideChrome)
     const title = d?.title || 'This file'
     const go = c.options.go || host.goFiles
-    const remove = d ? H('button', { type: 'button', onclick: async () => { await withme.remove(d); go?.(ROOT_ID, '') } }, 'Remove it') : null
-    const back = H('button', { type: 'button', class: entry.status === 'down' ? '' : 'go primary', onclick: () => go?.(ROOT_ID, '') }, 'Back to Shared')
+    const leaveSide = () => c.options?.sideChrome?.actions?.()?.close?.run?.()
+    const remove = d ? H('button', { type: 'button', onclick: async () => { await withme.remove(d); if (side) leaveSide(); else go?.(ROOT_ID, '') } }, 'Remove it') : null
+    const back = side
+      ? H('button', { type: 'button', class: entry.status === 'down' ? '' : 'go primary', onclick: leaveSide }, 'Close panel')
+      : H('button', { type: 'button', class: entry.status === 'down' ? '' : 'go primary', onclick: () => go?.(ROOT_ID, '') }, 'Back to Shared')
     const say = {
       gone: ['No longer shared', `${d?.owner || 'Its owner'} turned off the link to “${title}”, or it expired. Nothing of it is kept here.`, [remove, back]],
       missing: ['Not in Shared with me', 'This file was removed from Shared with me on this Loam.', [back]],
       down: ['Couldn’t open it just now', entry.error || 'Its Loam didn’t answer.', [H('button', { type: 'button', class: 'go primary', onclick: () => entry.retry?.() }, 'Try again'), back]],
     }[entry.status] || ['', '', []]
-    return H('div', { key: `sharing:state:${entry.key}:${entry.status}`, class: 'sh-wm-host' },
+    const hostBox = H('div', { class: 'sh-wm-host' },
       H('div', { class: 'sh-wm-state', role: 'status' },
         H('span', { class: 'sh-wm-glyph' }, icon(entry.status === 'down' ? 'changed' : 'people', 22)),
         H('h2', { text: say[0] }), H('p', { text: say[1] }),
         H('div', { class: 'sh-wm-acts' }, ...say[2].filter(Boolean))))
+    if (side) {
+      return H('div', { key: `sharing:state:${entry.key}:${entry.status}`, class: 'fs-file sh-wm-file wide in-side' },
+        renderSideHeader(c, { label: d?.title || c.file?.row?.name || 'Shared file', location: 'Shared with me', includeMenu: Boolean(d) }),
+        hostBox)
+    }
+    return H('div', { key: `sharing:state:${entry.key}:${entry.status}`, class: 'fs-file sh-wm-file' }, hostBox)
   }
 
   function renderWithMeBody(entry, H) {
@@ -401,55 +458,91 @@ export function activate(loam) {
       const H = loam.ui.h
       const key = `${c.file.root}:${c.file.path}`
       let cur = wmViews.get(c.files)
-      if (!cur || cur.key !== key) cur = loadWithMeFile(c.files, c.file)
+      if (!cur || cur.key !== key || cur.fileId !== c.file.id) cur = loadWithMeFile(c.files, c.file)
       if (['gone', 'down', 'missing'].includes(cur.status)) return withMeState(cur, c)
+      const wide = Boolean(c.options?.wide)
+      const side = Boolean(c.options?.side && c.options?.sideChrome)
+      const d = withme.byId(cur.wid)
       if (cur.status !== 'ready') {
-        return H('div', { key: `sharing:opening:${key}`, class: 'fs-quiet sh-opening', text: 'Opening…' })
+        if (side) {
+          const from = d ? `Shared with me · ${d.owner || d.host || 'Another Loam'}` : 'Shared with me'
+          return H('div', { key: `sharing:opening:${key}`, class: 'fs-file sh-wm-file wide in-side' },
+            renderSideHeader(c, { label: d?.title || c.file.row?.name || 'Shared file', location: from, includeMenu: false }),
+            H('div', { class: 'fs-quiet sh-opening', text: 'Opening…' }))
+        }
+        return H('div', { key: `sharing:opening:${key}`, class: `fs-file sh-wm-file${wide ? ' wide' : ''}` },
+          H('div', { class: 'fs-quiet sh-opening', text: 'Opening…' }))
       }
       const info = cur.info
-      const d = withme.byId(cur.wid)
-      const wide = Boolean(c.options?.wide)
+      syncWithMeRow(c.file, info, d)
       const go = c.options.go || host.goFiles
       const dlUrl = `${BASE}withme/${cur.wid}/download`
+      const ownerText = info.owner || d?.owner || d?.host || 'Another Loam'
+      const fromText = `Shared with me · ${ownerText}`
+      const modeText = MODE_WORD[info.mode] || 'View'
+      const metaText = [info.label, formatBytes(info.size), modeText].filter(Boolean).join(' · ')
 
-      // Ask `files.viewer` slot `panel` so Comments attaches its whole-file comments panel seamlessly.
-      const panels = c.files?.registry?.draw?.('files.viewer', {
-        slot: 'panel',
-        files: c.files,
-        file: c.file,
-        options: c.options,
-      }) || []
-      const panelActions = []
-      const panelNodes = []
-      for (const p of panels) {
-        if (!p) continue
-        if (p instanceof Node || p.__keep) panelNodes.push(p)
-        else {
-          if (p.action) panelActions.push(p.action)
-          if (p.node) panelNodes.push(p.node)
-        }
+      // Use core's hosted companion-panel controller so whole-file Comments gets
+      // the unified toggle with count badge, desktop column / narrow drawer / phone
+      // bottom sheet, close ×, Escape, auto-open, and per-device persistence.
+      const hosted = typeof c.files?.hostPanels === 'function'
+        ? c.files.hostPanels(c.file, { wide, side, go, home: c.options?.home, close: c.options?.close })
+        : null
+      const panelActions = hosted ? hosted.actions : []
+
+      let head
+      let mainCol
+      if (side) {
+        const dlAction = H('a', {
+          class: 'iconbtn ghost sh-wm-dl sh-wm-dl-icon',
+          href: dlUrl,
+          download: info.filename || 'file',
+          title: 'Download',
+          'aria-label': 'Download',
+        }, icon('download', 17))
+        head = renderSideHeader(c, {
+          label: info.title || info.filename,
+          location: [fromText, modeText].filter(Boolean).join(' · '),
+          actions: [...panelActions, dlAction],
+          includeMenu: true,
+        })
+        mainCol = [renderWithMeBody(cur, H)]
+      } else {
+        const dlAction = H('a', {
+          class: 'pillbtn content-mark sh-wm-dl',
+          href: dlUrl,
+          download: info.filename || 'file',
+          title: 'Download',
+          'aria-label': 'Download',
+        }, icon('download', 15), H('span', { class: 'sh-wm-dl-lbl', text: 'Download' }))
+        const moreBtn = d ? H('button', {
+          type: 'button',
+          class: 'iconbtn ghost sh-wm-more',
+          title: 'This file',
+          'aria-label': 'This file',
+          onclick: () => c.files.itemsMenu(withme.rowOf(d), withme.menuItems(d, go, { inViewer: true })),
+        }, icon('dots', 18)) : null
+        head = H('div', { class: 'sh-wm-head' },
+          wide ? H('span', { class: 'sh-wm-from', text: fromText }) : null,
+          H('span', { class: 'sh-grow' }),
+          H('div', { class: 'sh-wm-head-acts' }, ...panelActions, dlAction, moreBtn))
+        mainCol = [
+          H('div', { class: 'fs-titles sh-wm-titles' },
+            !wide ? H('div', { class: 'sh-wm-from-sub', text: fromText }) : null,
+            H('div', { class: 'display fs-edtitle', text: info.title || info.filename }),
+            H('div', { class: 'fs-sub', text: metaText })),
+          renderWithMeBody(cur, H),
+        ]
       }
 
-      const head = H('div', { class: 'fs-head sh-wm-head' },
-        H('span', { class: 'sh-wm-from', text: `Shared with me · ${info.owner || d?.owner || d?.host || 'Another Loam'}` }),
-        H('span', { class: 'sh-grow' }),
-        ...panelActions,
-        H('a', { class: 'pillbtn content-mark', href: dlUrl, download: info.filename || 'file' }, icon('download', 14), 'Download'))
+      const hasPanel = hosted ? hosted.hasPanel : false
+      const anyOpen = hosted ? hosted.anyOpen : false
+      const bodyNodes = hosted ? hosted.render(mainCol) : mainCol
 
-      const mainCol = [
-        H('div', { class: 'fs-titles' },
-          H('div', { class: 'display fs-edtitle', text: info.title || info.filename }),
-          H('div', { class: 'fs-sub', text: [info.label, formatBytes(info.size), MODE_WORD[info.mode] || 'View'].filter(Boolean).join(' · ') })),
-        renderWithMeBody(cur, H),
-      ]
-
-      return H('div', { class: `fs-file sh-wm-file${wide ? ' wide' : ''}${panelNodes.length ? ' has-panel' : ''}`, key: `sharing:view:${key}` },
-        head,
-        ...(panelNodes.length
-          ? [H('div', { class: 'fs-split', key: 'sh:split' },
-              H('div', { class: 'fs-main-col', key: 'sh:main' }, ...mainCol),
-              ...panelNodes.map((node, i) => H('aside', { class: 'fs-side-panel', key: `sh:panel:${i}` }, node)))]
-          : mainCol))
+      return H('div', {
+        class: `fs-file sh-wm-file sh-wm-kind-${info.kind || 'other'}${wide ? ' wide' : ''}${side ? ' in-side' : ''}${hasPanel ? ' has-panel' : ''}${anyOpen ? ' panel-open' : ''}`,
+        key: `sharing:view:${key}`,
+      }, head, ...bodyNodes)
     },
   })
 

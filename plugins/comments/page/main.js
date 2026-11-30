@@ -64,6 +64,7 @@ export function activate(loam) {
   const isPanelFile = (file) => {
     if (!file || file.error || file.loading || !file.path) return false
     if (/\.(md|markdown)$/i.test(file.path)) return false
+    if (file.row?.withme?.kind === 'markdown') return false
     if (file.root === 'vault') return true
     if (isRemote(file)) return file.row?.withme?.collab !== false
     return false
@@ -289,7 +290,24 @@ export function activate(loam) {
       cur.renameField = c.renameField || null
       if (cur.status === 'down') return null // fall through cleanly to Sharing or builtin viewer
       const h = loam.ui.h
-      if (cur.status !== 'ready') return h('div', { key: `comments:opening:${key}`, class: 'fs-quiet dc-opening', text: 'Opening…' })
+      if (cur.status !== 'ready') {
+        const sp = c.options?.side ? c.options.sideChrome : null
+        if (sp) {
+          const head = typeof sp.header === 'function'
+            ? sp.header({ includeMenu: false })
+            : h('header', { class: 'side-head' },
+                sp.back?.() || null,
+                h('span', { class: 'side-face', 'aria-hidden': 'true' }, glyph('file', 20)),
+                h('div', { class: 'side-heading' },
+                  h('strong', { text: sp.label || 'Opening…' }),
+                  h('span', { text: sp.location || '', title: sp.location || '' })),
+                sp.closeButton?.() || null)
+          return h('div', { key: `comments:opening:${key}`, class: 'fs-file wide in-side' },
+            head,
+            h('div', { class: 'fs-quiet dc-opening', text: 'Opening…' }))
+        }
+        return h('div', { key: `comments:opening:${key}`, class: 'fs-quiet dc-opening', text: 'Opening…' })
+      }
       const ed = cur.editor
       ed.setSlots({ take: c.options.take || null, player: c.options.readAloud?.player || null })
       ed.setPhone(!c.options.wide || (ed.dom.clientWidth > 0 && ed.dom.clientWidth < COMPACT_PX))
@@ -304,14 +322,21 @@ export function activate(loam) {
     const { files, file } = c
     const key = `${file.root}:${file.path}`
     let cur = panels.get(files)
-    if (cur && cur.key === key) return cur
+    if (cur && cur.key === key) {
+      cur.file = file
+      if (cur.fileId !== file.id) {
+        cur.fileId = file.id
+        cur.panel?.reload?.()
+      }
+      return cur
+    }
     closePanel(cur)
     const remote = isRemote(file)
     const wid = remote ? withmeId(file.path) : null
     const api = remote
       ? docApi({ base: `${BASE}remote/${wid}/` })
       : docApi({ base: BASE, root: file.root, path: file.path })
-    const entry = { key, count: 0, panel: null, files, file }
+    const entry = { key, fileId: file.id, count: 0, panel: null, files, file }
     entry.panel = createCommentsPanel({
       api,
       face,
@@ -323,7 +348,12 @@ export function activate(loam) {
         }
       },
       onGone: remote ? () => {
-        if (file.row?.withme) file.row.withme.collab = false
+        if (!entry.file.row) entry.file.row = { kind: 'file', root: entry.file.root, path: entry.file.path, capabilities: {} }
+        entry.file.row.withme = { ...(entry.file.row.withme || {}), collab: false }
+        if (panels.get(files) === entry) {
+          closePanel(entry)
+          panels.delete(files)
+        }
         host.schedule?.()
       } : null,
     })

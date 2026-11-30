@@ -55,6 +55,9 @@ export function panelAncestors(url) {
   if (folder?.root === 'system') return []
   if (folder?.root === 'loam') return [filesHref(null), filesHref('vault')]
   if (folder?.root) {
+    if (folder.root.startsWith('@')) {
+      return folder.path ? [filesHref(null), filesHref(folder.root)] : [filesHref(null)]
+    }
     const parts = folder.path.split('/').filter(Boolean)
     return [filesHref(null), ...parts.map((_, i) => filesHref(folder.root, parts.slice(0, i).join('/')))]
   }

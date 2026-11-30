@@ -5,9 +5,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { installDom } from './fakedom.js'
-import { createFiles, folderView, addSheet } from '../public/files.js'
+import { createFiles, folderView, addSheet, filesHref } from '../public/files.js'
 import { createCoreRegistry } from '../public/core-registrations.js'
-import { itemDescriptor, itemHref, itemFromURL } from '../public/panel-items.js'
+import { itemDescriptor, itemHref, itemFromURL, panelAncestors } from '../public/panel-items.js'
 import { h } from '../public/ui.js'
 
 installDom()
@@ -80,4 +80,15 @@ test("a row's own menu replaces a file's: core draws its items and runs the one 
   rows[0].click()
   assert.deepEqual(ran, [['open', 'with-me/w-abcdefghij.md']])
   assert.equal(files.st.sheet, null)
+})
+
+test('a cold plugin-root file URL resolves Back ancestors to the plugin root rather than synthetic intermediate segments', () => {
+  assert.deepEqual(
+    panelAncestors(new URL('https://loam.example/files/@sharing/with-me/w-abcdefghij.html')),
+    ['/files', filesHref('@sharing')],
+  )
+  assert.deepEqual(
+    panelAncestors(new URL('https://loam.example/files/@sharing')),
+    ['/files'],
+  )
 })

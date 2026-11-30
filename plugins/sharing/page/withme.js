@@ -101,9 +101,19 @@ export function createWithMe({ base, root, schedule, toast, side, registry, agen
       H('div', { class: 'fs-words' }, H('div', { class: 'fs-name', text: r.name }), H('div', { class: 'fs-meta', text: extras.meta })))
   }
 
-  function menuItems(d, go) {
+  function triggerDownload(wid, filename = 'file') {
+    const a = document.createElement('a')
+    a.href = `${base}withme/${wid}/download`
+    a.download = filename || 'file'
+    a.style.display = 'none'
+    document.body.append(a)
+    a.click()
+    setTimeout(() => a.remove(), 500)
+  }
+
+  function menuItems(d, go, { inViewer = false, side: inSide = false } = {}) {
     const r = rowOf(d)
-    const sideOk = side?.()?.available?.()
+    const sideOk = !inSide && side?.()?.available?.()
     const extras = registry?.draw?.('files.share', {
       slot: 'withme-menu',
       doc: d,
@@ -111,8 +121,9 @@ export function createWithMe({ base, root, schedule, toast, side, registry, agen
       agentName,
     }) || []
     return [
-      { id: 'open', label: 'Open', icon: (s) => icon('file', s), run: () => go(root, r.path, { isFile: true, row: r }) },
+      !inViewer && !inSide ? { id: 'open', label: 'Open', icon: (s) => icon('file', s), run: () => go(root, r.path, { isFile: true, row: r }) } : null,
       sideOk ? { id: 'side', label: 'Open to the side', icon: 'panelRight', run: () => side().openSide({ kind: 'file', root, path: r.path, row: r }) } : null,
+      inViewer || inSide ? { id: 'download', label: 'Download', icon: (s) => icon('download', s), run: () => triggerDownload(d.id, d.filename) } : null,
       { id: 'copy', label: 'Copy link', icon: (s) => icon('link', s), run: () => copyLink(d) },
       ...extras,
       { id: 'remove', label: 'Remove', icon: (s) => icon('trash', s), danger: true, sub: 'Forgets the link and password here. Nothing changes for the owner.', run: () => remove(d) },
@@ -273,5 +284,5 @@ export function createWithMe({ base, root, schedule, toast, side, registry, agen
     }
   }
 
-  return { st, load, section, byId, openAdd, remove, req, menuItems, rowOf }
+  return { st, load, section, byId, openAdd, remove, req, menuItems, rowOf, triggerDownload }
 }

@@ -156,14 +156,20 @@ export function mountSidePanel(base, activityOptions) {
     const location = f ? (f.plugin ? f.row?.place ?? ownRoot?.name ?? f.root : [ROOT_LOOK[f.root]?.name ?? f.root, ...splitPath(parentOf(f.path))].join(' / ')) : ''
     return { label, location }
   }
-  function header(fileActions) {
+  function renderSideHeader({ label: customLabel, location: customLocation, actions = [], includeMenu = true } = {}) {
     const at = item(), f = host.files.st.file
-    const { label, location } = sideLabel(f, at)
+    const fallback = sideLabel(f, at)
+    const label = customLabel ?? fallback.label
+    const location = customLocation ?? fallback.location
     const controls = base.panels.controls()
+    const extra = Array.isArray(actions) ? actions.filter(Boolean) : [actions].filter(Boolean)
     return h('header', { class: 'side-head' },
       base.backButton('side'), h('span', { class: 'side-face', 'aria-hidden': 'true' }, icon.file(20)),
       h('div', { class: 'side-heading' }, h('strong', { text: label }), h('span', { text: location, title: location })),
-      fileActions, controls[0], controls[1], f ? h('button', { class: 'iconbtn ghost', title: 'Item actions', 'aria-label': 'Item actions', onclick: () => openFileMenu(host.files, f, host.filesHome(), { side: true }) }, icon.dots(18)) : null, controls[2])
+      ...extra, controls[0], controls[1], includeMenu && f ? h('button', { class: 'iconbtn ghost', title: 'Item actions', 'aria-label': 'Item actions', onclick: () => openFileMenu(host.files, f, host.filesHome(), { side: true }) }, icon.dots(18)) : null, controls[2])
+  }
+  function header(fileActions) {
+    return renderSideHeader({ actions: fileActions })
   }
   function view() {
     const f = host.files.st.file
@@ -191,7 +197,9 @@ export function mountSidePanel(base, activityOptions) {
       location,
       back: () => base.backButton('side'),
       actions: () => base.panels.panelActions(),
+      controls: () => base.panels.controls(),
       closeButton: () => base.panels.controls().at(-1),
+      header: (opts = {}) => renderSideHeader(opts),
     }
     const sideFallbackHeader = () => {
       const parts = fileHeaderParts(host.files, f, { wide: true, side: true, go: host.goFiles, home: host.filesHome(), readAloud: fileTools?.readAloud })

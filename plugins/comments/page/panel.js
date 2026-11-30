@@ -68,9 +68,9 @@ export function createCommentsPanel({
   const canResolve = (n) => {
     if (readOnly || !st.doc?.me) return false
     if (st.doc?.can?.resolve_any) return true
-    return samePerson(n.author, st.doc.me)
+    return canComment() && samePerson(n.author, st.doc.me)
   }
-  const isMine = (author) => !readOnly && Boolean(st.doc?.me) && samePerson(author, st.doc.me)
+  const isMine = (author) => canComment() && Boolean(st.doc?.me) && samePerson(author, st.doc.me)
   const openNotes = () => (st.doc?.notes || []).filter(n => n.state === 'open')
   const closedNotes = () => (st.doc?.notes || []).filter(n => n.state !== 'open')
 
@@ -105,7 +105,7 @@ export function createCommentsPanel({
   }
 
   async function poll() {
-    if (st.destroyed || st.loading || st.busy || document.hidden) return
+    if (st.destroyed || st.loading || st.busy || document.hidden || !dom.isConnected) return
     try {
       const r = await api.revision()
       if (st.destroyed) return

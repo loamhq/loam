@@ -33,9 +33,9 @@ import { ownerInitial } from './owner.js'
 import { emptyState } from './empty-state.js'
 import { copyText } from './clipboard.js'
 import { markdown, safeHref, anchorOf, toggleTask } from './markdown.js'
-import { createPanelState, resetPanelState, resolveFilePanels, renderHostedPanels } from './file-panel.js'
+import { createPanelState, resetPanelState, resolveFilePanels, renderHostedPanels, hostFilePanels } from './file-panel.js'
 
-export { anchorOf }
+export { anchorOf, hostFilePanels }
 export const FILES_LOCATION_HIDDEN = 'That location is no longer shown.'
 
 export function copyLinkLabel(resource) {
@@ -1768,6 +1768,7 @@ export function createFiles({
 
   const controller = { registry, st, schedule, panelPref, pluginRoot, pathLabels, itemsMenu, stat, readText, ago: when, beginRename, cancelRename, editRename, rename, applyRename, focusRename, beginMove, browseMove, confirmMove, canDeleteFile, beginDelete, confirmDelete, holdSavesForDelete, removeDeletedFile, refreshContainingFolder, revealOpen, shortcutMenu, openShortcut, loadLive, copyLink, resourceMenu, downloadArchive, loadRoots, loadRecent, setRecentWho, showMoreRecent, toggleRecentGroup, togglePinsExpanded, loadFolder, show, openFile, closeFile, edit, save, tick, askOverwrite, reload, setMode, create, dirty, guard, own, resumeOwner, q, setUploadLimits, upload, retryUpload, openUploaded, openDaily, newInbox }
   controller.renameField = (resource = st.file?.row, { slot = 'title', compact = false, live = false } = {}) => renameField(controller, resource, slot, { compact, live })
+  controller.hostPanels = (file = st.file, options = {}) => hostFilePanels(controller, file, options)
   return controller
 }
 
@@ -2493,7 +2494,7 @@ export function fileHeaderParts(files, f, { wide = true, side = false, close = n
 export function openFileMenu(files, f, home, { openFolder = null, side = false, includeDelete = true } = {}) {
   if (!f) return
   const ownRoot = f.plugin ? files.pluginRoot?.(f.root) : null
-  if (ownRoot?.menu) return files.itemsMenu(f.row, ownRoot.menu(f.path))
+  if (ownRoot?.menu) return files.itemsMenu(f.row, ownRoot.menu(f.path, { side }))
   return files.resourceMenu({ ...f.row, root: f.root, path: f.path, kind: 'file' }, home, { openFolder, side, viewer: true, includeDelete })
 }
 
