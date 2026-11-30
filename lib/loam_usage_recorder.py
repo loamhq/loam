@@ -1,10 +1,11 @@
 """Per-minute, numbers-only box usage recorder and optional outbound batch pusher.
 
 Every Loam install keeps a bounded local record under ``<state>/usage/``:
-one-minute samples of host resources (RAM, swap, CPU, load, root and data-disk
-space) and Loam activity counts (live and busy chat sessions, engineer jobs,
-wakes, crons, browser awake/asleep), plus countable events (memory waits,
-session memory evictions, OOM kills, and broker/host/app restarts).
+one-minute samples of host resources (RAM, swap, CPU, load, PSI pressure-stall
+shares, root and data-disk space) and Loam activity counts (live and busy chat
+sessions, thread messages written, active agents, engineer jobs, wakes, crons,
+browser awake/asleep, non-core owner services and sites), plus countable events
+(memory waits, session memory evictions, OOM kills, and broker/host/app restarts).
 
 Privacy invariant: numbers, booleans, UTC timestamps and closed enums only. No
 file names, thread titles, message text, agent names, vault paths, prompts,
@@ -29,6 +30,7 @@ import errno
 import fcntl
 import gzip
 import json
+import math
 import os
 import re
 import socket
@@ -63,7 +65,7 @@ LIMITS_SEEN_CAP = 2000
 ARCHIVE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-(\d+)-(\d+)\.jsonl\.gz$")
 
 # Strict schema allowlists — every record written or sent is checked against these.
-SAMPLE_KEYS = frozenset({
+SAMPLE_REQUIRED_KEYS = frozenset({
     "type", "seq", "ts", "interval_s",
     "mem_total_mb", "mem_used_mb", "mem_available_mb",
     "swap_total_mb", "swap_used_mb",
@@ -72,7 +74,33 @@ SAMPLE_KEYS = frozenset({
     "disk_data_total_mb", "disk_data_used_mb",
     "chats_live", "chats_busy", "jobs", "wakes", "crons", "browser_up",
     "owner_services_up", "owner_sites",
+    "messages", "agents",
 })
+SAMPLE_OPTIONAL_KEYS = frozenset({
+    "psi_cpu_some", "psi_mem_some", "psi_io_some",
+})
+SAMPLE_KEYS = SAMPLE_REQUIRED_KEYS | SAMPLE_OPTIONAL_KEYS
+
+PSI_RESOURCES: tuple[tuple[str, str], ...] = (
+    ("cpu", "psi_cpu_some"),
+    ("memory", "psi_mem_some"),
+    ("io", "psi_io_some"),
+)
+
+# Wire-compatibility fallback tiers when pushing to an older loam-usage/1
+# collector that rejects newly added optional fields with HTTP 400.
+COMPAT_NEW_SAMPLE_KEYS = frozenset({
+    "messages", "agents", "psi_cpu_some", "psi_mem_some", "psi_io_some",
+})
+COMPAT_ALL_OPTIONAL_SAMPLE_KEYS = COMPAT_NEW_SAMPLE_KEYS | frozenset({
+    "owner_services_up", "owner_sites",
+})
+COMPAT_TIERS: tuple[frozenset[str], ...] = (
+    frozenset(),
+    COMPAT_NEW_SAMPLE_KEYS,
+    COMPAT_ALL_OPTIONAL_SAMPLE_KEYS,
+)
+COMPAT_RETRY_S = 3600
 
 CORE_APP_NAMES = frozenset({"loam-ui", "files", "vault"})
 CORE_DEPLOY_NAMES = frozenset({"loam-ui", "files", "vault", "login"})
@@ -290,7 +318,7 @@ def validate_record(row: dict) -> None:
 
     if rtype == "sample":
         extra = set(row) - SAMPLE_KEYS
-        missing = SAMPLE_KEYS - set(row)
+        missing = SAMPLE_REQUIRED_KEYS - set(row)
         if extra or missing:
             raise ValueError(f"sample keys mismatch: extra={extra} missing={missing}")
         int_fields = (
@@ -298,6 +326,7 @@ def validate_record(row: dict) -> None:
             "swap_total_mb", "swap_used_mb",
             "chats_live", "chats_busy", "jobs", "wakes", "crons",
             "owner_services_up", "owner_sites",
+            "messages", "agents",
         )
         for k in int_fields:
             if not _is_int(row[k]) or row[k] < 0:
@@ -313,8 +342,13 @@ def validate_record(row: dict) -> None:
                 raise ValueError(f"sample.{k} must be non-negative int or None, got {v!r}")
         for k in ("cpu_pct", "load_1m", "load_5m"):
             v = row[k]
-            if v is not None and (not _is_num(v) or v < 0):
+            if v is not None and (not _is_num(v) or not math.isfinite(float(v)) or float(v) < 0):
                 raise ValueError(f"sample.{k} must be non-negative number or None, got {v!r}")
+        for k in ("psi_cpu_some", "psi_mem_some", "psi_io_some"):
+            if k in row:
+                v = row[k]
+                if not _is_num(v) or not math.isfinite(float(v)) or float(v) < 0.0 or float(v) > 100.0:
+                    raise ValueError(f"sample.{k} must be finite number in 0..100, got {v!r}")
         if not isinstance(row["browser_up"], bool):
             raise ValueError(f"sample.browser_up must be bool, got {row['browser_up']!r}")
         return
@@ -426,6 +460,118 @@ def read_loadavg(path: Path = Path("/proc/loadavg")) -> tuple[float | None, floa
     except (OSError, ValueError):
         pass
     return None, None
+
+
+def _parse_psi_some_total(text: str) -> int | None:
+    """Parse ``total=<microseconds>`` from the ``some`` line of a ``/proc/pressure/*`` file."""
+    for line in text.splitlines():
+        if line.startswith("some "):
+            for token in line.split()[1:]:
+                if token.startswith("total="):
+                    val = token[6:]
+                    if val.isdigit():
+                        return int(val)
+            break
+    return None
+
+
+def read_psi_some_totals(pressure_dir: Path | None = Path("/proc/pressure")) -> dict[str, int]:
+    """Read cumulative ``some`` stall microseconds from ``/proc/pressure/{cpu,memory,io}``.
+
+    Returns only the resources whose files exist and parse cleanly. Missing
+    pressure files (old kernel or container without PSI) are omitted cleanly.
+    """
+    if pressure_dir is None:
+        return {}
+    totals: dict[str, int] = {}
+    for filename, field in PSI_RESOURCES:
+        try:
+            text = (pressure_dir / filename).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        val = _parse_psi_some_total(text)
+        if val is not None:
+            totals[field] = val
+    return totals
+
+
+def read_active_agents(workspaces_dir: Path | None) -> int:
+    """Count active (non-archived) agents under ``workspaces_dir``.
+
+    Returns a non-negative integer count only — never agent names or metadata.
+    """
+    if workspaces_dir is None:
+        return 0
+    try:
+        entries = list(workspaces_dir.iterdir())
+    except OSError:
+        return 0
+    count = 0
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        card_path = entry / "agent.json"
+        if not card_path.is_file():
+            continue
+        try:
+            data = json.loads(card_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if isinstance(data, dict) and data.get("archived"):
+            continue
+        count += 1
+    return count
+
+
+def message_counter_path(directory: Path | str | None = None) -> Path:
+    """Path to the monotonic numbers-only thread message counter file."""
+    return usage_dir(directory) / "messages.count"
+
+
+def read_message_counter(path: Path | str | None = None) -> int:
+    """Read the monotonic integer count of messages written to threads.
+
+    Reads only an integer; never touches thread records, titles, or text.
+    """
+    target = Path(path) if path is not None else message_counter_path()
+    try:
+        raw = target.read_text(encoding="utf-8").strip()
+        if raw.isdigit():
+            return int(raw)
+    except OSError:
+        pass
+    return 0
+
+
+def increment_message_counter(count: int = 1, *, path: Path | str | None = None) -> int:
+    """Atomically add ``count`` to the monotonic thread message counter.
+
+    Takes only an integer delta — never message text, thread IDs, or agent
+    names — and writes only a single decimal integer to ``messages.count``.
+    """
+    delta = int(count)
+    target = Path(path) if path is not None else message_counter_path()
+    if delta <= 0:
+        return read_message_counter(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.with_name(f"{target.name}.lock")
+    with lock_path.open("a+", encoding="utf-8") as lk:
+        fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
+        try:
+            cur = read_message_counter(target)
+            nxt = cur + delta
+            fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(f"{nxt}\n")
+                    fh.flush()
+                os.replace(tmp, target)
+            finally:
+                tmp.unlink(missing_ok=True)
+            return nxt
+        finally:
+            fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
 
 
 def read_disk_mb(path: Path) -> tuple[int | None, int | None]:
@@ -1080,6 +1226,7 @@ class UsageRecorder:
         vmstat_path: Path = Path("/proc/vmstat"),
         loadavg_path: Path = Path("/proc/loadavg"),
         proc_dir: Path = Path("/proc"),
+        pressure_dir: Path | None = None,
         root_disk_path: Path = Path("/"),
         data_disk_path: Path | None = None,
         app_slice_dir: Path | None = None,
@@ -1088,6 +1235,8 @@ class UsageRecorder:
         gateway_json_path: Path | None = None,
         sites_dir: Path | None = None,
         deploy_dir: Path | None = None,
+        workspaces_dir: Path | None = None,
+        messages_counter_path: Path | None = None,
         browser_state_path: Path | None = None,
         limits_events_path: Path | None = None,
         chats_provider: Callable[[], tuple[int, int]] | None = None,
@@ -1101,6 +1250,7 @@ class UsageRecorder:
         self.vmstat_path = Path(vmstat_path)
         self.loadavg_path = Path(loadavg_path)
         self.proc_dir = Path(proc_dir)
+        self.pressure_dir = Path(pressure_dir) if pressure_dir is not None else (self.proc_dir / "pressure")
         self.root_disk_path = Path(root_disk_path)
         self.data_disk_path = Path(data_disk_path) if data_disk_path is not None else None
         self.app_slice_dir = Path(app_slice_dir) if app_slice_dir is not None else (lc.USER_SLICE / "app.slice")
@@ -1117,6 +1267,16 @@ class UsageRecorder:
         )
         self.sites_dir = Path(sites_dir) if sites_dir is not None else (lc.STATE / "sites")
         self.deploy_dir = Path(deploy_dir) if deploy_dir is not None else (lc.ROOT / "deploy")
+        self.workspaces_dir = (
+            Path(workspaces_dir)
+            if workspaces_dir is not None
+            else Path(os.environ.get("LOAM_AI_LABS") or lc.WORKSPACES)
+        )
+        self.messages_counter_path = (
+            Path(messages_counter_path)
+            if messages_counter_path is not None
+            else (self.store.dir / "messages.count")
+        )
         self.browser_state_path = (
             Path(browser_state_path)
             if browser_state_path is not None
@@ -1211,6 +1371,24 @@ class UsageRecorder:
             core_deploy_names=core_deploys,
             today_utc=utc_day(at),
         )
+        active_agents = read_active_agents(self.workspaces_dir)
+        cur_messages_total = read_message_counter(self.messages_counter_path)
+        prev_messages_total = prev.get("prev_messages_total")
+        if _is_int(prev_messages_total) and prev_messages_total >= 0:
+            if cur_messages_total >= prev_messages_total:
+                messages = cur_messages_total - prev_messages_total
+            else:
+                messages = cur_messages_total
+        else:
+            has_existing_store = (
+                self.store.active_path.exists()
+                or bool(self.store._archive_entries())
+            )
+            if not prev and has_existing_store:
+                messages = 0
+            else:
+                messages = cur_messages_total
+        psi_totals = read_psi_some_totals(self.pressure_dir)
 
         if chats_live is None or chats_busy is None:
             if self.chats_provider is not None:
@@ -1244,6 +1422,24 @@ class UsageRecorder:
         interval_s: int | None = None
         if _is_num(prev_sample_ts) and at >= float(prev_sample_ts):
             interval_s = int(round(at - float(prev_sample_ts)))
+
+        # Per-interval PSI `some` share (%) from cumulative microsecond totals.
+        psi_fields: dict[str, float] = {}
+        prev_psi = prev.get("prev_psi_some")
+        if (
+            isinstance(prev_psi, dict)
+            and _is_num(prev_sample_ts)
+            and (prev_btime is None or btime is None or prev_btime == btime)
+        ):
+            dt_s = at - float(prev_sample_ts)
+            if dt_s > 0.0:
+                dt_us = dt_s * 1_000_000.0
+                for _, field in PSI_RESOURCES:
+                    cur_v = psi_totals.get(field)
+                    prev_v = prev_psi.get(field)
+                    if _is_int(cur_v) and _is_int(prev_v) and cur_v >= prev_v:
+                        pct = 100.0 * (cur_v - prev_v) / dt_us
+                        psi_fields[field] = round(max(0.0, min(100.0, pct)), 2)
 
         pending_bodies: list[tuple[str, dict]] = []
 
@@ -1344,6 +1540,9 @@ class UsageRecorder:
             "browser_up": browser_up,
             "owner_services_up": owner_services_up,
             "owner_sites": owner_sites,
+            "messages": messages,
+            "agents": active_agents,
+            **psi_fields,
         }
         pending_bodies.append(("sample", sample_body))
 
@@ -1354,6 +1553,11 @@ class UsageRecorder:
                 st["prev_btime"] = btime
             if vm_oom is not None:
                 st["prev_vmstat_oom"] = vm_oom
+            st["prev_messages_total"] = cur_messages_total
+            if psi_totals:
+                st["prev_psi_some"] = psi_totals
+            else:
+                st.pop("prev_psi_some", None)
             st["prev_sample_ts"] = at
             st["services"] = merged_services
             st["limits_seen"] = limits_seen_list
@@ -1436,15 +1640,18 @@ def build_wire_batch(
     plan: str | None,
     version: str,
     sent_at: str,
+    strip_sample_keys: frozenset[str] | set[str] | None = None,
 ) -> dict:
     samples: list[dict] = []
     events: list[dict] = []
+    drop = strip_sample_keys or frozenset()
     for row in records:
         rtype = row.get("type")
-        clean = {k: v for k, v in row.items() if k != "type"}
         if rtype == "sample":
+            clean = {k: v for k, v in row.items() if k != "type" and k not in drop}
             samples.append(clean)
         elif rtype == "event":
+            clean = {k: v for k, v in row.items() if k != "type"}
             events.append(clean)
     return {
         "format": WIRE_FORMAT,
@@ -1469,6 +1676,7 @@ class UsagePusher:
         timeout_s: float = PUSH_TIMEOUT_S,
         base_backoff_s: float = BASE_BACKOFF_S,
         max_backoff_s: float = MAX_BACKOFF_S,
+        compat_retry_s: float = COMPAT_RETRY_S,
         max_batch_records: int = MAX_BATCH_RECORDS,
         max_batch_bytes: int = MAX_BATCH_BYTES,
         max_batches_per_run: int = MAX_CATCHUP_BATCHES,
@@ -1481,6 +1689,7 @@ class UsagePusher:
         self.timeout_s = float(timeout_s)
         self.base_backoff_s = float(base_backoff_s)
         self.max_backoff_s = float(max_backoff_s)
+        self.compat_retry_s = max(1.0, float(compat_retry_s))
         self.max_batch_records = max(1, int(max_batch_records))
         self.max_batch_bytes = max(1024, int(max_batch_bytes))
         self.max_batches_per_run = max(1, int(max_batches_per_run))
@@ -1518,6 +1727,8 @@ class UsagePusher:
                 "acked_seq": 0,
                 "consecutive_failures": 0,
                 "next_attempt_at": 0.0,
+                "compat_level": 0,
+                "compat_until": 0.0,
                 "last_push_at": None,
                 "last_error": None,
                 "last_error_at": None,
@@ -1535,6 +1746,10 @@ class UsagePusher:
             }
 
         acked_seq = int(pst.get("acked_seq") or 0)
+        compat_level = int(pst.get("compat_level") or 0)
+        compat_until = float(pst.get("compat_until") or 0.0)
+        if force or at >= compat_until or not (0 <= compat_level < len(COMPAT_TIERS)):
+            compat_level = 0
         total_sent = 0
         batches_sent = 0
 
@@ -1548,14 +1763,20 @@ class UsagePusher:
                 break
 
             batch_max_seq = max(int(r["seq"]) for r in records)
-            envelope = build_wire_batch(
-                records,
-                box_id=cfg.box_id,
-                plan=cfg.plan,
-                version=self.version,
-                sent_at=now_iso(at),
-            )
-            raw = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+
+            def _encode_batch(level: int) -> bytes:
+                envelope = build_wire_batch(
+                    records,
+                    box_id=cfg.box_id,
+                    plan=cfg.plan,
+                    version=self.version,
+                    sent_at=now_iso(at),
+                    strip_sample_keys=COMPAT_TIERS[level],
+                )
+                return json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+
+            raw = _encode_batch(compat_level)
+            used_level = compat_level
 
             try:
                 status, resp_body, retry_after = self.transport(
@@ -1565,6 +1786,29 @@ class UsagePusher:
                     timeout_s=self.timeout_s,
                     version=self.version,
                 )
+                # Backwards compatibility with older loam-usage/1 collectors that
+                # reject newly added optional sample keys with HTTP 400: retry the
+                # same batch without the newer optional keys so the backlog drains
+                # without losing records or endlessly re-sending 400s.
+                if status == 400:
+                    prev_raw = raw
+                    for next_level in range(compat_level + 1, len(COMPAT_TIERS)):
+                        alt_raw = _encode_batch(next_level)
+                        if alt_raw == prev_raw:
+                            continue
+                        prev_raw = alt_raw
+                        status, resp_body, retry_after = self.transport(
+                            cfg.collector_url,
+                            cfg.token,
+                            alt_raw,
+                            timeout_s=self.timeout_s,
+                            version=self.version,
+                        )
+                        if 200 <= status < 300:
+                            used_level = next_level
+                            break
+                        if status != 400:
+                            break
             except Exception as exc:  # noqa: BLE001
                 err = _sanitize_transport_error(exc)
                 self._record_failure(pst, at, err, retry_after=None)
@@ -1584,9 +1828,12 @@ class UsagePusher:
                     acked_seq = batch_max_seq
                 total_sent += len(records)
                 batches_sent += 1
+                compat_level = used_level
                 pst["acked_seq"] = acked_seq
                 pst["consecutive_failures"] = 0
                 pst["next_attempt_at"] = 0.0
+                pst["compat_level"] = compat_level
+                pst["compat_until"] = (at + self.compat_retry_s) if compat_level > 0 else 0.0
                 pst["last_push_at"] = now_iso(at)
                 pst["last_error"] = None
                 pst["last_error_at"] = None

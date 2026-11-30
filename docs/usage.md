@@ -20,9 +20,11 @@ this server only or sent to a collector host.
   (gzip-compressed on UTC day rollover or when `usage.jsonl` reaches 2 MiB).
 - Retention: raw one-minute samples kept for **90 days** (~4–6 MiB compressed),
   with a hard **16 MiB** total-size cap across `usage.jsonl` and `archive/`.
-- State files: `state.json` (sampling cursors and service process identities)
-  and `push.json` (outbound delivery cursor, backoff timer and sanitized error
-  code; never stores the token).
+- State files: `state.json` (sampling cursors and service process identities),
+  `messages.count` (monotonic single-integer counter bumped by
+  `loam_threads.append_once()` on non-system messages; never stores text,
+  thread IDs or names) and `push.json` (outbound delivery cursor, backoff timer,
+  compatibility state and sanitized error code; never stores the token).
 - CLI: `loam usage status`, `loam usage tail`, `loam usage sample`,
   `loam usage push`.
 
@@ -65,6 +67,11 @@ the wire without `type`):
 | `browser_up` | boolean | Whether `loam-browser` is awake (read from `/run/loam-browser/state.json` without waking Docker or the proxy) |
 | `owner_services_up` | integer (`>= 0`) | Running non-core owner services: live `loam-app@<name>.service` cgroups excluding core apps (`loam-ui`, `files`, `vault`, configured `edge.app`), plus live `always_on` plugin servers from `<state>/plugins/gateway.json` (count only, never names; never wakes Docker or runs `systemctl`) |
 | `owner_sites` | integer (`>= 0`) | Non-expired site records in `<state>/sites/*.toml` plus non-core app records in `deploy/*/deploy.toml` (count only, never names) |
+| `messages` | integer (`>= 0`) | Messages written in this Loam's threads during the sample's interval (owner and agents together; system notices excluded), taken by differencing `<state>/usage/messages.count` without scanning thread files or touching message text, thread titles or agent names |
+| `agents` | integer (`>= 0`) | Active (non-archived) agents under `workspaces` (`agent.json` without truthy `archived`; count only, never names) |
+| `psi_cpu_some` | number (`0.0–100.0`, optional) | Share of the sample interval (%) some task was stalled waiting for CPU, differenced from `/proc/pressure/cpu` `some total=` microseconds. Omitted on the first sample, after a reboot, or where the kernel has no `/proc/pressure/cpu` |
+| `psi_mem_some` | number (`0.0–100.0`, optional) | Share of the sample interval (%) some task was stalled waiting on memory (`/proc/pressure/memory` `some total=` delta). Omitted when unavailable |
+| `psi_io_some` | number (`0.0–100.0`, optional) | Share of the sample interval (%) some task was stalled waiting on disk I/O (`/proc/pressure/io` `some total=` delta). Omitted when unavailable |
 
 ## Event fields
 
@@ -149,7 +156,12 @@ plan = "4gb"                                     # optional plan size label
       "crons": 0,
       "browser_up": false,
       "owner_services_up": 0,
-      "owner_sites": 0
+      "owner_sites": 0,
+      "messages": 4,
+      "agents": 3,
+      "psi_cpu_some": 1.25,
+      "psi_mem_some": 0.0,
+      "psi_io_some": 0.42
     }
   ],
   "events": [
@@ -179,3 +191,13 @@ plan = "4gb"                                     # optional plan size label
     30 min; `429` honors integer `Retry-After` up to 60 min). Once the
     collector recovers, the pusher streams up to 20 catch-up batches per beat
     across archived `.jsonl.gz` segments and `usage.jsonl` until caught up.
+  - **Older-collector compatibility (`HTTP 400`):** if a collector rejects a
+    batch with `400` because it does not yet recognize newly added optional
+    sample keys (`messages`, `agents`, `psi_*_some`, and if needed
+    `owner_services_up`, `owner_sites`), the pusher retries that same batch on
+    the wire with those keys stripped while keeping the full record locally.
+    If the stripped batch succeeds (`2xx`), `acked_seq` advances normally and
+    the pusher stays in compatibility mode for 1 hour (or until `--force`),
+    then probes the full schema again so upgraded collectors receive the new
+    fields automatically. If a stripped batch still returns `400`, `acked_seq`
+    stays untouched and normal exponential backoff applies.

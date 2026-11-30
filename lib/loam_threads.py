@@ -1321,7 +1321,19 @@ def append_once(thread_id: str, author: str, text: str, kind: str = "message",
             msg["attachments"] = saved
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(render_message(msg, quoted))
+    if author != "system" and kind != "system" and not extra.get("preset"):
+        _record_message_written()
     return msg, True
+
+
+def _record_message_written() -> None:
+    """Increment the numbers-only box usage message counter. Never passes
+    message text, thread IDs or author names, and never fails a thread write."""
+    try:
+        import loam_usage_recorder as _ur  # noqa: PLC0415
+        _ur.increment_message_counter()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def replace_message(thread_id: str, msg_id: str, new: list[dict]) -> list[dict]:

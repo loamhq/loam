@@ -57,6 +57,7 @@ def write_fake_proc(
     vmstat_oom: int = 0,
     loadavg: str = "0.42 0.31 0.25 1/200 1234",
     pids: dict[int, int] | None = None,
+    pressure: dict[str, tuple[float, int]] | None = None,
 ) -> dict[str, Path]:
     proc = root / "proc"
     proc.mkdir(parents=True, exist_ok=True)
@@ -80,6 +81,16 @@ def write_fake_proc(
     loadavg_p = proc / "loadavg"
     loadavg_p.write_text(loadavg + "\n", encoding="utf-8")
 
+    pressure_dir = proc / "pressure"
+    if pressure is not None:
+        pressure_dir.mkdir(parents=True, exist_ok=True)
+        for res_name, (avg60, total_us) in pressure.items():
+            (pressure_dir / res_name).write_text(
+                f"some avg10={avg60:.2f} avg60={avg60:.2f} avg300={avg60:.2f} total={total_us}\n"
+                f"full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                encoding="utf-8",
+            )
+
     for pid, starttime in (pids or {}).items():
         pdir = proc / str(pid)
         pdir.mkdir(parents=True, exist_ok=True)
@@ -93,6 +104,7 @@ def write_fake_proc(
         "stat": stat,
         "vmstat": vmstat,
         "loadavg": loadavg_p,
+        "pressure": pressure_dir,
     }
 
 
@@ -479,7 +491,7 @@ def test_no_collector_never_connects(tmp: Path) -> None:
         "disk_root_total_mb": 40000, "disk_root_used_mb": 8000,
         "disk_data_total_mb": None, "disk_data_used_mb": None,
         "chats_live": 0, "chats_busy": 0, "jobs": 0, "wakes": 0, "crons": 0, "browser_up": False,
-        "owner_services_up": 0, "owner_sites": 0,
+        "owner_services_up": 0, "owner_sites": 0, "messages": 0, "agents": 0,
     })], now_ts=1795539600.0)
 
     attempts = [0]
@@ -865,6 +877,414 @@ def test_owner_services_and_sites_counts(tmp: Path) -> None:
         check(f"validate_record rejects {bad_field}={bad_val!r}", raised, True)
 
 
+def test_messages_and_agents_counts_and_privacy(tmp: Path) -> None:
+    print("\n-- 7. Thread messages & active agents counts (privacy & zero-content proof) --")
+    import loam_threads as threads  # noqa: PLC0415
+
+    fake = tmp / "msg-agents-case"
+    fake.mkdir()
+    proc = write_fake_proc(fake)
+    app_slice = fake / "empty-slice"
+    app_slice.mkdir()
+
+    # Build isolated workspaces with 2 active agents, 1 archived agent, and non-agent dirs.
+    workspaces = fake / "ai-labs"
+    for name, card in (
+        ("secret-active-one", {"name": "Secret Active One"}),
+        ("secret-active-two", {"name": "Secret Active Two", "archived": None}),
+        ("secret-archived-one", {"name": "Secret Archived One", "archived": {"at": "2026-11-29T00:00:00Z", "by": "owner"}}),
+    ):
+        d = workspaces / name
+        d.mkdir(parents=True)
+        (d / "agent.json").write_text(json.dumps(card), encoding="utf-8")
+    (workspaces / "_shared").mkdir()
+    (workspaces / "commons").mkdir()
+
+    usage_d = fake / "usage"
+    store = ur.UsageStore(usage_d)
+    clock_t = [1795536000.0]
+    rec = ur.UsageRecorder(
+        store,
+        meminfo_path=proc["meminfo"], stat_path=proc["stat"],
+        vmstat_path=proc["vmstat"], loadavg_path=proc["loadavg"],
+        proc_dir=proc["proc"], root_disk_path=fake,
+        app_slice_dir=app_slice, system_app_cgroup_dir=fake / "no-app",
+        workspaces_dir=workspaces,
+        browser_state_path=fake / "no-browser.json",
+        limits_events_path=fake / "no-limits.jsonl",
+        clock=lambda: clock_t[0], vcpus_provider=lambda: 2,
+    )
+
+    # Tick 1 before any messages.
+    s1 = rec.tick()[-1]
+    ur.validate_record(s1)
+    check("sample 1 counts 2 active agents (excludes archived & non-agent dirs)", s1["agents"], 2)
+    check("sample 1 messages is 0 before writes", s1["messages"], 0)
+
+    # Point loam_threads's usage counter at this test's isolated usage_d via LOAM_USAGE_DIR
+    # and write real thread messages containing sensitive canary text, title & names.
+    canaries = [
+        "CANARY_SECRET_OWNER_PROSE_98123",
+        "CANARY_SECRET_AGENT_REPLY_77412",
+        "CANARY_SECRET_BULLETIN_55109",
+        "CANARY_SECRET_THREAD_TITLE_33201",
+        "secret-active-one",
+        "secret-active-two",
+        "secret-archived-one",
+    ]
+    prev_usage_env = os.environ.get("LOAM_USAGE_DIR")
+    os.environ["LOAM_USAGE_DIR"] = str(usage_d)
+    try:
+        meta = threads.create("iris", canaries[3])
+        tid = meta["id"]
+        # Owner message (+1)
+        threads.append(tid, threads.OWNER, canaries[0], submission_id="sub-1")
+        # Duplicate submission_id (+0)
+        _, made_dup = threads.append_once(tid, threads.OWNER, canaries[0], submission_id="sub-1")
+        check("duplicate append_once returns made=False", made_dup, False)
+        # Agent reply (+1)
+        threads.append_once(tid, "iris", canaries[1], journal_reply="sess1/1")
+        # Duplicate journal_reply (+0)
+        threads.append_once(tid, "iris", canaries[1], journal_reply="sess1/1")
+        # Agent bulletin (+1)
+        threads.append_once(tid, "iris", canaries[2], kind="bulletin")
+        # System notice (+0 — excluded)
+        threads.append(tid, "system", "System notice should not count", kind="system")
+        # Preset starter message (+0 — excluded)
+        threads.append(tid, "iris", "Preset welcome should not count", preset=True)
+    finally:
+        if prev_usage_env is None:
+            os.environ.pop("LOAM_USAGE_DIR", None)
+        else:
+            os.environ["LOAM_USAGE_DIR"] = prev_usage_env
+
+    # Archive one more agent before tick 2 -> active agents drops 2 -> 1.
+    (workspaces / "secret-active-two" / "agent.json").write_text(
+        json.dumps({"name": "Secret Active Two", "archived": {"at": "2026-11-30T00:00:00Z"}}),
+        encoding="utf-8",
+    )
+
+    clock_t[0] += 60.0
+    s2 = rec.tick()[-1]
+    ur.validate_record(s2)
+    check("sample 2 messages counts exactly 3 (owner + agent + bulletin; no dup/system/preset)",
+          s2["messages"], 3)
+    check("sample 2 active agents reflects archive change (1)", s2["agents"], 1)
+
+    # Tick 3 with no new messages -> delta returns to 0.
+    clock_t[0] += 60.0
+    s3 = rec.tick()[-1]
+    check("sample 3 messages returns to 0 when quiet", s3["messages"], 0)
+
+    # Deleting state.json recovers cleanly without a bogus historical spike.
+    store.state_path.unlink()
+    clock_t[0] += 60.0
+    s4 = rec.tick()[-1]
+    check("sample 4 after state.json deletion does not replay prior messages", s4["messages"], 0)
+
+    # Zero-content privacy proof: messages.count holds ONLY digits, and zero
+    # canary words/titles/names appear anywhere in usage_d or the wire batch.
+    counter_raw = (usage_d / "messages.count").read_text(encoding="utf-8")
+    check("messages.count contains strictly digits only", counter_raw.strip().isdigit(), True)
+    all_usage_text = "\n".join(
+        p.read_text(encoding="utf-8", errors="ignore")
+        for p in usage_d.rglob("*")
+        if p.is_file() and not p.name.endswith(".gz")
+    )
+    wire_text = json.dumps(ur.build_wire_batch(
+        store.read_after(0), box_id="box-1", plan="2gb", version="0.2.46", sent_at=ur.now_iso()
+    ))
+    leaks = [c for c in canaries if c in all_usage_text or c in wire_text]
+    check("zero message text, thread titles or agent names leak into usage store or wire batch",
+          leaks, [])
+
+    # Privacy guard rejects negative / non-int / bool for messages and agents.
+    for bad_field, bad_val in (
+        ("messages", -1), ("messages", "three"), ("messages", True),
+        ("agents", -1), ("agents", 1.5), ("agents", False),
+    ):
+        raised = False
+        try:
+            ur.validate_record({**s2, bad_field: bad_val})
+        except ValueError:
+            raised = True
+        check(f"validate_record rejects {bad_field}={bad_val!r}", raised, True)
+
+
+def test_psi_pressure_deltas_and_absent_files(tmp: Path) -> None:
+    print("\n-- 8. PSI pressure-stall per-minute deltas, reboot & absent /proc/pressure --")
+    fake = tmp / "psi-case"
+    fake.mkdir()
+    app_slice = fake / "empty-slice"
+    app_slice.mkdir()
+    workspaces = fake / "empty-labs"
+    workspaces.mkdir()
+
+    # Case A: /proc/pressure/{cpu,memory,io} present.
+    # Deliberately set avg60=99.99 so any fallback to avg60 instead of total= delta fails loudly!
+    proc = write_fake_proc(
+        fake,
+        btime=1700000000,
+        pressure={
+            "cpu": (99.99, 10_000_000),
+            "memory": (88.88, 2_000_000),
+            "io": (77.77, 500_000),
+        },
+    )
+    store = ur.UsageStore(fake / "usage")
+    clock_t = [1795536000.0]
+    rec = ur.UsageRecorder(
+        store,
+        meminfo_path=proc["meminfo"], stat_path=proc["stat"],
+        vmstat_path=proc["vmstat"], loadavg_path=proc["loadavg"],
+        proc_dir=proc["proc"], root_disk_path=fake,
+        app_slice_dir=app_slice, system_app_cgroup_dir=fake / "no-app",
+        workspaces_dir=workspaces,
+        browser_state_path=fake / "no-browser.json",
+        limits_events_path=fake / "no-limits.jsonl",
+        clock=lambda: clock_t[0], vcpus_provider=lambda: 1,
+    )
+
+    # Tick 1: baseline only -> PSI keys absent (not null, not smeared avg60).
+    s1 = rec.tick()[-1]
+    ur.validate_record(s1)
+    check("tick 1 omits psi_*_some before baseline exists",
+          ("psi_cpu_some" in s1, "psi_mem_some" in s1, "psi_io_some" in s1),
+          (False, False, False))
+
+    # Tick 2: 60s later -> exact per-minute shares from total= microsecond deltas:
+    # cpu: +12,000,000 us / 60,000,000 us = 20.0%
+    # mem: +3,000,000 us / 60,000,000 us = 5.0%
+    # io:  +150,000 us / 60,000,000 us = 0.25%
+    clock_t[0] += 60.0
+    write_fake_proc(
+        fake,
+        btime=1700000000,
+        pressure={
+            "cpu": (99.99, 22_000_000),
+            "memory": (88.88, 5_000_000),
+            "io": (77.77, 650_000),
+        },
+    )
+    s2 = rec.tick()[-1]
+    ur.validate_record(s2)
+    check("tick 2 computes exact per-minute PSI shares from total= deltas (not avg60)",
+          (s2.get("psi_cpu_some"), s2.get("psi_mem_some"), s2.get("psi_io_some")),
+          (20.0, 5.0, 0.25))
+
+    # Tick 3: stall delta slightly above dt_us clamps cleanly to 100.0; 0 delta gives 0.0.
+    clock_t[0] += 60.0
+    write_fake_proc(
+        fake,
+        btime=1700000000,
+        pressure={
+            "cpu": (99.99, 85_000_000),   # +63s > 60s -> clamp 100.0
+            "memory": (88.88, 5_000_000),  # +0 -> 0.0
+            "io": (77.77, 650_000),        # +0 -> 0.0
+        },
+    )
+    s3 = rec.tick()[-1]
+    ur.validate_record(s3)
+    check("tick 3 clamps >100% to 100.0 and reports 0.0 on idle minute",
+          (s3.get("psi_cpu_some"), s3.get("psi_mem_some"), s3.get("psi_io_some")),
+          (100.0, 0.0, 0.0))
+
+    # Tick 4: host reboot (btime changed, counters reset) -> omits PSI cleanly.
+    clock_t[0] += 60.0
+    write_fake_proc(
+        fake,
+        btime=1700099999,
+        pressure={
+            "cpu": (1.0, 100_000),
+            "memory": (0.0, 0),
+            "io": (0.0, 0),
+        },
+    )
+    s4 = rec.tick()[-1]
+    ur.validate_record(s4)
+    check("reboot omits psi_*_some cleanly without negative/bogus delta",
+          ("psi_cpu_some" in s4, "psi_mem_some" in s4, "psi_io_some" in s4),
+          (False, False, False))
+
+    # Tick 5: partial pressure files (io missing) -> cpu & mem present, io absent.
+    (proc["pressure"] / "io").unlink()
+    clock_t[0] += 60.0
+    write_fake_proc(
+        fake,
+        btime=1700099999,
+        pressure={
+            "cpu": (1.0, 6_100_000),    # +6s / 60s = 10.0%
+            "memory": (0.0, 600_000),   # +0.6s / 60s = 1.0%
+        },
+    )
+    s5 = rec.tick()[-1]
+    ur.validate_record(s5)
+    check("partial /proc/pressure reports present resources and omits missing io",
+          (s5.get("psi_cpu_some"), s5.get("psi_mem_some"), "psi_io_some" in s5),
+          (10.0, 1.0, False))
+
+    # Case B: no /proc/pressure directory at all (old kernel or container without PSI).
+    no_psi_dir = fake / "no-psi-box"
+    no_psi_dir.mkdir()
+    no_psi_proc = write_fake_proc(no_psi_dir)  # no pressure dir created
+    no_psi_store = ur.UsageStore(no_psi_dir / "usage")
+    no_psi_t = [1795536000.0]
+    no_psi_rec = ur.UsageRecorder(
+        no_psi_store,
+        meminfo_path=no_psi_proc["meminfo"], stat_path=no_psi_proc["stat"],
+        vmstat_path=no_psi_proc["vmstat"], loadavg_path=no_psi_proc["loadavg"],
+        proc_dir=no_psi_proc["proc"], root_disk_path=no_psi_dir,
+        app_slice_dir=app_slice, system_app_cgroup_dir=no_psi_dir / "no-app",
+        workspaces_dir=workspaces,
+        browser_state_path=no_psi_dir / "no-browser.json",
+        limits_events_path=no_psi_dir / "no-limits.jsonl",
+        clock=lambda: no_psi_t[0], vcpus_provider=lambda: 1,
+    )
+    no_psi_rec.tick()
+    no_psi_t[0] += 60.0
+    s_no_psi = no_psi_rec.tick()[-1]
+    ur.validate_record(s_no_psi)
+    check("absent /proc/pressure omits all three psi_*_some keys cleanly",
+          ("psi_cpu_some" in s_no_psi, "psi_mem_some" in s_no_psi, "psi_io_some" in s_no_psi),
+          (False, False, False))
+    check("absent /proc/pressure keeps all other fields intact",
+          (s_no_psi["interval_s"], s_no_psi["messages"], s_no_psi["agents"], s_no_psi["mem_total_mb"]),
+          (60, 0, 0, 4096))
+
+    # Validation guard rejects out-of-range, None, NaN, bool or string PSI values.
+    for bad_field, bad_val in (
+        ("psi_cpu_some", -0.1),
+        ("psi_cpu_some", 100.1),
+        ("psi_mem_some", None),
+        ("psi_mem_some", True),
+        ("psi_io_some", float("nan")),
+        ("psi_io_some", "5.0"),
+    ):
+        raised = False
+        try:
+            ur.validate_record({**s2, bad_field: bad_val})
+        except ValueError:
+            raised = True
+        check(f"validate_record rejects {bad_field}={bad_val!r}", raised, True)
+
+
+def test_older_collector_400_compat_fallback(tmp: Path) -> None:
+    print("\n-- 9. Older collector HTTP 400 compatibility fallback & recovery --")
+    fake = tmp / "compat-case"
+    fake.mkdir()
+    tok_file = fake / "collector.token"
+    tok_file.write_text("tok_compat_123\n", encoding="utf-8")
+    app_slice = fake / "empty-slice"
+    app_slice.mkdir()
+    workspaces = fake / "empty-labs"
+    workspaces.mkdir()
+
+    # Fake transport simulating an older collector (pre-4066dd8) that rejects the
+    # 5 new keys with HTTP 400, then later gets upgraded to accept all keys.
+    collector_upgraded = [False]
+    always_400 = [False]
+    calls: list[dict] = []
+    accepted_batches: list[dict] = []
+    old_allowed = (ur.SAMPLE_KEYS - {"type"}) - ur.COMPAT_NEW_SAMPLE_KEYS
+
+    def fake_transport(url, token, raw, *, timeout_s, version):
+        body = json.loads(raw.decode("utf-8"))
+        calls.append(body)
+        if always_400[0]:
+            return 400, {"error": "bad request"}, None
+        if not collector_upgraded[0]:
+            for s in body.get("samples", []):
+                if set(s.keys()) - old_allowed:
+                    return 400, {"error": "sample keys do not match loam-usage/1 schema"}, None
+        accepted_batches.append(body)
+        seqs = [r["seq"] for r in body.get("samples", [])] + [r["seq"] for r in body.get("events", [])]
+        return 200, {"ok": True, "acked_seq": max(seqs) if seqs else 0}, None
+
+    cfg_file = fake / "loam.toml"
+    cfg_file.write_text(
+        "[usage]\n"
+        'collector_url = "https://usage.example.test/v1/ingest"\n'
+        f'token_file = "{tok_file}"\n'
+        'box_id = "box_compat"\n'
+        'plan = "2gb"\n',
+        encoding="utf-8",
+    )
+
+    proc = write_fake_proc(
+        fake,
+        pressure={"cpu": (1.0, 1_000_000), "memory": (0.0, 0), "io": (0.0, 0)},
+    )
+    store = ur.UsageStore(fake / "usage")
+    clock_t = [1795536000.0]
+    rec = ur.UsageRecorder(
+        store, config_path=cfg_file,
+        meminfo_path=proc["meminfo"], stat_path=proc["stat"],
+        vmstat_path=proc["vmstat"], loadavg_path=proc["loadavg"],
+        proc_dir=proc["proc"], root_disk_path=fake,
+        app_slice_dir=app_slice, system_app_cgroup_dir=fake / "no-app",
+        workspaces_dir=workspaces,
+        browser_state_path=fake / "no-browser.json",
+        limits_events_path=fake / "no-limits.jsonl",
+        clock=lambda: clock_t[0], vcpus_provider=lambda: 1,
+    )
+    pusher = ur.UsagePusher(
+        store, config_path=cfg_file,
+        max_batch_records=2, compat_retry_s=3600.0,
+        base_backoff_s=30.0, max_backoff_s=120.0,
+        transport=fake_transport, clock=lambda: clock_t[0], version="0.2.46",
+    )
+
+    # Record 4 samples (2 batches of 2) with all 5 new fields present on seq 2..4.
+    for i in range(4):
+        write_fake_proc(
+            fake,
+            pressure={"cpu": (1.0, (i + 1) * 6_000_000), "memory": (0.0, 0), "io": (0.0, 0)},
+        )
+        rec.tick()
+        clock_t[0] += 60.0
+
+    # Push against older collector: batch 1 probes full (400) -> retries stripped (200),
+    # batch 2 immediately sends stripped (200) -> 3 total requests, 0 records lost!
+    r1 = pusher.push_once()
+    check("older collector fallback drains all 4 records across 2 batches",
+          (r1["status"], r1["sent"], r1["batches"], r1["acked_seq"]),
+          ("sent", 4, 2, 4))
+    check("older collector required only 1 fallback probe across 2 batches (3 requests total)",
+          len(calls), 3)
+    sent_seqs = [s["seq"] for b in accepted_batches for s in b["samples"]]
+    check("older collector received seq 1..4 in order without new keys",
+          (sent_seqs, all(not (set(s) & ur.COMPAT_NEW_SAMPLE_KEYS) for b in accepted_batches for s in b["samples"])),
+          ([1, 2, 3, 4], True))
+    # Local store still preserves all 5 new fields intact!
+    local_latest = store.read_tail(1)[0]
+    check("local usage.jsonl preserves all 5 new fields despite wire compat fallback",
+          all(k in local_latest for k in ur.COMPAT_NEW_SAMPLE_KEYS), True)
+
+    # After collector upgrades and compat cooldown elapses, pusher automatically sends full schema!
+    collector_upgraded[0] = True
+    clock_t[0] += 3600.0
+    write_fake_proc(
+        fake,
+        pressure={"cpu": (1.0, 42_000_000), "memory": (0.0, 0), "io": (0.0, 0)},
+    )
+    rec.tick()  # seq 5
+    r2 = pusher.push_once()
+    check("after cooldown, upgraded collector receives full schema with all 5 fields",
+          (r2["status"], r2["acked_seq"],
+           all(k in accepted_batches[-1]["samples"][0] for k in ur.COMPAT_NEW_SAMPLE_KEYS)),
+          ("sent", 5, True))
+
+    # Persistent HTTP 400 (unrelated to optional keys) does NOT advance acked_seq and backs off.
+    always_400[0] = True
+    clock_t[0] += 60.0
+    rec.tick()  # seq 6
+    r3 = pusher.push_once()
+    r4 = pusher.push_once()
+    check("persistent non-compat HTTP 400 leaves acked_seq=5 and enters backoff",
+          (r3["status"], r3["error"], r3["acked_seq"], r4["status"]),
+          ("error", "HTTP 400", 5, "backoff"))
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="loam-usage-test-"))
     try:
@@ -874,6 +1294,9 @@ def main() -> int:
         test_collector_delivery_outage_and_catchup(tmp)
         test_live_broker_nonblocking_and_cli(tmp)
         test_owner_services_and_sites_counts(tmp)
+        test_messages_and_agents_counts_and_privacy(tmp)
+        test_psi_pressure_deltas_and_absent_files(tmp)
+        test_older_collector_400_compat_fallback(tmp)
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
