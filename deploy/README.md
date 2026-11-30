@@ -1162,12 +1162,16 @@ Done once, on 2026-11-15 (first release L14): the base domain became
   on a name outside the domain, with no login: the bare name above an
   owner's domain holding a landing page, say (2026-11-16). Each entry is a
   `host`, a `root` Caddy reads in place (an edit to the folder is live with
-  no deploy; no directory listing; `.git` and `.env` hidden) and `public`,
-  the owner's yes quoted, without which the entry is refused. A host under
-  the domain, or one `[moved]` or `[[forward]]` answers, is refused too.
-  The name needs its own A record. Removing one is deleting the entry and
-  `sudo bin/gen-deploy`; check-drift reads the entry as that host's public
-  file, as a site's record is for a site.
+  no deploy; no directory listing; `.git` and `.env` hidden), `public`,
+  the owner's yes quoted, without which the entry is refused, and optional
+  `routes` (`[{ path = "/...", port = N }]`, since 2026-11-30) that proxy
+  named non-root paths to loopback handlers (`127.0.0.1:<port>`, passing
+  `X-Real-IP {remote_host}`) ahead of the static file server; Loam's own
+  internal ports are refused. A host under the domain, or one `[moved]` or
+  `[[forward]]` answers, is refused too. The name needs its own A record.
+  Removing one is deleting the entry and `sudo bin/gen-deploy`; check-drift
+  reads the entry as that host's public file, as a site's record is for a
+  site.
 - **What does not follow.** Anything the browser keeps per origin (the
   app's theme and device settings in local storage) starts empty at the new
   name, and a passkey enrolled at `auth.<old>` does not sign in at

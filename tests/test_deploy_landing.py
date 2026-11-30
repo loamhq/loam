@@ -103,7 +103,51 @@ try:
     dep.CONFIG_PATH.write_text(BASE + LANDING.replace('"/srv/landing/"', '"/srv/../etc"'))
     refuses("a root with .. is refused", dep.landings, "absolute")
     dep.CONFIG_PATH.write_text(BASE + LANDING + 'browse = true\n')
-    refuses("a stray key is refused", dep.landings, "only host, root and public")
+    refuses("a stray key is refused", dep.landings, "only host, root, public and routes")
+
+    # Optional loopback proxy routes on a landing host (2026-11-30)
+    ROUTES_LANDING = LANDING + 'routes = [{ path = "/wait-list", port = 9581 }]\n'
+    dep.CONFIG_PATH.write_text(BASE + ROUTES_LANDING)
+    got_r = dep.landings()
+    check("a landing route is parsed",
+          got_r[0]["routes"] == ({"path": "/wait-list", "port": 9581},), str(got_r))
+    block_r = dep.caddy_landing_block(got_r[0])
+    check("routed landing proxies path to loopback with X-Real-IP",
+          "\thandle /wait-list {\n" in block_r
+          and "\t\treverse_proxy 127.0.0.1:9581 {\n" in block_r
+          and "\t\t\theader_up X-Real-IP {remote_host}\n" in block_r
+          and "\thandle {\n\t\troot * /srv/landing\n" in block_r,
+          block_r)
+    check("routed landing still parses as one ungated host",
+          dep.live_host_blocks(block_r) == [("example.test", False)])
+    check("routed landing still logs", dep.live_hosts_unlogged(
+        "(access_log) {\n}\n" + block_r) == [])
+
+    if caddy:
+        path = TMP / "Caddyfile.routed"
+        path.write_text("(access_log) {\n}\n(compress) {\n}\n" + block_r)
+        res = subprocess.run([caddy, "adapt", "--config", str(path), "--adapter", "caddyfile"],
+                             capture_output=True, text=True, check=False)
+        check("Caddy adapts a routed landing block", res.returncode == 0, res.stderr[-200:])
+        routes_json = json.dumps(json.loads(res.stdout)) if res.returncode == 0 else ""
+        check("Caddy's routed landing has reverse_proxy and static file_server",
+              '"reverse_proxy"' in routes_json and '"127.0.0.1:9581"' in routes_json
+              and '"/wait-list"' in routes_json and '"file_server"' in routes_json)
+
+    dep.CONFIG_PATH.write_text(BASE + LANDING + 'routes = [{ path = "/", port = 9581 }]\n')
+    refuses("route path / is refused", dep.landings, "non-root")
+    dep.CONFIG_PATH.write_text(BASE + LANDING + 'routes = [{ path = "/a/../b", port = 9581 }]\n')
+    refuses("route path with .. is refused", dep.landings, "non-root")
+    dep.CONFIG_PATH.write_text(BASE + LANDING + 'routes = [{ path = "/a", port = 9581 }, { path = "/a", port = 9582 }]\n')
+    refuses("duplicate route path is refused", dep.landings, "duplicate route path")
+    dep.CONFIG_PATH.write_text(BASE + LANDING + 'routes = [{ path = "/a", port = 80 }]\n')
+    refuses("privileged route port is refused", dep.landings, "1024-65535")
+    dep.CONFIG_PATH.write_text(BASE + LANDING + f'routes = [{{ path = "/a", port = {dep.AUTHELIA_PORT} }}]\n')
+    refuses("reserved Authelia port is refused", dep.landings, "authelia")
+    dep.CONFIG_PATH.write_text(BASE + LANDING + f'routes = [{{ path = "/a", port = {dep.PLUGIN_GATEWAY_PORT} }}]\n')
+    refuses("reserved plugin gateway port is refused", dep.landings, "plugin gateway")
+    dep.CONFIG_PATH.write_text(BASE + LANDING + 'routes = [{ path = "/a", port = 9581, extra = 1 }]\n')
+    refuses("stray route key is refused", dep.landings, "only path and port")
 
     dep.EDGE = {"domain": "sam.example.test"}
     check("an install's edge has no landings", dep.landings() == [])

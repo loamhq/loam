@@ -416,10 +416,57 @@ def caddy_forward_block(f: dict) -> str:
 
 # A standalone landing host serves an explicitly configured directory. Require the
 # owner's approval in its record before generating an ungated public host.
+# Optional `routes` entries proxy named paths (e.g. a form endpoint) to loopback
+# handlers on this box while everything else stays served from `root`.
+
+LANDING_ROUTE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~/-]*\*?$")
+
+
+def _landing_reserved_ports() -> dict[int, str]:
+    return {
+        AUTHELIA_PORT: "authelia",
+        PLUGIN_GATEWAY_PORT: "the plugin gateway",
+        PLUGIN_DOOR_PORT: "the plugin share door",
+        BROWSER_PORT: "browser",
+        BROWSER_BACKEND_PORT: "browser-backend",
+        PREVIEW_PORT: "the preview listener",
+        loam_broker.PORT: "the session broker",
+        CLAIM_PORT: "the claim service",
+    }
+
+
+def _landing_routes(where: str, host: str, raw) -> tuple[dict, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise DeployError(f"{where}: {host}: routes must be an array of {{path, port}} tables")
+    reserved = _landing_reserved_ports()
+    seen: set[str] = set()
+    out: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise DeployError(f"{where}: {host}: each route must be a {{path, port}} table")
+        if set(item) != {"path", "port"}:
+            raise DeployError(f"{where}: {host}: each route has only path and port")
+        path, port = item["path"], item["port"]
+        if (not isinstance(path, str) or path == "/" or "//" in path
+                or ".." in path.split("/") or not LANDING_ROUTE_PATH_RE.fullmatch(path)):
+            raise DeployError(f"{where}: {host}: route path {path!r} must be a non-root "
+                              f"path like \"/wait-list\" or \"/api/*\"")
+        if path in seen:
+            raise DeployError(f"{where}: {host}: duplicate route path {path!r}")
+        if not isinstance(port, int) or isinstance(port, bool) or port not in SITE_PORTS:
+            raise DeployError(f"{where}: {host}: route {path}: port {port!r} is not a port 1024-65535")
+        if port in reserved:
+            raise DeployError(f"{where}: {host}: route {path}: port {port} is {reserved[port]}'s")
+        seen.add(path)
+        out.append({"path": path, "port": port})
+    return tuple(out)
+
 
 def landings() -> list[dict]:
-    """[{"host", "root", "public"}] from deploy/loam.toml's `[[landing]]`,
-    or []."""
+    """[{"host", "root", "public", "routes"}] from deploy/loam.toml's
+    `[[landing]]`, or []."""
     if EDGE.get("domain") or not CONFIG_PATH.is_file():
         return []
     raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("landing")
@@ -436,8 +483,8 @@ def landings() -> list[dict]:
     for e in raw:
         e = e if isinstance(e, dict) else {}
         host, root, public = e.get("host"), e.get("root"), e.get("public")
-        if set(e) - {"host", "root", "public"}:
-            raise DeployError(f"{where}: {host}: only host, root and public")
+        if set(e) - {"host", "root", "public", "routes"}:
+            raise DeployError(f"{where}: {host}: only host, root, public and routes")
         if not isinstance(host, str) or not DOMAIN_RE.match(host):
             raise DeployError(f"{where}: host {host!r} is not a hostname")
         if host == dom or host.endswith("." + dom):
@@ -451,24 +498,49 @@ def landings() -> list[dict]:
         if not isinstance(public, str) or not public.strip():
             raise DeployError(f"{where}: {host}: public is {lc.OWNER_NAME}'s yes quoted; "
                               f"without one the host is not served")
+        routes = _landing_routes(where, host, e.get("routes"))
         taken[host] = "[[landing]]"
-        out.append({"host": host, "root": root.rstrip("/"), "public": " ".join(public.split())})
+        out.append({"host": host, "root": root.rstrip("/"),
+                    "public": " ".join(public.split()), "routes": routes})
     return out
 
 
 def caddy_landing_block(e: dict) -> str:
-    """One public static folder on its own name: no gate, no listing."""
+    """One public static folder on its own name: no gate, no listing, with
+    optional loopback proxy routes ahead of the static file server."""
     host = e["host"]
-    return "\n".join([
+    routes = e.get("routes") or ()
+    lines = [
         f"# PUBLIC: {lc.OWNER_NAME}'s yes in [[landing]] (deploy/loam.toml): {e['public']}. No gate.",
         f"{host} {{",
         access_log_line(host),
-        f"\troot * {e['root']}",
-        "\tfile_server {",
-        f"\t\thide {' '.join(SITE_HIDE)}",
-        "\t}",
-        "}",
-    ]) + "\n"
+    ]
+    if routes:
+        for r in routes:
+            lines.extend([
+                f"\thandle {r['path']} {{",
+                f"\t\treverse_proxy 127.0.0.1:{r['port']} {{",
+                "\t\t\theader_up X-Real-IP {remote_host}",
+                "\t\t}",
+                "\t}",
+            ])
+        lines.extend([
+            "\thandle {",
+            f"\t\troot * {e['root']}",
+            "\t\tfile_server {",
+            f"\t\t\thide {' '.join(SITE_HIDE)}",
+            "\t\t}",
+            "\t}",
+        ])
+    else:
+        lines.extend([
+            f"\troot * {e['root']}",
+            "\tfile_server {",
+            f"\t\thide {' '.join(SITE_HIDE)}",
+            "\t}",
+        ])
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
 
 def read_root_text(path: Path) -> str | None:
