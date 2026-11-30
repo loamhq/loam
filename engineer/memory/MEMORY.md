@@ -3641,3 +3641,30 @@ listener for immediate notification in an open page.
 - **Monotonic `last_id` floor:** `loam_threads.append_once`, `replace_message`, and
   `insert_after` take `max(threads.json[tid]["last_id"], file_max)` so external retention
   sweeps that trim all messages from a thread file never reset message IDs back to `m1`.
+
+## Settings › Account redesign and plugin slots (2026-11-30)
+
+- **Own-server page structure (`app/public/page/settings.js`, `app/public/passkey.js`):**
+  Settings › Account renders an unboxed signed-in banner (`.account-card`, showing
+  `Signs in as <username>` or `Signed in to this Loam` plus the configured `APPS_DOMAIN`
+  when not the placeholder `example.com`), **This Loam · Runs on your own server**
+  (`.account-summary`), one grouped **Signing in** card (`.passkey-card.account-rows`:
+  Password, A quicker way in / Your passkeys with list + live code polling, and Sign out,
+  all linking to `auth.<domain>/settings` and `auth.<domain>/logout`), and **From the makers**
+  (**Hosted Loam** linking to the makers' site with "By invitation for now." and no
+  pricing, plus **Get in touch** directing to the agent report route and the makers'
+  mail address; both addresses live only in `app/public/makers.js`). **Loam on GitHub** was omitted because About Loam links to
+  no repository URL today.
+- **Plugin extension mechanism (`settings.section`, `group: 'account'`):** Enabled plugins
+  declaring `places: [settings.section]` contribute Account cards in `slot: 'after-banner'`
+  (default when `slot` is omitted) and `slot: 'after-signing-in'` (with optional `title` for
+  a shared `.account-group-label` heading). `render({ slot, back, sheet, account })` returns
+  DOM nodes; when any enabled plugin renders non-empty nodes in either slot, **This Loam ·
+  Runs on your own server** and **Hosted Loam** step aside automatically while the banner,
+  **Signing in**, and **Get in touch** remain. `settingsBody` also filters `!entry.group` so
+  grouped sections never shadow top-level Settings routes.
+- **Button-tier specificity note (`app/public/button-tiers.css`):** The global Newspaper
+  selector `:is(..., .approve .allow)` carries specificity `(0, 6, 0)` (and `(0, 7, 0)` on
+  `:hover/:active/:focus-visible`), so `.account-action` must be excluded from that `:not(...)`
+  clause for its 1px `--paper-rule-strong` pill outline to apply cleanly while staying in
+  the Newspaper tier.

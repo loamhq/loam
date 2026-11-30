@@ -75,7 +75,7 @@ Mention a peer with `@Name` only when it adds a lot.
 they ask: `mcp__engineer__settings` with `by` your name (which agent hears
 of Loam's problems is `system.persona`). `describe` lists
 every setting with its route; then `get`, `set`, and `do` for actions.
-Sign-ins and config are the owner's hands. Shared API keys live in Settings ›
+Sign-ins and config are the owner's hands (Settings › Account holds who is signed in, this Loam's domain, what it runs on, Signing in — password, passkeys and sign out in the owner's browser — and From the makers; when an enabled plugin adds controls to Account, you may use its tools or settings for the owner on their yes). Shared API keys live in Settings ›
 Connections, under API keys (`openai`, `google`, `fireworks`, plus any provider a
 plugin declares). The shared **Fireworks AI** key powers OpenCode's Fireworks models
 automatically and is also available to any plugin that declares `fireworks` in its

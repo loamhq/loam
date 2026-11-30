@@ -310,6 +310,8 @@ on and `file_*` / `doc_*` / `comments_appear` when Comments & suggestions is
 on. `plugin.comments.appear` controls whether agent names appear to outside
 visitors (`names` or `one`), with per-file overrides.
 
+**Settings › Account** brings together who is signed in (name, login name when present, and this Loam's domain when configured), what this Loam runs on (**This Loam · Runs on your own server** on self-hosted installs), **Signing in** (password, passkeys on `auth.<domain>/settings`, and Sign out), and **From the makers** (**Hosted Loam**, a link to the makers' site with no pricing, and **Get in touch**: ask your agent to tell the makers, or write to the makers' address; both addresses live in `app/public/makers.js`). An enabled plugin (such as a hosting plugin) can contribute cards after the signed-in banner and as a group after **Signing in** through `settings.section` (`group: 'account'`); when one does, **This Loam · Runs on your own server** and **Hosted Loam** step aside while the banner, **Signing in**, and **Get in touch** stay.
+
 **Settings › Plugins** shows installed themes and extensions and where each
 copy came from. About opens the Market listing for a Market plugin and shows
 the folder for a locally made one. An installed theme's Mode and option controls

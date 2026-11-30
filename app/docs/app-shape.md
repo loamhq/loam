@@ -14,7 +14,7 @@ The settings sections are declared in `public/app-shape.js`:
 
 | Section | Contents |
 | --- | --- |
-| Account | Who is signed in (name, username), the password, passkeys, Sign out. The Loam account will live here later |
+| Account | Who is signed in (name, username, Loam domain when known), what this Loam runs on (or plugin-contributed plan/account cards via `settings.section` `group: 'account'`), Signing in (password, passkeys, Sign out), optional plugin group after Signing in, and From the makers (Hosted Loam on own servers, Get in touch) |
 | Appearance | Theme, mode, size |
 | Agents | Agent profiles, workspace and schedules; the system ones under them |
 | Connections | One page, three groups: AI providers (plan, usage, sign-in), Services (GitHub and any a plugin adds, then each service's accounts), API keys (by provider, entered once) |

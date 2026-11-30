@@ -85,46 +85,54 @@ export function createPasskey({ changed, request = authenticatedFetch, later = s
         h('div', { class: 'passkey-item-who' },
           h('div', { class: 'passkey-item-name', text: p.name }),
           h('div', { class: 'note', text: [added ? `Added ${added}` : null, used ? `last used ${used}` : 'not used yet'].filter(Boolean).join(' · ') })),
-        h('a', { class: 'pillbtn passkey-remove', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Remove ${p.name}`, text: 'Remove' }))
+        h('a', { class: 'pillbtn account-action passkey-remove', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Remove ${p.name}`, text: 'Remove' }))
     }))
   }
-  function passwordCard() {
-    return h('section', { class: 'card passkey-card password-card' },
-      h('h3', { text: 'Password' }),
-      h('p', { text: 'Change the password you sign in with.' }),
-      h('div', { class: 'passkey-actions' },
-        h('a', { class: 'pillbtn', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', text: 'Change password' })))
+  function passwordRow() {
+    return h('div', { class: 'account-row password-row' },
+      h('div', { class: 'account-row-main' },
+        h('div', { class: 'account-row-who' },
+          h('h3', { class: 'account-row-title', text: 'Password' }),
+          h('p', { class: 'account-row-sub', text: 'Change the password you sign in with.' })),
+        h('a', { class: 'pillbtn account-action', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', text: 'Change password' })))
   }
-  function signOutCard() {
-    return h('section', { class: 'card passkey-card signout-card' },
-      h('h3', { text: 'Sign out' }),
-      h('p', { text: 'Sign out of Loam in this browser. Your agents keep working.' }),
-      h('a', { class: 'pillbtn signout', href: authLogoutURL(), text: 'Sign out' }))
-  }
-  // Settings › Account (2026-11-18): the password, the passkeys, sign out.
-  function view({ password = false } = {}) {
-    return h('div', { class: 'passkey-sections' }, password ? passwordCard() : null, passkeysCard(), signOutCard())
-  }
-  function passkeysCard() {
+  function passkeysRow() {
     const valid = st.code && now() - st.at < 900000
     const age = valid ? Math.max(st.age, Math.floor((now() - st.at) / 1000)) : null
     const known = Array.isArray(st.passkeys), some = known && st.passkeys.length > 0
-    return h('section', { class: 'card passkey-card' },
-        h('h3', { text: some ? 'Your passkeys' : 'A quicker way in' }),
-        h('p', { text: some ? 'Sign in with your face, fingerprint or device screen lock. Add one on each phone or computer you use.' : 'Add a passkey to sign in with your face, fingerprint or device screen lock.' }),
-        passkeyList(),
-        h('div', { class: 'passkey-actions' },
-          h('a', { class: 'pillbtn primary', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', text: st.active ? 'Open sign-in settings again' : some ? 'Add another passkey' : 'Add a passkey', onclick: start }),
-          st.listed && !known ? h('a', { class: 'quietlink passkey-manage', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', text: 'See or remove your passkeys' }) : null),
-        st.active ? h('div', { class: 'passkey-flow' },
-          h('p', { text: 'In the page that opens, choose Add a passkey.' }),
-          h('p', { class: 'note', text: 'When it asks for a one-time code, come back here. Keep this page open until you’ve added your passkey.' }),
-          h('div', { class: 'passkey-code-area', role: 'status', 'aria-live': 'polite' },
-            h('p', { text: valid ? 'Loam’s sign-in sent you this code' : 'Waiting for your sign-in code…' }),
-            valid ? [h('div', { class: 'passkey-code', text: st.code }), h('p', { class: 'note', text: age < 60 ? `${age} seconds ago` : `${Math.floor(age / 60)} minutes ago` }),
-              h('button', { class: 'pillbtn', type: 'button', text: st.copied ? 'Copied' : 'Copy code', onclick: async () => { const value = st.code; if (await copyText(value) && value === st.code) { st.copied = true; changed() } } })] : null),
-          h('button', { class: 'pillbtn', type: 'button', text: 'Done', onclick: () => { stop(); loadPasskeys(); changed() } })) : null,
-        st.error ? h('p', { class: 'reason', role: 'status', text: st.error }) : null)
+    const list = passkeyList()
+    const manage = st.listed && !known
+      ? h('a', { class: 'quietlink passkey-manage', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', text: 'See or remove your passkeys' })
+      : null
+    const flow = st.active ? h('div', { class: 'passkey-flow' },
+      h('p', { text: 'In the page that opens, choose Add a passkey.' }),
+      h('p', { class: 'note', text: 'When it asks for a one-time code, come back here. Keep this page open until you’ve added your passkey.' }),
+      h('div', { class: 'passkey-code-area', role: 'status', 'aria-live': 'polite' },
+        h('p', { text: valid ? 'Loam’s sign-in sent you this code' : 'Waiting for your sign-in code…' }),
+        valid ? [h('div', { class: 'passkey-code', text: st.code }), h('p', { class: 'note', text: age < 60 ? `${age} seconds ago` : `${Math.floor(age / 60)} minutes ago` }),
+          h('button', { class: 'pillbtn account-action', type: 'button', text: st.copied ? 'Copied' : 'Copy code', onclick: async () => { const value = st.code; if (await copyText(value) && value === st.code) { st.copied = true; changed() } } })] : null),
+      h('button', { class: 'pillbtn account-action passkey-done', type: 'button', text: 'Done', onclick: () => { stop(); loadPasskeys(); changed() } })) : null
+    const err = st.error ? h('p', { class: 'reason', role: 'status', text: st.error }) : null
+    return h('div', { class: 'account-row passkey-row' },
+      h('div', { class: 'account-row-main' },
+        h('div', { class: 'account-row-who' },
+          h('h3', { class: 'account-row-title', text: some ? 'Your passkeys' : 'A quicker way in' }),
+          h('p', { class: 'account-row-sub', text: some ? 'Sign in with your face, fingerprint or device screen lock. Add one on each phone or computer you use.' : 'Add a passkey to sign in with your face, fingerprint or device screen lock.' })),
+        h('a', { class: 'pillbtn account-action', href: authSettingsURL(), target: '_blank', rel: 'noopener noreferrer', text: st.active ? 'Open sign-in settings again' : some ? 'Add another passkey' : 'Add a passkey', onclick: start })),
+      list || manage || flow || err ? h('div', { class: 'account-row-extra' }, list, manage, flow, err) : null)
+  }
+  function signOutRow() {
+    return h('div', { class: 'account-row signout-row' },
+      h('div', { class: 'account-row-main' },
+        h('div', { class: 'account-row-who' },
+          h('h3', { class: 'account-row-title', text: 'Sign out' }),
+          h('p', { class: 'account-row-sub', text: 'Sign out of Loam in this browser. Your agents keep working.' })),
+        h('a', { class: 'pillbtn account-action signout', href: authLogoutURL(), text: 'Sign out' })))
+  }
+  // Settings › Account (2026-11-30): Password, Passkeys and Sign out as rows of
+  // one Signing in card.
+  function view({ password = false } = {}) {
+    return h('div', { class: 'card passkey-card account-rows' }, password ? passwordRow() : null, passkeysRow(), signOutRow())
   }
   return { st, start, stop, poll, loadPasskeys, view }
 }

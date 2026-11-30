@@ -25,7 +25,7 @@ export interface Registration {
   active?: () => boolean
   badge?: () => number | string | null
   onclick?: (event: any) => any
-  /** settings.section: 'plugin' renders only inside the owner’s enabled detail. */
+  /** settings.section: 'plugin' renders inside the owner’s enabled detail; 'integrations' inside Connections › Services; 'account' inside Account (slot: 'after-banner' | 'after-signing-in'). */
   group?: string
   /** A plugin settings section can operate with all optional keys absent. */
   worksWithoutKeys?: boolean

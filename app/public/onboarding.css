@@ -11,19 +11,17 @@
 .welcome-continue .primary { min-height: 48px; }
 .welcome-continue .note { margin: 10px 0 0; }
 .welcome .loginflow .note { line-height: 1.5; }
-.update-control, .passkey-flow, .passkey-sections { display: grid; gap: 16px; }
+.update-control, .passkey-flow { display: grid; gap: 16px; }
 .passkey-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
 .passkey-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--paper-raised); border: 1px solid var(--paper-rule); min-width: 0; }
 .passkey-item-who { min-width: 0; }
 .passkey-item-name { font-weight: 600; overflow-wrap: anywhere; }
 .passkey-item .note { margin: 2px 0 0; }
-.passkey-item .pillbtn, .passkey-actions .pillbtn, .signout-card .pillbtn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; text-decoration: none; flex: none; }
-.passkey-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.passkey-item .pillbtn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; text-decoration: none; flex: none; }
 .passkey-manage { min-height: 44px; display: inline-flex; align-items: center; }
-.signout-card .pillbtn { align-self: flex-start; }
-.update-control .card, .passkey-card { padding: 22px; margin: 0; min-width: 0; gap: 12px; }
-.update-control h3, .passkey-card h3 { font-size: 19px; margin: 0 0 10px; }
-.update-control p, .passkey-card p { margin: 10px 0 16px; }
+.update-control .card { padding: 22px; margin: 0; min-width: 0; gap: 12px; }
+.update-control h3 { font-size: 19px; margin: 0 0 10px; }
+.update-control p { margin: 10px 0 16px; }
 .update-number { font-size: 28px; line-height: 1.2; }
 .update-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 20px; }
 .update-library { margin: 18px 0; }
@@ -38,9 +36,9 @@
 .update-step-state { flex: 0 0 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--paper-hover); font-weight: bold; }
 .update-step.running .update-step-state { background: var(--latte-coffee); color: var(--latte-espresso-ink); }
 .update-step.failed, .update-step.refused { color: var(--danger); }
-.passkey-card .primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; text-decoration: none; }
-.passkey-flow { margin-top: 12px; }
-.passkey-code-area { padding: 18px; border-radius: 20px; background: var(--paper-raised); border: 1px solid var(--paper-rule); }
+.passkey-flow { margin-top: 4px; gap: 10px; }
+.passkey-flow > .passkey-done { justify-self: start; }
+.passkey-code-area { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px; border-radius: 16px; background: var(--paper-raised); border: 1px solid var(--paper-rule); }
 .passkey-code { font-family: var(--font-mono); font-size: clamp(24px, 6vw, 36px); letter-spacing: .12em; overflow-wrap: anywhere; user-select: all; }
 @media (min-width: 800px) { .welcome-inner { padding: 32px 0; } }
 /* Keep the three starting choices and the next step close on a phone. An
@@ -53,7 +51,7 @@
 /* On narrow screens the provider name gets a full row above its status and sign-in button. */
 @media (max-width: 519px) { .welcome-providers .sign-in-heading { grid-column: 1 / -1; } .welcome-providers .loginbtns { grid-column: 2; grid-row: 2; } }
 @media (max-width: 799px) { .welcome { padding-top: 28px; padding-bottom: 28px; } .welcome-mark { font-size: 44px; margin-bottom: 20px; } .welcome h1 { margin-bottom: 16px; } .welcome-intro { font-size: 17px; } .welcome .provider-sign-in { padding: 16px; } .welcome-providers { margin-top: 24px; } .welcome-continue { margin-top: 24px; } }
-.update-control .card > :is(p, h3), .passkey-card > :is(p, h3), .passkey-flow p { margin: 0; }
+.update-control .card > :is(p, h3), .passkey-flow p { margin: 0; }
 
 /* The page's session has ended (app.js, signInAgain): the sign-in page's
    look (deploy/login/login.css) in the app's own tokens: paper, the mark,

@@ -494,6 +494,17 @@ code that adds a `settings.section` with `group: 'plugin'` and
 its `settings.entry` values (`app/public/plugin-settings.js`). The values,
 the route (`plugin.<id>.<key>`) and what an agent can set are unchanged.
 
+**A plugin may add cards to Settings › Account** (2026-11-30): page code in
+an enabled plugin declaring `places: [settings.section]` can register
+`loam.places.settings.section.add({ id, group: 'account', slot, title?, order?, when?, render })`
+with `slot: 'after-banner'` (between the signed-in banner and **Signing in**;
+default when `slot` is omitted) or `slot: 'after-signing-in'` (as a group
+after **Signing in**, using `title` for the group label). `render({ slot, back, sheet, account })`
+returns DOM nodes (or `null`/`[]` to render nothing). Whenever any enabled
+plugin renders nodes in either slot, Loam's own-server **This Loam** card and
+**Hosted Loam** card step aside while the signed-in banner, **Signing in**,
+and **Get in touch** remain (`app/docs/plugins/places.md`, "Account cards").
+
 **`schedule.kind` may name `setting:`**, one of its own `settings.entry`
 keys: the timer follows that value whenever it is a valid schedule in the
 grammar, and its `schedule` is the default (the reviewer's schedule is a

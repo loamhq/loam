@@ -15,7 +15,7 @@
         "/_loam/login-code"
       ],
       "fields": [],
-      "note": "Who is signed in (the login's Remote-User and Remote-Name), the password and passkeys (changed on the login's own /settings), and Sign out. The Loam account will live here later. Was Sign-in (signin) until 2026-11-18."
+      "note": "Who is signed in (Remote-User, Remote-Name, and this Loam's domain when known), what this Loam runs on (This Loam · Runs on your own server), Signing in (password, passkeys on auth.<domain>/settings, and Sign out), and From the makers (Hosted Loam and Get in touch). Plugins can contribute cards via settings.section with group: 'account' in slot: 'after-banner' and slot: 'after-signing-in'; when one does, the own-server card and Hosted Loam row step aside. Was Sign-in (signin) until 2026-11-18."
     },
     {
       "id": "appearance",

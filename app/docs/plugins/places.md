@@ -32,7 +32,7 @@ before `when`. A render gets the same context regardless of its author.
 | `panel.item` | `{id,render}`. `id` is an item kind, preferably namespaced. `render({host,item,panel,wide:true})` returns panel contents in either slot. `host` is that slot's mount, `panel` is `main` or `side`, and `item` is `{kind,id}` for a plugin kind. Keep any view state scoped by panel and item. Open with `loam.commands.run('panel.open',{item:{kind:'notes.note',id:'one'},panel:'main'})`. Identities get addresses and obey the shared uniqueness/move/save rules; no section change occurs. Disposing the registration leaves an unavailable-item explanation until it returns. |
 | `app.overlay` | `{id,render,when?}`; `{screen,wide}`; overlay DOM appended after the normal dialogs. `slot:'sheet'` renders custom sheets opened via `host.openSheet({kind})` with `{sheet}`. Manage positioning/focus with shared components. Example: `add({id:'pet',render:()=>loam.ui.h('aside',{class:'my-pet'},'Hello')})`. |
 | `agent.profile` | `{id,render,when?}`; `{agent,plugin,busy,error,save,defaultView}`. For an enabled plugin with declared fields, `defaultView(fields?)` supplies host-backed choice/text rows (all fields by default). `save(values)` uses the profile's ordinary guarded PATCH and returns whether it succeeded; `busy` disables controls during writes and `error` carries the host's refusal. A plugin can decorate these with the same public place as any extension. With no registration the declared fields render automatically. |
-| `settings.section` | `{id,title,icon?,render,group?,plugin?}`; `{back,sheet}`; an array of Settings DOM. No `group` means a navigation section; `group:'plugin'` renders only inside the owning plugin’s detail while on, with `{plugin:true,back:false}`; `group:'integrations'` contributes a service row and detail (below). The optional legacy `plugin:'<id>'` also renders inside that plugin’s details while on. Example: `add({id:'preferences',title:'Reading preferences',group:'plugin',render:()=>[loam.ui.h('p',{},'Choose how to read')]})`. |
+| `settings.section` | `{id,title?,icon?,render,group?,slot?,order?,when?,plugin?}`; `{back,sheet}` (or `{slot,back,sheet,account}` for `group:'account'`); an array of Settings DOM. No `group` means a navigation section; `group:'plugin'` renders only inside the owning plugin’s detail while on, with `{plugin:true,back:false}`; `group:'integrations'` contributes a service row and detail (below); `group:'account'` contributes cards inside Settings › Account in `slot:'after-banner'` (default) or `slot:'after-signing-in'` (below). The optional legacy `plugin:'<id>'` also renders inside that plugin’s details while on. Example: `add({id:'preferences',title:'Reading preferences',group:'plugin',render:()=>[loam.ui.h('p',{},'Choose how to read')]})`. |
 | `thread.list.decoration` | `{id,render}`; `{thread,open}`; noninteractive decoration inside a thread row. `component:'core.thread-list'` instead replaces the complete list with `{args,state,defaultView}`. Example: `add({id:'tag',render:({thread})=>loam.ui.h('span',{},thread.pinned?'Pinned':'')})`. |
 | `thread.list.action` | `{id,render,when?,order?}`; `{wide,archived,state}`; draws an action button in the Chats list top bar (when not in Archived view), immediately before the list actions (`⋯`) button. Return a button node or `null`. |
 | `thread.header.action` | `{id,slot?,render}`; `{thread,state,open,patch,wide}`; `slot:'control'` draws a button in the thread header (or `placement:'menu'` in a side-panel thread's actions menu); omitting `slot` renders below the header. |
@@ -162,6 +162,57 @@ stored values) and `.patch(pluginId, agentId, {field: value})`. These call the
 ordinary `/api/plugins/<plugin>/agents[/<agent>]` relay. Null removes a stored
 key. This is distinct from the device-local `loam.settings` adapter. Read aloud
 uses this store for agent voices; the Files reading voice remains device-local.
+
+## Account cards
+
+Use `settings.section` with `group: 'account'` to add cards inside **Settings › Account** without adding another top-level Settings navigation section. Declare `places: [settings.section]` in `PLUGIN.md`.
+
+Two slots are supported:
+
+- `slot: 'after-banner'` (also the default when `slot` is omitted): renders between the signed-in banner and the **Signing in** group.
+- `slot: 'after-signing-in'`: renders after **Signing in** and before **From the makers**.
+
+Provide `title` when you want Loam to draw the shared small-caps group label (`.account-group-label`) above the returned cards (for example `'Privacy and leaving'`); omit `title` to render cards directly without an extra heading. `render({slot, back, sheet, account})` returns a DOM node or an array of nodes (or `null`/`[]` to contribute nothing); `account` carries `{name, username, email, domain}` (`domain` is the configured Loam domain or `null`). Multiple entries sort by layer, `order` ascending, then registration order.
+
+Whenever any enabled plugin returns non-empty nodes in either Account slot, Loam's own-server **"This Loam · Runs on your own server"** card and **"Hosted Loam"** row step aside automatically; turning the plugin off (or returning empty/null) restores them. The signed-in banner, **Signing in**, and **Get in touch** remain.
+
+Plugins can reuse Account's shared token-based classes (`.card`, `.account-summary`, `.account-headline`, `.account-copy`, `.account-rows`, `.account-row`, `.account-row-main`, `.account-row-who`, `.account-row-title`, `.account-row-sub`, `.account-action`, `.account-foot`, `.kicker`, `.pillbtn`, `.schedule-switch`). To load or refresh data when Account opens, listen for `settings.opened` when `page === 'account' || (opening && page === 'root')` (desktop Settings opens directly to Account under `page: 'root'`), and stop any polls on `sheet.changing` or `page.leaving`.
+
+For example:
+
+```js
+export function activate(loam) {
+  const { h } = loam.ui
+  loam.places.settings.section.add({
+    id: 'plan',
+    group: 'account',
+    slot: 'after-banner',
+    order: 10,
+    render: ({ account }) => [
+      h('section', { class: 'card account-summary' },
+        h('p', { class: 'kicker', text: 'Your plan' }),
+        h('div', { class: 'display account-headline', text: 'Medium' }),
+        h('p', { class: 'account-copy', text: account.domain ? `Hosted at ${account.domain}.` : 'Managed for you.' })),
+    ],
+  })
+  loam.places.settings.section.add({
+    id: 'leaving',
+    group: 'account',
+    slot: 'after-signing-in',
+    title: 'Privacy and leaving',
+    order: 10,
+    render: () => [
+      h('section', { class: 'card account-rows' },
+        h('div', { class: 'account-row' },
+          h('div', { class: 'account-row-main' },
+            h('div', { class: 'account-row-who' },
+              h('div', { class: 'account-row-title', text: 'Download everything' }),
+              h('p', { class: 'account-row-sub', text: 'All your files and your agents’ files, at once.' })),
+            h('button', { class: 'pillbtn account-action', type: 'button', text: 'Download' })))),
+    ],
+  })
+}
+```
 
 ## Plugin-owned integrations
 

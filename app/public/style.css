@@ -2910,11 +2910,35 @@ a.filelink { color: var(--paper-ink-2); text-decoration: underline; cursor: poin
 .connections-group-head > .kicker,.connections-group-head > .note { margin:0; }
 .connections-group > .footnote { margin:0; }
 .connections-group > .note { margin:0; padding:0 4px; }
-/* Settings › Account: who is signed in. */
-.account-card { flex-direction:row; align-items:center; gap:var(--space-lg); }
+/* Settings › Account: signed-in banner, server/plugin cards, Signing in and From the makers. */
+.account-page { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.account-card { display:flex; flex-direction:row; align-items:center; gap:14px; padding:0 4px 6px; min-width:0; }
 .account-who { display:flex; flex-direction:column; gap:2px; min-width:0; }
-.account-name { font-size:19px; font-weight:600; line-height:1.3; overflow-wrap:anywhere; }
-.account-username { margin:0; overflow-wrap:anywhere; }
+.account-name { font-size:16px; font-weight:600; line-height:1.3; color:var(--paper-ink); overflow-wrap:anywhere; }
+.account-username { margin:0; font-size:13px; color:var(--paper-ink-2); overflow-wrap:anywhere; }
+.account-plugin-slot { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.account-group { display:flex; flex-direction:column; gap:10px; margin:14px 0 0; min-width:0; }
+.account-group-label { margin:0; padding:0 4px; font-size:12px; letter-spacing:.12em; color:var(--paper-ink-3); }
+.account-summary, .account-hosted-promo { padding:18px 20px 20px; border-radius:18px; gap:6px; min-width:0; }
+.account-headline { font-size:26px; line-height:1.15; color:var(--paper-ink); margin:2px 0; overflow-wrap:anywhere; }
+.account-card-title { font-size:17px; font-weight:600; line-height:1.3; margin:0; color:var(--paper-ink); overflow-wrap:anywhere; }
+.account-copy { margin:0; font-size:14px; line-height:1.45; color:var(--paper-ink-2); overflow-wrap:anywhere; }
+.account-copy + .account-copy { margin-top:6px; }
+.account-card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; margin-top:8px; }
+.account-card-actions .pillbtn.primary { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 18px; font-size:14px; text-decoration:none; }
+.account-rows { padding:18px 20px 20px; border-radius:18px; gap:0; min-width:0; }
+.account-rows > .account-card-title { margin:0 0 14px; }
+.account-row { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.account-row + .account-row { margin-top:14px; padding-top:14px; border-top:1px solid var(--paper-rule); }
+.account-row-main { display:flex; align-items:center; justify-content:space-between; gap:10px 14px; flex-wrap:wrap; min-width:0; }
+.account-row-who { flex:1 1 130px; min-width:0; }
+.account-row-title { display:block; font-size:15px; font-weight:600; line-height:1.35; margin:0; color:var(--paper-ink); overflow-wrap:anywhere; }
+.account-row-sub { display:block; font-size:13px; line-height:1.45; margin:2px 0 0; color:var(--paper-ink-2); overflow-wrap:anywhere; }
+.account-row-extra { display:flex; flex-direction:column; align-items:flex-start; gap:10px; min-width:0; }
+.account-row-extra > .passkey-list, .account-row-extra > .passkey-flow { width:100%; }
+.account-action { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 15px; font-size:13.5px; font-weight:600; text-decoration:none; flex:none; white-space:nowrap; }
+.account-mailto { font-weight:600; }
+.account-foot { font-size:12.5px; line-height:1.45; color:var(--paper-ink-3); margin:4px 4px 0; }
 /* Settings › About Loam: the server, as label and value. */
 .about-facts { display:grid; grid-template-columns:max-content minmax(0,1fr); column-gap:var(--space-xl); row-gap:var(--space-md); margin:0; }
 .about-facts dt { color:var(--paper-ink-2); font-size:14px; }

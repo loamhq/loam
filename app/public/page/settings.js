@@ -21,6 +21,14 @@ import { shownOptions } from '../theme-options.js'
 import { fileShortcuts, toggleFileShortcut } from '../store.js'
 import { createApiKeys } from '../api-keys.js'
 import { SIZE_MIN, SIZE_MAX, SIZE_STEP, SIZE_DEFAULT, stepSize } from '../scale.js'
+import { installation, INSTALLATION_DEFAULTS } from '../installation.js'
+import { MAKERS_SITE, MAKERS_EMAIL, makersSiteName } from '../makers.js'
+
+// The Loam's own domain when configured (never the placeholder default).
+export function accountDomain(install = installation()) {
+  const domain = typeof install?.appsDomain === 'string' ? install.appsDomain.trim().toLowerCase() : ''
+  return domain && domain !== INSTALLATION_DEFAULTS.appsDomain ? domain : null
+}
 
 // About Loam's server card, in words.
 const GB = 1024 ** 3
@@ -110,8 +118,9 @@ function settingsApiKey() {
   return apiKeys.view({ provider, back: settingsBack('Connections', 'connections'), open: id => goSettings('api-key', id) })
 }
 
-// Settings › Account (2026-11-18): who is signed in, the password, the
-// passkeys and Sign out. The Loam account will live here too, later.
+// Settings › Account (2026-11-30): who is signed in, what this Loam runs on
+// (or a plugin's cards in its place), Signing in (password, passkeys, sign out),
+// an optional plugin group after Signing in, and From the makers.
 const account = { data: null, loading: false, failed: false }
 async function loadAccount() {
   if (account.loading) return
@@ -122,19 +131,94 @@ async function loadAccount() {
 }
 function accountName() {
   const me = owner(), name = account.data?.name || (me.id ? me.name : null)
-  return { name: name || account.data?.username || 'You', username: account.data?.username ?? null }
+  return {
+    name: name || account.data?.username || 'You',
+    username: account.data?.username ?? null,
+    email: account.data?.email ?? null,
+  }
 }
-function settingsAccount({ back = true } = {}) {
+function renderAccountSlot(slot, context) {
+  const entries = (host.registry?.entries('settings.section', { ...context, slot }) ?? [])
+    .filter(entry => !entry.component && entry.group === 'account'
+      && (slot === 'after-banner' ? (!entry.slot || entry.slot === 'after-banner') : entry.slot === slot))
+  const rendered = []
+  for (const entry of entries) {
+    const raw = host.registry.invoke(entry, 'render', { ...context, slot })
+    const nodes = (Array.isArray(raw) ? raw : [raw]).flat(Infinity)
+      .filter(value => value !== null && value !== undefined && value !== false)
+    if (!nodes.length) continue
+    if (entry.title) {
+      const headingId = `account-plugin-${String(entry.owner || 'plugin').replace(/[^a-z0-9_-]/gi, '-')}-${String(entry.id).replace(/[^a-z0-9_-]/gi, '-')}`
+      rendered.push(h('section', {
+        class: 'account-group account-plugin-group',
+        'data-plugin': entry.owner,
+        'data-account-slot': slot,
+        'aria-labelledby': headingId,
+        key: `account:${slot}:${entry.owner}:${entry.id}`,
+      },
+        h('h3', { class: 'kicker account-group-label', id: headingId, text: entry.title }),
+        ...nodes))
+    } else {
+      rendered.push(h('div', {
+        class: 'account-plugin-slot',
+        'data-plugin': entry.owner,
+        'data-account-slot': slot,
+        key: `account:${slot}:${entry.owner}:${entry.id}`,
+      }, ...nodes))
+    }
+  }
+  return rendered
+}
+function settingsAccount({ back = true, sheet = null } = {}) {
   if (!account.data && !account.loading && !account.failed) loadAccount()
   if (!passkey.st.listed && !passkey.st.listing) passkey.loadPasskeys()
   const who = accountName()
-  return [back ? settingsBack('Settings', 'root') : null, settingsHead('Account'),
-    h('section', { class: 'card account-card', 'aria-label': 'Signed in' },
-      blob({ initial: Array.from(who.name.trim())[0]?.toLocaleUpperCase() || ownerInitial(), color: 'var(--latte-espresso)', ink: 'var(--latte-espresso-ink)', shape: '50%' }, { size: 52, font: 22 }),
-      h('div', { class: 'account-who' },
-        h('div', { class: 'account-name', text: who.name }),
-        h('div', { class: 'note account-username', text: who.username ? `Signs in as ${who.username}` : 'Signed in to this Loam' }))),
-    passkey.view({ password: true })]
+  const domain = accountDomain()
+  const subtitle = [who.username ? `Signs in as ${who.username}` : 'Signed in to this Loam', domain].filter(Boolean).join(' · ')
+  const slotContext = { back, sheet: sheet ?? host.state.sheet ?? null, account: { ...who, domain } }
+  const afterBanner = renderAccountSlot('after-banner', slotContext)
+  const afterSigningIn = renderAccountSlot('after-signing-in', slotContext)
+  const hasPlugin = afterBanner.length > 0 || afterSigningIn.length > 0
+  return [
+    back ? settingsBack('Settings', 'root') : null,
+    settingsHead('Account'),
+    h('div', { class: 'account-page' },
+      h('section', { class: 'account-card', 'aria-label': 'Signed in' },
+        blob({ initial: Array.from(who.name.trim())[0]?.toLocaleUpperCase() || ownerInitial(), color: 'var(--paper-card)', ink: 'var(--paper-ink)', shape: '50%' }, { size: 44, font: 18 }),
+        h('div', { class: 'account-who' },
+          h('div', { class: 'account-name', text: who.name }),
+          h('div', { class: 'note account-username', text: subtitle }))),
+      hasPlugin ? afterBanner : h('section', { class: 'card account-summary', 'aria-labelledby': 'account-this-loam' },
+        h('p', { class: 'kicker', id: 'account-this-loam', text: 'This Loam' }),
+        h('div', { class: 'display account-headline', text: 'Runs on your own server' }),
+        h('p', { class: 'account-copy', text: 'You look after the server it runs on, and nothing is billed here.' })),
+      h('section', { class: 'account-group', 'aria-labelledby': 'account-signing-in' },
+        h('h3', { class: 'kicker account-group-label', id: 'account-signing-in', text: 'Signing in' }),
+        passkey.view({ password: true })),
+      afterSigningIn.length ? afterSigningIn : null,
+      h('section', { class: 'account-group', 'aria-labelledby': 'account-from-makers' },
+        h('h3', { class: 'kicker account-group-label', id: 'account-from-makers', text: 'From the makers' }),
+        !hasPlugin ? h('section', { class: 'card account-hosted-promo', 'aria-labelledby': 'account-hosted-loam' },
+          h('h4', { class: 'account-card-title', id: 'account-hosted-loam', text: 'Hosted Loam' }),
+          h('p', { class: 'account-copy', text: 'We run the server for you: updates, fixes, and a size you can change whenever you like. Your files stay yours to download at any time. By invitation for now.' }),
+          h('div', { class: 'account-card-actions' },
+            h('a', { class: 'pillbtn primary', href: MAKERS_SITE, target: '_blank', rel: 'noopener noreferrer', text: `See ${makersSiteName()}` }))) : null,
+        h('section', { class: 'card account-rows account-contact', 'aria-labelledby': 'account-get-in-touch' },
+          h('h4', { class: 'account-card-title', id: 'account-get-in-touch', text: 'Get in touch' }),
+          h('div', { class: 'account-row' },
+            h('div', { class: 'account-row-main' },
+              h('div', { class: 'account-row-who' },
+                h('div', { class: 'account-row-title', text: 'Something broken, or an idea?' }),
+                h('p', { class: 'account-row-sub', text: 'Ask your agent to tell the makers. It writes the note with you and takes your personal details out.' })))),
+          h('div', { class: 'account-row' },
+            h('div', { class: 'account-row-main' },
+              h('div', { class: 'account-row-who' },
+                h('div', { class: 'account-row-title', text: 'Email the makers' }),
+                h('p', { class: 'account-row-sub' },
+                  'Write directly to ',
+                  h('a', { class: 'quietlink account-mailto', href: `mailto:${MAKERS_EMAIL}`, text: MAKERS_EMAIL }),
+                  '.'))))))),
+  ]
 }
 
 // Settings › About Loam (2026-11-18): the version and its update, and the
@@ -176,7 +260,7 @@ function settingsBody(sheet, back) {
   if (page === 'provider') return settingsProvider(sheet.provider)
   if (page === 'integration') return settingsIntegration(sheet.provider, sheet.account)
   if (page === 'api-key') return sheet.provider ? settingsApiKey() : settingsConnections({ back })
-  const section = host.registry.entries('settings.section').find(entry => !entry.component && entry.id === page && (!entry.children || host.registry.entries('settings.section').some(child => child.group === entry.children)))
+  const section = host.registry.entries('settings.section').find(entry => !entry.component && !entry.group && entry.id === page && (!entry.children || host.registry.entries('settings.section').some(child => child.group === entry.children)))
   return section ? host.registry.invoke(section, 'render', { back, sheet }) : settingsRoot()
 }
 
