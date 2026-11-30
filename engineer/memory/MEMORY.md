@@ -3668,3 +3668,16 @@ listener for immediate notification in an open page.
   `:hover/:active/:focus-visible`), so `.account-action` must be excluded from that `:not(...)`
   clause for its 1px `--paper-rule-strong` pill outline to apply cleanly while staying in
   the Newspaper tier.
+- **The makers' domain is on the push gate's deny list.** The release scrub list
+  (`git config loam.pushDeny`, outside the repo) refuses that domain everywhere but
+  the installer and, since this job, `app/public/makers.js`. Anything else that needs
+  the makers' site or address imports it from there (tests too); a commit message
+  or doc that spells it out fails the landing. `allow PATH REGEX` matches the matched
+  text only, so an allow is per file, never per subdomain.
+- **A cut-off job's worktree is a subdirectory trap.** `git apply` run from
+  `engineer/` silently applies only the paths under it; apply at the top level.
+- **A failed `--land` can drop uncommitted edits in the job tree.** Commit before
+  landing, even notes.
+- **Dark screenshots of the live app** without touching the saved mode: route the
+  page's own `GET /api/settings/appearance` in Playwright and set `mode` in the
+  response. The real setting (`sun`) is untouched.
