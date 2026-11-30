@@ -121,6 +121,10 @@ else:
             pid2 = int(pidfile2.read_text())
             gpid = int(grandfile.read_text())
             assert not Path(f"/proc/{pid2}").exists()
+            for _ in range(50):
+                if not Path(f"/proc/{gpid}").exists():
+                    break
+                await asyncio.sleep(.01)
             assert not Path(f"/proc/{gpid}").exists()
     print("PASS all four private provider pipes, cancellation, and ceiling timeout group reap")
 
