@@ -23,7 +23,7 @@ try {
     const rows = [
       { id: 'a-quieter-week', title: 'A little room to think', pinned: true, members: [member('sprout'), member('quill')], unread: 1 },
       { id: 'solo', title: 'A thoughtful plan for the coming season', pinned: true, members: [member('quill')] },
-      { id: 'general', title: 'General', pinned: true, general: true, members: [member('sprout'), member('scout')] },
+      { id: 'morning-notes', title: 'Morning notes', pinned: true, pin_first: true, locked: ['rename', 'archive', 'unpin', 'delete', 'icon'], members: [member('sprout'), member('scout')] },
       { id: 'review', title: 'Before the next step', members: [member('scout', { asking: true, working: true }), member('sprout')] },
       { id: 'working', title: 'Gather the loose ends', members: [member('ledger', { working: true })] },
       { id: 'waiting', title: 'Leave room for the unexpected', members: [member('pip', { background: 2 })] },

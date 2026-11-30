@@ -11,6 +11,7 @@ import fcntl
 import importlib.machinery
 import importlib.util
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -39,7 +40,8 @@ WAKE_LOGS = eng.LOG_DIR
 FAILURE_LOG = eng.VAULT / loam_inbox.FAILURE_LOG
 
 ACTOR, LANE = lc.OWNER_ID, "app"
-KINDS = ("change", "refused", "fire", "run", "job", "plugin-update")
+KINDS = ("change", "refused", "fire", "run", "job", "plugin-update", "setting-change")
+SETTING_CHANGES_FILE = "setting-changes.jsonl"
 # The tests' seam: a Systemd pointed at a scratch unit directory.
 SYSTEMD: "ls.Systemd | None" = None
 
@@ -513,6 +515,61 @@ def cancel_job(job_id: str) -> str:
     return sentence
 
 
+def setting_changes_path() -> Path:
+    return ls.STATE / SETTING_CHANGES_FILE
+
+
+def record_setting_change(actor: str, text: str, *, delivered_to: str | None = None) -> dict:
+    """Append an agent-initiated host/agent setting change to Activity."""
+    row: dict = {
+        "id": f"setting:{uuid.uuid4().hex}",
+        "kind": "setting-change",
+        "ts": ls.iso(ls.now_utc()),
+        "actor": actor,
+        "agent": actor,
+        "title": text,
+        "outcome": "changed",
+    }
+    if delivered_to:
+        row["delivered_to"] = delivered_to
+    path = setting_changes_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(".setting-changes.lock"), "a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        finally:
+            fcntl.flock(lock_fh, fcntl.LOCK_UN)
+    return row
+
+
+def setting_changes() -> list[dict]:
+    path = setting_changes_path()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    aliases = _aliases()
+    out: list[dict] = []
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("kind") != "setting-change":
+            continue
+        ev = dict(row)
+        if ev.get("agent"):
+            ev["agent"] = _resolve(ev["agent"], aliases)
+        if ev.get("actor"):
+            ev["actor"] = _resolve(ev["actor"], aliases)
+        out.append(ev)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Activity.
 # ---------------------------------------------------------------------------
@@ -537,6 +594,7 @@ def items(store: dict | None = None) -> list[dict]:
         out.append(ITEM_OF[e["kind"]](ev))
     import loam_plugins
     out += loam_plugins.load_list(strict=False).get("update_history", [])
+    out += setting_changes()
     out += finished_jobs()
     for item in out:
         item["seen"] = _is_seen(item, store)

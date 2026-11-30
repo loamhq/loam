@@ -208,10 +208,10 @@ def card(who):
     return json.loads((LABS / who / "agent.json").read_text(encoding="utf-8"))
 
 
-def general_lines():
+def announced_lines():
     try:
-        return [m["text"] for m in threads.read(threads.GENERAL_ID)[1]
-                if m.get("kind") == "system"]
+        import loam_activity as act
+        return [r["title"] for r in act.setting_changes()]
     except Exception:  # noqa: BLE001
         return []
 
@@ -407,8 +407,9 @@ async def main():
         check("bin/settings set agent.model as Ada: read back",
               out.get("ok") and out.get("value") == "sonnet"
               and card("iris").get("model") == "sonnet", out)
-        check("...and said in General",
-              "Ada changed Iris's provider to claude-code, model to sonnet" in general_lines(), general_lines())
+        check("...and recorded in Activity (with no General created)",
+              "Ada changed Iris's provider to claude-code, model to sonnet" in announced_lines()
+              and "general" not in threads.index(), announced_lines())
         out = await cli(port, "set", "agent.effort", "low", "--target", "iris",
                         lane="cron:infra-watch")
         check("from an unattended lane: refused before any call",
@@ -606,9 +607,9 @@ async def main():
               status == 200 and eng.engineer_choice(web)["source"] == "default"
               and eng.deploy_default(web), eng.engineer_settings())
         out = await cli(port, "set", "engineer.effort", "medium", "--target", "prproj")
-        check("bin/settings set engineer.effort: read back, said in General",
+        check("bin/settings set engineer.effort: read back, recorded in Activity",
               out.get("ok") and out.get("value") == "medium"
-              and "Ada changed the prproj engineer's effort to medium" in general_lines(),
+              and "Ada changed the prproj engineer's effort to medium" in announced_lines(),
               out)
         # Verify the platform provider change through the same route a persona uses.
         out = await cli(port, "set", "engineer.provider", "codex", "--target", "Loam")

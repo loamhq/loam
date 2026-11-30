@@ -45,8 +45,7 @@ STATE = Path(os.environ.get("LOAM_THREADS_STATE") or lc.STATE / "threads")
 BROWSER_OUTPUT = Path(os.environ.get("LOAM_BROWSER_OUTPUT") or lc.BROWSER_OUTPUT)
 
 CONVERSATIONS = lc.vault_folder("conversations")
-GENERAL_ID = "general"
-GENERAL_TITLE = "General"
+STANDING_REGISTRY = "standing-threads.json"
 
 # Limit chains of agent mentions between owner messages. Report the limit in the
 # thread.
@@ -1083,12 +1082,12 @@ def create(persona: str | None = None, title: str | None = None, *,
             "pinned": pinned,
             "created": now_iso(), **(extra or {})}
     with locked(VAULT):
-        path = (VAULT / CONVERSATIONS / f"{GENERAL_TITLE}.md"
-                if thread_id == GENERAL_ID else _unique_path(title))
-        if thread_id == GENERAL_ID and path.exists():
-            raise ThreadError(409, "General exists")
-        _write_atomic(path, render_front(meta))
         idx = index()
+        if thread_id in idx:
+            spec = standing_spec(thread_id)
+            raise ThreadError(409, f"{spec['title']} exists" if spec else f"Thread {thread_id!r} exists")
+        path = _unique_path(title)
+        _write_atomic(path, render_front(meta))
         idx[thread_id] = path.name
         save_state("index.json", idx)
         threads_state = load_state("threads.json")
@@ -1178,21 +1177,82 @@ def imported() -> dict[str, str]:
     return out
 
 
-def ensure_general() -> None:
-    try:
-        record_path(GENERAL_ID)
-        meta, _, _ = read(GENERAL_ID)
-        missing = [p for p in roster() if p not in meta["members"]]
-        if missing:
-            update(GENERAL_ID, add=missing)
-    except ThreadError:
-        import loam_agents  # noqa: PLC0415
-        people = roster()
-        if people:
+def standing_specs() -> dict[str, dict]:
+    """Standing thread declarations currently in force, keyed by thread id."""
+    data = load_state(STANDING_REGISTRY)
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def standing_spec(thread_id: str) -> dict | None:
+    return standing_specs().get(thread_id)
+
+
+def standing_locks(thread_id: str) -> list[str]:
+    """Actions locked on ``thread_id`` by an active standing-thread plugin."""
+    spec = standing_spec(thread_id)
+    if not spec:
+        return []
+    locks = [str(v) for v in (spec.get("locked") or []) if isinstance(v, str)]
+    if spec.get("pinned") == "always" and "unpin" not in locks:
+        locks.append("unpin")
+    return locks
+
+
+def notice_threads() -> list[str]:
+    """Standing thread ids that opted in to receive broker system notices."""
+    specs = [spec for spec in standing_specs().values() if spec.get("notices")]
+    specs.sort(key=lambda s: (int(s.get("order", 0)), str(s.get("id", ""))))
+    return [str(s["id"]) for s in specs if s.get("id")]
+
+
+def configure_standing(plugins: list[dict] | None = None) -> dict[str, dict]:
+    """Sync ``standing-threads.json`` from active plugins' ``thread.standing`` contributions."""
+    import loam_contributions as contrib  # noqa: PLC0415
+    specs = contrib.standing_threads(plugins)
+    with locked(VAULT):
+        if specs or _state_path(STANDING_REGISTRY).exists():
+            save_state(STANDING_REGISTRY, specs)
+    return specs
+
+
+def ensure_standing() -> list[str]:
+    """Create any missing standing threads and sync membership for ``all_agents`` specs.
+
+    Returns the ids of threads created or updated. Does nothing when no plugin
+    contributes a standing thread.
+    """
+    specs = sorted(standing_specs().values(),
+                   key=lambda s: (int(s.get("order", 0)), str(s.get("id", ""))))
+    if not specs:
+        return []
+    changed: list[str] = []
+    for spec in specs:
+        tid = spec.get("id")
+        if not isinstance(tid, str) or not tid:
+            continue
+        try:
+            record_path(tid)
+            meta, _, _ = read(tid)
+            if spec.get("all_agents"):
+                missing = [p for p in roster() if p not in meta["members"]]
+                if missing:
+                    update(tid, add=missing)
+                    changed.append(tid)
+        except ThreadError:
+            import loam_agents  # noqa: PLC0415
+            people = roster()
+            if not people:
+                continue
             lead = loam_agents.resolve_id(lc.LEAD_AGENT, AI_LABS)
             default = lead if lead in people else people[0]
-            create(default, GENERAL_TITLE, thread_id=GENERAL_ID,
-                   members=people, pinned=True)
+            members = people if spec.get("all_agents") else [default]
+            pinned = spec.get("pinned") in ("always", "initial")
+            create(default, spec.get("title") or tid, thread_id=tid,
+                   members=members, pinned=pinned)
+            changed.append(tid)
+    return changed
 
 
 def _rewrite(path: Path, meta: dict) -> None:
@@ -1232,9 +1292,10 @@ def append_once(thread_id: str, author: str, text: str, kind: str = "message",
         else:
             quoted = (check_reply_to(msgs, extra["reply_to"], thread_id)
                       if "reply_to" in extra else None)
-        last = max((int(m["id"][1:]) for m in msgs
+        floor = _num(load_state("threads.json").get(thread_id, {}).get("last_id"))
+        last = max([floor, *(int(m["id"][1:]) for m in msgs
                     if str(m.get("id", "")).startswith("m")
-                    and m["id"][1:].isdigit()), default=0)
+                    and m["id"][1:].isdigit())], default=0)
         msg = {"id": f"m{last + 1}", "author": author, "at": now_iso(),
                "kind": kind, "text": text.strip(), "did": did or [], **extra}
         if author != "system" and not is_owner(author) and msg.get("attachments"):
@@ -1271,7 +1332,8 @@ def replace_message(thread_id: str, msg_id: str, new: list[dict]) -> list[dict]:
         _, msgs, path = read(thread_id)
         if not any(m.get("id") == msg_id for m in msgs):
             raise ThreadError(404, f"no message {msg_id!r} in {thread_id}")
-        last = max((_num(m.get("id")) for m in msgs), default=0)
+        floor = _num(load_state("threads.json").get(thread_id, {}).get("last_id"))
+        last = max([floor, *(_num(m.get("id")) for m in msgs)], default=0)
         out = []
         for i, msg in enumerate(new):
             mid = msg_id if i == 0 else f"m{last + i}"
@@ -1419,7 +1481,7 @@ def title_source(thread_id: str, state: dict | None = None) -> str:
     """How this thread got its current title: ``placeholder``, ``first_message``,
     ``agent`` or ``manual``. Existing records written before this field keep
     their title unless ``placeholder_title`` is still true."""
-    if thread_id == GENERAL_ID:
+    if "rename" in standing_locks(thread_id):
         return "manual"
     row = (load_state("threads.json") if state is None else state).get(thread_id, {})
     src = row.get("title_source")
@@ -1432,7 +1494,7 @@ def can_auto_title(thread_id: str, meta: dict | None = None,
                    state: dict | None = None) -> bool:
     """True while the thread still wears its automatic title (placeholder or
     truncated first message) and is eligible for one-time agent naming."""
-    if thread_id == GENERAL_ID:
+    if "rename" in standing_locks(thread_id):
         return False
     if meta is None:
         try:
@@ -1477,17 +1539,20 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
            archived: bool | None = None,
            title_source: str = "manual") -> dict:
     """Change the frontmatter. Clearing the default leaves untagged messages unanswered. A
-    null member model restores its own default. General keeps its name and stays pinned
-    and unarchived.
+    null member model restores its own default. Standing threads enforce their declared locks.
     """
     people = roster()
-    general = thread_id == GENERAL_ID
-    if general and title is not None:
-        raise ThreadError(400, "General can't be renamed")
-    if general and archived:
-        raise ThreadError(400, "General can't be archived")
-    if general and pinned is False:
-        raise ThreadError(400, "General is always pinned")
+    spec = standing_spec(thread_id)
+    locks = standing_locks(thread_id)
+    label = spec.get("title") or thread_id if spec else "This thread"
+    if "rename" in locks and title is not None:
+        raise ThreadError(400, f"{label} can't be renamed")
+    if "archive" in locks and archived:
+        raise ThreadError(400, f"{label} can't be archived")
+    if "unpin" in locks and pinned is False:
+        raise ThreadError(400, f"{label} is always pinned")
+    if "icon" in locks and icon is not _UNSET:
+        raise ThreadError(400, f"{label} keeps its default icon")
     with locked(VAULT):
         meta, _, path = read(thread_id)
         for p in (add or []):
@@ -1552,7 +1617,7 @@ def apply_auto_title(thread_id: str, title: str) -> dict | None:
     """Apply an agent-written title once, only while the thread still holds its
     automatic title. Returns updated meta when the title changed, else None."""
     cleaned = clean_auto_title(title)
-    if not cleaned or thread_id == GENERAL_ID:
+    if not cleaned or "rename" in standing_locks(thread_id):
         return None
     with locked(VAULT):
         try:
@@ -1567,11 +1632,13 @@ def apply_auto_title(thread_id: str, title: str) -> dict | None:
 
 
 def delete(thread_id: str, *, only_empty: bool = False) -> dict:
-    """Remove the thread, active contributed files and runtime state on the owner's confirmed action. Preserve
-    General and report what was removed.
+    """Remove the thread, active contributed files and runtime state on the owner's confirmed action.
+    Respect standing-thread delete locks and report what was removed.
     """
-    if thread_id == GENERAL_ID:
-        raise ThreadError(400, "General can't be deleted")
+    if "delete" in standing_locks(thread_id):
+        spec = standing_spec(thread_id)
+        label = spec.get("title") or thread_id if spec else "This thread"
+        raise ThreadError(400, f"{label} can't be deleted")
     with locked(VAULT):
         meta, messages, path = read(thread_id)
         if only_empty:
@@ -1596,7 +1663,7 @@ def delete(thread_id: str, *, only_empty: bool = False) -> dict:
 def title_from_first(thread_id: str, text: str) -> None:
     """A thread started from a persona is named by its first message."""
     ts = load_state("threads.json").get(thread_id, {})
-    if ts.get("placeholder_title") and thread_id != GENERAL_ID:
+    if ts.get("placeholder_title") and "rename" not in standing_locks(thread_id):
         line = " ".join((text or "").split())
         if len(line) > 60:
             line = (line[:60].rsplit(" ", 1)[0] or line[:60]) + "…"
@@ -1713,7 +1780,8 @@ def insert_after(thread_id: str, msg_id: str, author: str, text: str,
         nxt = at + 1
         while nxt < len(msgs) and msgs[nxt].get("after") == msg_id:
             nxt += 1
-        last = max((_num(m.get("id")) for m in msgs), default=0)
+        floor = _num(load_state("threads.json").get(thread_id, {}).get("last_id"))
+        last = max([floor, *(_num(m.get("id")) for m in msgs)], default=0)
         msg = {"id": f"m{last + 1}", "author": author, "at": now_iso(),
                "kind": kind, "text": text.strip(), "did": [], **extra,
                "after": msg_id}
@@ -1926,9 +1994,11 @@ def summary(thread_id: str, running=None) -> dict:
     opening = next((m for m in msgs if is_owner(m.get("author"))), {})
     source = opening.get("reply_source")
     draft = load_state("threads.json").get(thread_id, {})
+    spec = standing_spec(meta["id"])
+    locks = standing_locks(meta["id"])
     return {
         "id": meta["id"], "title": meta["title"], "default": meta["default"],
-        "icon": meta.get("icon"),
+        "icon": None if "icon" in locks else meta.get("icon"),
         # A null model uses the persona's default. The app reads busy as an alias for running.
         "members": [{"persona": p, "engine": member_engine(meta, p),
                      "engine_override": meta["engines"].get(p),
@@ -1939,9 +2009,10 @@ def summary(thread_id: str, running=None) -> dict:
         "last": ({"author": last["author"], "text": _snippet(last["text"] or ""),
                   "at": last["at"]} if last else None),
         "unread": unread(thread_id, msgs),
-        "pinned": meta["id"] == GENERAL_ID or bool(meta.get("pinned")),
-        "archived": bool(meta.get("archived")) and meta["id"] != GENERAL_ID,
-        "general": meta["id"] == GENERAL_ID,
+        "pinned": (spec.get("pinned") == "always" if spec else False) or bool(meta.get("pinned")),
+        "archived": bool(meta.get("archived")) and "archive" not in locks,
+        "locked": locks,
+        "pin_first": bool(spec.get("pin_first")) if spec else False,
         "created": meta.get("created"),
         # Return the source session and transcript for an imported thread.
         "imported_from": meta.get("imported_from"),
@@ -1961,6 +2032,7 @@ def listing(running: dict | None = None,
     """Every thread's row; ``running`` maps a thread id to the member (or
     the list of members) whose turn is in flight there. Archived threads only with ``archived``
     (`?archived=1`), and then beside the rest, as the sessions list does."""
+    specs = standing_specs()
     rows = []
     for thread_id in list(index()):
         try:
@@ -1972,7 +2044,11 @@ def listing(running: dict | None = None,
         rows.append(row)
     rows.sort(key=lambda r: (r["last"] or {}).get("at") or r.get("created") or "",
               reverse=True)
-    rows.sort(key=lambda r: (not r["pinned"], not (r["pinned"] and r["id"] == GENERAL_ID)))
+    rows.sort(key=lambda r: (
+        not r["pinned"],
+        not (r["pinned"] and r.get("pin_first")),
+        int(specs[r["id"]].get("order", 0)) if r["pinned"] and r.get("pin_first") and r["id"] in specs else 0,
+    ))
     return rows
 
 

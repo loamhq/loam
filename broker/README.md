@@ -4412,8 +4412,9 @@ a plugin's per-agent settings. The rules are `lib/loam_profile.py` (and
 Every route takes and answers JSON, `Cache-Control: no-store`. Every write
 takes an optional `by` (a persona's name, as on every other write: absent or
 `owner` is the owner). A persona's write, made through `bin/settings` /
-`mcp__engineer__settings`, is said as one system line in General ("Ada
-changed Iris's model to sonnet"); the owner's clicks say nothing. Every error is
+`mcp__engineer__settings`, is recorded as an Activity `setting-change` item and
+announced to any standing thread opting into `notices: true` (else Boards' Chat
+board when enabled, else a Web Push notification); the owner's clicks say nothing. Every error is
 `{"error": "<a sentence>"}` with the status given. The page's relay does not
 pass these routes yet (`PAGE_RELAY_AHEAD` in `lib/loam_settings.py`); the
 relay should spell them `/^\/agents\/([^/]+)$/`, `rest === '/engineers'`,
@@ -4822,7 +4823,7 @@ draft's `understanding` — or legacy `config` — verbatim, or empty), `map.md`
 reflection record and its timer). Provision holds Loam's live lock, so a confirm made while a landing
 of Loam is in progress waits for it (up to 20 minutes) before it answers. It
 is on the roster at once: `GET /v1/agents`, every picker, `@` mentions,
-General's members. Its first thread has it as the default and a line saying
+and any standing thread with `all_agents: true`. Its first thread has it as the default and a line saying
 who made it on whose yes; the drafting thread gets "Made Juniper (juniper):
 their first thread is t-…". If provisioning fails, the half-made agent's
 `agent.json` is set aside as `agent.json.failed` (off the roster) and the
@@ -4909,7 +4910,7 @@ The delivery pass that carries owed receipts also carries the updater's
 notices (`<state>/update/notices/`). Since 2026-11-19 each notice is a fact
 for the system persona (`lib/loam_attention.py`; Settings › Agents), its
 `line` the fact and its `note` what it comes with, told once: nothing is
-posted in General and no thread is given a turn (`ThreadEngine.deliver_note`).
+posted to any thread and no thread is given a turn (`ThreadEngine.deliver_note`).
 That agent tells the owner in its own words, if it should.
 
 ## Running it
@@ -5289,13 +5290,13 @@ hours on; an idle one ended and resumed by id).
 
 | route | what |
 |---|---|
-| `GET /v1/threads[?archived=1]` | `{threads: [{id, title, default, icon, members[{persona, engine, model, last_spoke_at, running, busy, background, background_tasks, working}], background, working, last{author,text,at}, unread, pinned, archived, general, created}], agents}`; `background` and `working` per member and on the row since 2026-11-10 (see "Who is working, and on what" below); General pinned first, made on first read. `default` is null for a thread nobody answers untagged; `model` a member's own choice, null for the persona's default; `last_spoke_at` the member's last message or wake bulletin (null if never); `running` (and its other name `busy`) true for each member whose turn is in flight (several at once since 2026-11-10). Archived threads only with `?archived=1`, beside the rest (2026-11-09) |
+| `GET /v1/threads[?archived=1]` | `{threads: [{id, title, default, icon, members[{persona, engine, model, last_spoke_at, running, busy, background, background_tasks, working}], background, working, last{author,text,at}, unread, pinned, archived, locked, pin_first, created}], agents}`; `background` and `working` per member and on the row since 2026-11-10 (see "Who is working, and on what" below); pinned threads with `pin_first: true` lead Pinned. `default` is null for a thread nobody answers untagged; `model` a member's own choice, null for the persona's default; `last_spoke_at` the member's last message or wake bulletin (null if never); `running` (and its other name `busy`) true for each member whose turn is in flight (several at once since 2026-11-10). Archived threads only with `?archived=1`, beside the rest (2026-11-09) |
 | `GET /v1/threads/events` | SSE, the list live: `threads.snapshot{threads, agents}`, then `thread.changed{thread, summary}` whenever a row moves (the engine's own events, and a stat of every record every 2 s for `bin/thread` posts and Obsidian edits) and `thread.removed{thread}` (2026-11-09) |
 | `POST /v1/threads {persona?, text?, title?}` | 201 and the row; titled by the first message unless named. With no `persona` the thread has no default and no members (2026-11-09) |
-| `DELETE /v1/threads/:id` | removes the record and its active contributed files from the vault and the thread's runtime state → `{deleted, thread, removed[paths]}`. The owner's explicit action only (the app confirms); `409` mid-turn; General `400` |
+| `DELETE /v1/threads/:id` | removes the record and its active contributed files from the vault and the thread's runtime state → `{deleted, thread, removed[paths]}`. The owner's explicit action only (the app confirms); `409` mid-turn; a standing thread locked against `delete` answers `400` |
 | `POST /v1/threads/:id/attachments` | multipart `file` parts → `201 {attachments[{path, name, size, type}]}`; starts nothing |
 | `GET /v1/threads/:id?limit=&before=<msg id>` | `{thread, messages[{id, author, at, kind, text, did[{label}], segments?, attachments?, model?, engine?, late?, reply_to?}], has_more, turn, turns, marks[{persona, text, at}], pending_permissions}`, newest page; `marks` (2026-11-19) are the turn marks below, never in `messages`; `turns` every turn in flight, earliest first, `turn` the earliest (2026-11-10); a read without `before` marks the thread read, unless `?seen=0` (2026-11-10: a read that is not the owner looking -- a page's background refresh -- writes nothing). `before=<msg id>` is a position: the messages earlier **in the record** than that one, in record order (2026-11-10; a recovered late reply sits where it was recovered, so ids are not in record order); an id the record lacks falls back to the number cut. `thread` is the row, members with `background` and `working` (2026-11-10); `model` on a persona message is the id the engine ran it on (see "Model and provider on every reply") |
-| `PATCH /v1/threads/:id {title?, icon?, pinned?, archived?, default?: persona\|null, add?, remove?, engine{persona: engine}?, model{persona: model\|null}?, seen?}` | the row. A changed default is said in the thread as a system line ("the owner made Iris the default", or that nobody is). A `model` is checked against the member's engine (Claude Code's aliases and ids, Codex's `model/list`, Antigravity's `agy models`); an engine switch clears it. Archive moves nothing on disk. General can't be renamed, archived or unpinned (`400`) |
+| `PATCH /v1/threads/:id {title?, icon?, pinned?, archived?, default?: persona\|null, add?, remove?, engine{persona: engine}?, model{persona: model\|null}?, seen?}` | the row. A changed default is said in the thread as a system line ("the owner made Iris the default", or that nobody is). A `model` is checked against the member's engine (Claude Code's aliases and ids, Codex's `model/list`, Antigravity's `agy models`); an engine switch clears it. Archive moves nothing on disk. A standing thread refuses its locked actions (`400`) |
 | `POST /v1/threads/:id/messages {text, attachments?: [path], model?, reply_to?}` | mentions join and get turns, else the default, else nobody; `@all`/`@everyone` gives every member a turn (2026-11-10, below). `attachments` are paths the upload route stored; they go on the message and to the turns it starts. `model` is those turns' model over each member's own, checked against their engines. Nothing moves the default but a PATCH `reply_to` (2026-11-11) is the id of an earlier message in this thread that this one answers: `400` if it is not an id like `m12`, `404` if this thread has no such message, and nothing is written or started either way (see "Replying to a message" below) |
 | `PUT /v1/threads/:id/messages` | Same body plus a stable `submission_id`. A thread read or creation advertising `ordered_submissions` supports this route. A retry returns the original accepted message. Reusing its key with different content returns 409. The broker records the audience before filing the message and can finish scheduling it after restart. |
 | `GET /v1/threads/:id/files/:plugin`, `PUT` with `{markdown, base_revision}` | Active contributed Markdown file. A conflicting save returns 409. |
@@ -5737,7 +5738,7 @@ reply's do, under the same cap, counting the agents' posts since the owner
 last wrote; before, a post gave nobody a turn. They rename one with
 `bin/thread rename <id> <title>` (the tool's `rename` action, 2026-11-10),
 which is the details page's PATCH path, `loam_threads.update(title=)`: the
-record’s title and file name move together with any active contributed files. General keeps its name. The list stream reports the new title.
+record’s title and file name move together with any active contributed files. A thread locked against rename keeps its name. The list stream reports the new title.
 
 ### Classic chats imported as threads (2026-11-11)
 

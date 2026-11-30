@@ -6,7 +6,7 @@ import { createCoreRegistry } from './core-registrations.js'
 import { formatDateTime, formatCalendarDate } from './time.js'
 import { menuSurface } from './menu-surface.js'
 import { threadSelection } from './thread-selection.js'
-import { threadIcons, threadGlyph, threadPersona, threadSubtitle, threadActivity, threadIconState, listeningPulse, listeningRecipients, paintMention, LISTENING_INSET, listeningInset } from './thread-identity.js'
+import { threadIcons, threadGlyph, threadLocked, threadCanUnpin, threadPersona, threadSubtitle, threadActivity, threadIconState, listeningPulse, listeningRecipients, paintMention, LISTENING_INSET, listeningInset } from './thread-identity.js'
 import { threadWaiting, replyChip, replyTimestamp, composerModel, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, providerLimitNotice, formatSystemLine } from './thread-experience.js'
 import { createReplySteps, memberTakingTurn } from './thread-steps.js'
 import { authorMarkers } from './thread-authors.js'
@@ -277,7 +277,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (e.key === 'Enter') { e.preventDefault(); finishRename() }
   } })
   function beginRename() {
-    if (!st.open || st.open.patching || st.open.thread.id === 'general' || st.open.thread.general) return
+    if (!st.open || st.open.patching || threadLocked(st.open.thread, 'rename')) return
     title.value = st.open.thread.title ?? ''; st.open.renaming = true; st.open.focusRename = true; redraw()
   }
   async function finishRename() {
@@ -295,14 +295,13 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   const avatar = (id, size = 36) => blob(look(id), { size, font: size * .4 })
   const collapsed = () => sidebar ? sidebar.collapsed() : Boolean(st.collapsed)
   const collapse = (value) => { if (sidebar) sidebar.set(value); else { st.collapsed = value; redraw() } }
-  const isGeneral = (thread) => thread.general || thread.id === 'general'
   const activityOptions = (thread) => ({ pending: st.open?.thread.id === thread.id ? [...st.open.permissions.values()] : [], resident: (id) => running?.forMember(thread.id, id), isAgent: (id) => catalog().some((a) => a.id === id) })
   const threadFace = (thread, size = 40) => {
     // The open thread may receive a member update before the list stream does.
     if (st.open?.thread.id === thread.id) thread = st.open.thread
     const persona = threadPersona(thread)
     const state = threadIconState(thread, activityOptions(thread))
-    const face = persona ? avatar(persona, size) : h('span', { class: 'thread-tile' }, threadGlyph(isGeneral(thread) ? null : thread.icon, Math.round(size * .5)))
+    const face = persona ? avatar(persona, size) : h('span', { class: 'thread-tile' }, threadGlyph(threadLocked(thread, 'icon') ? null : thread.icon, Math.round(size * .5)))
     face.className += ' tt-thread-icon'
     face.setAttribute('data-icon-state', state.kind)
     face.setAttribute('role', 'img')
@@ -999,7 +998,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   let press, ignoreRowClick
   function endRowPress() { clearTimeout(press?.timer); press = null }
   async function pinRow(t) {
-    if (isGeneral(t) || pinRequests.has(t.id)) return
+    if (!threadCanUnpin(t) || pinRequests.has(t.id)) return
     const selector = `[data-pin-row="${CSS.escape(t.id)}"]`
     const before = dom.querySelector(selector)?.getBoundingClientRect()
     const focusPin = dom.activeElement?.classList?.contains('tt-row-pin')
@@ -1030,13 +1029,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const quiet = subtitle === 'Quiet'
     const current = st.wide && st.open?.thread.id === t.id
     const selected = current || (!st.wide && st.returning === t.id)
+    const canPin = threadCanUnpin(t)
     const pinLabel = t.pinned ? 'Unpin thread' : 'Pin thread'
     const actions = () => { endRowPress(); st.rowMenu = t.id; redraw() }
     const row = h('button', { class: `srow tt-row${quiet ? ' tt-quiet' : ''}${selected ? ' on' : ''}`, 'data-activity': live, key: t.id, title: t.title || 'New thread', 'aria-current': current ? 'page' : null, 'aria-description': subtitle,
-      oncontextmenu: e => { if (!isGeneral(t)) { e.preventDefault(); actions() } },
+      oncontextmenu: e => { if (canPin) { e.preventDefault(); actions() } },
       onpointerdown: e => {
         endRowPress(); ignoreRowClick = null
-        if (e.pointerType !== 'touch' || isGeneral(t)) return
+        if (e.pointerType !== 'touch' || !canPin) return
         press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { ignoreRowClick = t.id; actions() }, 500) }
       },
       onpointermove: e => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) endRowPress() },
@@ -1057,7 +1057,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       side()?.visible() && side().st.side?.kind === 'thread' && side().st.side.id === t.id ? h('span', { class: 'row-side-mark', title: 'Open in side panel', 'aria-label': 'Open in side panel' }, icon.panelRight(13)) : null,
       registry.draw('thread.list.decoration', { thread: t, open: () => open(t.id) }),
       t.default ? h('span', { class: 'sr-only', text: `Default: ${name(t.default)}` }) : null)
-    if (isGeneral(t)) return row
+    if (!canPin) return row
     return h('div', { key: t.id, class: 'tt-row-wrap', 'data-pin-row': t.id }, row,
       round(pinLabel, icon.pin(16), () => pinRow(t), { class: 'iconbtn tt-row-pin', disabled: pinRequests.has(t.id), 'aria-label': `${pinLabel}: ${t.title}` }),
       st.rowMenu === t.id ? menuSurface(h('div', { class: 'popover', role: 'menu' },
@@ -1908,7 +1908,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   function showDetails() { chooseView('details') }
   function details() {
-    const o = st.open, general = o.thread.general || o.thread.id === 'general', busy = o.patching || o.creating || o.createFailed
+    const o = st.open, busy = o.patching || o.creating || o.createFailed
+    const renameLocked = threadLocked(o.thread, 'rename'), iconLocked = threadLocked(o.thread, 'icon')
+    const canPin = threadCanUnpin(o.thread), archiveLocked = threadLocked(o.thread, 'archive'), deleteLocked = threadLocked(o.thread, 'delete')
     const back = () => { chooseView(null); o.focusTitle = true }
     const history = historyButton()
     const lead = history ?? (st.wide ? null : button([icon.chevronLeft(18), 'Chat'], back, { class: 'backbtn' }))
@@ -1923,8 +1925,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         props: { class: 'setnav tt-details-nav', role: 'navigation', 'aria-label': 'Thread settings' } }) : null,
       h('div', { class: 'setmain tt-details-scroll' },
         h('section', { class: 'tt-details-identity', id: elementId('tt-identity') }, h('div', { class: 'tt-details-icon' }, threadFace(o.thread, 68)),
-          general ? h('h3', { class: 'display', text: o.thread.title }) : o.renaming ? h('div', { class: 'titlefield' }, kept(title)) : h('h3', {}, button([o.thread.title || 'New thread', icon.pencil(13)], beginRename, { class: 'chattitle tt-details-title', title: 'Rename thread', disabled: busy })),
-          !general ? h('div', { class: 'tt-icon-choices', role: 'group', 'aria-label': 'Thread icon' }, ...threadIcons.map(([value, label]) => button(threadGlyph(value, 20), () => patch({ icon: value }), { class: 'iconbtn tt-icon-choice', 'aria-label': value === null ? 'Default icon' : `Use ${value.startsWith('glyph:') ? label : value} icon`, 'aria-pressed': String((o.thread.icon ?? null) === value), disabled: busy }))) : null),
+          renameLocked ? h('h3', { class: 'display', text: o.thread.title }) : o.renaming ? h('div', { class: 'titlefield' }, kept(title)) : h('h3', {}, button([o.thread.title || 'New thread', icon.pencil(13)], beginRename, { class: 'chattitle tt-details-title', title: 'Rename thread', disabled: busy })),
+          !iconLocked ? h('div', { class: 'tt-icon-choices', role: 'group', 'aria-label': 'Thread icon' }, ...threadIcons.map(([value, label]) => button(threadGlyph(value, 20), () => patch({ icon: value }), { class: 'iconbtn tt-icon-choice', 'aria-label': value === null ? 'Default icon' : `Use ${value.startsWith('glyph:') ? label : value} icon`, 'aria-pressed': String((o.thread.icon ?? null) === value), disabled: busy }))) : null),
         h('section', { class: 'tt-details-section' }, h('h3', { text: 'Who replies by default' }),
           h('div', { class: 'tt-default-choices', role: 'group', 'aria-label': 'Default agent' },
             button([icon.users(20), 'Nobody'], () => patch({ default: null }), { class: `chip tt-default-chip${!o.thread.default ? ' on' : ''}`, 'aria-pressed': String(!o.thread.default), disabled: busy }),
@@ -1938,9 +1940,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           !Object.hasOwn(m, 'model') ? h('p', { class: 'tt-configuration-note', text: 'Model settings need a runtime update.' }) : null)),
           h('h4', { class: 'kicker', text: 'Bring someone in' }), h('div', { class: 'tt-add-members' }, ...catalog().filter((a) => !o.thread.members.some((m) => m.persona === a.id)).map((a) => button([icon.plus(12), ` ${a.name}`], () => patch({ add: [a.id] }), { class: 'pillbtn', 'aria-label': `Add ${a.name}`, disabled: busy })))),
         h('section', { class: 'tt-details-section tt-details-actions', id: elementId('tt-manage') },
-          settingsRow({ title: o.thread.pinned ? 'Unpin thread' : 'Pin thread', lead: h('span', { class: 'icon-tile' }, icon.pin(18)), onclick: () => patch({ pinned: !o.thread.pinned }), props: { disabled: busy || general } }),
-          !general ? settingsRow({ title: o.thread.archived ? 'Unarchive thread' : 'Archive thread', lead: h('span', { class: 'icon-tile' }, icon.folder(18)), onclick: () => patch({ archived: !o.thread.archived }), props: { disabled: busy } }) : null,
-          !general ? settingsRow({ title: 'Delete thread', lead: h('span', { class: 'icon-tile' }, icon.close(14)), onclick: () => { o.confirmDelete = true; o.focusDelete = true; redraw() }, props: { class: 'setrow tt-danger', disabled: busy } }) : null,
+          settingsRow({ title: o.thread.pinned ? 'Unpin thread' : 'Pin thread', lead: h('span', { class: 'icon-tile' }, icon.pin(18)), onclick: () => patch({ pinned: !o.thread.pinned }), props: { disabled: busy || !canPin } }),
+          !archiveLocked ? settingsRow({ title: o.thread.archived ? 'Unarchive thread' : 'Archive thread', lead: h('span', { class: 'icon-tile' }, icon.folder(18)), onclick: () => patch({ archived: !o.thread.archived }), props: { disabled: busy } }) : null,
+          !deleteLocked ? settingsRow({ title: 'Delete thread', lead: h('span', { class: 'icon-tile' }, icon.close(14)), onclick: () => { o.confirmDelete = true; o.focusDelete = true; redraw() }, props: { class: 'setrow tt-danger', disabled: busy } }) : null,
           o.confirmDelete && o.confirmDelete !== 'header' ? h('div', { class: 'tt-delete-confirm', role: 'group', 'aria-label': 'Confirm delete' }, h('p', { text: 'Delete this thread and its conversation? This cannot be undone.' }), button('Keep thread', () => { o.confirmDelete = false; redraw() }), button('Delete permanently', deleteThread, { class: 'pillbtn tt-danger', disabled: busy })) : null),
         o.error ? h('p', { class: 'banner', role: 'alert', text: failureSentence(o.error) }) : null)))
   }
@@ -1980,7 +1982,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const o = st.open
     if (!o) return emptyThread()
     if (st.manage) return details()
-    const general = o.thread.general || o.thread.id === 'general'
+    const renameLocked = threadLocked(o.thread, 'rename'), canPin = threadCanUnpin(o.thread)
+    const archiveLocked = threadLocked(o.thread, 'archive'), deleteLocked = threadLocked(o.thread, 'delete')
     o.branches = st.threads.filter((row) => row.branched_from?.reply && row.branched_from.thread === o.thread.id)
     syncTasks(o)
     const defaultMember = o.thread.members.find((m) => m.persona === o.thread.default)
@@ -1995,7 +1998,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       back: o.extensionView ? null : historyButton() ?? (st.wide ? null : round('Back to threads', icon.chevronLeft(20), () => { close(); refreshList(); redraw() }, { class: 'iconbtn ghost tt-back' })),
       face: threadFace(o.thread, st.wide ? 42 : 40), onIdentity: showDetails, identityTitle: 'Thread details',
       title: o.thread.title || 'New thread', subtitle: null,
-      onRename: general ? null : beginRename, renameLabel: 'Rename thread', titleField: o.renaming ? kept(title) : null,
+      onRename: renameLocked ? null : beginRename, renameLabel: 'Rename thread', titleField: o.renaming ? kept(title) : null,
       titleProps: { class: `${st.wide ? 'chattitle' : 'headtitle'} tt-title` },
       props: { class: `${st.wide ? 'chat-head' : 'thread-head'} tt-head` },
       actions: [...(sidePanel ? side().controls().slice(0, 2) : [headerActionsSlot(o, controls), taskIndicator()]),
@@ -2046,9 +2049,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         sidePanel ? controls('menu') : null,
         sidePanel ? settingsRow({ title: 'Tasks', lead: icon.code(18), onclick: closeMenu(() => { o.tasksOpen = true; o.focusTasks = true }) }) : null,
         settingsRow({ title: 'Thread details', lead: icon.users(18), onclick: closeMenu(showDetails) }),
-        !general ? settingsRow({ title: o.thread.pinned ? 'Unpin thread' : 'Pin thread', lead: icon.pin(18), onclick: closeMenu(() => patch({ pinned: !o.thread.pinned })) }) : null,
-        !general ? settingsRow({ title: o.thread.archived ? 'Unarchive thread' : 'Archive thread', lead: icon.folder(18), onclick: closeMenu(() => patch({ archived: !o.thread.archived })) }) : null,
-        !general ? settingsRow({ title: 'Delete thread', lead: icon.close(14), onclick: closeMenu(() => { o.confirmDelete = 'header'; o.focusDelete = true }) }) : null), { title: 'Thread actions', anchor: '[aria-label="Thread actions"]', close: () => { o.headerMenu = false; redraw() } }) : null,
+        canPin ? settingsRow({ title: o.thread.pinned ? 'Unpin thread' : 'Pin thread', lead: icon.pin(18), onclick: closeMenu(() => patch({ pinned: !o.thread.pinned })) }) : null,
+        !archiveLocked ? settingsRow({ title: o.thread.archived ? 'Unarchive thread' : 'Archive thread', lead: icon.folder(18), onclick: closeMenu(() => patch({ archived: !o.thread.archived })) }) : null,
+        !deleteLocked ? settingsRow({ title: 'Delete thread', lead: icon.close(14), onclick: closeMenu(() => { o.confirmDelete = 'header'; o.focusDelete = true }) }) : null), { title: 'Thread actions', anchor: '[aria-label="Thread actions"]', close: () => { o.headerMenu = false; redraw() } }) : null,
       o.confirmDelete === 'header' ? menuSurface(h('div', { key: 'header-confirm', class: 'popover tt-delete-confirm tt-header-confirm', role: 'dialog', 'aria-label': 'Confirm delete', onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); o.confirmDelete = false; o.focusActions = true; redraw() } } },
         h('p', { text: 'Delete this thread and its conversation? This cannot be undone.' }),
         button('Keep thread', () => { o.confirmDelete = false; o.focusActions = true; redraw() }),

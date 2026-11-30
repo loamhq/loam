@@ -504,8 +504,10 @@ async def main():
                         "--target", "juniper")
         check("a persona's archive takes a yes within 30 minutes (one is fine here)",
               out.get("ok"), out)
-        check("...said in General", any("archived Juniper" in t
-              for t in system_lines(threads.GENERAL_ID)), system_lines(threads.GENERAL_ID))
+        import loam_activity as act
+        check("...recorded in Activity without creating General",
+              any("archived Juniper" in r["title"] for r in act.setting_changes())
+              and "general" not in threads.index(), act.setting_changes())
         ok2 = server.threads.post_person(tid, "Bring Juniper back")
         out = await cli(port, "do", "agent.restore",
                         json.dumps({"thread": tid, "yes": ok2["id"]}),

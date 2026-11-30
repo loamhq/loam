@@ -179,10 +179,7 @@ async def main():
     server.threads = broker_mod.loam_thread_engine.ThreadEngine(fake)
 
     status, body = await call(server, "GET", "/v1/threads")
-    check("the list answers, General pinned first", (status, body["threads"][0]["id"],
-          body["threads"][0]["pinned"]), (200, "general", True))
-    check("General has every persona", sorted(m["persona"] for m in
-          body["threads"][0]["members"]), ["ada", "iris", "juno"])
+    check("a fresh box has no General thread", (status, body["threads"]), (200, []))
 
     status, row = await call(server, "POST", "/v1/threads", {"persona": "ada"})
     tid = row["id"]
@@ -268,15 +265,15 @@ async def main():
     check("and opens under a quarter second cold", cold < 0.25, True)
 
 
-    # An agent posts into General.
+    # An agent posts a bulletin into a thread.
     out = subprocess.run([sys.executable, str(AGENTS / "bin" / "thread"), "post",
-                          "general", "Woke: the garden note is filed.", "--bulletin"],
+                          tid, "Woke: the garden note is filed.", "--bulletin"],
                          capture_output=True, text=True,
                          env={**os.environ, "LOAM_AGENT": "juno"})
     posted = json.loads(out.stdout)
     check("bin/thread post answers ok", posted["ok"], True)
-    msgs = (await call(server, "GET", "/v1/threads/general"))[1]["messages"]
-    check("the bulletin is in General", (msgs[-1]["author"], msgs[-1]["kind"]),
+    msgs = (await call(server, "GET", f"/v1/threads/{tid}"))[1]["messages"]
+    check("the bulletin is in the thread", (msgs[-1]["author"], msgs[-1]["kind"]),
           ("juno", "bulletin"))
 
     # A new subscriber gets pending questions in its opening snapshot.
@@ -315,7 +312,7 @@ async def main():
           (snap["pending"], snap["turn"]), ([], None))
     fake.kind = FakeSession
 
-    # Only the pinned General thread gets precedence. Its title alone confers none.
+    # Only a pinned standing thread with pin_first gets precedence. ID or title alone confers none.
     def ordered(rows):
         saved = threads.index, threads.summary
         by_id = {r["id"]: r for r in rows}
@@ -326,22 +323,22 @@ async def main():
         finally:
             threads.index, threads.summary = saved
 
-    def row(tid, at, pinned, title=None):
+    def row(tid, at, pinned, title=None, pin_first=False):
         return {"id": tid, "title": title or tid, "pinned": pinned, "archived": False,
-                "last": {"at": at}, "created": at}
-    rows = [row("general", "2026-11-01T00:00:00Z", True, "General"),
+                "pin_first": pin_first, "last": {"at": at}, "created": at}
+    rows = [row("lead", "2026-11-01T00:00:00Z", True, "Team room", pin_first=True),
             row("newest-pin", "2026-11-18T00:00:00Z", True),
             row("pin-b", "2026-11-10T00:00:00Z", True),
             row("pin-c", "2026-11-05T00:00:00Z", True),
-            row("plain-general", "2026-11-17T00:00:00Z", False, "General"),
+            row("plain-room", "2026-11-17T00:00:00Z", False, "Team room"),
             row("plain", "2026-11-12T00:00:00Z", False)]
-    check("General first among pinned, the rest by newest",
-          ordered(rows), ["general", "newest-pin", "pin-b", "pin-c", "plain-general", "plain"])
-    unpinned = [dict(r, pinned=False) if r["id"] == "general" else r for r in rows]
-    check("an unpinned General takes no special place",
-          ordered(unpinned), ["newest-pin", "pin-b", "pin-c", "plain-general", "plain", "general"])
-    check("with General absent the order is unchanged",
-          ordered(rows[1:]), ["newest-pin", "pin-b", "pin-c", "plain-general", "plain"])
+    check("pin_first leads among pinned, the rest by newest",
+          ordered(rows), ["lead", "newest-pin", "pin-b", "pin-c", "plain-room", "plain"])
+    unpinned = [dict(r, pinned=False) if r["id"] == "lead" else r for r in rows]
+    check("an unpinned pin_first thread takes no special place",
+          ordered(unpinned), ["newest-pin", "pin-b", "pin-c", "plain-room", "plain", "lead"])
+    check("without pin_first the order is purely pinned-then-newest",
+          ordered(rows[1:]), ["newest-pin", "pin-b", "pin-c", "plain-room", "plain"])
 
     check("mentions match id or name, once each",
           threads.mentions("@Iris and @ada and @iris, not me@x"), ["iris", "ada"])

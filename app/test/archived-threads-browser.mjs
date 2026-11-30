@@ -11,7 +11,7 @@ const { chromium } = await import(process.env.LOAM_PLAYWRIGHT || 'playwright')
 const browser = await chromium.launch({ executablePath: process.env.LOAM_CHROME, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 const app = await oneProductFixture(), results = []
 const listing = await app.f.api('GET', '/threads'), base = listing.threads[1]
-const archived = Array.from({ length: 500 }, (_, i) => ({ ...base, id: `archive-${i}`, title: `Archived thought ${String(i).padStart(3, '0')}`, archived: true, pinned: false, general: false, working: 0, unread: 0,
+const archived = Array.from({ length: 500 }, (_, i) => ({ ...base, id: `archive-${i}`, title: `Archived thought ${String(i).padStart(3, '0')}`, archived: true, pinned: false, working: 0, unread: 0,
   last: { ...base.last, text: `Notes to revisit ${i}`, at: new Date(Date.UTC(2026, 9, 31, 0, -i)).toISOString() },
   members: base.members.map(m => ({ ...m, working: false, background: 0 })) }))
 const rows = [...listing.threads.filter(t => !t.archived), ...archived]

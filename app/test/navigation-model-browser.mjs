@@ -139,7 +139,7 @@ try {
         await side.locator('.fs-preview').waitFor()
         if (!before) {
           await chatLink.waitFor()
-          await page.evaluate(() => navTest.panels.openSide({kind: 'thread', id: 'general'}))
+          await page.evaluate(() => navTest.panels.openSide({kind: 'thread', id: 'morning-notes'}))
           await side.locator('.tt-head').waitFor()
           await main.locator('.tt-stream').click()
           await nativeBack(); await side.locator('.fs-preview').waitFor()
@@ -167,7 +167,7 @@ try {
         await button('Close side panel', side).click()
       } else if (!before) {
         assert.equal(await page.getByRole('button', { name: 'Open to the side', exact: true }).count(), 0)
-        assert.equal(await page.evaluate(() => navTest.panels.openSide({ kind: 'thread', id: 'general' })), false)
+        assert.equal(await page.evaluate(() => navTest.panels.openSide({ kind: 'thread', id: 'morning-notes' })), false)
         await chatLink.waitFor()
       }
       // Settings → agent file → native Back restores the foreground panel.

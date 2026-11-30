@@ -473,7 +473,7 @@
       },
       {
         "name": "thread",
-        "description_sha256": "866e6cb4600346e28ab260482c9795f541d0d9e3821973d0402d3baf0c31b9f0",
+        "description_sha256": "8369c8f1dff43f9721064d1a40acf967ec03bc439cd70f23030ea9bdca251778",
         "inputSchema": {
           "properties": {
             "action": {
@@ -482,7 +482,7 @@
               "type": "string"
             },
             "thread": {
-              "default": "general",
+              "default": "",
               "title": "Thread",
               "type": "string"
             },

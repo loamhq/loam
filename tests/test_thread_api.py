@@ -395,7 +395,7 @@ async def main():
     check("the stream says when a turn finished",
           "turn.finished" in [e["type"] for e in thread_w.items()], True)
 
-    # -- archive, the archived list, General's refusals ---------------------
+    # -- archive, the archived list, standing-thread refusals ---------------
     status, summary = await call(server, "PATCH", f"/v1/threads/{tid}",
                                  {"archived": True})
     status, listing = await call(server, "GET", "/v1/threads")
@@ -406,12 +406,24 @@ async def main():
     check("...and is on ?archived=1, saying so",
           [t["archived"] for t in listing["threads"] if t["id"] == tid], [True])
     check("archiving moved nothing on disk", threads.read(tid)[2].is_file(), True)
+
+    # A standing thread declared in state enforces its declared locks.
+    threads.save_state(threads.STANDING_REGISTRY, {
+        "team-room": {
+            "id": "team-room", "title": "Team room", "plugin": "test-standing",
+            "all_agents": True, "pinned": "always", "pin_first": True,
+            "locked": ["rename", "archive", "unpin", "delete", "icon"],
+            "notices": False, "order": 0,
+        },
+    })
+    threads.ensure_standing()
     for body, word in (({"title": "Renamed"}, "renamed"),
-                       ({"archived": True}, "archived")):
-        status, answer = await call(server, "PATCH", "/v1/threads/general", body)
-        check(f"General can't be {word}", (status, word in answer["error"]), (400, True))
-    status, answer = await call(server, "DELETE", "/v1/threads/general")
-    check("General can't be deleted", (status, "deleted" in answer["error"]), (400, True))
+                       ({"archived": True}, "archived"),
+                       ({"pinned": False}, "pinned")):
+        status, answer = await call(server, "PATCH", "/v1/threads/team-room", body)
+        check(f"standing thread can't be {word}", (status, word in answer["error"]), (400, True))
+    status, answer = await call(server, "DELETE", "/v1/threads/team-room")
+    check("standing thread can't be deleted", (status, "deleted" in answer["error"]), (400, True))
 
     # -- delete -----------------------------------------------------------------
     meta, _, path = threads.read(tid)
@@ -435,12 +447,12 @@ async def main():
     list_w = FakeWriter()
     list_stream = asyncio.create_task(server.thread_list_stream(list_w))
     await asyncio.sleep(0.05)
-    threads.append("general", "cleo", "woke", kind="bulletin")
+    threads.append("team-room", "cleo", "woke", kind="bulletin")
     await asyncio.sleep(2.3)
     list_stream.cancel()
     check("a post written outside the broker reaches an open list by its stat",
           [e["summary"]["last"]["text"] for e in list_w.items()
-           if e["type"] == "thread.changed" and e.get("thread") == "general"][-1:],
+           if e["type"] == "thread.changed" and e.get("thread") == "team-room"][-1:],
           ["woke"])
 
     def rename(tid, title, by="iris"):
@@ -478,9 +490,9 @@ async def main():
     again = rename(tid, "What to pursue.")       # same file name: stays put
     check("a rename to the same file name keeps the file",
           (again["ok"], threads.read(tid)[2].name), (True, "What to pursue (2).md"))
-    refused = rename("general", "Not General")
-    check("General can't be renamed by bin/thread",
-          (refused["ok"], "General" in refused["error"]), (False, True))
+    refused = rename("team-room", "Not Team Room")
+    check("a locked standing thread can't be renamed by bin/thread",
+          (refused["ok"], "Team room" in refused["error"]), (False, True))
     nobody = rename(tid, "x", by="")
     check("...nor by nobody", nobody["ok"], False)
 

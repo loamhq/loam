@@ -56,10 +56,10 @@ try {
     try {
       await page.goto(app.url); await page.locator('.tt-row').first().waitFor(); await page.evaluate(() => document.fonts.ready); await settle()
       if (width === 390) await page.evaluate(() => __selection.threads.pause())
-      assert.deepEqual(await page.locator('.tt-row').evaluateAll((rows) => rows.map((r) => r.__key)), ['general', 'a-quieter-week', 'small-details', 'weekend'])
+      assert.deepEqual(await page.locator('.tt-row').evaluateAll((rows) => rows.map((r) => r.__key)), ['morning-notes', 'a-quieter-week', 'small-details', 'weekend'])
       const runs = []
       for (const [label, id] of [['two-below', 'small-details'], ['pinned-recent', 'weekend']]) {
-        await choose('general'); await settle(); await choose(id); await freeze()
+        await choose('morning-notes'); await settle(); await choose(id); await freeze()
         const samples = []
         for (let ms = 0; ms <= 420; ms += 4) samples.push(await frame(ms))
         if (phase === 'before') {
@@ -84,7 +84,7 @@ try {
         // Interrupt both the retract and the draw; a third click supersedes
         // both earlier targets and starts at the currently visible width.
         for (const ms of [80, 240]) {
-          await choose('general'); await settle(); await choose('weekend'); await freeze(); const before = await frame(ms)
+          await choose('morning-notes'); await settle(); await choose('weekend'); await freeze(); const before = await frame(ms)
           await choose('a-quieter-week'); await freeze(); const resumed = await frame(0)
           assert.ok(Math.abs(before.box.width - resumed.box.width) < .1)
           assert.ok(Math.abs(before.box.top - resumed.box.top) < .1)
@@ -97,7 +97,7 @@ try {
         }
         // Sample actual playback every animation frame as well as dense,
         // deterministic samples of the browser's real effect timeline.
-        await choose('general'); await settle(); await choose('weekend')
+        await choose('morning-notes'); await settle(); await choose('weekend')
         const live = await page.evaluate(async () => {
           const samples = [], start = performance.now()
           await new Promise((resolve) => {
@@ -112,7 +112,7 @@ try {
         })
         assert.ok(live.length > 8 && live.every((f) => !f.collision))
         runs.push({ label: 'live-playback', samples: live })
-        await choose('general'); await settle(); await choose('small-details'); await freeze(); await frame(80)
+        await choose('morning-notes'); await settle(); await choose('small-details'); await freeze(); await frame(80)
         await page.emulateMedia({ reducedMotion: 'reduce' }); await page.waitForTimeout(30)
         assert.equal(await page.evaluate(() => document.getAnimations().filter((a) => a.effect.target === __rule).length), 0, 'reduced motion cancels an in-flight stroke')
         await choose('weekend'); await page.waitForTimeout(30)

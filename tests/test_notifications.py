@@ -236,7 +236,6 @@ async def run_broker_tests() -> None:
     os.environ["LOAM_BROKER_URL"] = base
 
     def work() -> None:
-        threads.ensure_general()
         t_meta = threads.create(title="Notifications check", persona="ada")
         tid = t_meta["id"]
 

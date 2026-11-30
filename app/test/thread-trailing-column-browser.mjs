@@ -15,7 +15,7 @@ try {
     const original = (await app.f.api('GET', '/threads/a-quieter-week')).thread
     const rows = [false, true].flatMap(archived => [true, false].flatMap(pinned => [0, 2].map(unread => ({
       ...original, id: `${archived}-${pinned}-${unread}`, title: `${pinned ? 'Pinned' : 'Recent'} ${unread ? 'unread' : 'read'}`,
-      archived, pinned, unread, default: 'sprout', icon: null, general: false,
+      archived, pinned, unread, default: 'sprout', icon: null,
       members: (unread ? ['sprout', 'quill'] : ['sprout']).map(persona => ({ persona, engine: 'claude-code', working: false, background: 0 })),
       last: { author: 'sprout', text: 'An answer', at: pinned ? '2026-11-12T20:00:00Z' : '2025-01-01T20:00:00Z' },
     }))))

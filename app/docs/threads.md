@@ -76,12 +76,11 @@ maintained. `public/threads.js` owns the screen;
 approval and question cards to threads and classic chats.
 
 Pinned and Recent are matching headings above a continuous, unboxed list.
-Each section is newest activity first, except that General (the thread whose
-id is `general`, never one that only shares its title) always leads Pinned
-while it is pinned (2026-11-18). Unpinned, it takes its place in Recent like
-any other thread. `compareThreads` in `public/thread-record.js` is the one
-comparator the page uses; `listing` in `lib/loam_threads.py` answers in the
-same order.
+Each section is newest activity first, except that any standing thread with
+`pin_first: true` always leads Pinned while it is pinned. Unpinned, it takes
+its place in Recent like any other thread. `compareThreads` in
+`public/thread-record.js` is the one comparator the page uses; `listing` in
+`lib/loam_threads.py` answers in the same order.
 The current desktop thread uses a rounded 1.5 px rule in 85% ink beneath its
 text column, from the title's start to the row's right padding. One retained
 indicator serves Pinned and Recent in their shared flow. It retracts toward
@@ -278,7 +277,7 @@ The following paths are relative to `/v1/threads` on the runtime and
 
 | Method and path | Request and response |
 | --- | --- |
-| `GET /` | `{threads, agents}`; summaries carry `id`, `title`, `default`, `members[{persona,engine,model,last_spoke_at,busy,running,background,background_tasks,working}]`, `background` (sum), `working` (members mid-turn), `last`, `unread`, `pinned`, `icon`, `archived`, `general`, `created` |
+| `GET /` | `{threads, agents}`; summaries carry `id`, `title`, `default`, `members[{persona,engine,model,last_spoke_at,busy,running,background,background_tasks,working}]`, `background` (sum), `working` (members mid-turn), `last`, `unread`, `pinned`, `icon`, `archived`, `locked`, `pin_first`, `created` |
 | `POST /` | `{persona?, text?, title?}` → 201 and a bare summary |
 | `GET /:id?limit=50` | `{thread, messages, has_more, turn, turns}`; messages carry `id`, `author`, `at`, `kind`, `text`, `did[{label}]`, and optional `engine`, `model`, `attachments`, prefix `segments` |
 | `GET /:id?before=<message id>&limit=30` | Same envelope, earlier messages, with `has_more` controlling the next page |
@@ -294,7 +293,7 @@ The following paths are relative to `/v1/threads` on the runtime and
 
 The optional persona, nullable default, management, models, uploads and list
 stream are implemented in runtime `7dcd478`. Summary members include `model`,
-`last_spoke_at`, `busy` and `running`; rows include `icon`, `archived` and `general`.
+`last_spoke_at`, `busy` and `running`; rows include `icon`, `archived`, `locked` and `pin_first`.
 Deployment must pair this UI with that broker revision or newer. Models remain
 hidden on older records, unsupported list streams fall back to JSON, and other
 runtime refusals remain visible. A PATCH ignored by an old runtime does not
@@ -627,7 +626,8 @@ phones omit the hint row. Classic hints keep their existing reassurance.
 On both layouts the thread icon or actions menu opens details. The header has no persona stack or default-persona subtitle.
 The title itself renames inline. Engine/model choices use the shared model pill
 and keyboard-navigable settings rows in one shared sheet rather than native selects.
-General has no rename, unpin, archive or delete action. Other thread headings
+Standing threads omit any action named in their `locked` array (`rename`,
+`unpin`, `archive`, `delete`, `icon`). Other thread headings
 are tap-to-rename: Enter or blur saves, Escape cancels. No duplicate heading/field
 or Save button remains. They retain the icon picker and pin/archive/delete;
 header deletion confirms in a small popover without navigating into details,
@@ -639,8 +639,8 @@ Avatar chips select the default, including Nobody. Only Nobody shows the line
 “Nobody replies unless you @mention someone.” A thread with exactly one member
 who is also its default uses that persona's
 own avatar in the list, header, opening/empty view and details. A chosen icon
-always wins; other threads use their chosen icon or the group glyph. General always keeps the group
-glyph and has no icon picker. Other threads can choose six existing app glyphs
+always wins; other threads use their chosen icon or the group glyph. A thread
+whose `locked` array includes `icon` always keeps the group glyph and has no icon picker. Other threads can choose six existing app glyphs
 in Details; the picker omits emoji whose small system-font shapes vary by
 platform. `PATCH {icon}` persists the selection:
 `null` is automatic (solo default persona or Group), `glyph:chat`, `glyph:folder`, `glyph:list`, `glyph:code` and
@@ -667,7 +667,7 @@ says “Quiet”. Text stays on one line with ellipsis; the full state is also t
 row's accessible description. Time stays in its own column. The thread header
 has no subtitle.
 
-Thread list rows, including General, have no latest-message bubble, beating
+Thread list rows have no latest-message bubble, beating
 time dot or background-task number. The subtitle says the state, the icon
 shows it at a glance, the time dates the activity, and one solid unread dot
 marks unread replies. The header task count remains the task-list entry point.

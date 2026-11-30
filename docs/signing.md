@@ -49,7 +49,7 @@ applied. The refusal shows in three places:
 
 - Settings › About Loam: "Loam 0.3.0 could not be verified", with the
   reason, and no update button;
-- a line in General, and a turn for the owner's default agent, telling it not
+- an attention notice to the agent chosen in Settings › Agents, telling it not
   to work around it and to tell the owner plainly;
 - `loam update` and `loam update status` at a terminal.
 

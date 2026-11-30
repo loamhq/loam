@@ -33,10 +33,11 @@ Use the classic responsive header, rename field and round icon controls. The
 thread icon/default avatar opens details; the title renames inline when allowed.
 Members and actions are round controls. Both layouts show one default
 face/mark, or the people icon without a default, followed by an inline +N.
-General always uses its own people icon in the list, header, loader and details;
-its icon picker is omitted. Other threads retain their custom/default identity. The actions menu includes details, pin, archive and deletion where
-allowed. Header deletion confirms in place and preserves the conversation view.
-General keeps its special restrictions.
+A standing thread whose `locked` array includes `icon` keeps the group people
+icon in the list, header, loader and details with its icon picker omitted. Other
+threads retain their custom/default identity. The actions menu includes details,
+pin, archive and deletion where not locked. Header deletion confirms in place
+and preserves the conversation view.
 
 The list uses classic's title/actions header, search expansion, row anatomy,
 avatar/ring, title, last speaker, time, provider mark, unread preview and selected

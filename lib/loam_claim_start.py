@@ -45,17 +45,21 @@ def prepare() -> None:
     failed = [line.split()[0] for line in units.splitlines() if line.strip()]
     if failed:
         subprocess.run(["systemctl", "--user", "reset-failed", *failed], check=True)
-    threads.ensure_general()
-    with threads.locked(threads.VAULT):
-        meta, _, path = threads.read(threads.GENERAL_ID)
-        # Old releases pinned every member to a provider before anyone signed in.
-        meta["engines"] = {}
-        meta["models"] = {}
-        threads._write_atomic(path, threads.render_front(meta))
-        for name in ("threads.json", "sessions.json", "handoffs.json"):
-            state = threads.load_state(name)
-            if state.pop(threads.GENERAL_ID, None) is not None:
-                threads.save_state(name, state)
+    threads.ensure_standing()
+    for tid in list(threads.standing_specs()):
+        with threads.locked(threads.VAULT):
+            try:
+                meta, _, path = threads.read(tid)
+            except threads.ThreadError:
+                continue
+            # Clear pre-claim messages and any pre-pinned providers on standing threads.
+            meta["engines"] = {}
+            meta["models"] = {}
+            threads._write_atomic(path, threads.render_front(meta))
+            for name in ("threads.json", "sessions.json", "handoffs.json"):
+                state = threads.load_state(name)
+                if state.pop(tid, None) is not None:
+                    threads.save_state(name, state)
     (lc.VAULT / loam_inbox.FAILURE_LOG).unlink(missing_ok=True)
     with loam_attention._queue_lock():
         for record in loam_attention.STATE.glob("*.json"):

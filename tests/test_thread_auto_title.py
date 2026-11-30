@@ -382,11 +382,16 @@ async def main():
           (threads.title_source(tid_legacy), threads.can_auto_title(tid_legacy)),
           ("manual", False))
 
-    # 2e. General and hello threads are never auto-named.
-    threads.ensure_general()
+    # 2e. Rename-locked standing threads and hello threads are never auto-named.
+    threads.save_state(threads.STANDING_REGISTRY, {
+        "team-room": {"id": "team-room", "title": "Team room", "plugin": "test",
+                      "all_agents": True, "pinned": "always", "pin_first": True,
+                      "locked": ["rename"], "notices": False, "order": 0},
+    })
+    threads.ensure_standing()
     hello_meta = threads.create("ada", "Hello", extra={"hello": True})
-    check("General and hello threads cannot be auto-named",
-          (threads.can_auto_title(threads.GENERAL_ID), threads.can_auto_title(hello_meta["id"])),
+    check("rename-locked standing and hello threads cannot be auto-named",
+          (threads.can_auto_title("team-room"), threads.can_auto_title(hello_meta["id"])),
           (False, False))
 
     # -- 3. Missing-title & empty-title graceful degradation ----------------------

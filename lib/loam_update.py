@@ -63,7 +63,7 @@ which hands it to the agent chosen to hear of Loam's matters (Settings ›
 Agents; lib/loam_attention.py) as the input of a run, with nothing posted
 anywhere (2026-11-19); the notice names the notes to read, and the agent
 decides what matters to the owner. On a first-weeks install release news belongs
-in the original Hello thread while it exists, otherwise in General. Notices: a newer
+in the original Hello thread while it exists. Notices: a newer
 release found (once per version), applied, refused, failed and rolled back.
 
 The broker's routes (``/v1/update``) and the CLI (``bin/loam-update``)
@@ -646,7 +646,7 @@ def notice(kind: str, line: str, note: str, key: str | None = None, *,
            release_commit: str | None = None) -> dict | None:
     """Leave a notice for the broker to deliver: ``line`` the fact and
     ``note`` what it comes with, handed to the system persona
-    (lib/loam_attention.py; nothing is posted in General since 2026-11-19).
+    (lib/loam_attention.py; nothing is posted to any thread since 2026-11-19).
     ``key`` makes it once only."""
     if loam_claim_start.unclaimed():
         return None
@@ -766,7 +766,7 @@ _STUCK: set[str] = set()
 def notice_done(rec: dict, outcome: str) -> bool:
     """A notice dealt with: logged and removed. Until 2026-11-17 a failed
     removal was swallowed, and a notice a root run had left (root-owned,
-    so the broker could not unlink it) was posted to General and given a
+    so the broker could not unlink it) was posted and given a
     turn every pass, without end. Now a notice that cannot be removed is
     said once, loudly, with the fix (the thread engine will not deliver
     the same notice twice either way). False when it is still there."""
@@ -851,9 +851,11 @@ def _release_message(what: str) -> str:
     except loam_threads.ThreadError as exc:
         if exc.status != 404:
             raise
-        where = "in General"
-    else:
-        where = f"in the starter Hello thread ({tid}), or in General if it has been deleted"
+        return (f"Decide whether this release matters to {_owner()}, based on what they do. "
+                f"If so, tell {_owner()} in a thread or with a notification. "
+                f"In a short paragraph in your own words, explain {what}. "
+                "If nothing matters to them, leave the release unannounced.")
+    where = f"in the starter Hello thread ({tid}), or in another thread or by notification if it has been deleted"
     return (f"Decide whether this release matters to {_owner()}, based on what they do. "
             f"If so, post {where}. In a short paragraph in your own words, explain {what}. "
             "Use the destination quietly. Removing Hello is an ordinary choice for its owner. "

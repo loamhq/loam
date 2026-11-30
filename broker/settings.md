@@ -316,7 +316,8 @@ thinking level), the engineers' provider, model, thinking level and
 plugin's per-agent settings. The routes and their contract are in
 `broker/README.md`, "Agent profiles, engineers and the reviewer"; the rules
 are `lib/loam_profile.py`. Every write a persona makes through
-`bin/settings` is said in General ("Ada changed Iris's model to opus"),
+`bin/settings` is recorded in Activity (`setting-change`) and announced to any
+standing notice thread, else Boards' Chat board or a push notification ("Ada changed Iris's model to opus"),
 and is done only in a conversation: a persona's config (and so its
 provider) is Permission first, so the owner is in the room. The page's relay
 does not pass these routes yet; they sit in `PAGE_RELAY_AHEAD`.

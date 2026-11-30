@@ -75,8 +75,8 @@ test('six glyph choices PATCH the thread icon, survive a fresh reading, and rese
     assert.equal(all(f.view(), 'tt-icon-choice').find((node) => node.getAttribute('aria-label') === label).getAttribute('aria-pressed'), 'true')
   }
   assert.equal(threadGlyph('🪴'), '🪴', 'old emoji remain intact')
-  f.threads.st.open.thread.general = true
-  assert.equal(all(f.view(), 'tt-icon-choice').length, 0, 'General retains its group identity')
+  f.threads.st.open.thread.locked = ['icon']
+  assert.equal(all(f.view(), 'tt-icon-choice').length, 0, 'A thread with locked icon retains its group identity')
 })
 test('an ignored icon PATCH reports the failure and keeps the saved icon', async (t) => {
   const f = setup(t, { ignore: true }); f.threads.st.manage = true
@@ -227,7 +227,8 @@ test('a chosen icon wins; only a sole default member supplies the automatic thre
   assert.equal(threadPersona({ ...solo, icon: '🪴' }), null)
   assert.equal(threadPersona({ ...solo, default: null }), null)
   assert.equal(threadPersona({ ...solo, default: 'quill' }), null)
-  assert.equal(threadPersona({ ...solo, general: true }), null)
+  assert.equal(threadPersona({ ...solo, locked: ['icon'] }), null)
+  assert.equal(threadPersona({ ...solo, id: 'general' }), 'sprout')
   assert.equal(threadPersona(thread), null)
 })
 

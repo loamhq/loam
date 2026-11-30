@@ -98,7 +98,7 @@ try {
       await page.screenshot({ animations: 'disabled', path: path.join(out, `${name}-${width}-${theme}.png`) })
     }
     await page.goto(`${app.url}/?threads=fixture`)
-    await page.getByRole('button', { name: /General.*Sprout/ }).waitFor()
+    await page.getByRole('button', { name: /Morning notes.*Sprout/ }).waitFor()
     await shot('chats')
     assert.equal(await page.locator('.tt-row').count(), 4)
     await page.locator('.tt-row').filter({ hasText: 'A little room for the week' }).click()
@@ -111,9 +111,9 @@ try {
     await page.locator('.tt-mentions button').click()
     assert.equal(await page.locator('#draft').innerText(), 'A thought for @quill ')
     if (width < 1100) await page.getByRole('button', { name: 'Back to threads' }).click()
-    await page.locator('.tt-row').filter({ hasText: 'General' }).click()
+    await page.locator('.tt-row').filter({ hasText: 'Morning notes' }).click()
     await page.locator('.tt-speaker .tag').first().waitFor()
-    await shot('general')
+    await shot('morning-notes')
     if (width < 1100) {
       await page.getByRole('button', { name: 'Back to threads' }).click()
     }
@@ -288,7 +288,7 @@ try {
   const emptyContext = await browser.newContext({ viewport: { width: 390, height: 844 } }), emptyPage = await emptyContext.newPage()
   await emptyPage.goto(app.url)
   await emptyPage.getByText('Room for a new thought', { exact: true }).waitFor()
-  assert.equal(await emptyPage.locator('.tt-row').count(), 0, 'the page does not invent General or a thread')
+  assert.equal(await emptyPage.locator('.tt-row').count(), 0, 'the page does not invent a thread')
   results.push({ noThreadsEmptyState: true })
   await emptyContext.close()
   await writeFile(path.join(out, 'browser.json'), JSON.stringify(results, null, 2) + '\n')

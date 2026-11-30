@@ -219,21 +219,24 @@ test('addressed model recipients include newly mentioned agents and retain exist
   assert.deepEqual(messageRecipients(thread,'mail@quill @quillish',agents),[])
 })
 
-test('General leads the pinned threads by id; everything else keeps pinned-then-newest', () => {
-  const row = (id, at, pinned, title = id) => ({ id, title, pinned, archived: false, last: { at }, created: at, members: [] })
-  const rows = [row('plain', '2026-11-12', false), row('pin-c', '2026-11-05', true), row('plain-general', '2026-11-17', false, 'General'),
-    row('newest-pin', '2026-11-18', true), row('general', '2026-11-01', true, 'General'), row('pin-b', '2026-11-10', true)]
+test('pin_first standing threads lead the pinned section; id alone confers no special order', () => {
+  const row = (id, at, pinned, title = id, extra = {}) => ({ id, title, pinned, archived: false, last: { at }, created: at, members: [], ...extra })
+  const rows = [row('plain', '2026-11-12', false), row('pin-c', '2026-11-05', true), row('plain-room', '2026-11-17', false, 'Team room'),
+    row('newest-pin', '2026-11-18', true), row('lead-pin', '2026-11-01', true, 'Team room', { pin_first: true }), row('pin-b', '2026-11-10', true)]
   const ids = (list, options) => [...list].sort((a, b) => compareThreads(a, b, options)).map((t) => t.id)
-  assert.deepEqual(ids(rows), ['general', 'newest-pin', 'pin-b', 'pin-c', 'plain-general', 'plain'])
-  // After activity in another pinned thread, General still leads.
+  assert.deepEqual(ids(rows), ['lead-pin', 'newest-pin', 'pin-b', 'pin-c', 'plain-room', 'plain'])
+  // After activity in another pinned thread, pin_first still leads.
   const later = rows.map((t) => t.id === 'pin-c' ? { ...t, last: { at: '2026-11-19' } } : t)
-  assert.deepEqual(ids(later), ['general', 'pin-c', 'newest-pin', 'pin-b', 'plain-general', 'plain'])
-  // Unpinned or absent, General has no place of its own.
-  const unpinned = rows.map((t) => t.id === 'general' ? { ...t, pinned: false } : t)
-  assert.deepEqual(ids(unpinned), ['newest-pin', 'pin-b', 'pin-c', 'plain-general', 'plain', 'general'])
-  assert.deepEqual(ids(rows.filter((t) => t.id !== 'general')), ['newest-pin', 'pin-b', 'pin-c', 'plain-general', 'plain'])
+  assert.deepEqual(ids(later), ['lead-pin', 'pin-c', 'newest-pin', 'pin-b', 'plain-room', 'plain'])
+  // Unpinned or absent, pin_first has no place of its own.
+  const unpinned = rows.map((t) => t.id === 'lead-pin' ? { ...t, pinned: false } : t)
+  assert.deepEqual(ids(unpinned), ['newest-pin', 'pin-b', 'pin-c', 'plain-room', 'plain', 'lead-pin'])
+  assert.deepEqual(ids(rows.filter((t) => t.id !== 'lead-pin')), ['newest-pin', 'pin-b', 'pin-c', 'plain-room', 'plain'])
+  // Without pin_first, even an id of 'general' sorts purely by pinned-then-newest.
+  const ordinary = [row('newest-pin', '2026-11-18', true), row('general', '2026-11-01', true, 'General')]
+  assert.deepEqual(ids(ordinary), ['newest-pin', 'general'])
   // The archived view sorts by newest alone, as before.
-  assert.deepEqual(ids(rows, { pinned: false }), ['newest-pin', 'plain-general', 'plain', 'pin-b', 'pin-c', 'general'])
+  assert.deepEqual(ids(rows, { pinned: false }), ['newest-pin', 'plain-room', 'plain', 'pin-b', 'pin-c', 'lead-pin'])
 })
 
 test('unmatched permissions record after_message on arrival, preserve it across reconnects, and stay anchored when newer messages arrive', () => {

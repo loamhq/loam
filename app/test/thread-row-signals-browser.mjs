@@ -21,7 +21,7 @@ try {
       pinned: false, unread: 0, icon: null, working: members.filter((m) => m.working).length, background: members.reduce((n, m) => n + m.background, 0),
       last: { author: members[0]?.persona, text: 'The latest message belongs inside the conversation.', at: '2026-11-11T04:54:00Z' }, ...extra })
     const rows = [
-      row('general', 'General', [member('sprout'), member('quill')], { pinned: true, general: true, unread: 2 }),
+      row('morning-notes', 'Morning notes', [member('sprout'), member('quill')], { pinned: true, pin_first: true, locked: ['rename', 'archive', 'unpin', 'delete', 'icon'], unread: 2 }),
       row(id, 'A little room to think', [member('sprout', { working: true }), member('quill')], { icon: 'glyph:chat' }),
       row('waiting', 'Checking the loose ends', [member('scout', { background: 2 })]),
       row('reply', 'A fresh perspective', [member('quill')], { unread: 3 }),
@@ -54,7 +54,7 @@ try {
       const quiet = await page.getByTitle('Room for the unexpected', { exact: true }).boundingBox()
       assert.ok(quiet.y >= 0 && quiet.y + quiet.height < (width === 390 ? 770 : 1000), 'the lower list capture includes the quiet thread')
       await page.locator('.tt-list .scroll').evaluate((n) => { n.scrollTop = 0 })
-      assert.equal(await page.locator('.pinned-card .tt-row').getAttribute('title'), 'General')
+      assert.equal(await page.locator('.pinned-card .tt-row').getAttribute('title'), 'Morning notes')
       assert.equal(await page.locator('.tt-row .tt-unread').count(), 2)
       if (phase === 'before') {
         assert.equal(await page.locator('.tt-row .box').count(), 4)

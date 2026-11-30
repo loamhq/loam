@@ -96,9 +96,9 @@ try {
         assert.equal(await draft.evaluate(el => el.value), '@')
         await page.locator('.tt-mention-button').click(); await picker.waitFor({ state: 'detached' })
         assert.equal(await draft.evaluate(el => el.value), '')
-        for (const scenario of ['general', 'new-thread']) {
+        for (const scenario of ['morning-notes', 'new-thread']) {
           await page.evaluate(async scenario => {
-            if (scenario === 'general') await __anchor.threads.open('general')
+            if (scenario === 'morning-notes') await __anchor.threads.open('morning-notes')
             else await __anchor.threads.create('sprout')
             __anchor.schedule()
           }, scenario)
