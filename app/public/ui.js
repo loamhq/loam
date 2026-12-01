@@ -514,6 +514,13 @@ export const icon = {
       ['circle', { cx: 8.5, cy: 9.5, r: 1.6 }],
       ['path', { d: 'M4 17l4.5-4.5L12 16l3.5-3.5L20 17' }],
     ]),
+  // A camera body with its lens and the bump the shutter sits on, drawn on the
+  // same 24-unit grid and stroke as `image` beside it in the + sheet.
+  camera: (s = 14) =>
+    svg(s, [
+      ['path', { d: 'M3 9a2 2 0 0 1 2-2h2.5l1.6-2.2A1.5 1.5 0 0 1 10.3 4h3.4a1.5 1.5 0 0 1 1.2.8L16.5 7H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }],
+      ['circle', { cx: 12, cy: 13, r: 3.5 }],
+    ]),
   // The editor's List and Task: three bulleted lines, and a ticked box.
   list: (s = 16) =>
     svg(s, [

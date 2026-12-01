@@ -184,13 +184,17 @@ function sendFromEditor() {
 
 
 
-// The two choosers behind the + sheet. They are made once and *placed* like the
-// fields above, because a chooser has to be in the page for a browser to open
-// it — Safari refuses `click()` on a detached input.
+// The three choosers behind the + sheet. They are made once and *placed* like
+// the fields above, because a chooser has to be in the page for a browser to
+// open it — Safari refuses `click()` on a detached input.
 //
-// The image one takes `accept="image/*"` and no `capture`: that is what lets a
-// phone offer the camera *and* the gallery. `capture` would force the camera and
-// take the gallery away, which is the opposite of what the design asks for.
+// The image one takes no `capture`: that is what lets a phone offer its library
+// (and, on iPhone, the camera too). `capture` would force the camera and take
+// the gallery away. The camera one is the other half: photos only, with
+// `capture="environment"`, because recent Android Chrome sends a mixed
+// image-and-video `accept` with `multiple` to the system photo picker, which
+// often has no camera. A desktop ignores `capture` and would open a second file
+// picker, so its row is drawn only on a phone (see `isPhone`).
 const fileChooser = h('input', {
   id: host.panelId === 'side' ? 'side-pick-file' : 'pick-file',
   class: 'picker',
@@ -207,6 +211,24 @@ const imageChooser = h('input', {
   multiple: true,
   onchange: () => host.picked(imageChooser),
 })
+
+const cameraChooser = h('input', {
+  id: host.panelId === 'side' ? 'side-pick-camera' : 'pick-camera',
+  class: 'picker',
+  type: 'file',
+  accept: 'image/*',
+  capture: 'environment',
+  onchange: () => host.picked(cameraChooser),
+})
+
+// A phone is what the page's boot script says it is: a coarse primary pointer
+// (`theme-boot.js` writes it as `data-device-kind` before anything draws). Not
+// the window's width — a narrow desktop window gets the sheet, but no camera.
+function isPhone() {
+  const kind = globalThis.document?.documentElement?.dataset?.deviceKind
+  if (kind) return kind === 'phone'
+  return Boolean(globalThis.matchMedia?.('(pointer: coarse)').matches)
+}
 
 
 
@@ -365,10 +387,11 @@ function builtinComposer(ctx) {
         submitDraft()
       },
     },
-    // The two choosers are in the page because a browser will not open one that
+    // The choosers are in the page because a browser will not open one that
     // is not. They are never drawn; the sheet is what opens them.
     kept(fileChooser),
     kept(imageChooser),
+    kept(cameraChooser),
     // The menu, where the desktop draws it: anchored to this box and inside the
     // composer it belongs to, with a scrim behind it so a click anywhere else
     // closes it. On the phone the same content is a bottom sheet, so there is
@@ -656,10 +679,17 @@ function composerMenu() {
           {
             key: 'image',
             title: 'Photo or video',
-            sub: 'Photos, MP4, MOV and WebM',
+            sub: 'From your library',
             glyph: icon.image(18),
             run: () => host.chooseFiles(imageChooser),
           },
+          ...(isPhone() ? [{
+            key: 'camera',
+            title: 'Take a photo',
+            sub: 'Opens your camera',
+            glyph: icon.camera(18),
+            run: () => host.chooseFiles(cameraChooser),
+          }] : []),
           {
             key: 'vault',
             title: 'Pick from Files',
@@ -769,6 +799,7 @@ return Object.defineProperties({}, {
     sendFromEditor: { enumerable: true, get: () => sendFromEditor },
     fileChooser: { enumerable: true, get: () => fileChooser },
     imageChooser: { enumerable: true, get: () => imageChooser },
+    cameraChooser: { enumerable: true, get: () => cameraChooser },
     growDraft: { enumerable: true, get: () => growDraft },
     submitDraft: { enumerable: true, get: () => submitDraft },
     attachStrip: { enumerable: true, get: () => attachStrip },

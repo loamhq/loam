@@ -34,6 +34,15 @@ have never met.
   Forward can still restore the surviving visits. Undo refreshes the file's
   containing folder while keeping the restored panel on its current visit.
 
+- **The + sheet has three choosers** (`page/composer.js`), all kept in the
+  page because Safari won't open a detached input. The file and library
+  choosers have no `capture`, so a phone offers its gallery. The camera
+  chooser (`accept="image/*"`, `capture="environment"`) is drawn only when
+  `data-device-kind` is `phone` (coarse pointer, set by `theme-boot.js`),
+  because recent Android Chrome sends image+video `multiple` to a photo picker
+  with no camera. A desktop would just open a second file picker. See the
+  [captures](../docs/evidence/take-a-photo/README.md).
+
 - **The app holds no authority.** It reaches agents only through the
   session broker's narrow, authenticated interface (`broker/README.md` at
   the repository's root); it never sees a path of the server or a
