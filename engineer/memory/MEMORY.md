@@ -3700,3 +3700,26 @@ listener for immediate notification in an open page.
   gate against the canonical checkout (`push_gate(<agents>, "main",
   head=<branch>, objects=<job tree>)`): a job clone has no
   `loam.pushDeny` in its config, so the gate run there passes everything.
+
+## 2026-11-30 — cutting 0.2.47: a pre-tag updater dry-run, and shots of a hosted box
+
+- **Dry-run an update before the tag exists**: a bare clone of the job tree
+  as the install's `origin`, the release tagged there only, the install
+  cloned at the previous tag. Scratch `loam.toml` with every `[paths]` key
+  in scratch, `user_unit_dir` set to `PrivateManager(root).unit_dir`
+  (`<root>/run/systemd/user`; anywhere else and the gateway step fails
+  "unit not found"), `env -i` with `LOAM_TEST=1`, `LOAM_UPDATE_RESTART=echo …`
+  and a logging `sudo` on PATH. The fixture agent needs `agent.json`,
+  `soul.md` and `provision <id> HH:MM` before the apply, or the agents step
+  fails and rolls back (a free rollback proof). Seed a thread with the *old*
+  release's own `loam_threads` to see what an update does to it.
+- **`loam_units.arm_timer` prints "started" without checking systemctl**;
+  read the private manager, not that line.
+- **A live app on loopback has no `/x/<id>/`**: Caddy sends `/x/*` to the
+  plugin gateway (its own port; the Caddyfile says which), not to the app.
+  For shots through an SSH tunnel, tunnel both and route `/x/*` to the
+  gateway in Playwright, or a plugin card reads "host isn't answering".
+- **Dark shots when the saved mode is `system`**: `colorScheme: 'dark'` on
+  the browser context; rewriting the appearance response does nothing then.
+- **The app POSTs `/api/update/check` on load**; a read-only shot run aborts
+  every non-GET and lists what it blocked.
