@@ -83,7 +83,7 @@ while it waits. A retry keeps the same message ID so a lost confirmation
 doesn't create a second copy.
 Hello starts pinned and can be unpinned.
 
-Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (outside vault git history and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Antigravity uses a smaller viewing copy for large videos while Claude Code and Codex receive the original file path.
+Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Antigravity uses a smaller viewing copy for large videos while Claude Code and Codex receive the original file path.
 
 When an agent adds a local image to a thread with `![caption](path)` — from
 the vault, a workspace, `/tmp`, or the browser tool's shared output folder
@@ -250,8 +250,9 @@ step where there is one, and clears it when agents can run again. A fresh instal
 written by the owner or their agents, for the owner), **Agent files** (each
 agent's workspace and the shared Commons: theirs to write, the owner's to read),
 **Large files** (shown once a large upload exists: raw files over 50 MB kept on
-the server's data disk at `~/large-files`, out of vault git history and device
-sync, and visible in Activity's Storage breakdown),
+this server only at `~/large-files`, not backed up and not synced to the
+owner's devices, kept separate from the vault so large binaries stay out of
+vault backups and sync, and visible in Activity's Storage breakdown),
 and **Shared** when Sharing is on. `About me.md` at the top of the vault is an
 optional personal note the owner and Iris may write together (the owner's to read
 and edit; nothing in Loam relies on it, and each agent keeps its own reading in

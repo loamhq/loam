@@ -123,7 +123,7 @@ ROOTS = {
     "spaces": {"name": "Agent files",
                "description": "What your agents keep for themselves."},
     "large": {"name": "Large files",
-              "description": "Large uploads kept on this server, out of git history and device sync."},
+              "description": "Kept on this server only: not backed up, not synced to your devices."},
     "system": {"name": "System",
                "description": "The runtime's own documents. Read-only."},
 }
