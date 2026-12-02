@@ -3,7 +3,7 @@
 A blank Loam install ships one agent, Iris, and one thread: the hello
 thread. After sign-in a phone shows Hello unread in Chats, and a wide screen opens it. Everything here is copied
 into the install once, by `bin/library seed-starter` (lib/loam_starter.py),
-and belongs to the person. Updates can refresh a stock greeting and stock files until they have been personalized. They can change, rename or archive
+and belongs to the person. Updates never rewrite an existing Hello thread; untouched stock workspace files refresh until they have been personalized. They can change, rename or archive
 Iris. Her soul, Loam's text, her understanding page (`understanding.md`) and her map load on every run.
 
 The words are the owner's approved starter (2026-11-16), which replaced the
@@ -21,9 +21,11 @@ guidance on 2026-11-21.
 | `hello.md` | the hello thread's title (frontmatter) and Iris's first message (the body), which greets the owner by name |
 | `Start here.html`, `Loam becomes yours.html`, `Inside a Loam — slides.html`, `How a Loam works.html` | self-contained starter pages copied into `Projects/Loam/` on a fresh vault only by `bin/library seed-vault` (`lib/loam_skills.py`) |
 
-In the text, `{owner}` is the owner's name and `@VAULT@`, `@WORKSPACES@` and
-`@SYSTEM@` are this install's vault, workspaces folder and the vault's
-system folder, filled in when the starter is seeded.
+In the text, `{owner}` is the owner's name, `{story_url}` is the app's
+`/files/vault/…` link to `Loam becomes yours.html` for this install's vault
+layout, and `@VAULT@`, `@WORKSPACES@` and `@SYSTEM@` are this install's vault,
+workspaces folder and the vault's system folder, filled in when the starter is
+seeded.
 
 The first message is posted as Iris but is not a model's turn: its record
 says `"preset": true` (docs/starter.md). The person's reply is the first
