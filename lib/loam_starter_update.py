@@ -125,9 +125,7 @@ def refresh() -> None:
                             and not meta["models"] and not threads.provider_card(agent).get("provider"))
             if clear_engine:
                 meta["engines"].clear()
-            if clear_engine or msg["text"] != current:
-                threads._write_atomic(path, threads.render_front(meta)
-                                      + threads.render_message({**msg, "text": current}))
+                threads._rewrite(path, meta)
             upgraded = {"inherits_engine": True, "first_weeks": True, "week_one": True,
                         "used_controls": seeded.get("used_controls", [])}
             if any(seeded.get(k) != v for k, v in upgraded.items()):
