@@ -129,9 +129,28 @@ check(
     sorted(p.name for p in seed_vault.iterdir()),
 )
 explainer = (seed_vault / "Projects" / "Loam" / "Start here.html").read_text(encoding="utf-8")
+story = (seed_vault / "Projects" / "Loam" / "Loam becomes yours.html").read_text(encoding="utf-8")
 check(
     "new install seed: Start here.html is self-contained with light+dark styles",
     "prefers-color-scheme: dark" in explainer and "http://" not in explainer and "https://" not in explainer,
+)
+check(
+    "new install seed: Start here.html links sibling HTML pages and matches first-conversation steps",
+    'href="Loam%20becomes%20yours.html"' in explainer
+    and 'href="Inside%20a%20Loam%20%E2%80%94%20slides.html"' in explainer
+    and 'href="How%20a%20Loam%20works.html"' in explainer
+    and "Say hello in Chats" in explainer
+    and "About me.md" in explainer
+    and "Market" in explainer
+    and "Pin what matters" not in explainer,
+)
+check(
+    "new install seed: Loam becomes yours.html has no false cursors, no spacer dead-stretch, and sends reader back to Chats",
+    "@keyframes drip" not in story
+    and ".path i{" not in story
+    and 'class="spacer"' not in story
+    and "Head back to <strong>Chats</strong>" in story
+    and "Iris" not in story.split('<section class="end', 1)[1],
 )
 check(
     "new install seed: all four starter pages make zero external network references",

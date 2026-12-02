@@ -13,38 +13,38 @@
 :root{--page:#EEEAE3;--ink:#1C1B19;--ink2:#4B4741;--ink3:#645F59;--crema:#916844;--esp:#916844;--nline:rgba(28,27,25,.09);--nline2:rgba(28,27,25,.16);
   --disp:Caprasimo,Georgia,serif;--body:Figtree,system-ui,sans-serif;--ease:cubic-bezier(.2,.8,.2,1)}
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--page);color:var(--ink);font-family:var(--body);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body{background:var(--page);color:var(--ink);font-family:var(--body);-webkit-font-smoothing:antialiased;overflow-x:clip}
 /* Loam Latte: the app's own off-white paper, newspaper ink and espresso. Loam's own screens sit on the page like real windows, with a soft shadow and no glow */
 .hero,.story,.three,.end{position:relative;z-index:2}
 .lit{color:var(--ink)}
 
 /* ---------- opening ---------- */
-.hero{min-height:100svh;display:grid;place-items:center;text-align:center;padding:0 7vw}
-.hero img{width:64px;height:64px;opacity:0;animation:rise 1s .05s var(--ease) forwards}
+.hero{min-height:100svh;display:grid;place-items:center;text-align:center;padding:6svh 7vw}
+.hero img{width:64px;height:64px;opacity:0;animation:rise .65s .04s var(--ease) forwards}
 .hero h1{font:400 clamp(48px,8vw,112px)/.98 var(--disp);letter-spacing:-.01em;margin-top:26px}
 .hero .w{color:var(--ink)}
 .hero .w.am{color:var(--crema)}
-.hero .w{display:inline-block;opacity:0;transform:translateY(.3em);animation:rise 1.1s var(--ease) forwards}
-.hero p{font-size:clamp(17px,1.6vw,21px);line-height:1.55;color:var(--ink2);max-width:560px;margin:28px auto 0;opacity:0;animation:rise 1.1s 1s var(--ease) forwards}
+.hero .w{display:inline-block;opacity:0;transform:translateY(.24em);animation:rise .7s var(--ease) forwards}
+.hero p{font-size:clamp(17px,1.6vw,21px);line-height:1.55;color:var(--ink2);max-width:560px;margin:28px auto 0;opacity:0;animation:rise .7s .38s var(--ease) forwards}
 @keyframes rise{to{opacity:1;transform:none}}
-.hero .cuewrap{margin:40px auto 0;display:flex;flex-direction:column;align-items:center;gap:10px;opacity:0;animation:rise 1s 1.3s var(--ease) forwards}
-.hero .cuelab{font:700 11px/1 var(--body);letter-spacing:.18em;text-transform:uppercase;color:var(--ink3)}
-.hero .cue{width:1px;height:44px;background:linear-gradient(var(--crema),transparent);transform-origin:top;animation:drip 2.2s 1.6s var(--ease) infinite;opacity:0}
-@keyframes drip{0%{transform:scaleY(0);opacity:1}60%{transform:scaleY(1);opacity:1}100%{opacity:0}}
+.hero .cuewrap{margin:36px auto 0;display:inline-flex;flex-direction:column;align-items:center;gap:6px;text-decoration:none;color:var(--ink3);opacity:0;animation:rise .65s .52s var(--ease) forwards;transition:color .2s}
+.hero .cuewrap:hover{color:var(--ink)}
+.hero .cuelab{font:700 11px/1 var(--body);letter-spacing:.18em;text-transform:uppercase}
+.hero .cue-arrow{width:18px;height:18px;stroke:var(--crema);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
 /* ---------- story ---------- */
-.story{position:relative}
-.stage{position:sticky;top:0;height:100svh;display:grid;grid-template-columns:minmax(300px,31%) 1fr;gap:3vw;align-items:center;padding:4svh 4vw 4svh 6vw;z-index:2}
-.spacers{position:relative;margin-top:-100svh;pointer-events:none}
-.spacer{height:var(--len,140svh)}
-.cap{position:relative;height:310px}
-.cap>div{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;opacity:0;transform:translateY(10px);transition:opacity .5s,transform .5s var(--ease);pointer-events:none}
-.cap>div.on{opacity:1;transform:none}
+.story{position:relative;display:grid;grid-template-columns:minmax(300px,31%) 1fr;gap:3vw;padding:0 4vw 0 6vw;align-items:start}
+.story-visual{grid-column:2;grid-row:1;position:sticky;top:0;height:100svh;padding:3.5svh 0 2.5svh;display:flex;flex-direction:column;gap:12px;min-width:0;z-index:2}
+.cap{grid-column:1;grid-row:1;position:relative}
+.cap>.step{min-height:56svh;display:flex;flex-direction:column;justify-content:center;padding:5svh 0;opacity:.34;transition:opacity .35s var(--ease);cursor:pointer}
+.cap>.step:first-child{padding-top:14svh;min-height:64svh}
+.cap>.step:last-child{padding-bottom:14svh;min-height:58svh}
+.cap>.step.on{opacity:1}
 .cap b{font:700 11.5px/1 var(--body);letter-spacing:.18em;text-transform:uppercase;color:var(--crema);margin-bottom:14px}
 .cap h2{font:400 clamp(28px,2.8vw,42px)/1.08 var(--disp);margin-bottom:16px;text-wrap:balance;color:var(--ink)}
 .cap p{font-size:clamp(15.5px,1.15vw,18px);line-height:1.6;color:var(--ink2);max-width:430px}
 .cap p .where{font-weight:650;color:var(--ink)}
-.controls{display:flex;align-items:center;gap:6px;margin-top:22px;flex-wrap:wrap}
+.controls{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;flex:none}
 .stepbtn{height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--nline2);background:#FAF8F4;color:var(--ink2);font:650 12px/1 var(--body);cursor:pointer;transition:background .2s,color .2s,border-color .2s}
 .stepbtn:hover{background:#fff;color:var(--ink);border-color:rgba(28,27,25,.28)}
 .stepbtn.on{background:#DFC9AE;border-color:#DFC9AE;color:#2F2017}
@@ -52,7 +52,7 @@ body{background:var(--page);color:var(--ink);font-family:var(--body);-webkit-fon
 .repbtn:hover{background:rgba(28,27,25,.06);color:var(--ink)}
 .spot{animation:spot 1.5s ease-out 2}
 @keyframes spot{0%{box-shadow:0 0 0 0 rgba(145,104,68,.55)}70%{box-shadow:0 0 0 10px rgba(145,104,68,0)}100%{box-shadow:0 0 0 0 rgba(145,104,68,0)}}
-.frame{position:relative;height:100%;min-height:0}
+.frame{position:relative;flex:1;min-height:0;pointer-events:none}
 .canvas{position:absolute;left:50%;top:50%;transform-origin:center}
 
 /* ---------- the app: Loam's own tokens (Latte light, Autumn light, Foundry dark) ---------- */
@@ -471,27 +471,31 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4;stro
 .pboard .pc.yes{box-shadow:0 0 0 1.5px #5E7F4F}.pboard .pc.yes small{color:#42603C}
 
 /* ---------- close ---------- */
-.end{padding:20svh 6vw 18svh;text-align:center}
+.end{padding:16svh 6vw 14svh;text-align:center}
 .end h2{font:400 clamp(34px,5vw,68px)/1.08 var(--disp);max-width:920px;margin:0 auto;text-wrap:balance;color:var(--ink)}
 .end p{font-size:clamp(16px,1.3vw,19px);line-height:1.6;color:var(--ink2);max-width:560px;margin:26px auto 0}
-.path{display:inline-flex;align-items:center;gap:10px;margin-top:40px;font:500 clamp(12px,1.2vw,14px)/1 var(--body);background:#FAF8F4;padding:14px 20px;border-radius:14px;max-width:100%;color:#4B4741;box-shadow:0 0 0 1px var(--nline),0 12px 32px -20px rgba(28,27,25,.2)}
-.path i{width:2px;height:16px;background:#B4733A;animation:cb 1.1s steps(1) infinite}
-.fine{margin-top:56px;font-size:12.5px;line-height:1.5;color:var(--ink3)}
+.end p strong{font-weight:650;color:var(--ink)}
+.fine{margin-top:44px;font-size:12.5px;line-height:1.5;color:var(--ink3)}
+.where-file{margin-top:10px;font-size:12px;line-height:1.5;color:var(--ink3);opacity:.85}
 .rv{opacity:0;transform:translateY(24px);transition:opacity 1s,transform 1s var(--ease)}.rv.in{opacity:1;transform:none}
 
 @media (max-width:860px),(max-aspect-ratio:1/1){
-  .stage{grid-template-columns:1fr;grid-template-rows:auto 1fr;gap:1.4svh;padding:2.5svh 5vw 2.2svh;align-items:stretch}
-  .cap{height:auto;min-height:0;display:grid}
-  .cap>div{position:relative;inset:auto;grid-area:1/1}
-  .cap b{margin-bottom:7px}
+  .story{display:block;padding:0}
+  .story-visual{position:sticky;top:0;height:auto;padding:10px 5vw 10px;gap:8px;background:var(--page);border-bottom:1px solid var(--nline);z-index:4}
+  .frame{flex:none;height:54svh}
+  .cap{padding:2svh 5vw 8svh}
+  .cap>.step{min-height:34svh;padding:20px 0;justify-content:flex-start;border-top:1px solid var(--nline)}
+  .cap>.step:first-child{border-top:0;padding-top:10px;min-height:32svh}
+  .cap>.step:last-child{padding-bottom:6svh;min-height:30svh}
+  .cap b{margin-bottom:6px}
   .cap h2{font-size:24px;margin-bottom:7px}
-  .cap p{font-size:14.5px;line-height:1.48}
-  .controls{margin-top:10px;gap:5px}
+  .cap p{font-size:14.5px;line-height:1.48;max-width:none}
+  .controls{margin-top:0;gap:5px}
   .stepbtn,.repbtn{height:27px;padding:0 9px;font-size:11.5px}
   .trio{grid-template-columns:1fr;gap:9svh}
   .slot.first{grid-template-columns:1fr;gap:0}.slot.first .nm{margin-top:22px}
 }
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition-duration:.01s!important}.hero .w,.hero img,.hero p{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition-duration:.01s!important}.hero .w,.hero img,.hero p,.hero .cuewrap{opacity:1;transform:none}}
 </style>
 </head>
 <body>
@@ -500,33 +504,14 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4;stro
 <section class="hero">
   <div>
     <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPGRlZnM+CiAgICA8Y2xpcFBhdGggaWQ9ImxvYW0tYmxvYiI+PHBhdGggZD0iTTM0IDMgQzUyIDMgNjEgMTUgNjAgMzMgQzU5IDUxIDQ5IDYxIDMxIDYxIEMxMyA2MSAzIDUwIDQgMzIgQzUgMTQgMTYgMyAzNCAzIFoiLz48L2NsaXBQYXRoPgogIDwvZGVmcz4KICA8ZyBjbGlwLXBhdGg9InVybCgjbG9hbS1ibG9iKSI+CiAgICA8cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIGZpbGw9IiNDREE1N0YiLz4KICAgIDxwYXRoIGQ9Ik0wIDI3IEMxMiAyMSAyMiAzMyAzNCAyNyBTNTQgMjMgNjQgMjkgVjY0IEgwIFoiIGZpbGw9IiM3QTUyMzYiLz4KICAgIDxwYXRoIGQ9Ik0wIDQ1IEMxNCAzOSAyNCA1MSAzNiA0NSBTNTYgNDEgNjQgNDcgVjY0IEgwIFoiIGZpbGw9IiM0QTNBMkUiLz4KICA8L2c+Cjwvc3ZnPgo=" alt="">
-    <h1><span class="w" style="animation-delay:.12s">Loam</span> <span class="w" style="animation-delay:.3s">becomes</span><br><span class="w am" style="animation-delay:.5s">yours.</span></h1>
+    <h1><span class="w" style="animation-delay:.08s">Loam</span> <span class="w" style="animation-delay:.18s">becomes</span><br><span class="w am" style="animation-delay:.28s">yours.</span></h1>
     <p>Watch one person's Loam grow over eight months — from day one to an app built around her work. Every screen here is real Loam.</p>
-    <div class="cuewrap"><span class="cuelab">Scroll</span><div class="cue"></div></div>
+    <a class="cuewrap" href="#story"><span class="cuelab">Scroll</span><svg class="cue-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></a>
   </div>
 </section>
 
-<section class="story">
-  <div class="stage">
-    <div>
-      <div class="cap" id="cap">
-        <div><b>Day one</b><h2>She adds her old notes.</h2><p>Nora is a writer. She puts years of notes into <span class="where">Files</span> on her own server. Her first agent, Wren, reads all of them and spots ideas she forgot about.</p></div>
-        <div><b>Week one</b><h2>She changes how Loam looks.</h2><p>She opens <span class="where">Settings</span>, visits the <span class="where">Market</span>, and grabs the Autumn theme. Colors, fonts, and even her agents' icons all change at once.</p></div>
-        <div><b>Week two</b><h2>Her agent edits in the margin.</h2><p>In <span class="where">Settings › Plugins</span>, she turns on Comments. Now Wren leaves feedback pinned right next to specific lines — without rewriting her draft.</p></div>
-        <div><b>Week five</b><h2>She adds a custom widget.</h2><p>Nora wants local ocean tides and her article's word count at the top of <span class="where">Chats</span>. She just asks Wren. Wren builds a custom plugin — and adds a <span class="where">Tides</span> tab to her sidebar.</p></div>
-        <div><b>Month three</b><h2>Her article pitches get weather.</h2><p>One more ask: show the articles she pitched to magazines as weather. Sunny means yes, cloudy means waiting, rainy means an editor went quiet for three weeks.</p></div>
-        <div><b>Month eight</b><h2>A small team, shaped around her.</h2><p>Now she has three agents: <span class="where">Wren</span> for writing, <span class="where">Margin</span> for editors and contacts, and <span class="where">Fathom</span> for deadlines and habits. Every morning, Wren pulls up an old note she forgot she wrote.</p></div>
-      </div>
-      <div class="controls" id="controls">
-        <button class="stepbtn" type="button" data-step="0">Day 1</button>
-        <button class="stepbtn" type="button" data-step="1">Wk 1</button>
-        <button class="stepbtn" type="button" data-step="2">Wk 2</button>
-        <button class="stepbtn" type="button" data-step="3">Wk 5</button>
-        <button class="stepbtn" type="button" data-step="4">Mo 3</button>
-        <button class="stepbtn" type="button" data-step="5">Mo 8</button>
-        <button class="repbtn" id="replay" type="button" title="Replay this step" aria-label="Replay this step">↻</button>
-      </div>
-    </div>
+<section class="story" id="story">
+  <div class="story-visual">
     <div class="frame" id="frame"><div class="canvas" id="canvas">
       <div class="app" id="app">
         <!-- rail -->
@@ -661,14 +646,23 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4;stro
         <div class="cursor" id="cur"><svg width="26" height="26" viewBox="0 0 24 24"><path d="M4 2l16 9-7 2-3 7z" fill="#1c1915" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="rip"></span></div>
       </div>
     </div></div>
+    <div class="controls" id="controls">
+      <button class="stepbtn" type="button" data-step="0">Day 1</button>
+      <button class="stepbtn" type="button" data-step="1">Wk 1</button>
+      <button class="stepbtn" type="button" data-step="2">Wk 2</button>
+      <button class="stepbtn" type="button" data-step="3">Wk 5</button>
+      <button class="stepbtn" type="button" data-step="4">Mo 3</button>
+      <button class="stepbtn" type="button" data-step="5">Mo 8</button>
+      <button class="repbtn" id="replay" type="button" title="Replay this step" aria-label="Replay this step">↻</button>
+    </div>
   </div>
-  <div class="spacers" id="spacers">
-    <div class="spacer" style="--len:140svh"></div>
-    <div class="spacer" style="--len:155svh"></div>
-    <div class="spacer" style="--len:140svh"></div>
-    <div class="spacer" style="--len:150svh"></div>
-    <div class="spacer" style="--len:155svh"></div>
-    <div class="spacer" style="--len:140svh"></div>
+  <div class="cap" id="cap">
+    <div class="step" data-step="0"><b>Day one</b><h2>She adds her old notes.</h2><p>Nora is a writer. She puts years of notes into <span class="where">Files</span> on her own server. Her first agent, Wren, reads all of them and spots ideas she forgot about.</p></div>
+    <div class="step" data-step="1"><b>Week one</b><h2>She changes how Loam looks.</h2><p>She opens <span class="where">Settings</span>, visits the <span class="where">Market</span>, and grabs the Autumn theme. Colors, fonts, and even her agents' icons all change at once.</p></div>
+    <div class="step" data-step="2"><b>Week two</b><h2>Her agent edits in the margin.</h2><p>In <span class="where">Settings › Plugins</span>, she turns on Comments. Now Wren leaves feedback pinned right next to specific lines — without rewriting her draft.</p></div>
+    <div class="step" data-step="3"><b>Week five</b><h2>She adds a custom widget.</h2><p>Nora wants local ocean tides and her article's word count at the top of <span class="where">Chats</span>. She just asks Wren. Wren builds a custom plugin — and adds a <span class="where">Tides</span> tab to her sidebar.</p></div>
+    <div class="step" data-step="4"><b>Month three</b><h2>Her article pitches get weather.</h2><p>One more ask: show the articles she pitched to magazines as weather. Sunny means yes, cloudy means waiting, rainy means an editor went quiet for three weeks.</p></div>
+    <div class="step" data-step="5"><b>Month eight</b><h2>A small team, shaped around her.</h2><p>Now she has three agents: <span class="where">Wren</span> for writing, <span class="where">Margin</span> for editors and contacts, and <span class="where">Fathom</span> for deadlines and habits. Every morning, Wren pulls up an old note she forgot she wrote.</p></div>
   </div>
 </section>
 
@@ -692,9 +686,9 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4;stro
 
 <section class="end rv">
   <h2>This whole page is one file in Loam.<br>Yours can build the next one.</h2>
-  <p>Open Settings, browse the Market, or just tell an agent what you'd like Loam to do.</p>
-  <div class="path">Your files / Projects / Loam / Loam becomes yours.html<i></i></div>
+  <p>Head back to <strong>Chats</strong> and tell your agent what caught your eye — it will take it from there.</p>
   <div class="fine">Nora and Tomás are examples. Everything in their Loams is real — you can ask yours to do any of it.</div>
+  <div class="where-file">Saved at Your files / Projects / Loam / Loam becomes yours.html</div>
 </section>
 
 <script>
@@ -721,7 +715,7 @@ function setRows(rows){$('rows').innerHTML=rows.map(r=>`<div class="row${r.sel?'
 /* fit the app to its frame; portrait frame = the phone layout */
 function fit(){
   const r=frame.getBoundingClientRect();
-  const tall=r.height/r.width>1.02;
+  const tall=r.height/r.width>1.02||innerWidth<=560;
   app.classList.toggle('tall',tall);
   const W=tall?390:1240,H=tall?800:780;
   scale=Math.min(r.width/W,r.height/H);
@@ -729,7 +723,6 @@ function fit(){
   canvas.style.transform=`translate(-50%,-50%) scale(${scale})`;
   document.querySelectorAll('.mini').forEach(m=>{m.style.transform=`scale(${m.parentElement.clientWidth/(+m.dataset.w||800)})`});
 }
-addEventListener('resize',()=>{fit()});
 
 /* cancellable timelines */
 let run=0;
@@ -770,7 +763,7 @@ function reset(s){
   $('mbody').style.transform='';
   ['mk1','mk2','cc1','cc2'].forEach(i=>{on($(i),false);$(i).classList.remove('lift','hot')});
   ['tide','tabTide','tabPitch','wxbtn'].forEach(i=>$(i)&&$(i).classList.remove('spot'));
-  tideOn(s>=4,true);$('wxbtn').classList.remove('ping');setWeather();
+  tideOn(s>=4,true);$('wxbtn').classList.remove('ping');if(s===4)setWeather();
   rail('tabChats');pane('chats');view('vThread');
   $('ph').textContent='Message Wren';
   if(s<5)setAgents(['Wren']);else setAgents(['Wren','Margin','Fathom'],['Margin','Fathom']);
@@ -858,32 +851,48 @@ async function s5(id){
 }
 
 const stages=[s0,s1,s2,s3,s4,s5];
-let cur_s=-1;
+let cur_s=-1,scrollLock=0,lastTall=null;
 function setStage(s,force=false){
   if(s===cur_s && !force)return;cur_s=s;run++;const id=run;
   reset(s);
-  document.querySelectorAll('#cap>div').forEach((d,i)=>on(d,i===s));
+  document.querySelectorAll('#cap .step').forEach((d,i)=>on(d,i===s));
   document.querySelectorAll('#controls .stepbtn').forEach((b,i)=>on(b,i===s));
   stages[s](id).catch(()=>{});
 }
+function isStacked(){return matchMedia('(max-width:860px),(max-aspect-ratio:1/1)').matches}
+function triggerLine(){
+  if(isStacked()){
+    const vis=document.querySelector('.story-visual');
+    const bottom=vis?vis.getBoundingClientRect().bottom:innerHeight*.6;
+    return bottom+(innerHeight-bottom)*.35;
+  }
+  return innerHeight*.48;
+}
 function onScroll(){
-  const sp=[...document.querySelectorAll('.spacer')];const mid=innerHeight*.5;let s=0;
-  sp.forEach((e,i)=>{if(e.getBoundingClientRect().top<mid)s=i});
+  if(Date.now()<scrollLock)return;
+  const steps=[...document.querySelectorAll('#cap .step')];
+  if(!steps.length)return;
+  const line=triggerLine();let s=0;
+  steps.forEach((e,i)=>{if(e.getBoundingClientRect().top<=line)s=i});
   setStage(s);
 }
-document.querySelectorAll('#controls .stepbtn').forEach(b=>{
-  b.addEventListener('click',()=>{
-    const idx=+b.dataset.step;
-    const sp=document.querySelectorAll('.spacer')[idx];
-    if(idx===cur_s){setStage(idx,true);return}
-    const y=sp.getBoundingClientRect().top + scrollY - innerHeight*.2;
-    window.scrollTo({top:y,behavior:'smooth'});
-    setStage(idx,true);
-  });
-});
+function scrollToStep(idx){
+  const el=document.querySelectorAll('#cap .step')[idx];
+  if(!el)return;
+  if(idx===cur_s){setStage(idx,true);return}
+  const vis=document.querySelector('.story-visual');
+  const offset=isStacked()?(vis?vis.offsetHeight+10:innerHeight*.62):Math.max(40,(innerHeight-el.offsetHeight)/2);
+  const y=Math.max(0,el.getBoundingClientRect().top+scrollY-offset);
+  scrollLock=Date.now()+800;
+  setStage(idx,true);
+  window.scrollTo({top:y,behavior:'smooth'});
+}
+['wheel','touchstart','keydown'].forEach(ev=>addEventListener(ev,()=>{scrollLock=0},{passive:true}));
+document.querySelectorAll('#controls .stepbtn').forEach(b=>b.addEventListener('click',()=>scrollToStep(+b.dataset.step)));
+document.querySelectorAll('#cap .step').forEach(el=>el.addEventListener('click',()=>scrollToStep(+el.dataset.step)));
 $('replay').addEventListener('click',()=>setStage(Math.max(0,cur_s),true));
 addEventListener('scroll',onScroll,{passive:true});
-addEventListener('resize',()=>{const s=cur_s;cur_s=-1;setStage(Math.max(0,s))});
+addEventListener('resize',()=>{fit();const t=tall();if(lastTall!==null&&t!==lastTall){const s=cur_s;cur_s=-1;setStage(Math.max(0,s))}lastTall=t;onScroll()});
 
 const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('in')}),{threshold:.2});
 document.querySelectorAll('.rv,#trio').forEach(el=>io.observe(el));
@@ -963,7 +972,7 @@ const minis=[
 document.querySelectorAll('.mini').forEach((m,i)=>{m.innerHTML=minis[i];faces(m)});
 faces();
 
-fit();document.fonts&&document.fonts.ready.then(fit);onScroll();
+setWeather();fit();lastTall=tall();document.fonts&&document.fonts.ready.then(fit);onScroll();
 </script>
 </body>
 </html>
