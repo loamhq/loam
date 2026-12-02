@@ -143,6 +143,17 @@ def main() -> int:
     shutil.rmtree(other)
     (ws / "CLAUDE.md").unlink()
 
+    first_skill = "loam-the-first-conversation"
+    how_text = (ws / "how-i-am-here.md").read_text()
+    lean_line = next((line for line in how_text.splitlines()
+                      if line.startswith("The skills I'd lean on:")), "")
+    check("her how-i-am-here.md leads its hello skills with loam-the-first-conversation, "
+          "and the seeded vault's library has that skill",
+          (lean_line.startswith(f"The skills I'd lean on: `{first_skill}`"),
+           (lc.VAULT / "System" / "Loam" / "skills" / first_skill / "SKILL.md").is_file(),
+           loam_skills.seen_by(ws).get(first_skill)),
+          (True, True, ("loam", loam_skills.loam_dir() / "skills" / first_skill)))
+
     skill = "loam-bringing-context-from-another-ai"
     check("her how-i-am-here.md offers bringing context from another AI, by "
           "the library skill, and the seeded vault's library has that skill",
