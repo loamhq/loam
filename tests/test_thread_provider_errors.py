@@ -154,7 +154,7 @@ async def wait_idle(eng, tid, persona, timeout=3.0):
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
         q = eng.queues.get((tid, persona))
-        if (tid, persona) not in eng.turns and (q is None or q.empty()):
+        if eng.settled(tid) and (tid, persona) not in eng.turns and (q is None or q.empty()):
             return
         await asyncio.sleep(0.01)
     raise AssertionError(f"timed out waiting for {(tid, persona)}")
