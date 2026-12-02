@@ -54,6 +54,7 @@ def _install_live_paths() -> dict[str, Path]:
     return {
         "home": home.resolve(),
         "vault": _p("vault", home / "vault"),
+        "large_files": _p("large_files", home / "large-files"),
         "workspaces": _p("workspaces", home / "ai-labs"),
         "projects": _p("projects", home / "projects"),
         "plugins": _p("plugins", home / "plugins"),
@@ -117,6 +118,7 @@ def _path(key: str, default: Path) -> Path:
 
 ROOT = _path("paths.root", _CHECKOUT)                  # the runtime checkout
 VAULT = _path("paths.vault", HOME / "vault")
+LARGE_FILES = _path("paths.large_files", HOME / "large-files")
 WORKSPACES = _path("paths.workspaces", HOME / "ai-labs")
 PROJECTS = _path("paths.projects", HOME / "projects")
 PLUGINS = _path("paths.plugins", HOME / "plugins")
@@ -186,6 +188,7 @@ def _guard_test_config() -> None:
     live = _install_live_paths()
     configured = {
         "vault": VAULT,
+        "large_files": LARGE_FILES,
         "workspaces": WORKSPACES,
         "projects": PROJECTS,
         "plugins": PLUGINS,
@@ -432,7 +435,8 @@ def as_dict() -> dict:
     return {
         "user": USER, "uid": UID,
         "paths.home": str(HOME), "paths.root": str(ROOT),
-        "paths.vault": str(VAULT), "paths.workspaces": str(WORKSPACES),
+        "paths.vault": str(VAULT), "paths.large_files": str(LARGE_FILES),
+        "paths.workspaces": str(WORKSPACES),
         "paths.projects": str(PROJECTS), "paths.plugins": str(PLUGINS),
         "paths.state": str(STATE), "paths.logs": str(LOGS),
         "paths.jobs": str(JOBS), "paths.secrets_env": str(SECRETS_ENV),

@@ -34,6 +34,7 @@ import { emptyState } from './empty-state.js'
 import { copyText } from './clipboard.js'
 import { markdown, safeHref, anchorOf, toggleTask } from './markdown.js'
 import { createPanelState, resetPanelState, resolveFilePanels, renderHostedPanels, hostFilePanels } from './file-panel.js'
+import { startResumableUpload, reconcileUploads, cancelServerUpload, formatBytes, formatRate, formatEta } from './uploads.js'
 
 export { anchorOf, hostFilePanels }
 export const FILES_LOCATION_HIDDEN = 'That location is no longer shown.'
@@ -57,6 +58,12 @@ export const ROOT_LOOK = {
     color: 'var(--latte-espresso)',
     homeDesc: 'What your agents keep for themselves.',
     desc: 'What your agents keep for themselves: who they are, what they remember, how they work. Theirs to write, yours to read.',
+  },
+  large: {
+    name: 'Large files',
+    color: 'var(--paper-ink-2)',
+    homeDesc: 'Big uploads. Kept on this server only: not backed up, not synced to your devices.',
+    desc: 'Big uploads kept on this server only: not backed up, not synced to your devices. Agents can read them whenever you attach or link them.',
   },
 }
 
@@ -293,7 +300,7 @@ export function capsOf(row) {
 }
 
 function canDeleteFile(row) {
-  return row?.root === 'vault' && row.kind === 'file' && row.capabilities?.delete === true
+  return (row?.root === 'vault' || row?.root === 'large') && row.kind === 'file' && row.capabilities?.delete === true
 }
 
 export function sameFileAddress(a, b) {
@@ -320,7 +327,8 @@ export function bytes(n) {
   if (!Number.isFinite(n)) return ''
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+  if (n < 1024 ** 3) return `${(n / (1024 * 1024)).toFixed(1)} MB`
+  return `${(n / 1024 ** 3).toFixed(1)} GB`
 }
 
 function when(iso, now = Date.now()) {
@@ -352,7 +360,7 @@ function isRow(r) {
 export function rootsOf(body) {
   const list = Array.isArray(body?.roots) ? body.roots : []
   return list
-    .filter((r) => r && ['vault', 'spaces'].includes(r.root))
+    .filter((r) => r && ['vault', 'spaces', 'large'].includes(r.root))
     .map((r) => {
       const look = ROOT_LOOK[r.root] ?? {}
       return {
@@ -556,7 +564,9 @@ export function createFiles({
   let copyNoticeTimer = null
   const st = {
     // What the host takes as an upload (`/api/limits`), null until it says.
-    upload: { max: null, types: null },
+    upload: { max: null, types: null, resumableMax: null, resumableChunk: null, largeThreshold: null },
+    activeUploadSheet: null,
+    interruptedUploads: [],
     roots: { loaded: false, items: [], shortcuts: [], loamFiles: [], workspaceNames: new Map(), error: '' },
     recent: { loaded: false, loading: false, who: 'all', window: 'default', days: [], hasMore: false, usedFallback: false, totalShown: 0, totalWeek: 0, error: '', status: null, expanded: new Set() },
     pinsExpanded: false,
@@ -1641,34 +1651,113 @@ export function createFiles({
   function setUploadLimits(limits) {
     const max = limits?.files_upload_max_bytes
     const types = limits?.files_upload_extensions
+    const rMax = limits?.resumable_upload_max_bytes
+    const rChunk = limits?.resumable_upload_chunk_bytes
+    const largeThr = limits?.large_file_threshold_bytes
     st.upload = {
       max: Number.isFinite(max) && max > 0 ? max : null,
       types: Array.isArray(types) ? types.map(extWord).filter(Boolean) : null,
+      resumableMax: Number.isFinite(rMax) && rMax > 0 ? rMax : null,
+      resumableChunk: Number.isFinite(rChunk) && rChunk > 0 ? rChunk : null,
+      largeThreshold: Number.isFinite(largeThr) && largeThr > 0 ? largeThr : null,
     }
     schedule()
   }
 
-  // Upload what the chooser gave into the folder on screen. One file per
-  // request, each with its own progress, answer and failure: a batch is never
-  // reported as one success. The folder is the one chosen into, even if the
-  // person moves on while the bytes go.
+  // Upload what the chooser gave into the folder on screen. Small files use the
+  // single-shot multipart route; files over the single-shot cap use resumable
+  // chunked uploads automatically (landing in Large files when over 50 MiB).
   function upload(chosen) {
     const list = [...(chosen ?? [])]
     if (!st.root || list.length === 0) return
-    const sheet = { kind: 'upload', root: st.root, folder: st.path, turn: st.turn, items: list.map((file) => ({ id: ++uploads, file, name: file.name, size: file.size, state: 'pending', loaded: 0, total: file.size, error: '', retry: false, row: null })) }
+    const singleCap = st.upload.max || 10 * 1024 * 1024
+    const sheet = {
+      kind: 'upload',
+      root: st.root,
+      folder: st.path,
+      turn: st.turn,
+      items: list.map((file) => {
+        const resumable = Boolean(st.upload.resumableMax) && Number.isFinite(file.size) && file.size > singleCap
+        const relocated = Boolean(resumable && st.root === 'vault' && st.upload.largeThreshold && file.size > st.upload.largeThreshold)
+        return {
+          id: ++uploads,
+          file,
+          name: file.name,
+          size: file.size,
+          state: 'pending',
+          loaded: 0,
+          total: file.size,
+          error: '',
+          retry: false,
+          row: null,
+          resumable,
+          relocated,
+          rate: 0,
+          eta: null,
+          statusNote: '',
+          uploadId: null,
+          handle: null,
+        }
+      }),
+    }
     st.sheet = sheet
+    if (sheet.items.some((i) => i.resumable)) st.activeUploadSheet = sheet
     schedule()
     return Promise.all(sheet.items.map((item) => sendUpload(sheet, item)))
   }
 
-  async function sendUpload(sheet, item) {
+  async function sendUpload(sheet, item, { resumeId = null } = {}) {
     const refusal = uploadRefusal(item, st.upload)
     if (refusal) {
       Object.assign(item, { state: 'failed', error: refusal, retry: false })
       return settled(sheet)
     }
-    Object.assign(item, { state: 'uploading', loaded: 0, error: '', retry: false })
+    Object.assign(item, { state: 'uploading', loaded: item.loaded || 0, error: '', retry: false, statusNote: '' })
     schedule()
+    if (item.resumable) {
+      try {
+        const handle = startResumableUpload({
+          file: item.file,
+          name: item.name,
+          target: 'files',
+          root: sheet.root,
+          folder: sheet.folder,
+          resumeId,
+          chunkBytes: st.upload.resumableChunk ?? undefined,
+          onProgress: (p) => {
+            if (item.state === 'cancelled') return
+            if (p.id) item.uploadId = p.id
+            item.loaded = Number.isFinite(p.loaded) ? p.loaded : item.loaded
+            item.rate = p.rate ?? 0
+            item.eta = p.eta ?? null
+            item.relocated = Boolean(p.relocated ?? item.relocated)
+            item.state = p.status === 'reconnecting' ? 'reconnecting' : 'uploading'
+            item.statusNote = p.message || ''
+            schedule()
+          },
+        })
+        item.handle = handle
+        const finished = await handle.promise
+        item.handle = null
+        const row = finished?.result
+        if (!isRow(row)) throw Object.assign(new Error('The host answered, but not with the file it stored.'), { status: 502 })
+        Object.assign(item, { state: 'done', row, loaded: item.total, relocated: Boolean(row.relocated ?? item.relocated), statusNote: '' })
+        if (row.root === 'large') loadRoots()
+      } catch (err) {
+        item.handle = null
+        if (err?.aborted || item.state === 'cancelled') {
+          Object.assign(item, { state: 'cancelled', error: '', retry: false })
+        } else {
+          const status = err?.status
+          Object.assign(item, {
+            state: 'failed',
+            error: err?.message || 'The upload failed.',
+            retry: !(status >= 400 && status < 500) || status === 408 || status === 429 || status === 507,
+          })
+        }
+      }
+      return settled(sheet)
+    }
     const form = new FormData()
     form.append('file', item.file, item.name)
     try {
@@ -1691,20 +1780,99 @@ export function createFiles({
   }
 
   function retryUpload(item) {
-    const sheet = st.sheet
-    if (sheet?.kind !== 'upload' || !sheet.items.includes(item) || item.state !== 'failed' || !item.retry) return
-    return sendUpload(sheet, item)
+    const sheet = st.sheet?.kind === 'upload' ? st.sheet : st.activeUploadSheet
+    if (!sheet || !sheet.items.includes(item) || item.state !== 'failed' || !item.retry) return
+    return sendUpload(sheet, item, { resumeId: item.uploadId ?? null })
+  }
+
+  function cancelUploadItem(item) {
+    const sheet = st.sheet?.kind === 'upload' ? st.sheet : st.activeUploadSheet
+    if (!item) return
+    item.state = 'cancelled'
+    item.handle?.cancel?.()
+    item.handle = null
+    if (sheet) settled(sheet)
+    else schedule()
+  }
+
+  function reopenUploadSheet() {
+    if (!st.activeUploadSheet) return
+    st.sheet = st.activeUploadSheet
+    schedule()
+  }
+
+  function hasActiveUploads() {
+    return Boolean(st.activeUploadSheet?.items?.some((i) => i.state === 'pending' || i.state === 'uploading' || i.state === 'reconnecting'))
+  }
+
+  async function reconcileFilesUploads() {
+    const { active, completed } = await reconcileUploads()
+    let refresh = false
+    for (const done of completed) {
+      if (done.target !== 'files') continue
+      refresh = true
+      if (done.result?.root === 'large') loadRoots()
+    }
+    st.interruptedUploads = active.filter((rec) => rec.target === 'files')
+    if (refresh && st.root) loadFolder()
+    schedule()
+  }
+
+  function resumeInterruptedUpload(rec, file) {
+    if (!rec || !file) return
+    if (Number.isFinite(rec.size) && file.size !== rec.size) {
+      st.notice = `That file is ${file.name} (${formatBytes(file.size)}). Pick ${rec.filename} (${formatBytes(rec.size)}) to resume where you left off.`
+      schedule()
+      return
+    }
+    st.notice = ''
+    st.interruptedUploads = st.interruptedUploads.filter((r) => r.id !== rec.id)
+    const root = rec.root || 'vault'
+    const folder = rec.folder || ''
+    const item = {
+      id: ++uploads,
+      file,
+      name: rec.filename || file.name,
+      size: file.size,
+      state: 'pending',
+      loaded: Number.isFinite(rec.offset) ? rec.offset : 0,
+      total: file.size,
+      error: '',
+      retry: false,
+      row: null,
+      resumable: true,
+      relocated: Boolean(rec.relocated),
+      rate: 0,
+      eta: null,
+      statusNote: '',
+      uploadId: rec.id,
+      handle: null,
+    }
+    const sheet = { kind: 'upload', root, folder, turn: st.turn, items: [item] }
+    st.sheet = sheet
+    st.activeUploadSheet = sheet
+    schedule()
+    return sendUpload(sheet, item, { resumeId: rec.id })
+  }
+
+  async function cancelInterruptedUpload(rec) {
+    if (!rec?.id) return
+    st.interruptedUploads = st.interruptedUploads.filter((r) => r.id !== rec.id)
+    schedule()
+    await cancelServerUpload(rec.id)
   }
 
   // Once every file has an answer: the folder chosen into is read again if it
-  // is still on screen, and one file that went up alone opens, as the
-  // design's does — unless the person has gone somewhere since. Anything else
-  // stays on the sheet to be read.
+  // is still on screen. Single small uploads auto-open as before; resumable
+  // uploads stay on the sheet so the person sees the clear "It’s here" state.
   function settled(sheet) {
-    if (sheet.items.some((i) => i.state === 'pending' || i.state === 'uploading')) return schedule()
+    if (sheet.items.some((i) => i.state === 'pending' || i.state === 'uploading' || i.state === 'reconnecting')) return schedule()
+    if (st.activeUploadSheet === sheet) st.activeUploadSheet = null
     const here = st.root === sheet.root && st.path === sheet.folder
-    if (here && sheet.items.some((i) => i.state === 'done')) loadFolder()
-    const only = sheet.items.length === 1 && sheet.items[0].state === 'done' ? sheet.items[0].row : null
+    const landedHere = sheet.items.some((i) => i.state === 'done' && i.row?.root === st.root && parentOf(i.row?.path ?? '') === st.path)
+    if ((here || landedHere) && sheet.items.some((i) => i.state === 'done')) loadFolder()
+    const onlyItem = sheet.items.length === 1 && sheet.items[0].state === 'done' ? sheet.items[0] : null
+    const only = onlyItem && !onlyItem.resumable ? onlyItem.row : null
     if (only && here && st.sheet === sheet && st.turn === sheet.turn) {
       st.sheet = null
       onResolveTo?.(only.root, only.path, true, only)
@@ -1766,7 +1934,7 @@ export function createFiles({
     }
   }
 
-  const controller = { registry, st, schedule, panelPref, pluginRoot, pathLabels, itemsMenu, stat, readText, ago: when, beginRename, cancelRename, editRename, rename, applyRename, focusRename, beginMove, browseMove, confirmMove, canDeleteFile, beginDelete, confirmDelete, holdSavesForDelete, removeDeletedFile, refreshContainingFolder, revealOpen, shortcutMenu, openShortcut, loadLive, copyLink, resourceMenu, downloadArchive, loadRoots, loadRecent, setRecentWho, showMoreRecent, toggleRecentGroup, togglePinsExpanded, loadFolder, show, openFile, closeFile, edit, save, tick, askOverwrite, reload, setMode, create, dirty, guard, own, resumeOwner, q, setUploadLimits, upload, retryUpload, openUploaded, openDaily, newInbox }
+  const controller = { registry, st, schedule, panelPref, pluginRoot, pathLabels, itemsMenu, stat, readText, ago: when, beginRename, cancelRename, editRename, rename, applyRename, focusRename, beginMove, browseMove, confirmMove, canDeleteFile, beginDelete, confirmDelete, holdSavesForDelete, removeDeletedFile, refreshContainingFolder, revealOpen, shortcutMenu, openShortcut, loadLive, copyLink, resourceMenu, downloadArchive, loadRoots, loadRecent, setRecentWho, showMoreRecent, toggleRecentGroup, togglePinsExpanded, loadFolder, show, openFile, closeFile, edit, save, tick, askOverwrite, reload, setMode, create, dirty, guard, own, resumeOwner, q, setUploadLimits, upload, retryUpload, cancelUploadItem, reopenUploadSheet, hasActiveUploads, reconcileFilesUploads, resumeInterruptedUpload, cancelInterruptedUpload, openUploaded, openDaily, newInbox }
   controller.renameField = (resource = st.file?.row, { slot = 'title', compact = false, live = false } = {}) => renameField(controller, resource, slot, { compact, live })
   controller.hostPanels = (file = st.file, options = {}) => hostFilePanels(controller, file, options)
   return controller
@@ -1791,7 +1959,8 @@ function extWord(e) {
 // Why a chosen file will not be taken, before a byte moves; `''` when it may
 // go. Only on the host's own numbers — with none, nothing is refused here.
 export function uploadRefusal(item, limits) {
-  if (limits?.max && item.size > limits.max) return `${item.name} is ${bytes(item.size)}; an upload is at most ${bytes(limits.max)}.`
+  const cap = limits?.resumableMax ?? limits?.max
+  if (cap && item.size > cap) return `${item.name} is ${bytes(item.size)}; an upload is at most ${bytes(cap)}.`
   if (limits?.types && !limits.types.includes(extOf(item.name))) return `${item.name} is not a type Files takes.`
   return ''
 }
@@ -2212,6 +2381,58 @@ function homeActions(home) {
 // The header, the title and the list of one folder — the phone's whole Files
 // screen and the desktop's list column. `go(root, path, opts)` is the app's,
 // because going somewhere is also writing an address.
+function filesUploadBanner(files, home) {
+  const { st } = files
+  const out = []
+  const bg = st.activeUploadSheet
+  if (bg && st.sheet !== bg) {
+    const active = bg.items.filter((i) => i.state === 'pending' || i.state === 'uploading' || i.state === 'reconnecting')
+    if (active.length > 0) {
+      const lead = active[0]
+      const pct = lead.total > 0 ? Math.min(100, Math.floor((lead.loaded / lead.total) * 100)) : 0
+      const reconnecting = lead.state === 'reconnecting'
+      out.push(
+        h(
+          'button',
+          { class: 'fs-uploadbanner', type: 'button', key: 'fs:bg-upload', onclick: () => files.reopenUploadSheet() },
+          h('div', { class: 'fs-uploadbanner-top' },
+            h('span', { class: 'fs-uploadbanner-name', text: active.length > 1 ? `Uploading ${active.length} files` : `${reconnecting ? 'Reconnecting' : 'Uploading'} ${lead.name}` }),
+            h('span', { class: 'fs-uploadbanner-pct', text: `${pct}%` }),
+          ),
+          h('div', { class: 'fs-progress' },
+            h('div', { class: `fs-progressbar${reconnecting ? ' reconnecting' : ''}`, style: { width: `${pct}%` } }),
+          ),
+          h('div', { class: 'fs-uploadbanner-sub', text: reconnecting ? (lead.statusNote || 'Connection interrupted — reconnecting…') : `${formatBytes(lead.loaded)} of ${formatBytes(lead.total)} · Tap to view` }),
+        ),
+      )
+    }
+  }
+  for (const rec of st.interruptedUploads ?? []) {
+    const pct = rec.size > 0 ? Math.min(100, Math.floor(((rec.offset || 0) / rec.size) * 100)) : 0
+    out.push(
+      h(
+        'div',
+        { class: 'fs-uploadbanner paused', key: `fs:paused:${rec.id}`, role: 'status' },
+        h('div', { class: 'fs-uploadbanner-top' },
+          h('span', { class: 'fs-uploadbanner-name', text: `Paused: ${rec.filename}` }),
+          h('span', { class: 'fs-uploadbanner-pct', text: `${pct}%` }),
+        ),
+        h('div', { class: 'fs-progress' },
+          h('div', { class: 'fs-progressbar paused', style: { width: `${pct}%` } }),
+        ),
+        h('div', { class: 'fs-uploadbanner-sub', text: `${formatBytes(rec.offset || 0)} of ${formatBytes(rec.size)} saved — choose the file to resume` }),
+        h('div', { class: 'fs-uploadbanner-acts' },
+          home?.resumeUpload
+            ? h('button', { class: 'pillbtn primary fs-uploadact', type: 'button', text: 'Resume', onclick: () => home.resumeUpload(rec) })
+            : null,
+          h('button', { class: 'pillbtn fs-uploadact', type: 'button', text: 'Cancel', onclick: () => files.cancelInterruptedUpload(rec) }),
+        ),
+      ),
+    )
+  }
+  return out
+}
+
 export function folderView(files, { go, wide, collapse = null, historyBack = null, returnBack = null, home = null, showParent = true }) {
   const { st } = files
   const atRoot = !st.root
@@ -2275,7 +2496,8 @@ export function folderView(files, { go, wide, collapse = null, historyBack = nul
     collapse,
   )
 
-  const body = []
+  const body = [...filesUploadBanner(files, home)]
+  if (home?.resumeChooser) body.push(home.resumeChooser)
   if (atRoot) {
     if (!st.roots.loaded) body.push(h('div', { class: 'fs-quiet', text: 'Loading…' }))
     else if (st.roots.error) body.push(errorBox(st.roots.error, st.roots.status, () => files.loadRoots()))
@@ -2788,27 +3010,68 @@ function uploadRow(files, item, close) {
   const name = stored?.name ?? item.name
   const tile = tileOf(name)
   const pct = item.total > 0 ? Math.min(100, Math.round((item.loaded / item.total) * 100)) : 0
-  const meta =
-    item.state === 'done'
-      ? `${bytes(stored.size ?? item.size)} · ${stored.renamed || stored.name !== item.name ? `saved as ${stored.name}` : 'Uploaded'}`
-      : item.state === 'failed'
-        ? item.error
-        : item.state === 'uploading'
-          ? `${bytes(item.size)} · ${pct}%`
-          : `${bytes(item.size)} · Waiting`
-  const words = h('div', { class: 'fs-words' }, h('div', { class: 'fs-name', text: name }), h('div', { class: `fs-meta${item.state === 'failed' ? ' fs-uploaderror' : ''}`, role: item.state === 'failed' ? 'alert' : null, text: meta }))
-  const tileNode = h('div', { class: 'icon-tile', style: { background: tile.bg, color: tile.fg } }, h('span', { text: tile.label }))
-  const bar = item.state === 'uploading' ? h('div', { class: 'fs-progress' }, h('div', { class: 'fs-progressbar', style: { width: `${pct}%` } })) : null
+  const reconnecting = item.state === 'reconnecting'
+  const active = item.state === 'uploading' || reconnecting
+  let meta
+  if (item.state === 'done') {
+    if (item.resumable) {
+      const whereNote = item.relocated ? ' · Saved in Large files' : ' · Ready'
+      const renameNote = stored.renamed || stored.name !== item.name ? ` · saved as ${stored.name}` : ''
+      meta = `${formatBytes(stored.size ?? item.size)}${whereNote}${renameNote}`
+    } else {
+      meta = `${bytes(stored.size ?? item.size)} · ${stored.renamed || stored.name !== item.name ? `saved as ${stored.name}` : 'Uploaded'}`
+    }
+  } else if (item.state === 'cancelled') {
+    meta = 'Cancelled'
+  } else if (item.state === 'failed') {
+    meta = item.error
+  } else if (reconnecting) {
+    meta = `${item.statusNote || 'Reconnecting…'} · ${formatBytes(item.loaded)} of ${formatBytes(item.total)} saved`
+  } else if (item.state === 'uploading') {
+    if (item.resumable) {
+      if (item.total > 0 && item.loaded >= item.total) meta = `Saving… · ${formatBytes(item.total)}`
+      else {
+        const parts = [`${formatBytes(item.loaded)} of ${formatBytes(item.total)}`, `${pct}%`]
+        const rate = formatRate(item.rate)
+        const eta = formatEta(item.eta)
+        if (rate) parts.push(rate)
+        if (eta) parts.push(eta)
+        meta = parts.join(' · ')
+      }
+    } else {
+      meta = `${bytes(item.size)} · ${pct}%`
+    }
+  } else {
+    meta = `${bytes(item.size)} · Waiting`
+  }
+  const words = h('div', { class: 'fs-words' }, h('div', { class: 'fs-name', text: name }), h('div', { class: `fs-meta${item.state === 'failed' ? ' fs-uploaderror' : ''}`, role: item.state === 'failed' || (stored && item.resumable) ? 'status' : null, text: meta }))
+  const tileNode = stored && item.resumable
+    ? h('div', { class: 'icon-tile fs-donetile', 'aria-hidden': 'true' }, icon.check(18))
+    : h('div', { class: 'icon-tile', style: { background: tile.bg, color: tile.fg } }, h('span', { text: tile.label }))
+  const bar = active
+    ? h('div', { class: 'fs-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
+        h('div', { class: `fs-progressbar${reconnecting ? ' reconnecting' : ''}`, style: { width: `${pct}%` } }))
+    : null
   const key = `up:${item.id}`
   if (stored) {
-    return h('button', { class: 'sheetrow fs-uploaded', key, onclick: () => files.openUploaded(item) }, tileNode, words, icon.chevronRight(10))
+    return h('button', { class: `sheetrow fs-uploaded${item.resumable ? ' resumable' : ''}`, key, onclick: () => files.openUploaded(item) }, tileNode, words, icon.chevronRight(10))
+  }
+  const actions = []
+  if (reconnecting && item.handle) {
+    actions.push(h('button', { class: 'pillbtn fs-retry', type: 'button', text: 'Resume', onclick: () => item.handle?.resumeNow?.() }))
+  }
+  if (active && item.resumable) {
+    actions.push(h('button', { class: 'pillbtn fs-retry', type: 'button', text: 'Cancel', onclick: () => { files.cancelUploadItem(item); close.redraw?.() } }))
+  }
+  if (item.state === 'failed' && item.retry) {
+    actions.push(h('button', { class: 'pillbtn content-mark fs-retry', type: 'button', text: 'Retry', onclick: () => { files.retryUpload(item); close.redraw?.() } }))
   }
   return h(
     'div',
-    { class: `sheetrow fs-uploading${item.state === 'failed' ? ' failed' : ''}`, key },
+    { class: `sheetrow fs-uploading${item.state === 'failed' ? ' failed' : ''}${item.resumable ? ' resumable' : ''}`, key },
     tileNode,
-    h('div', { class: 'fs-uploadwords' }, words, bar),
-    item.state === 'failed' && item.retry ? h('button', { class: 'pillbtn content-mark fs-retry', text: 'Retry', onclick: () => { files.retryUpload(item); close.redraw?.() } }) : null,
+    h('div', { class: 'fs-uploadwords' }, words, bar, actions.length > 1 ? h('div', { class: 'fs-uploadacts' }, ...actions) : null),
+    actions.length === 1 ? actions[0] : null,
   )
 }
 
@@ -2956,14 +3219,35 @@ export function addSheet(files, { close, nameField, nameValue = () => nameField.
     ]
   }
   if (s.kind === 'upload') {
-    const going = s.items.some((i) => i.state === 'pending' || i.state === 'uploading')
+    const going = s.items.some((i) => i.state === 'pending' || i.state === 'uploading' || i.state === 'reconnecting')
     const failed = s.items.filter((i) => i.state === 'failed').length
+    const cancelled = s.items.filter((i) => i.state === 'cancelled').length
+    const hasResumable = s.items.some((i) => i.resumable)
+    const relocated = s.items.some((i) => i.relocated || i.row?.relocated)
+    const doneItems = s.items.filter((i) => i.state === 'done')
     const where = [ROOT_LOOK[s.root]?.name ?? s.root, ...splitPath(s.folder)].join(' / ')
+    const title = going
+      ? 'Uploading'
+      : failed
+        ? (failed === s.items.length ? 'Not uploaded' : `${failed} of ${s.items.length} not uploaded`)
+        : cancelled === s.items.length
+          ? 'Upload cancelled'
+          : hasResumable
+            ? 'It’s here'
+            : 'Uploaded'
+    const onlyResumableDone = !going && hasResumable && doneItems.length === 1 && failed === 0
     return [
-      h('div', { class: 'display sheettitle', text: going ? 'Uploading' : failed ? (failed === s.items.length ? 'Not uploaded' : `${failed} of ${s.items.length} not uploaded`) : 'Uploaded' }),
-      h('div', { class: 'fs-sub', text: `Into ${where}` }),
+      h('div', { class: 'display sheettitle', text: title }),
+      h('div', { class: 'fs-sub', text: relocated ? 'Stored in Large files. It is kept on this server only: not backed up, not synced to your devices.' : `Into ${where}` }),
       ...s.items.map((item) => uploadRow(files, item, close)),
-      going ? null : h('button', { class: 'primary fs-uploaddone', text: 'Done', onclick: close }),
+      going && hasResumable
+        ? h('button', { class: 'pillbtn fs-uploaddone', type: 'button', text: 'Keep uploading in background', onclick: close })
+        : null,
+      onlyResumableDone
+        ? h('div', { class: 'fs-actions fs-uploadfoot' },
+            h('button', { class: 'pillbtn', type: 'button', text: 'Done', onclick: close }),
+            h('button', { class: 'pillbtn primary', type: 'button', text: 'Open file', onclick: () => files.openUploaded(doneItems[0]) }))
+        : going ? null : h('button', { class: 'primary fs-uploaddone', type: 'button', text: 'Done', onclick: close }),
     ]
   }
   if (s.kind === 'name') {

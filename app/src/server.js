@@ -922,8 +922,8 @@ export function createApp({
       if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST to delete a file.' })
       const body = await readBody(req).catch((err) => err)
       if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.message })
-      if (body?.root !== 'vault' || typeof body.path !== 'string' || !body.path || body.path.startsWith('/') || !safeFilePath(body.path)) {
-        return sendJson(res, 400, { error: 'Choose a file in the vault.' })
+      if (!['vault', 'large'].includes(body?.root) || typeof body.path !== 'string' || !body.path || body.path.startsWith('/') || !safeFilePath(body.path)) {
+        return sendJson(res, 400, { error: 'Choose a file in Your files or Large files.' })
       }
       return await relayJson(res, 'POST', '/v1/files/delete', { root: body.root, path: body.path })
     }
@@ -931,10 +931,71 @@ export function createApp({
       if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST to restore a file.' })
       const body = await readBody(req).catch((err) => err)
       if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.message })
-      if (body?.root !== 'vault' || typeof body.restore_id !== 'string' || !/^[0-9a-f]{32}$/.test(body.restore_id)) {
+      if (!['vault', 'large'].includes(body?.root) || typeof body.restore_id !== 'string' || !/^[0-9a-f]{32}$/.test(body.restore_id)) {
         return sendJson(res, 400, { error: 'Choose a deleted file to restore.' })
       }
       return await relayJson(res, 'POST', '/v1/files/restore', { root: body.root, restore_id: body.restore_id })
+    }
+    if (rest === '/uploads') {
+      if (!['GET', 'POST'].includes(method)) return sendJson(res, 405, { error: 'Use GET or POST on /api/uploads.' })
+      if (!signedIn(req.headers).username) return sendJson(res, 403, { error: 'Sign in as the owner to upload files.' })
+      if (method === 'GET') return await relayJson(res, 'GET', '/v1/uploads')
+      const body = await readBody(req, MAX_BODY).catch((err) => err)
+      if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.message })
+      return await relayJson(res, 'POST', '/v1/uploads', body)
+    }
+    const uploadItem = /^\/uploads\/([0-9a-f]{24,32})$/.exec(rest)
+    if (uploadItem) {
+      if (!['GET', 'PATCH', 'DELETE'].includes(method)) return sendJson(res, 405, { error: 'Use GET, PATCH, or DELETE on an upload.' })
+      if (!signedIn(req.headers).username) {
+        if (method === 'PATCH') await drain(req)
+        return sendJson(res, 403, { error: 'Sign in as the owner to upload files.' })
+      }
+      const uploadId = uploadItem[1]
+      if (method === 'GET') return await relayJson(res, 'GET', `/v1/uploads/${uploadId}`)
+      if (method === 'DELETE') return await relayJson(res, 'DELETE', `/v1/uploads/${uploadId}`)
+      const offset = req.headers['upload-offset'] ?? ''
+      const length = req.headers['content-length'] ?? ''
+      if (!/^[0-9]{1,16}$/.test(offset)) {
+        await drain(req)
+        return sendJson(res, 400, { error: 'Upload-Offset header is required.' })
+      }
+      if (!/^[0-9]{1,16}$/.test(length)) {
+        await drain(req)
+        return sendJson(res, 400, { error: 'Content-Length header is required for upload chunks.' })
+      }
+      if (Number(length) > RESUMABLE_CHUNK_MAX_BYTES) {
+        return sendJson(res, 413, { error: `Each upload chunk can be at most ${RESUMABLE_CHUNK_MAX_BYTES / (1 << 20)} MiB.` })
+      }
+      const abort = new AbortController()
+      const disconnected = () => abort.abort()
+      res.once('close', disconnected)
+      try {
+        const out = await broker.uploadChunk(`/v1/uploads/${uploadId}`, {
+          body: req,
+          offset,
+          length,
+          signal: abort.signal,
+        })
+        noteBrokerError(res, out)
+        res.writeHead(out.status, { 'content-type': out.contentType, 'cache-control': 'no-store' })
+        return res.end(out.body)
+      } catch {
+        if (!abort.signal.aborted) return sendJson(res, 502, { error: 'The upload connection dropped. Resuming automatically…' })
+      } finally {
+        res.off('close', disconnected)
+      }
+      return
+    }
+    if (rest === '/attachments/from-file') {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST to attach a file.' })
+      if (!signedIn(req.headers).username) return sendJson(res, 403, { error: 'Sign in as the owner to attach files.' })
+      const body = await readBody(req).catch((err) => err)
+      if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.message })
+      if (!['vault', 'large'].includes(body?.root) || typeof body.path !== 'string' || !body.path || body.path.startsWith('/') || !safeFilePath(body.path)) {
+        return sendJson(res, 400, { error: 'Choose a file in Your files or Large files.' })
+      }
+      return await relayJson(res, 'POST', '/v1/attachments/from-file', { root: body.root, path: body.path, app: 'loam-ui' })
     }
     const filesCreate = /^\/files\/(file|folder)$/.exec(rest)
     if (filesCreate && method === 'POST') {
@@ -1279,6 +1340,7 @@ export function filesQuery(url, names) {
 // held here unbounded on the way.
 export const FILES_UPLOAD_MAX_BYTES = 10 * (1 << 20)
 export const FILES_UPLOAD_BODY = FILES_UPLOAD_MAX_BYTES + 8 * 1024
+export const RESUMABLE_CHUNK_MAX_BYTES = 8 * (1 << 20)
 
 // An upload's query: a root and a folder, both always sent, `path=` empty
 // being the root's top. The root is a name, never a path; the folder is

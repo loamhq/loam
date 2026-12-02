@@ -54,6 +54,7 @@ import loam_opencode as opencode  # noqa: E402
 import loam_engineer as eng  # noqa: E402
 import loam_provider_usage as usage_store  # noqa: E402
 import loam_files as files_api  # noqa: E402
+import loam_uploads as uploads_api  # noqa: E402
 # Schedules and Activity share the schedule module's read and write paths.
 import loam_activity as activity  # noqa: E402
 import loam_schedule  # noqa: E402
@@ -1152,6 +1153,23 @@ class Server:
             await writer.drain()
             return
 
+        chunk_upload = (re.fullmatch(r"/v1/uploads/([0-9a-f]{24,32})", path)
+                        if method == "PATCH" else None)
+        if chunk_upload:
+            nocache = "Cache-Control: no-store\r\n"
+            if headers.get("authorization", "") != f"Bearer {self.broker.token}":
+                writer.write(response(401, {"error": "bearer token required"}, nocache))
+            else:
+                try:
+                    body_out = await self.receive_upload_chunk(chunk_upload[1], headers, reader)
+                    writer.write(response(200, body_out, nocache))
+                except uploads_api.UploadError as exc:
+                    writer.write(response(exc.status, exc.body(), nocache))
+                except BrokerError as exc:
+                    writer.write(response(exc.status, {"error": exc.message}, nocache))
+            await writer.drain()
+            return
+
         # An upload is the one body on this interface that is not JSON, and the
         # one that can be megabytes. Both facts are decided here, before a byte
         # of it is kept: how much may be read, and whether it is parsed at all.
@@ -1247,15 +1265,22 @@ class Server:
         # a minute of uploading. A client that does not ask is not broken --
         # the upload route is the gate, and it answers in a sentence.
         if parts == ["v1", "limits"] and method == "GET":
+            avail = await asyncio.to_thread(uploads_api.available_bytes)
             writer.write(response(200, {
                 "attachment_max_bytes": cfg.ATTACHMENT_MAX_BYTES,
                 "video_attachment_max_bytes": cfg.VIDEO_ATTACHMENT_MAX_BYTES,
                 "inline_image_max_bytes": cfg.INLINE_IMAGE_MAX_BYTES,
                 "attachment_types": sorted(set(cfg.ATTACHMENT_TYPES.values())),
+                "attachment_extensions": sorted(cfg.ATTACHMENT_TYPES),
                 # Files' Upload: the same cap, its own list of extensions.
                 "files_upload_max_bytes": files_api.UPLOAD_MAX,
                 "files_upload_extensions": sorted(files_api.UPLOAD_TYPES),
-            }))
+                # Resumable chunked uploads for large files in composer and Files.
+                "large_file_threshold_bytes": cfg.LARGE_FILE_THRESHOLD,
+                "resumable_upload_max_bytes": cfg.RESUMABLE_UPLOAD_MAX_BYTES,
+                "resumable_upload_chunk_bytes": cfg.RESUMABLE_UPLOAD_CHUNK_BYTES,
+                "resumable_upload_available_bytes": avail,
+            }, "Cache-Control: no-store\r\n"))
             await writer.drain()
             return
 
@@ -1313,6 +1338,27 @@ class Server:
         if parts[:2] == ["v1", "files"]:
             await self.files_route(method, parts[2:], params, payload, writer,
                                    raw, content_type)
+            return
+
+        # Resumable chunked uploads (threads and Files)
+        if parts[:2] == ["v1", "uploads"]:
+            await self.uploads_route(method, parts[2:], payload, writer)
+            return
+
+        # Attach an existing visible file from Files without browser re-upload
+        if parts == ["v1", "attachments", "from-file"] and method == "POST":
+            nocache = "Cache-Control: no-store\r\n"
+            try:
+                item = await asyncio.to_thread(
+                    uploads_api.attach_from_file,
+                    payload.get("root") or "",
+                    payload.get("path"),
+                    app=payload.get("app") or "loam-ui",
+                )
+                writer.write(response(201, {"attachments": [item]}, nocache))
+            except uploads_api.UploadError as exc:
+                writer.write(response(exc.status, exc.body(), nocache))
+            await writer.drain()
             return
 
         # Thread routes
@@ -2931,6 +2977,85 @@ class Server:
             raise
         return {"path": str(target), "name": target.name, "size": size, "type": media_type}
 
+    async def uploads_route(self, method: str, tail: list[str], payload: dict,
+                            writer: asyncio.StreamWriter) -> None:
+        """``/v1/uploads`` -- resumable chunked uploads for threads and Files."""
+        nocache = "Cache-Control: no-store\r\n"
+        try:
+            if not tail and method == "POST":
+                status, body = await asyncio.to_thread(uploads_api.create_or_resume, payload)
+                writer.write(response(status, body, nocache))
+            elif not tail and method == "GET":
+                rows = await asyncio.to_thread(uploads_api.list_active)
+                writer.write(response(200, {"uploads": rows}, nocache))
+            elif len(tail) == 1 and method == "GET":
+                body = await asyncio.to_thread(uploads_api.get_status, unquote(tail[0]))
+                writer.write(response(200, body, nocache))
+            elif len(tail) == 1 and method == "DELETE":
+                body = await asyncio.to_thread(uploads_api.cancel, unquote(tail[0]))
+                writer.write(response(200, body, nocache))
+            else:
+                raise BrokerError(405, f"no route for {method} /v1/uploads/{'/'.join(tail)}")
+        except uploads_api.UploadError as exc:
+            writer.write(response(exc.status, exc.body(), nocache))
+        await writer.drain()
+
+    async def receive_upload_chunk(self, upload_id: str, headers: dict,
+                                   reader: asyncio.StreamReader) -> dict:
+        """Stream one chunk of a resumable upload straight to its staging file."""
+        raw_offset = headers.get("upload-offset", "")
+        if not re.fullmatch(r"[0-9]{1,16}", raw_offset):
+            raise uploads_api.UploadError(400, "Upload-Offset header is required.")
+        expected_offset = int(raw_offset)
+        raw_len = headers.get("content-length", "")
+        if headers.get("transfer-encoding") or not re.fullmatch(r"[0-9]{1,16}", raw_len):
+            raise uploads_api.UploadError(400, "Content-Length header is required for upload chunks.")
+        chunk_length = int(raw_len)
+        with fence.admission() as admitted:
+            if not admitted:
+                if 0 < chunk_length <= cfg.RESUMABLE_UPLOAD_MAX_CHUNK_BYTES:
+                    await discard(reader, chunk_length)
+                raise BrokerError(503, "Loam is updating. Your upload will resume shortly.")
+        try:
+            cw = await asyncio.to_thread(uploads_api.begin_chunk, upload_id, expected_offset, chunk_length)
+        except uploads_api.UploadError:
+            if 0 < chunk_length <= cfg.RESUMABLE_UPLOAD_MAX_CHUNK_BYTES:
+                await discard(reader, chunk_length)
+            raise
+        if isinstance(cw, dict):
+            return cw
+        remaining = chunk_length
+        eof_or_timeout = False
+        try:
+            while remaining:
+                async with asyncio.timeout(VIDEO_UPLOAD_IDLE_S):
+                    buf = await reader.read(min(remaining, uploads_api.CHUNK_SLICE))
+                if not buf:
+                    eof_or_timeout = True
+                    raise uploads_api.UploadError(
+                        400, "The connection closed before the upload chunk finished."
+                    )
+                await asyncio.to_thread(cw.write, buf)
+                remaining -= len(buf)
+            return await asyncio.to_thread(cw.commit)
+        except TimeoutError:
+            eof_or_timeout = True
+            await asyncio.to_thread(cw.abort)
+            raise uploads_api.UploadError(
+                408, "The connection paused too long. Your upload will resume automatically."
+            ) from None
+        except uploads_api.UploadError:
+            await asyncio.to_thread(cw.abort)
+            if not eof_or_timeout and 0 < remaining <= cfg.RESUMABLE_UPLOAD_MAX_CHUNK_BYTES:
+                try:
+                    await discard(reader, remaining)
+                except OSError:
+                    pass
+            raise
+        except BaseException:
+            await asyncio.to_thread(cw.abort)
+            raise
+
     async def files_route(self, method: str, tail: list[str], params: dict,
                           payload: dict, writer: asyncio.StreamWriter,
                           raw: bytes = b"", content_type: str = "") -> None:
@@ -2991,7 +3116,7 @@ class Server:
                     files_api.download, q.get("root", ""), q.get("path"))
                 try:
                     status = "200 OK"
-                    if headers["Content-Type"].startswith(("video/", "audio/")):
+                    if q.get("root") == "large" or headers["Content-Type"].startswith(("video/", "audio/")):
                         headers["Accept-Ranges"] = "bytes"
                         if q.get("range"):
                             match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", q["range"])
@@ -3835,10 +3960,10 @@ class Server:
         """A stored path a client sent back, checked before it is read.
 
         Only a path this interface itself wrote: inside the attachments
-        directory, resolved (so a symlink or a `..` cannot point out of it) and
-        present on disk. A client cannot use a message to make a persona read
-        an arbitrary file on the box -- that is a capability the app has never
-        had and must not gain through here.
+        directory or Large files root, resolved (so a symlink or a `..` cannot
+        point out of it) and present on disk. A client cannot use a message to
+        make a persona read an arbitrary file on the box -- that is a
+        capability the app has never had and must not gain through here.
         """
         if not isinstance(raw, str) or not raw.strip():
             raise BrokerError(400, "`attachments` is a list of stored paths")
@@ -3847,16 +3972,37 @@ class Server:
             candidate = cfg.VAULT / candidate
         try:
             resolved = candidate.resolve()
-            resolved.relative_to(cfg.ATTACHMENT_ROOT.resolve())
-        except (OSError, ValueError):
+        except OSError:
             raise BrokerError(
                 400, f"{raw} is not a stored attachment; upload it to "
                      f"POST /v1/sessions/<id>/attachments first") from None
+        large_rel: list[str] | None = None
+        try:
+            resolved.relative_to(cfg.ATTACHMENT_ROOT.resolve())
+        except ValueError:
+            try:
+                rel = resolved.relative_to(cfg.LARGE_FILES_ROOT.resolve())
+                rel_parts = list(rel.parts)
+                if not rel_parts:
+                    raise ValueError("root itself")
+                files_api.check_visible("large", rel_parts)
+                large_rel = rel_parts
+            except (ValueError, files_api.FilesError):
+                raise BrokerError(
+                    400, f"{raw} is not a stored attachment; upload it to "
+                         f"POST /v1/sessions/<id>/attachments first") from None
         if not resolved.is_file():
             raise BrokerError(404, f"no attachment at {raw}")
-        return {"path": str(resolved), "name": resolved.name,
-                "size": resolved.stat().st_size,
-                "type": cfg.attachment_type(resolved.name)}
+        out = {"path": str(resolved), "name": resolved.name,
+               "size": resolved.stat().st_size,
+               "type": cfg.attachment_type(resolved.name)}
+        if large_rel is not None:
+            out.update({
+                "root": "large",
+                "rel_path": "/".join(large_rel),
+                "link": files_api.link("large", large_rel),
+            })
+        return out
 
     @staticmethod
     def _count(raw: str | None, name: str) -> int | None:

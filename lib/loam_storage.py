@@ -60,10 +60,14 @@ def allocated(roots, device, *, privileged=False):
     return sizes
 
 
-def survey(vault, workspaces, records, device):
+def survey(vault, workspaces, records, device, large_files=None):
     roots = {vault: "vault", workspaces: "workspaces", **dict.fromkeys(records, "records")}
+    include_large = large_files is not None and Path(large_files).is_dir()
+    if include_large:
+        roots[Path(large_files)] = "large_files"
     sizes = allocated(roots, device)
-    groups = {name: None for name in ("vault", "workspaces", "records")}
+    names = ("vault", "workspaces", "records") + (("large_files",) if include_large else ())
+    groups = {name: None for name in names}
     if sizes is not None:
         groups = dict.fromkeys(groups, 0)
         for path, count in sizes.items():
@@ -86,8 +90,12 @@ def refresh(at, cache=CACHE):
     device = lc.VAULT.stat().st_dev
     records = [lc.VAULT / lc.vault_folder("conversations"), lc.STATE / "threads",
                lc.STATE / "broker" / "sessions"]
+    large_root = lc.LARGE_FILES if lc.LARGE_FILES.is_dir() else None
+    groups = (survey(lc.VAULT, lc.WORKSPACES, records, device, large_files=large_root)
+              if large_root is not None
+              else survey(lc.VAULT, lc.WORKSPACES, records, device))
     snapshot = {"device": device, "sampled_at": at.isoformat(timespec="seconds"),
-                "groups": survey(lc.VAULT, lc.WORKSPACES, records, device)}
+                "groups": groups}
     cache.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=cache.parent, delete=False) as out:
         tmp = Path(out.name)

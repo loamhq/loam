@@ -310,6 +310,18 @@ def main(argv: list[str] | None = None) -> int:
           f"{(total if args.dry_run else freed) / 2**30:.2f} GiB in "
           f"{len(removed)} entries; kept {len(kept)} "
           f"({', '.join(f'{k}: {v}' for k, v in sorted(held.items()))})")
+    if not args.dry_run and args.root == ROOT:
+        try:
+            import loam_uploads  # noqa: PLC0415
+            up = loam_uploads.sweep_stale()
+            tr = loam_uploads.sweep_large_trash()
+            if up["removed"] or tr["removed"]:
+                print(f"uploads sweep: removed {up['removed']} stale upload(s) "
+                      f"({up['reclaimed_bytes'] / 2**20:.1f} MiB) and "
+                      f"{tr['removed']} trashed large file(s) "
+                      f"({tr['reclaimed_bytes'] / 2**20:.1f} MiB)")
+        except Exception as exc:  # noqa: BLE001
+            print(f"uploads sweep skipped: {exc}", file=sys.stderr)
     return 1 if failed else 0
 
 

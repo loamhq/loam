@@ -111,6 +111,39 @@ export function createBroker(config, { fetchImpl = fetch } = {}) {
       })
     },
 
+    // Stream one chunk of a resumable upload (PATCH /v1/uploads/<id>) with
+    // backpressure and immediate relay of any broker refusal (409/415/507).
+    uploadChunk(path, { body, offset, length, signal }) {
+      const target = new URL(url(path))
+      const transport = target.protocol === 'https:' ? https : http
+      return new Promise((resolve, reject) => {
+        const upstream = transport.request(target, {
+          method: 'PATCH', signal,
+          headers: headers({
+            'content-length': String(length),
+            'upload-offset': String(offset),
+            'content-type': 'application/octet-stream',
+          }),
+        }, async (res) => {
+          body.unpipe(upstream)
+          body.resume()
+          try {
+            let text = ''
+            res.setEncoding('utf8')
+            for await (const chunk of res) text += chunk
+            resolve({ status: res.statusCode, contentType: res.headers['content-type'] ?? 'application/json', body: text })
+          } catch (error) { reject(error) }
+          finally { upstream.destroy() }
+        })
+        upstream.setTimeout(130_000, () => upstream.destroy(new Error('The upload chunk timed out.')))
+        upstream.on('error', reject)
+        const lost = error => upstream.destroy(error)
+        body.on('error', lost)
+        upstream.once('close', () => body.off('error', lost))
+        body.pipe(upstream)
+      })
+    },
+
     // A file's bytes, for a download. The status, the type, the name the host
     // gave it and the stream itself, untranslated; what a browser is told
     // about them is `server.js`'s to decide.

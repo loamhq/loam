@@ -62,7 +62,7 @@ LOCK_NAME = "loam-backup.lock"
 EXCLUDE_BEGIN = "# >>> loam: kept out of the routine commit (lib/loam_autocommit.py)"
 EXCLUDE_END = "# <<< loam"
 EXCLUDES = {
-    "vault": [".trash/", ".DS_Store"],
+    "vault": [".trash/", ".loam-uploads/", ".DS_Store"],
     "spaces": ["**/scratch/", "**/logs/", "**/cache/", "**/.locks/",
                "**/node_modules/", "**/__pycache__/", "*.pyc", "**/.venv/",
                ".DS_Store"],

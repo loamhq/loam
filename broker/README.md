@@ -135,7 +135,7 @@ on everything but `/up`.
 |---|---|
 | `GET /up` | `{"ok": true}`. No token. |
 | `GET /v1/agent-availability` | Installation-wide `agents_can_run`, `why` (plain sentences in display order), and an optional owner `action`. Before the first tick on a newly seeded install, availability is unknown (null) for up to one period. The bearer-protected read checks the freshness of `check.json`, then reads the current active roster, its providers' login state and recent wake outcomes. |
-| `GET /v1/limits` | `attachment_max_bytes`, `video_attachment_max_bytes`, `inline_image_max_bytes`, `attachment_types` and the Files upload limits. See “Attachments” below. |
+| `GET /v1/limits` | `attachment_max_bytes`, `video_attachment_max_bytes`, `inline_image_max_bytes`, `attachment_types`, `attachment_extensions`, the Files upload limits, and the resumable chunked upload limits (`large_file_threshold_bytes`, `resumable_upload_max_bytes`, `resumable_upload_chunk_bytes`, `resumable_upload_available_bytes`). See “Attachments” and “Resumable large uploads” below. |
 | `GET /v1/limit-events[?days=N][&kind=<kind>][&limit=N]` | Durable memory limit-event counts by kind, active pressure/swap episodes, box memory snapshot, and recent raw events for the last `days` (default 7, `0` = all) from `<state>/limits/events.jsonl` (`lib/loam_limits.py`). `400` on unknown `kind` or invalid number. |
 | `GET /v1/agents` | the personas, derived from disk, each with its name and uploaded face |
 | `GET /v1/providers[?agent=<name>]` | the four providers, which are connected, the quota, when the login expires (`login`), and what each offers a chat: its `models` and its `efforts`. `?agent=` only decides whose default is ticked. |
@@ -155,8 +155,10 @@ on everything but `/up`.
 | `GET /v1/sessions/live` | what is in RAM now, thread members and any classic session still resident from before 2026-11-12, and the box's totals → `{sessions, box, at}` — "Live sessions" below |
 | `GET /v1/sessions/live/events` | SSE: `sessions.live`, the whole answer above, on open, within a second of any record change, and every 10 s when the numbers moved |
 | `POST /v1/sessions/end-idle` | ends every live session that is idle → `{ended: [{id, agent}], kept: [{id, agent, why}]}`. Never one that is working, asking, waiting on background work or carrying a thread's turn, nor one active in the last 15 s |
-| `GET /v1/files/roots`, `list`, `stat`, `read`, `download`, `archive`, `resolve` | the vault, the agents' spaces and the runtime's documents, by root and path -- "Files" below |
-| `PUT /v1/files/text`, `POST /v1/files/file`, `POST /v1/files/folder`, `POST /v1/files/rename`, `POST /v1/files/delete`, `POST /v1/files/restore` | The owner's saves, creations, renames, and moves to and from vault trash |
+| `GET /v1/files/roots`, `list`, `stat`, `read`, `download`, `archive`, `resolve` | the vault, the agents' spaces, Large files (`large`, shown once non-empty) and the runtime's documents, by root and path -- "Files" below |
+| `PUT /v1/files/text`, `POST /v1/files/file`, `POST /v1/files/folder`, `POST /v1/files/rename`, `POST /v1/files/delete`, `POST /v1/files/restore` | The owner's saves, creations, renames, and moves to and from vault or large-files trash |
+| `POST /v1/uploads`, `GET /v1/uploads`, `GET/PATCH/DELETE /v1/uploads/<id>` | Resumable chunked uploads up to **10 GiB** (bounded by free disk minus safety reserve), for both thread attachments and Files. Chunks stream sequentially (`application/octet-stream` with `Upload-Offset`), check leading magic bytes on chunk 0 without unpacking archives, and finalize atomically via `link(2)` + `unlink(2)` (`lib/loam_uploads.py`). |
+| `POST /v1/attachments/from-file` | Attach an existing visible file from `vault` or `large` to a thread without downloading and re-uploading through the browser. |
 | `GET /v1/apps` | the Apps section's list: every agent site, every project's deployed container and every app plugin, each with its URL, owner, access, expiry, what it serves and whether the page may frame it → `{apps, sources}`, `Cache-Control: no-store`; **`503`** naming the record when one cannot be read; **`405`** to anything but `GET` -- "Apps" below |
 
 ### The classic chat routes, retired (2026-11-12)
@@ -3530,6 +3532,39 @@ decides. `201` answers the stored file's row plus:
 - **Envelope**: not `multipart/form-data` is `415`; no boundary, no part, a
   part not named `file`, or more than one file is `400`. Every refusal is
   before a byte is written, and no temp file is left behind.
+
+#### Resumable large uploads (`/v1/uploads`)
+
+For files over the 10 MiB single-shot limit (up to **10 GiB**, dynamically
+bounded by free space on the destination disk minus a safety reserve matching
+`lib/loam_check.py`'s `max(4 GB, 10%)` floor):
+
+- `POST /v1/uploads` (`{"target": "attachment"|"files", "filename", "size", "root"?, "folder"?, "thread_id"?, "fingerprint"?}`)
+  validates type, path, size ceiling (`413`), and available disk room (`507`
+  in plain language before a byte is sent, subtracting in-flight sessions'
+  remaining bytes). Re-sending the same `fingerprint` and target resumes an
+  incomplete session (`200`) at its confirmed `offset`.
+- `PATCH /v1/uploads/<id>` (`Content-Type: application/octet-stream`,
+  `Upload-Offset: <bytes>`, `Content-Length: <= 8 MiB`) streams each chunk
+  directly to staging under a per-session lock (`flock`), checks leading magic
+  bytes on chunk 0 without unpacking or executing the file, returns `409` with
+  the server's saved `offset` on mismatch, and finalizes atomically with
+  `link(2)` + `unlink(2)` (mode `0644`, never overwriting) when `offset == size`.
+- **Where files land**: files `<= 50 MiB` (`LARGE_FILE_THRESHOLD`) land in the
+  vault (`vault/<attachments>/<app>/YYYY-MM-DD/` or the requested vault folder).
+  Files `> 50 MiB` land under `paths.large_files` (default `~/large-files`,
+  outside vault git history and Syncthing — `Chats/YYYY-MM-DD/` for thread
+  attachments, or matching the chosen folder for Files) and appear in Files
+  under the `large` (**Large files**) root, which supports streaming downloads
+  with byte ranges (no 50 MiB cap), rename, move, and delete with undo.
+- `GET /v1/uploads`, `GET /v1/uploads/<id>`, `DELETE /v1/uploads/<id>` list
+  active uploads, check progress/completed receipt (kept 24h for lost-response
+  recovery), and cancel immediately (freeing staged space). Stale incomplete
+  sessions (>48h) and trashed large files (>24h, or >10m under disk pressure)
+  are swept automatically.
+- In `app/src/server.js`, all `/api/uploads*` and `/api/attachments/from-file`
+  routes require the logged-in owner (`Remote-User` from Caddy's auth gate),
+  returning `403` otherwise.
 
 #### Links: `resolve`
 

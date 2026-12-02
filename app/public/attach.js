@@ -52,6 +52,36 @@ export function addFile(state, file, { error = null, name = null, held = null } 
 // still going up when the chat was left is not restored: its bytes were in the
 // page and the page has moved on, so a chip claiming to be uploading would be a
 // chip about nothing.
+export function addInterruptedUpload(state, rec) {
+  if (!rec?.id || state.items.some((i) => i.uploadId === rec.id)) return null
+  counter += 1
+  const size = Number.isFinite(rec.size) ? rec.size : null
+  const loaded = Number.isFinite(rec.offset) ? rec.offset : 0
+  const item = {
+    id: `a${counter}`,
+    held: null,
+    name: rec.filename ?? 'file',
+    size,
+    type: null,
+    kind: 'file',
+    progress: size && size > 0 ? Math.min(1, loaded / size) : 0,
+    loaded,
+    path: null,
+    error: null,
+    resumable: true,
+    interrupted: true,
+    status: 'paused',
+    uploadId: rec.id,
+    destRoot: rec.destRoot ?? null,
+    relocated: Boolean(rec.relocated),
+    rate: 0,
+    eta: null,
+    statusNote: '',
+  }
+  state.items.push(item)
+  return item
+}
+
 export function restoreAttachments(state, files) {
   state.items = []
   for (const file of attachmentList(files)) {
@@ -66,19 +96,27 @@ export function restoreAttachments(state, files) {
       progress: 1,
       path: file.path,
       error: null,
+      ...(file.root ? { root: file.root } : {}),
+      ...(file.rel_path ? { rel_path: file.rel_path } : {}),
+      ...(file.link ? { link: file.link } : {}),
     })
   }
   return state
 }
 
 export function removeAttachment(state, id) {
-  state.items.find(item => item.id === id)?.controller?.abort()
+  const found = state.items.find(item => item.id === id)
+  found?.controller?.abort()
+  found?.uploadHandle?.cancel?.()
   state.items = state.items.filter((item) => item.id !== id)
   return state
 }
 
 export function clearAttachments(state) {
-  for (const item of state.items) item.controller?.abort()
+  for (const item of state.items) {
+    item.controller?.abort()
+    item.uploadHandle?.cancel?.()
+  }
   state.items = []
   return state
 }
@@ -111,6 +149,12 @@ export function markStored(state, item, answer) {
   // `addFile`'s `held`, which exists only for the moment before there is a
   // session to send them to.
   item.held = null
+  item.interrupted = false
+  item.status = 'done'
+  item.statusNote = ''
+  if (file.root) item.root = file.root
+  if (file.rel_path) item.rel_path = file.rel_path
+  if (file.link) item.link = file.link
   if (Number.isFinite(file.size)) item.size = file.size
   if (file.type) {
     item.type = file.type
@@ -123,6 +167,7 @@ export function markStored(state, item, answer) {
 export function markFailed(state, item, message) {
   if (!item) return state
   item.error = message || 'The file did not go up.'
+  item.status = 'failed'
   return state
 }
 
@@ -133,7 +178,15 @@ export function markFailed(state, item, message) {
 export function stored(state) {
   return state.items
     .filter((item) => item.path)
-    .map((item) => ({ path: item.path, name: item.name, size: item.size, type: item.type ?? null }))
+    .map((item) => ({
+      path: item.path,
+      name: item.name,
+      size: item.size,
+      type: item.type ?? null,
+      ...(item.root ? { root: item.root } : {}),
+      ...(item.rel_path ? { rel_path: item.rel_path } : {}),
+      ...(item.link ? { link: item.link } : {}),
+    }))
 }
 
 // Whether anything is still on the wire, which is what a send waits for. A file
@@ -142,7 +195,7 @@ export function stored(state) {
 // button that never came back, since the thing that starts the upload is the
 // very send being blocked.
 export function uploading(state) {
-  return state.items.some((item) => !item.path && !item.error && !item.held)
+  return state.items.some((item) => !item.path && !item.error && !item.held && !item.interrupted)
 }
 
 // The files a draft is carrying, in the order they were picked — what gets
@@ -159,11 +212,15 @@ export function isVideoName(name) {
   return /\.(mp4|mov|webm)$/i.test(name)
 }
 
-export function tooBig(file, cap, videoCap, name = file?.name) {
+export function tooBig(file, cap, videoCap, name = file?.name, resumableCap = null) {
+  const size = Number.isFinite(file?.size) ? file.size : null
+  if (Number.isFinite(resumableCap) && resumableCap > 0) {
+    if (size === null || size <= resumableCap) return null
+    return `This file is ${bytes(size)}. Uploads can be up to ${bytes(resumableCap)} each.`
+  }
   const video = isVideoName(name) && Number.isFinite(videoCap)
   if (video) cap = videoCap
   if (!Number.isFinite(cap) || cap <= 0) return null
-  const size = Number.isFinite(file?.size) ? file.size : null
   if (size === null || size <= cap) return null
   return video ? `This video is too large. Videos can be up to ${bytes(cap)} each.`
     : `That file is ${bytes(size)}, and a chat carries ${bytes(cap)} at most.`
@@ -186,6 +243,9 @@ export function attachmentList(raw) {
       name: named,
       size: Number.isFinite(entry.size) ? entry.size : null,
       type: typeof entry.type === 'string' && entry.type !== '' ? entry.type : null,
+      ...(typeof entry.root === 'string' && entry.root ? { root: entry.root } : {}),
+      ...(typeof entry.rel_path === 'string' && entry.rel_path ? { rel_path: entry.rel_path } : {}),
+      ...(typeof entry.link === 'string' && entry.link ? { link: entry.link } : {}),
     })
   }
   return out
@@ -200,6 +260,29 @@ export function attachmentFilePath(value) {
   if (!value.startsWith('/')) return value
   const start = value.indexOf(`/${installation().attachments}/`)
   return start >= 0 ? value.slice(start + 1) : null
+}
+
+// Resolve a message attachment to its Files `{ root, path }`, supporting
+// `vault`, `spaces`, and `large` (~/large-files).
+export function attachmentFileRef(file) {
+  if (!file || typeof file !== 'object') return null
+  if (file.root === 'large') {
+    const rel = typeof file.rel_path === 'string' && file.rel_path ? file.rel_path : null
+    if (rel && !rel.startsWith('/') && !/[\\\u0000-\u001f\u007f]/.test(rel)
+        && !rel.split('/').some(p => p === '.' || p === '..')) {
+      return { root: 'large', path: rel }
+    }
+    if (typeof file.path === 'string' && !/[\\\u0000-\u001f\u007f]/.test(file.path)) {
+      const m = /\/large-files\/(.+)$/.exec(file.path)
+      if (m && !m[1].split('/').some(p => p === '.' || p === '..')) {
+        return { root: 'large', path: m[1] }
+      }
+    }
+    return null
+  }
+  const path = attachmentFilePath(file.path)
+  if (!path) return null
+  return { root: file.root === 'spaces' ? 'spaces' : 'vault', path }
 }
 
 // ------------------------------------------- a clipboard and a drag, read
@@ -295,5 +378,6 @@ export function bytes(n) {
   if (!Number.isFinite(n) || n < 0) return ''
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`
-  return `${Math.round((n / (1024 * 1024)) * 10) / 10} MB`
+  if (n < 1024 ** 3) return `${Math.round((n / (1024 * 1024)) * 10) / 10} MB`
+  return `${Math.round((n / 1024 ** 3) * 10) / 10} GB`
 }

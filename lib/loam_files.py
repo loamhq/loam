@@ -122,6 +122,8 @@ ROOTS = {
               "description": "Written by you or your agents, for you."},
     "spaces": {"name": "Agent files",
                "description": "What your agents keep for themselves."},
+    "large": {"name": "Large files",
+              "description": "Large uploads kept on this server, out of git history and device sync."},
     "system": {"name": "System",
                "description": "The runtime's own documents. Read-only."},
 }
@@ -140,11 +142,13 @@ class FilesError(Exception):
 
 def root_path(root: str) -> Path:
     """The host directory of a root, read at call time so a test can point
-    ``cfg.VAULT`` or ``cfg.AI_LABS`` elsewhere."""
+    ``cfg.VAULT``, ``cfg.AI_LABS`` or ``cfg.LARGE_FILES_ROOT`` elsewhere."""
     if root == "vault":
         return cfg.VAULT
     if root == "spaces":
         return cfg.AI_LABS
+    if root == "large":
+        return cfg.LARGE_FILES_ROOT
     raise FilesError(404, f"no root called {root!r}; GET /v1/files/roots "
                           f"names them")
 
@@ -307,6 +311,8 @@ def authority(root: str, parts: list[str]) -> str:
     transcript writer's."""
     if root == "system":
         return "runtime"
+    if root == "large":
+        return "user"
     if root == "vault":
         return ("transcripts" if list(parts[:len(Path(TRANSCRIPTS).parts)])
                 == list(Path(TRANSCRIPTS).parts) else "user")
@@ -335,9 +341,9 @@ def capabilities(root: str, parts: list[str], kind: str) -> dict:
     a persona's writes go through its own tools and its own guard."""
     owner = authority(root, parts)
     text = kind == "file" and _ext(parts[-1] if parts else "") in TEXT_TYPES
-    if root == "vault":
+    if root in ("vault", "large"):
         writable = owner == "user"
-        renameable = writable and bool(parts) and pinned(root, parts, kind) is None
+        renameable = writable and bool(parts) and (root == "large" or pinned(root, parts, kind) is None)
         caps = {"read": True, "download": kind == "file",
                 "write": writable and text,
                 "create": writable and kind == "folder", "rename": renameable}
@@ -502,9 +508,45 @@ def _check_root(root: str) -> None:
                               f"names them")
 
 
+def _large_has_visible() -> bool:
+    """True when Large files exists on disk and contains at least one visible
+    file (so Files home stays quiet until a large upload arrives)."""
+    base = cfg.LARGE_FILES_ROOT
+    if not base.is_dir() or base.is_symlink():
+        return False
+    try:
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            rel = list(Path(dirpath).relative_to(base).parts)
+            dirnames[:] = [d for d in dirnames if visible("large", rel, d)
+                           and not os.path.islink(os.path.join(dirpath, d))]
+            if any(visible("large", rel, f) and not os.path.islink(os.path.join(dirpath, f))
+                   for f in filenames):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _empty_large_folder() -> dict:
+    return {
+        "root": "large",
+        "path": "",
+        "name": ROOTS["large"]["name"],
+        "kind": "folder",
+        "size": None,
+        "modified": _iso(time.time()),
+        "media_type": None,
+        "authority": "user",
+        "capabilities": capabilities("large", [], "folder"),
+        "link": link("large", []),
+    }
+
+
 def roots() -> dict:
     out = []
     for key, meta in ROOTS.items():
+        if key == "large" and not _large_has_visible():
+            continue
         kind_caps = capabilities(key, [], "folder")
         out.append({"root": key, **meta, "link": link(key, []),
                     "capabilities": kind_caps})
@@ -564,6 +606,9 @@ def listing(root: str, raw_path: str | None, cursor: str | None = None,
         here = _system_stat(node)
         for name in node:
             rows.append(_entry("system", parts + [name], _system_stat(node[name])))
+    elif root == "large" and not parts and not root_path("large").is_dir():
+        return {"folder": _empty_large_folder(), "entries": [], "total": 0,
+                "cursor": start, "next_cursor": None, "truncated": False}
     else:
         check_visible(root, parts)
         fd = _walk(root, parts)
@@ -632,6 +677,8 @@ def stat_resource(root: str, raw_path: str | None) -> dict:
     parts = parse_path(raw_path)
     if root == "system":
         return _entry("system", parts, _system_stat(_system_node(parts)))
+    if root == "large" and not parts and not root_path("large").is_dir():
+        return _empty_large_folder()
     check_visible(root, parts)
     if not parts:
         fd = _walk(root, parts)
@@ -689,9 +736,11 @@ def download(root: str, raw_path: str | None) -> tuple[int, int, dict]:
     attachment_type = cfg.attachment_type(name) or ""
     attachment_video = (root == "vault" and attachment_type.startswith("video/")
                         and tuple(parts[:len(ATTACHMENT_PARTS)]) == ATTACHMENT_PARTS)
-    mtype = attachment_type if attachment_video else media_type(name)
-    limit = cfg.VIDEO_ATTACHMENT_MAX_BYTES if attachment_video else DOWNLOAD_MAX
-    if st.st_size > limit:
+    mtype = (attachment_type if (attachment_video or (root == "large" and attachment_type))
+             else media_type(name))
+    limit = (None if root == "large"
+             else (cfg.VIDEO_ATTACHMENT_MAX_BYTES if attachment_video else DOWNLOAD_MAX))
+    if limit is not None and st.st_size > limit:
         os.close(fd)
         raise FilesError(413, f"{root}/{'/'.join(parts)} is {st.st_size} "
                               f"bytes; Files downloads up to {limit}.",
@@ -714,8 +763,8 @@ def download(root: str, raw_path: str | None) -> tuple[int, int, dict]:
 # Stream complete exports directly from the filesystem. Listing and download size limits do not apply.
 # Include user dotfiles in exports while excluding credentials and runtime-private files.
 
-# Exclude repository history and synchronization metadata at any depth.
-ARCHIVE_NEVER = {".git", ".stversions", ".stfolder"}
+# Exclude repository history, synchronization metadata, and upload staging at any depth.
+ARCHIVE_NEVER = {".git", ".stversions", ".stfolder", ".loam-uploads"}
 # Secret-shaped names the browsing rule does not already name; the app's
 # fallback left these out too.
 ARCHIVE_SECRET = re.compile(r"(?i)^secrets?\.(json|ya?ml|toml|env|txt)$")
@@ -1072,12 +1121,13 @@ def _settle(dfd: int, root: str, parts: list[str]) -> dict:
 
 
 def _vault_mutation(operation):
-    """Serialize vault saves and renames with trash moves across API workers."""
+    """Serialize vault and large-files saves, renames and trash moves across API workers."""
     @wraps(operation)
     def run(payload: dict) -> dict:
-        if payload.get("root") != "vault":
+        root = payload.get("root")
+        if root not in ("vault", "large"):
             return operation(payload)
-        fd = _walk("vault", [])
+        fd = _walk(root, [])
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             return operation(payload)
@@ -1201,6 +1251,8 @@ def create_file(payload: dict) -> dict:
     text = with_provenance(root, parts, data.decode("utf-8", "surrogatepass"),
                            created=True)
     data = text.encode("utf-8", "surrogatepass")
+    if root == "large" and not parts[:-1]:
+        cfg.LARGE_FILES_ROOT.mkdir(parents=True, exist_ok=True)
     dfd = _walk(root, parts[:-1])
     try:
         tmp = _tmp_in(dfd, data, 0o644)
@@ -1234,6 +1286,8 @@ def create_folder(payload: dict) -> dict:
     """A new, empty folder. ``{root, path}``."""
     root, parts = _write_target(payload)
     _creatable(root, parts[:-1], parts[-1])
+    if root == "large" and not parts[:-1]:
+        cfg.LARGE_FILES_ROOT.mkdir(parents=True, exist_ok=True)
     dfd = _walk(root, parts[:-1])
     try:
         try:
@@ -1394,21 +1448,21 @@ _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 def _trash_target(payload: dict) -> tuple[str, list[str]]:
     root, parts = _write_target(payload)
-    if root != "vault" or authority(root, parts) != "user":
+    if root not in ("vault", "large") or authority(root, parts) != "user":
         raise _readonly(root, parts)
     check_visible(root, parts)
     why = pinned(root, parts, "file")
     if why:
-        raise FilesError(403, f"vault/{'/'.join(parts)} stays in place: {why}",
+        raise FilesError(403, f"{root}/{'/'.join(parts)} stays in place: {why}",
                          authority="user", pinned=True)
     return root, parts
 
 
 @contextmanager
-def _trash_root(create: bool = False):
-    vault = _walk("vault", [])
+def _trash_root(root: str = "vault", create: bool = False):
+    base = _walk(root, [])
     try:
-        parent = _open_trash_directory(vault, TRASH_PARENT, create)
+        parent = _open_trash_directory(base, TRASH_PARENT, create)
         try:
             trash = _open_trash_directory(parent, TRASH, create)
             try:
@@ -1418,7 +1472,7 @@ def _trash_root(create: bool = False):
         finally:
             os.close(parent)
     finally:
-        os.close(vault)
+        os.close(base)
 
 
 def _open_trash_directory(parent: int, name: str, create: bool) -> int:
@@ -1455,7 +1509,7 @@ def _discard_trash_entry(trash: int, entry: int, restore_id: str) -> None:
 
 @_vault_mutation
 def delete(payload: dict) -> dict:
-    """Move a visible, unpinned vault file into trash by atomic rename."""
+    """Move a visible, unpinned vault or large file into trash by atomic rename."""
     root, parts = _trash_target(payload)
     where = "/".join(parts)
     name = parts[-1]
@@ -1469,7 +1523,7 @@ def delete(payload: dict) -> dict:
             raise FilesError(400, "only files can be deleted here")
         if not stat.S_ISREG(st.st_mode):
             raise _missing(root, parts)
-        with _trash_root(create=True) as trash:
+        with _trash_root(root, create=True) as trash:
             restore_id = secrets.token_hex(16)
             os.mkdir(restore_id, mode=0o700, dir_fd=trash)
             entry = os.open(restore_id, _DIRECTORY, dir_fd=trash)
@@ -1489,7 +1543,7 @@ def delete(payload: dict) -> dict:
     except FileNotFoundError:
         raise _missing(root, parts) from None
     except OSError as exc:
-        raise FilesError(409, f"could not move vault/{where} to trash: {exc.strerror}") from None
+        raise FilesError(409, f"could not move {root}/{where} to trash: {exc.strerror}") from None
     finally:
         os.close(source)
     record_file_event("delete", root, path=where, restore_id=restore_id,
@@ -1500,13 +1554,14 @@ def delete(payload: dict) -> dict:
 @_vault_mutation
 def restore(payload: dict) -> dict:
     """Restore a trash entry only to its original, still available name."""
-    if payload.get("root") != "vault":
-        raise FilesError(400, "only vault files can be restored")
+    root = payload.get("root")
+    if root not in ("vault", "large"):
+        raise FilesError(400, "only vault and large files can be restored")
     restore_id = payload.get("restore_id")
     if not isinstance(restore_id, str) or not re.fullmatch(r"[0-9a-f]{32}", restore_id):
         raise FilesError(400, "`restore_id` must come from a file deletion")
     try:
-        with _trash_root() as trash:
+        with _trash_root(root) as trash:
             entry = os.open(restore_id, _DIRECTORY, dir_fd=trash)
             try:
                 fd = os.open("path", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -1515,16 +1570,16 @@ def restore(payload: dict) -> dict:
                     path = os.fsdecode(_read_all(fd, 64 * 1024))
                 finally:
                     os.close(fd)
-                root, parts = _trash_target({"root": "vault", "path": path})
+                root, parts = _trash_target({"root": root, "path": path})
                 dest = _walk(root, parts[:-1])
                 try:
                     fst = os.stat("file", dir_fd=entry, follow_symlinks=False)
                     if not stat.S_ISREG(fst.st_mode):
-                        raise FilesError(404, "that deletion is no longer in the vault trash")
+                        raise FilesError(404, "that deletion is no longer in trash")
                     try:
                         _renameat2(entry, "file", dest, parts[-1])
                     except FileExistsError:
-                        raise FilesError(409, f"vault/{path} already exists; "
+                        raise FilesError(409, f"{root}/{path} already exists; "
                                               "the deleted file is still in trash") from None
                     row = _settle(dest, root, parts)
                     _sync_moved_file(entry)
@@ -1534,9 +1589,9 @@ def restore(payload: dict) -> dict:
             finally:
                 os.close(entry)
     except FileNotFoundError:
-        raise FilesError(404, "that deletion is no longer in the vault trash") from None
+        raise FilesError(404, "that deletion is no longer in trash") from None
     except OSError as exc:
-        raise FilesError(409, f"could not restore the vault file: {exc.strerror}") from None
+        raise FilesError(409, f"could not restore the file: {exc.strerror}") from None
     record_file_event("restore", root, path=row["path"], restore_id=restore_id,
                       dev=fst.st_dev, ino=fst.st_ino)
     return {**row, "ok": True}
@@ -1561,6 +1616,8 @@ UPLOAD_MAGIC = {
     "odt": _ZIP, "epub": _ZIP,
     # A ZIP with no entries begins at its end record.
     "zip": _ZIP + (b"PK\x05\x06",),
+    "gz": (b"\x1f\x8b",),
+    "tgz": (b"\x1f\x8b",),
 }
 
 
@@ -1648,6 +1705,8 @@ def upload(root: str, raw_folder: str | None, part: dict) -> dict:
                                   f"is") from None
         data = with_provenance(root, parent + [name], text,
                                created=True).encode("utf-8")
+    if root == "large" and not parent:
+        cfg.LARGE_FILES_ROOT.mkdir(parents=True, exist_ok=True)
     dfd = _walk(root, parent)
     try:
         tmp = _tmp_in(dfd, data, 0o644)
@@ -1703,7 +1762,7 @@ def _from_host(raw: str) -> tuple[str, list[str]] | None:
     for virtual, rel in SYSTEM_FILES.items():
         if path == os.path.normpath(str(Path(SYSTEM_BASE) / rel)):
             return "system", virtual.split("/")
-    for root in ("vault", "spaces"):
+    for root in ("vault", "spaces", "large"):
         base = str(root_path(root))
         if path == base:
             return root, []

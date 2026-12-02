@@ -3723,3 +3723,23 @@ listener for immediate notification in an open page.
   the browser context; rewriting the appearance response does nothing then.
 - **The app POSTs `/api/update/check` on load**; a read-only shot run aborts
   every non-GET and lists what it blocked.
+
+## 2026-12-02 — Resumable large uploads and `~/large-files`
+
+- **Large files (> 50 MiB, up to 10 GiB) live outside `vault/` at
+  `paths.large_files` (default `~/large-files`)**: keeps multi-GB raw AI
+  exports completely out of vault git history, `git-backup` oversize holds,
+  Syncthing device sync, and whole-vault zip exports, while staying on the data
+  disk under `/home/<user>` (survives `--data-dir` adoption). Exposed as Files'
+  `large` root ("Large files", hidden from Files home until non-empty so fresh
+  installs stay quiet), streamed without the 50 MiB `DOWNLOAD_MAX` cap, with
+  `Range` support, rename/move/delete+undo (`large-files/.trash`), `_from_host`
+  link resolution, and Antigravity `--add-dir` read access.
+- **Chunked protocol (`lib/loam_uploads.py`, `app/public/uploads.js`)**:
+  `POST /v1/uploads` checks disk budget (`statvfs.f_bavail - reserve - inflight`,
+  `507` before any byte moves) and auto-resumes by `fingerprint`; `PATCH`
+  streams 4 MiB chunks under per-session `flock` with chunk-0 magic check (never
+  unpacking/executing archives) and atomic `link(2)`+`unlink(2)` finalization;
+  `app/src/server.js` gates `/api/uploads*` and `/api/attachments/from-file` on
+  `signedIn(req.headers).username` (`Remote-User`). `tests/run-all` includes
+  `large_files` in `SCRATCH_PATHS` so `_guard_test_config` stays isolated.

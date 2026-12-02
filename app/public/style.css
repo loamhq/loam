@@ -1325,11 +1325,41 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
   padding: 0 0 0 12px; color: var(--paper-ink); font-size: 13px;
 }
 .attachment-chip.going { color: var(--paper-ink-3); }
-.attachment-chip.bad { background: var(--surface-danger); border-color: transparent; color: var(--text-inverse); }
+.attachment-chip.bad { background: var(--surface-danger); border-color: transparent; color: var(--text-inverse); border-radius: 16px; padding: 8px 6px 8px 14px; }
 .attachment-chip-who { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .attachment-chip-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-chip-sub { font-size: 11.5px; color: var(--paper-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attachment-chip.bad .attachment-chip-sub { color: var(--text-inverse); }
+.attachment-chip.bad .attachment-chip-sub { color: var(--text-inverse); white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35; }
+.attachment-chip.bad .attachment-chip-x { color: var(--text-inverse); }
+.attachment-chip.bad .attachment-chip-x::before { background: transparent; }
+.attachment-chip.resumable {
+  flex: 1 1 100%; border-radius: 16px; padding: 8px 6px 10px 14px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  color: var(--paper-ink);
+}
+.attachment-chip.resumable.bad { color: var(--text-inverse); }
+.upload-chip-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.upload-chip-top .attachment-chip-name { flex: 1; min-width: 0; }
+.upload-chip-pct { font-size: 12px; font-weight: 600; color: var(--paper-ink-2); font-variant-numeric: tabular-nums; flex: none; }
+.upload-chip-act {
+  min-height: 44px; padding: 0 14px; flex: none; font-size: 13px;
+  background: var(--paper-card); color: var(--paper-ink); border: 1px solid var(--paper-rule);
+}
+@media (hover: hover) { .upload-chip-act:hover { background: var(--paper-hover); color: var(--paper-ink); } }
+.upload-chip-act:active { background: var(--paper-hover); }
+.upload-done-mark {
+  width: 22px; height: 22px; border-radius: 999px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--paper-ink); color: var(--paper-pane);
+}
+.upload-track { height: 4px; border-radius: 999px; background: var(--paper-card); overflow: hidden; margin-right: 8px; }
+.upload-fill { height: 100%; border-radius: 999px; background: var(--paper-ink); transition: width .2s ease; }
+.upload-fill.reconnecting, .upload-fill.paused { background: var(--paper-ink-3); }
+.attachment-chip.resumable .attachment-chip-sub {
+  font-size: 12px; color: var(--paper-ink-2); white-space: normal; overflow: visible;
+  text-overflow: clip; line-height: 1.35; padding-right: 8px; font-variant-numeric: tabular-nums;
+}
+.attachment-chip.resumable.bad .attachment-chip-sub { color: var(--text-inverse); }
 .attachment-chip-x {
   position: relative; width: 44px; height: 44px; flex: none; padding: 0; border: 0; border-radius: 999px;
   appearance: none; outline: none; background: transparent; color: var(--paper-ink); display: flex; align-items: center; justify-content: center;
@@ -1356,6 +1386,7 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
   padding: 5px 0; background: transparent; border:0; color: var(--paper-mark-ink);
   font-size: 12.5px; max-width: 100%;
 }
+.attachment-chip.sent .chip-size { color: var(--paper-ink-3); font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
 
 /* ---------------------------------------------------------- agent profile */
 
@@ -2747,10 +2778,43 @@ a.filelink { color: var(--paper-ink-2); text-decoration: underline; cursor: poin
 .fs-uploadwords { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .fs-progress { height: 4px; border-radius: 999px; background: var(--paper-card); overflow: hidden; }
 .fs-progressbar { height: 100%; border-radius: 999px; background:var(--paper-ink); transition: width .2s ease; }
-.fs-uploaderror { color: var(--danger); line-height: 1.35; }
-.fs-retry { flex: none; padding: 8px 14px; }
-.fs-uploaddone { margin: 10px 6px 6px; width: calc(100% - 12px); }
+.fs-progressbar.reconnecting, .fs-progressbar.paused { background: var(--paper-ink-3); }
+.fs-donetile { background: var(--paper-ink); color: var(--paper-pane); }
+.fs-uploading.resumable .fs-meta, .fs-uploaded.resumable .fs-meta { white-space: normal; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.fs-uploaded.resumable .fs-meta { color: var(--paper-ink-2); }
+.fs-uploadacts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.fs-uploaderror { color: var(--danger); line-height: 1.35; white-space: normal; }
+.fs-retry {
+  flex: none; min-height: 44px; padding: 8px 16px;
+  background: var(--paper-card); color: var(--paper-ink); border: 1px solid var(--paper-rule);
+}
+.fs-uploaddone { margin: 10px 6px 6px; width: calc(100% - 12px); min-height: 44px; }
+.fs-uploaddone.pillbtn {
+  background: var(--paper-card); color: var(--paper-ink); border: 1px solid var(--paper-rule);
+}
+.fs-uploadfoot { display: flex; gap: 10px; margin: 12px 6px 6px; padding: 0; }
+.fs-uploadfoot > button { flex: 1; min-height: 44px; }
+.fs-uploadfoot > .pillbtn:not(.primary) {
+  background: var(--paper-card); color: var(--paper-ink); border: 1px solid var(--paper-rule);
+}
+.fs-uploadfoot > .primary { font-family: inherit; font-weight: 600; font-size: 15px; padding: 0 16px; }
+.fs-retry:active, .fs-uploaddone.pillbtn:active, .fs-uploadfoot > .pillbtn:not(.primary):active { background: var(--paper-hover); }
+.fs-uploadbanner {
+  display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left;
+  padding: 12px 14px; margin: 0 0 12px; border-radius: 16px;
+  border: 1px solid var(--paper-rule); background: var(--paper-card); color: var(--paper-ink);
+  min-height: 44px;
+}
+.fs-uploadbanner-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fs-uploadbanner-name { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fs-uploadbanner-pct { font-size: 12.5px; font-weight: 600; color: var(--paper-ink-2); font-variant-numeric: tabular-nums; flex: none; }
+.fs-uploadbanner-sub { font-size: 12px; color: var(--paper-ink-2); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.fs-uploadbanner-acts { display: flex; gap: 8px; margin-top: 4px; }
+.fs-uploadact { min-height: 44px; padding: 0 16px; }
+button.fs-uploadbanner:active { background: var(--paper-hover); }
 @media (hover: hover) {
+  button.fs-uploadbanner:hover { background: var(--paper-hover); }
+  .fs-retry:hover, .fs-uploaddone.pillbtn:hover, .fs-uploadfoot > .pillbtn:not(.primary):hover { background: var(--paper-hover); color: var(--paper-ink); }
   .fs-entry:hover { background: var(--paper-hover-alpha); }
   .fs-entry > .setrow:hover { background: transparent; }
   .fs-entry.on:hover, .fs-entry:has(> .setrow.on):hover { background: color-mix(in srgb, var(--paper-ink) 10%, transparent); }

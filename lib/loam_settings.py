@@ -890,6 +890,13 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     # Enabled plugins' Web Share Target entries (2026-11-28), read by sw.js to
     # route Android Share -> Loam payloads to the matching plugin.
     "rest === '/share-targets'": "a read: enabled plugins' web.share_target routes for sw.js",
+    # Resumable chunked uploads and server-side attach from Files (2026-12-02):
+    # owner-only file transfers (up to 10 GB), not a setting.
+    "rest === '/uploads'": "create/resume or list owner-only resumable chunked uploads (not a setting)",
+    "/^\\/uploads\\/([0-9a-f]{24,32})$/":
+        "status, chunk upload (PATCH) and cancel for an owner-only resumable upload (not a setting)",
+    "rest === '/attachments/from-file'":
+        "attach an existing Large files or vault file directly to a thread draft without re-uploading (not a setting)",
 }
 
 

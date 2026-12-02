@@ -70,7 +70,8 @@ import { providerMark } from './marks.js'
 import { createProviderSignIn } from './provider-sign-in.js'
 import { githubView, githubNotice, returnFrom, manifestForm, orgView, orgApps, offersOrgs, orgLogin, installOrg } from './integrations.js'
 import { composerKeys } from './keys.js'
-import { createAttachments, addFile, removeAttachment, clearAttachments, restoreAttachments, markProgress, markStored, markFailed, stored, heldFiles, uploading, isVideoName, tooBig, bytes, carriesFiles, filesFrom } from './attach.js'
+import { createAttachments, addFile, addInterruptedUpload, removeAttachment, clearAttachments, restoreAttachments, markProgress, markStored, markFailed, stored, heldFiles, uploading, isVideoName, tooBig, bytes, carriesFiles, filesFrom } from './attach.js'
+import { startResumableUpload, reconcileUploads, cancelServerUpload } from './uploads.js'
 
 import { markdown, strip } from './markdown.js'
 import { copyText } from './clipboard.js'
@@ -107,6 +108,10 @@ const state = {
   attach: createAttachments(),
   maxAttachmentBytes: null,
   maxVideoBytes: null,
+  resumableMaxBytes: null,
+  resumableChunkBytes: null,
+  resumableAvailableBytes: null,
+  largeFileThresholdBytes: null,
   dragging: false,
   brokerState: '',
   agentAvailability: null,
@@ -349,6 +354,11 @@ const shell = Object.defineProperties({}, {
   intake: { get: () => intake },
   dragProps: { get: () => dragProps },
   intakeFor: { get: () => intakeFor },
+  reconcileComposerUploads: { get: () => reconcileComposerUploads },
+  resumePickedAttachment: { get: () => resumePickedAttachment },
+  cancelInterruptedAttachment: { get: () => cancelInterruptedAttachment },
+  attachStoredFile: { get: () => attachStoredFile },
+  hasActiveResumableUploads: { get: () => hasActiveResumableUploads },
   put: { get: () => put },
   render: { get: () => render },
   landOnFragment: { get: () => landOnFragment },
@@ -652,8 +662,14 @@ let limitsRequest
 function loadLimits() {
   return limitsRequest ??= api('GET', '/limits').catch(() => null).then(limits => {
     const cap = limits?.attachment_max_bytes, videoCap = limits?.video_attachment_max_bytes
+    const rMax = limits?.resumable_upload_max_bytes, rChunk = limits?.resumable_upload_chunk_bytes
+    const rAvail = limits?.resumable_upload_available_bytes, largeThr = limits?.large_file_threshold_bytes
     state.maxAttachmentBytes = Number.isFinite(cap) ? cap : null
     state.maxVideoBytes = Number.isFinite(videoCap) ? videoCap : null
+    state.resumableMaxBytes = Number.isFinite(rMax) && rMax > 0 ? rMax : null
+    state.resumableChunkBytes = Number.isFinite(rChunk) && rChunk > 0 ? rChunk : null
+    state.resumableAvailableBytes = Number.isFinite(rAvail) && rAvail >= 0 ? rAvail : null
+    state.largeFileThresholdBytes = Number.isFinite(largeThr) && largeThr > 0 ? largeThr : null
     page.files.setUploadLimits(limits)
     schedule()
   }).finally(() => { limitsRequest = null })
@@ -791,36 +807,153 @@ function dragProps() {
 }
 
 
-async function uploadFile(owner, thread, file, name) {
+function attachStoredFile(owner, attachment) {
+  const thread = owner.activeThread()
+  if (!thread || thread.creating || !attachment?.path) return
   const attachmentState = owner.state.attach
-  const item = addFile(attachmentState, file, { name })
+  const item = addFile(attachmentState, { name: attachment.name, size: attachment.size, type: attachment.type ?? '' }, { name: attachment.name })
+  if (attachment.large || attachment.root === 'large') item.resumable = true
+  markStored(attachmentState, item, { attachments: [attachment] })
+  owner.saveDraft()
+  schedule()
+}
+
+function hasActiveResumableUploads() {
+  const inAttach = (attach) => (attach?.items ?? []).some(i => i.resumable && !i.path && !i.error && !i.interrupted)
+  if (inAttach(state.attach) || inAttach(sidePanel?.state?.attach)) return true
+  if (page.files?.hasActiveUploads?.() || sidePanel?.files?.hasActiveUploads?.()) return true
+  return false
+}
+
+async function reconcileComposerUploads(owner) {
+  const thread = owner.activeThread()
+  if (!thread || thread.creating) return
+  const tid = thread.thread.id
+  const { active, completed } = await reconcileUploads()
+  if (owner.activeThread() !== thread) return
+  let changed = false
+  for (const done of completed) {
+    if (done.target !== 'attachment' || done.threadId !== tid || !done.result?.path) continue
+    if (owner.state.attach.items.some(i => i.path === done.result.path)) continue
+    const item = addFile(owner.state.attach, { name: done.result.name, size: done.result.size, type: done.result.type ?? '' }, { name: done.result.name })
+    item.resumable = true
+    markStored(owner.state.attach, item, { attachments: [done.result] })
+    if (done.result.root === 'large') page.files.loadRoots()
+    changed = true
+  }
+  for (const rec of active) {
+    if (rec.target !== 'attachment' || rec.threadId !== tid) continue
+    if (addInterruptedUpload(owner.state.attach, rec)) changed = true
+  }
+  if (changed) {
+    owner.saveDraft()
+    schedule()
+  }
+}
+
+function resumePickedAttachment(owner, item, file) {
+  const thread = owner.activeThread()
+  if (!thread || !item || !file) return
+  if (Number.isFinite(item.size) && file.size !== item.size) {
+    item.statusNote = `Please select ${item.name} (${bytes(item.size)}) to resume.`
+    item.error = `That file is ${file.name} (${bytes(file.size)}). Pick ${item.name} (${bytes(item.size)}) to resume where you left off.`
+    schedule()
+    return
+  }
+  item.error = null
+  item.interrupted = false
+  item.status = 'uploading'
+  item.statusNote = ''
+  schedule()
+  uploadFile(owner, thread, file, item.name, { resumeItem: item })
+}
+
+function cancelInterruptedAttachment(owner, item) {
+  if (!item) return
+  if (item.uploadId) cancelServerUpload(item.uploadId)
+  removeAttachment(owner.state.attach, item.id)
+}
+
+async function uploadFile(owner, thread, file, name, { resumeItem = null } = {}) {
+  const attachmentState = owner.state.attach
+  const item = resumeItem ?? addFile(attachmentState, file, { name })
   const controller = item.controller = new AbortController()
   const { signal } = controller
   const video = isVideoName(item.name)
   const attachmentsPath = `/api/threads/${encodeURIComponent(thread.thread.id)}/attachments`
   try {
-    if (video && !state.maxVideoBytes && !owner.threads.st.fixture) await loadLimits()
+    const needsLimits = !owner.threads.st.fixture && (
+      (video && !state.maxVideoBytes)
+      || (!state.maxAttachmentBytes)
+      || (Number.isFinite(file?.size) && file.size > (state.maxAttachmentBytes || 10 * 1024 * 1024) && !state.resumableMaxBytes)
+    )
+    if (needsLimits) await loadLimits()
     if (signal.aborted) return
-    const complaint = tooBig(file, state.maxAttachmentBytes, state.maxVideoBytes, item.name)
+    const complaint = tooBig(file, state.maxAttachmentBytes, state.maxVideoBytes, item.name, state.resumableMaxBytes)
     if (complaint) throw new Error(complaint)
-    if (video && !state.maxAttachmentBytes && !owner.threads.st.fixture) {
+    if (video && !state.maxAttachmentBytes && !state.resumableMaxBytes && !owner.threads.st.fixture) {
       throw new Error('Couldn’t check the video size limit. Try attaching it again in a moment.')
     }
+    const singleShotCap = state.maxAttachmentBytes || 10 * 1024 * 1024
+    const useResumable = !owner.threads.st.fixture
+      && Boolean(state.resumableMaxBytes)
+      && (Boolean(resumeItem) || (Number.isFinite(file?.size) && file.size > singleShotCap))
+
     const progress = (loaded, total) => { markProgress(attachmentState, item, loaded, total); schedule() }
     let answer
-    if (owner.threads.st.fixture) answer = await owner.threads.uploadPreview(file, item.name)
-    else if (video && state.maxVideoBytes) {
+    if (owner.threads.st.fixture) {
+      answer = await owner.threads.uploadPreview(file, item.name)
+    } else if (useResumable) {
+      item.resumable = true
+      item.status = 'uploading'
+      item.loaded = resumeItem?.loaded ?? 0
+      item.rate = 0
+      item.eta = null
+      item.statusNote = ''
+      schedule()
+      const handle = startResumableUpload({
+        file,
+        name: item.name,
+        target: 'attachment',
+        threadId: thread.thread.id,
+        resumeId: resumeItem?.uploadId ?? null,
+        chunkBytes: state.resumableChunkBytes ?? undefined,
+        onProgress: (p) => {
+          if (signal.aborted) return
+          if (p.id) item.uploadId = p.id
+          item.loaded = Number.isFinite(p.loaded) ? p.loaded : item.loaded
+          item.rate = p.rate ?? 0
+          item.eta = p.eta ?? null
+          item.status = p.status ?? 'uploading'
+          item.statusNote = p.message || ''
+          item.destRoot = p.destRoot ?? item.destRoot
+          markProgress(attachmentState, item, item.loaded, item.size)
+          schedule()
+        },
+      })
+      item.uploadHandle = handle
+      signal.addEventListener('abort', () => handle.cancel(), { once: true })
+      const finished = await handle.promise
+      item.uploadHandle = null
+      if (!signal.aborted && finished?.result) {
+        answer = { attachments: [finished.result] }
+        if (finished.result.root === 'large') page.files.loadRoots()
+      }
+    } else if (video && state.maxVideoBytes) {
       answer = await put(`${attachmentsPath}?${new URLSearchParams({ name: item.name })}`, file, progress, { method: 'PUT', signal })
     } else {
       const form = new FormData()
       form.append('file', file, item.name)
       answer = await put(attachmentsPath, form, progress, { signal })
     }
-    if (!signal.aborted) markStored(attachmentState, item, answer)
+    if (!signal.aborted && answer) markStored(attachmentState, item, answer)
   } catch (err) {
-    if (!signal.aborted) markFailed(attachmentState, item, [404, 405].includes(err.status) ? 'Attachments aren’t available on this runtime yet.' : err.message)
+    if (!signal.aborted && !err?.aborted) {
+      markFailed(attachmentState, item, [404, 405].includes(err.status) ? 'Attachments aren’t available on this runtime yet.' : err.message)
+    }
   } finally {
     item.controller = null
+    item.uploadHandle = null
     if (!signal.aborted && owner.activeThread() === thread) owner.saveDraft()
     schedule()
   }
