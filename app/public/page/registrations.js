@@ -12,6 +12,14 @@ export function registerPage(loam) {
     loam.places.rail.section.add({ ...section, open })
     loam.commands.register({ id: `core.${section.id}`, title: section.title, run: open })
   }
+  loam.places.rail.action.add({
+    id: 'market',
+    title: 'Market',
+    icon: 'spark',
+    order: -10,
+    active: () => host.state.sheet?.kind === 'market',
+    onclick: () => host.state.sheet?.kind === 'market' ? host.closeSheet({ animate: true }) : host.openMarket({ back: null }),
+  })
   for (const entry of [
     { id: 'thread', render: ({ host }) => host.threads.pane() },
     { id: 'file', render: ({ host, panel, fileTools, headerParts }) => panel === 'main' ? host.filesPane() : host.filePanelView(fileTools, headerParts) },

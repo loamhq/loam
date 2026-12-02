@@ -119,6 +119,10 @@ export function mount(host) {
   function openMarket({ kind = 'all', q = '', id = null, install = null, back, from = null } = {}) {
     const prev = host.state.sheet
     const backTo = back !== undefined ? back : prev?.kind === 'settings' ? { page: prev.page === 'root' && host.state.wide ? 'appearance' : prev.page, provider: prev.provider ?? null } : prev?.kind === 'market' ? prev.back : null
+    if (prev?.kind !== 'market') {
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      st.returnFocus = typeof active?.focus === 'function' ? active : null
+    }
     field.value = q ?? ''
     st.drop = false; st.sel = 0; st.picking = false
     const view = id ? 'listing' : q ? 'results' : kind && kind !== 'all' ? 'kind' : 'front'
@@ -163,11 +167,16 @@ export function mount(host) {
     if (!to) return close()
     host.goSettings(to.page || 'root', to.provider ?? null)
   }
-  events?.on('sheet.changing', ({ sheet: next }) => {
+  events?.on('sheet.changing', ({ previous, sheet: next }) => {
     // Leaving the Market stops a theme being tried, and lets its sheets go.
     if (next?.kind !== 'market') {
       if (host.theme.trying) host.theme.try(null)
       dropThemes(); st.drop = false; st.picking = false
+      const target = st.returnFocus
+      st.returnFocus = null
+      if (previous?.kind === 'market' && !next && target?.isConnected) {
+        queueMicrotask(() => { if (!sheet() && target.isConnected) target.focus({ preventScroll: true }) })
+      }
     }
   })
 
@@ -254,7 +263,7 @@ export function mount(host) {
   function act(entry, what) {
     if (what === 'install') return openInstall(entry.id)
     if (what === 'use') { host.theme.try(null); host.theme.set({ theme: entry.id }); host.schedule(); return }
-    if (what === 'open') { close(); host.goApps({ link: true }); return }
+    if (what === 'open') { st.returnFocus = null; close(); host.goApps({ link: true }); return }
   }
   // Try it: a theme only, and not the one being worn. Over a photograph it
   // is glass (`glass`); on a listing's page it reads "Try it first".
@@ -368,6 +377,7 @@ export function mount(host) {
   }
   function startBuild(agent, q, k) {
     const text = buildRequest(q, k)
+    st.returnFocus = null
     host.closeSheet()
     host.threads.create(agent.id, { draft: text, promptTitle: `Build it with ${agent.name}`,
       promptBody: `${agent.name} will ask what’s needed, then build it as your own plugin. Nothing is sent until you send it.` })
@@ -939,7 +949,7 @@ export function mount(host) {
         theme && host.theme.value.theme !== job.id ? button('Done', () => { closeInstall() }, 'pillbtn') : null,
         theme && host.theme.value.theme !== job.id ? button('Wear it now', () => { host.theme.try(null); host.theme.set({ theme: job.id }); closeInstall() }, 'pillbtn primary') : null,
         kind === 'app' ? button('Done', closeInstall, 'pillbtn') : null,
-        kind === 'app' ? button('Open Apps', () => { closeInstall(); close(); host.goApps({ link: true }) }, 'pillbtn primary') : null,
+        kind === 'app' ? button('Open Apps', () => { st.returnFocus = null; closeInstall(); close(); host.goApps({ link: true }) }, 'pillbtn primary') : null,
         !theme && kind !== 'app' ? button(`See it in ${home}`, () => { closeInstall(); host.goSettings(home === 'Plugins' ? 'plugins' : home.toLowerCase(), job.id) }, 'pillbtn') : null,
         !theme && kind !== 'app' || theme && host.theme.value.theme === job.id ? button('Done', closeInstall, 'pillbtn primary') : null]
         : job.phase === 'error' ? [button('Close', closeInstall, 'pillbtn'), button('Try again', () => openInstall(job.id), 'pillbtn primary')]
