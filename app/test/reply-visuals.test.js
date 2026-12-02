@@ -288,3 +288,21 @@ test('bare table base CSS matches Markdown reply tables and SVG viewBox defaults
   assert.match(standalone, /<svg viewBox="0 0 440 152" style="--loam-vb-w:440px">/)
   assert.match(standalone, /<svg viewBox="0 0 440 152" width="100%">/)
 })
+
+test('preset message visuals omit Save to Files and hide the empty toolbar, while ordinary replies keep it', () => {
+  const presetRv = replyVisuals({ id: 'm1', preset: true }, 't-hello:m1', { streaming: false })
+  const presetNodes = markdown(SAMPLE_TABLE, { visuals: presetRv.visuals })
+  const presetTools = deep(presetNodes).find((n) => (n.getAttribute?.('class') ?? '').includes('reply-visual-tools'))
+  const presetButtons = deep(presetNodes).filter((n) => n.tag === 'button')
+  assert.ok(presetTools, 'preset visual still mounts tools wrapper for optional Expand')
+  assert.equal(presetTools.hasAttribute('hidden'), true, 'preset visual hides empty toolbar so no gap appears')
+  assert.equal(presetButtons.some((b) => /Save to Files/.test(b.textContent)), false, 'preset visual omits Save to Files')
+
+  const replyRv = replyVisuals({ id: 'm2' }, 't-hello:m2', { streaming: false })
+  const replyNodes = markdown(SAMPLE_TABLE, { visuals: replyRv.visuals })
+  const replyTools = deep(replyNodes).find((n) => (n.getAttribute?.('class') ?? '').includes('reply-visual-tools'))
+  const replyButtons = deep(replyNodes).filter((n) => n.tag === 'button')
+  assert.ok(replyTools)
+  assert.equal(replyTools.hasAttribute('hidden'), false, 'ordinary reply keeps tools visible/hoverable')
+  assert.equal(replyButtons.some((b) => /Save to Files/.test(b.textContent)), true, 'ordinary reply keeps Save to Files')
+})

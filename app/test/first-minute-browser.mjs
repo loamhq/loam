@@ -52,6 +52,9 @@ try {
   }
   const visualFrame = page.locator('iframe[title="How a first sitting goes"]')
   await visualFrame.waitFor()
+  const visualWrap = page.locator('.reply-visual').first()
+  assert.equal(await visualWrap.locator('.reply-visual-action', { hasText: 'Save to Files' }).count(), 0)
+  assert.equal(await visualWrap.locator('.reply-visual-tools').isVisible(), false)
   await page.getByRole('link', { name: 'Loam becomes yours', exact: true }).waitFor()
   assert.equal(await page.getByTitle('Thread details', { exact: true }).getAttribute('data-caption'), 'Details')
   await caption('Branch into a new thread', 'Branch')
