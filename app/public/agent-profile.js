@@ -5,7 +5,7 @@ import { emptyState } from './empty-state.js'
 import { settingsRow } from './chat-ui.js'
 import { agentLook } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelsOf, effortsOf, effortFits, defaultsOf } from './providers.js'
+import { modelsOf, effortsOf, effortFits, defaultsOf, providerDisplayName } from './providers.js'
 import { formatDate } from './time.js'
 
 const enc = encodeURIComponent
@@ -192,7 +192,7 @@ export function mountProfile(host, { controller = host.profiles, activity = host
   const c = controller, { st } = c
   const surface = host.panelId === 'side' ? 'side' : c === host.profiles ? 'page' : 'settings'
   const prefix = surface === 'page' ? 'profile' : `${surface}-profile`
-  const providerName = id => host.state.providers.find(p => p.id === id)?.name || id
+  const providerName = id => providerDisplayName(id, host.state.providers)
   const group = (title, rows, foot = null, limitNote = null) => h('section', { class: 'profile-group', 'aria-label': title }, h('h3', { class: 'kicker', text: title }), h('div', { class: 'rows' }, rows), foot ? h('p', { class: 'footnote', text: foot }) : null, limitNote ? h('p', { class: 'footnote profile-limit-note', text: limitNote }) : null)
   const open = (ref, { folder = false } = {}) => {
     if (!ref?.root || ref.exists === false) return

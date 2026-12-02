@@ -180,7 +180,7 @@ def lanes_cases() -> None:
           got["claude-code"] == ("claude-code", []) and got["codex"] == ("codex", []), got)
     check("lanes: an explicit Antigravity choice pauses the unsupported lane",
           got["antigravity"][0] is None and got["antigravity"][1]
-          and "Antigravity" in got["antigravity"][1][0], got["antigravity"])
+          and "Gemini" in got["antigravity"][1][0], got["antigravity"])
     wake = (AGENTS / "bin" / "wake").read_text()
     check("lanes: bin/wake takes the lane's provider for the lock and the log line",
           '"engine": LANE_PROVIDER' in wake and 'setdefault("provider", LANE_PROVIDER)' in wake)

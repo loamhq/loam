@@ -25,6 +25,33 @@ import { formatTime, formatDate } from './time.js'
 
 import { longAgo } from './sessions.js'
 
+// One display-name table for every owner-facing fallback when a provider row
+// has not arrived yet. When the host answers `GET /v1/providers`, its `name`
+// and `about` win; internal IDs (`claude-code`, `codex`, `antigravity`,
+// `opencode`) never change.
+export const PROVIDER_NAMES = Object.freeze({
+  'claude-code': 'Claude',
+  claude: 'Claude',
+  codex: 'ChatGPT',
+  antigravity: 'Gemini',
+  agy: 'Gemini',
+  opencode: 'OpenCode',
+})
+
+export const PROVIDER_ABOUT = Object.freeze({
+  'claude-code': 'Loam talks to Claude through Claude Code, Anthropic’s coding agent.',
+  codex: 'Loam talks to ChatGPT through Codex, OpenAI’s coding agent.',
+  antigravity: 'Loam talks to Gemini through Antigravity, Google’s coding agent. A Gemini subscription also includes some access to models from other makers through Antigravity.',
+  opencode: 'Loam connects to open-weight models through OpenCode, using your Fireworks AI or OpenCode Go key.',
+})
+
+export function providerDisplayName(id, providers = []) {
+  if (typeof id !== 'string' || id === '') return null
+  const row = Array.isArray(providers) ? providers.find((p) => p && p.id === id) : null
+  if (typeof row?.name === 'string' && row.name !== '') return row.name
+  return PROVIDER_NAMES[id] ?? id
+}
+
 // The scalars that sit beside the windows in a `usage` object. Anything else
 // whose value looks like a window is one.
 // Codex's reading carries two more beside its windows, `credits` and
@@ -176,7 +203,7 @@ export function startChoices(providers = []) {
     .filter(wiredProvider)
     .map((p) => ({
       id: p.id ?? '',
-      name: p.name ?? p.id ?? '',
+      name: p.name ?? PROVIDER_NAMES[p.id] ?? p.id ?? '',
       connected: Boolean(p.connected),
       note: p.connected ? null : 'Sign in on the Providers page',
     }))
@@ -245,7 +272,7 @@ export function providerRows(providers = [], { now = Date.now() } = {}) {
     const spend = !lead ? spendLine(p.usage?.spend) : null
     return {
       id: p.id ?? '',
-      name: p.name ?? p.id ?? '',
+      name: p.name ?? PROVIDER_NAMES[p.id] ?? p.id ?? '',
       connected,
       // Not connected: the host's own words. Connected: the plan if the host
       // named one, else the leading window's reading, else that none has
@@ -270,7 +297,8 @@ export function providerDetail(provider, { now = Date.now() } = {}) {
   const connected = Boolean(provider.connected)
   return {
     id: provider.id ?? '',
-    name: provider.name ?? provider.id ?? '',
+    name: provider.name ?? PROVIDER_NAMES[provider.id] ?? provider.id ?? '',
+    about: text(provider.about) ?? PROVIDER_ABOUT[provider.id] ?? null,
     connected,
     plan: planOf(provider),
     account: text(provider.login?.account),
@@ -428,7 +456,7 @@ export function loginView(provider, { now = Date.now() } = {}) {
   const connected = Boolean(provider.connected)
   const login = provider.login && typeof provider.login === 'object' ? provider.login : null
   if (!login && !connected && !provider.sign_in) return null
-  const name = provider.name ?? provider.id ?? 'This provider'
+  const name = provider.name ?? PROVIDER_NAMES[provider.id] ?? provider.id ?? 'This provider'
   const days = typeof login?.days_left === 'number' ? login.days_left : null
   const expiresAt = typeof login?.expires_at === 'string' ? login.expires_at : null
   // **Never signed in is not expired.** A provider whose `login.source` is

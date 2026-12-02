@@ -47,7 +47,7 @@ def lane_checks(cd) -> None:
     check("the reviewer on Antigravity is not compared with a Claude session",
           "reviewer" not in asked and not findings, repr((asked, findings)))
     check("...and the note says where it runs",
-          any("reviewer: on Antigravity" in n for n in notes),
+          any("reviewer: on Gemini" in n for n in notes),
           repr(notes))
 
     cd.loam_profile.reviewer_provider = lambda: "claude-code"

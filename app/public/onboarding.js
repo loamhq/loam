@@ -1,4 +1,5 @@
 import { h } from './ui.js'
+import { providerDisplayName } from './providers.js'
 
 // The runtime marks the starter thread. Its preset is the only content before
 // the person's first reply; a used thread never sends someone back to setup.
@@ -10,13 +11,15 @@ export function untouchedHello(record) {
 export function welcomeScreen({ providers, signIn, continueWith, retry, error = '', checking = false }) {
   const choices = providers.filter(p => ['claude-code', 'codex', 'antigravity'].includes(p.id))
   const connected = providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)
+  const names = choices.length ? choices.map(p => p.name || providerDisplayName(p.id)) : ['Claude', 'ChatGPT', 'Gemini']
+  const listed = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`
   return h('main', { class: 'welcome', key: 'welcome' }, h('div', { class: 'welcome-inner' },
     h('div', { class: 'welcome-mark', 'aria-hidden': 'true', text: '✳' }),
     h('p', { class: 'kicker', text: 'A little room for possibility' }),
     h('h1', { class: 'display', text: checking ? 'Making room for you…' : 'Welcome to Loam' }),
     checking ? h('p', { class: 'note', role: 'status', text: 'Getting your space ready.' }) : [
       h('p', { class: 'welcome-intro', text: 'Your agents are ready to meet you. First, connect an AI provider so they can talk with you.' }),
-      h('p', { class: 'note', text: 'Use your own Claude Code, Codex or Antigravity account. Choose one to start; you can add more in Settings later.' }),
+      h('p', { class: 'note', text: `Use your own ${listed} account. Choose one to start; you can add more in Settings later.` }),
       h('div', { class: 'welcome-providers' }, choices.map(p => signIn.card(p, { onboarding: true }))),
       error ? h('p', { class: 'reason', role: 'alert', text: error }) : null,
       !choices.length ? h('button', { class: 'pillbtn', text: 'Try again', onclick: retry }) : null,

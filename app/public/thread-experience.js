@@ -2,11 +2,11 @@
 import { formatTime, formatDate, formatDateTime, calendarDay } from './time.js'
 import { awaitingPhrase } from './awaiting.js'
 import { threadTurns, messageSegments } from './thread-record.js'
-import { modelLabel } from './providers.js'
+import { modelLabel, providerDisplayName } from './providers.js'
 
 export function replyLabels(message, providers = []) {
   const provider = providers.find((p) => p.id === message.engine)
-  return { provider: provider?.name ?? message.engine ?? null,
+  return { provider: providerDisplayName(message.engine, providers),
     model: modelLabel(provider, message.model).fullName }
 }
 
@@ -183,26 +183,13 @@ const QUOTA_ERROR_RE = /rate[_ ]?limit|usage[_ ]?limit|usagelimitexceeded|spend 
 const OVERLOAD_ERROR_RE = /overloaded|\b502\b|\b503\b|\b529\b|temporarily unavailable|service unavailable|no capacity/i
 const NETWORK_ERROR_RE = /could not reach|connection refused|connection reset|network error|timed out|\btimeout\b|econnreset|etimedout|enotfound|socket hang up/i
 const CONTEXT_ERROR_RE = /context length|context_length_exceeded|too many tokens|prompt is too long|maximum context/i
-// Name the account the way Settings › Connections shows it to the owner
-// ("Sign in with Claude / ChatGPT / Google", or OpenCode), not the internal engine word.
-const PROVIDER_WORDS = { 'claude-code': 'Claude', codex: 'ChatGPT', antigravity: 'Google', opencode: 'OpenCode' }
-
-function accountFromSignIn(providerRow) {
-  const label = providerRow?.sign_in?.label
-  if (typeof label !== 'string') return null
-  const m = /^Sign in with\s+(.+)$/i.exec(label.trim())
-  return m ? m[1].trim() : null
-}
-
 function providerLabel(engine, providers = []) {
-  if (!engine) return null
-  const row = providers.find((p) => p.id === engine)
-  return accountFromSignIn(row) ?? PROVIDER_WORDS[engine] ?? row?.name ?? null
+  return providerDisplayName(engine, providers)
 }
 
 function prettyPlan(plan, provider) {
   if (typeof plan !== 'string' || !plan.trim()) return null
-  const clean = plan.trim().replace(/^(?:claude|chatgpt|codex|openai|google|antigravity|opencode)[-_ ]+/i, '')
+  const clean = plan.trim().replace(/^(?:claude|chatgpt|codex|openai|google|gemini|antigravity|opencode)[-_ ]+/i, '')
   if (!clean) return null
   const titled = clean.split(/[-_ ]+/).filter(Boolean).map((w) => (
     w.toLowerCase() === 'ai' ? 'AI' : w[0].toUpperCase() + w.slice(1).toLowerCase()
