@@ -764,7 +764,14 @@ def attachment_path(a: dict) -> str:
     path = a.get("path") or ""
     if path.startswith("/"):
         return path
-    return str((AI_LABS if a.get("root") == "spaces" else VAULT) / path)
+    root = a.get("root")
+    if root == "spaces":
+        base = AI_LABS
+    elif root == "large":
+        base = lc.LARGE_FILES
+    else:
+        base = VAULT
+    return str(base / path)
 
 
 def _save_reply_image(attachment: dict, day: str, *, created: list[Path] | None = None) -> dict:

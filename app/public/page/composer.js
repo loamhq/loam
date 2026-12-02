@@ -3,6 +3,7 @@ import { isMac } from "../keys.js"
 import { richField } from "../compose.js"
 import { h, icon, kept } from "../ui.js"
 import { removeAttachment, bytes, uploading, stored, heldFiles, isVideoName } from "../attach.js"
+import { formatBytes, formatRate, formatEta } from "../uploads.js"
 import { loginView } from "../providers.js"
 import { menuSurface } from "../menu-surface.js"
 
@@ -221,6 +222,26 @@ const cameraChooser = h('input', {
   onchange: () => host.picked(cameraChooser),
 })
 
+let resumeTarget = null
+const resumeChooser = h('input', {
+  id: host.panelId === 'side' ? 'side-pick-resume' : 'pick-resume',
+  class: 'picker',
+  type: 'file',
+  onchange: () => {
+    const file = resumeChooser.files?.[0] ?? null
+    const target = resumeTarget
+    resumeTarget = null
+    resumeChooser.value = ''
+    if (file && target) host.resumePickedAttachment?.(host, target, file)
+  },
+})
+
+function pickResumeFile(item) {
+  resumeTarget = item
+  resumeChooser.value = ''
+  resumeChooser.click()
+}
+
 // A phone is what the page's boot script says it is: a coarse primary pointer
 // (`theme-boot.js` writes it as `data-device-kind` before anything draws). Not
 // the window's width — a narrow desktop window gets the sheet, but no camera.
@@ -254,16 +275,75 @@ function submitDraft() {
 
 
 // What this message is carrying, above the composer: one chip per file, with the
-// state it is in and a × that takes it off. A chip that is still going up says
-// how far; one the host refused says why, in the host's words or in this page's
-// about the cap, and is taken off the same way.
+// state it is in and a × that takes it off. Large/resumable uploads expand into
+// a full-width progress card with honest bytes, rate, ETA, reconnect/resume
+// controls, and a clear "It’s here" finished state.
 function attachStrip() {
   const items = host.state.attach.items
   if (items.length === 0) return null
   return h('div', { class: 'attachstrip' },
     ...items.map((item) => {
-      const active = !item.path && !item.error && !item.held
-      const action = active ? `Cancel upload of ${item.name}` : `Take ${item.name} off this message`
+      const reconnecting = !item.path && !item.error && item.status === 'reconnecting'
+      const paused = Boolean(item.interrupted && !item.path && !item.error)
+      const active = !item.path && !item.error && !item.held && !paused
+      const done = Boolean(item.path && !item.error)
+      const action = active || paused ? `Cancel upload of ${item.name}` : `Take ${item.name} off this message`
+      const onRemove = () => {
+        if (paused) host.cancelInterruptedAttachment?.(host, item)
+        else removeAttachment(host.state.attach, item.id)
+        host.saveDraft()
+        host.schedule()
+      }
+      if (item.resumable || paused) {
+        const total = Number.isFinite(item.size) && item.size > 0 ? item.size : 0
+        const loaded = Number.isFinite(item.loaded) ? item.loaded : Math.round((item.progress || 0) * total)
+        const pct = done ? 100 : total > 0 ? Math.min(100, Math.floor((loaded / total) * 100)) : Math.floor((item.progress || 0) * 100)
+        const showBar = !done && !item.error
+        return h(
+          'div',
+          {
+            class: `attachment-chip resumable${isVideoName(item.name) ? ' video-chip' : ''}${item.error ? ' bad' : ''}${active ? ' going' : ''}${reconnecting ? ' reconnecting' : ''}${paused ? ' paused' : ''}${done ? ' done' : ''}`,
+            key: item.id,
+          },
+          h(
+            'div',
+            { class: 'upload-chip-top' },
+            done
+              ? h('span', { class: 'upload-done-mark', 'aria-hidden': 'true' }, icon.check(13))
+              : (item.kind === 'image' ? icon.image(15) : icon.file(15)),
+            h('span', { class: 'attachment-chip-name', text: item.name }),
+            showBar ? h('span', { class: 'upload-chip-pct', text: `${pct}%` }) : null,
+            paused ? h('button', {
+              class: 'pillbtn upload-chip-act',
+              type: 'button',
+              text: 'Resume',
+              onclick: () => pickResumeFile(item),
+            }) : null,
+            reconnecting ? h('button', {
+              class: 'pillbtn upload-chip-act',
+              type: 'button',
+              text: 'Resume',
+              onclick: () => item.uploadHandle?.resumeNow?.(),
+            }) : null,
+            h(
+              'button',
+              {
+                class: 'attachment-chip-x',
+                type: 'button',
+                title: action,
+                'aria-label': action,
+                onclick: onRemove,
+              },
+              icon.close(10),
+            ),
+          ),
+          showBar
+            ? h('div', { class: 'upload-track', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
+                h('div', { class: `upload-fill${reconnecting ? ' reconnecting' : ''}${paused ? ' paused' : ''}`, style: { width: `${pct}%` } }))
+            : null,
+          h('span', { class: 'attachment-chip-sub', role: item.error || done || reconnecting || paused ? 'status' : null, text: resumableChipSub(item, loaded, total, pct) }),
+        )
+      }
       return h(
         'div',
         { class: `attachment-chip${isVideoName(item.name) ? ' video-chip' : ''}${item.error ? ' bad' : ''}${active ? ' going' : ''}`, key: item.id },
@@ -281,17 +361,37 @@ function attachStrip() {
             type: 'button',
             title: action,
             'aria-label': action,
-            onclick: () => {
-              removeAttachment(host.state.attach, item.id)
-              host.saveDraft()
-              host.schedule()
-            },
+            onclick: onRemove,
           },
           icon.close(10),
         ),
       )
     }),
   )
+}
+
+function resumableChipSub(item, loaded, total, pct) {
+  if (item.error) return item.error
+  if (item.path) {
+    const base = `It’s here · ${formatBytes(item.size)}`
+    if (isVideoName(item.name)) return `${base} · ${chipSub(item)}`
+    return `${base} · Ready to send`
+  }
+  if (item.interrupted) {
+    return `${formatBytes(loaded)} of ${formatBytes(total)} saved — choose the file to resume`
+  }
+  if (item.status === 'reconnecting') {
+    const note = item.statusNote || 'Reconnecting…'
+    return total > 0 && loaded > 0 ? `${note} · ${formatBytes(loaded)} of ${formatBytes(total)} saved` : note
+  }
+  if (total > 0 && loaded >= total) return `Saving… · ${formatBytes(total)}`
+  const parts = []
+  if (total > 0) parts.push(`${formatBytes(loaded)} of ${formatBytes(total)}`)
+  const rate = formatRate(item.rate)
+  const eta = formatEta(item.eta)
+  if (rate) parts.push(rate)
+  if (eta) parts.push(eta)
+  return parts.length ? parts.join(' · ') : 'Starting upload…'
 }
 
 
@@ -392,6 +492,7 @@ function builtinComposer(ctx) {
     kept(fileChooser),
     kept(imageChooser),
     kept(cameraChooser),
+    kept(resumeChooser),
     // The menu, where the desktop draws it: anchored to this box and inside the
     // composer it belongs to, with a scrim behind it so a click anywhere else
     // closes it. On the phone the same content is a bottom sheet, so there is
@@ -663,6 +764,7 @@ function closeMenus() {
 function composerMenu() {
   const cap = host.state.maxAttachmentBytes
   const videoCap = host.state.maxVideoBytes
+  const resumableCap = host.state.resumableMaxBytes
   return {
     title: 'Add to this message',
     groups: [
@@ -672,7 +774,7 @@ function composerMenu() {
           {
             key: 'file',
             title: 'Upload a file',
-            sub: 'Documents, images, code and video',
+            sub: 'Documents, archives, images, code and video',
             glyph: icon.file(18),
             run: () => host.chooseFiles(fileChooser),
           },
@@ -693,7 +795,7 @@ function composerMenu() {
           {
             key: 'vault',
             title: 'Pick from Files',
-            sub: 'A file from Your files or Agent files',
+            sub: 'A file from Your files, Large files or Agent files',
             glyph: icon.folder(18),
             run: () => host.pickFromFiles(),
           },
@@ -702,8 +804,11 @@ function composerMenu() {
     ],
     // The host's number, said before anything is chosen. It is the broker's cap
     // and this app keeps no copy of it — see `/api/limits`.
-    note: videoCap ? `Videos up to ${bytes(videoCap)} each. Other files up to ${bytes(cap)} each.`
-      : cap ? `Up to ${bytes(cap)} per file.` : null,
+    note: resumableCap
+      ? `Up to ${bytes(resumableCap)} per file · Large files resume automatically.`
+      : videoCap
+        ? `Videos up to ${bytes(videoCap)} each. Other files up to ${bytes(cap)} each.`
+        : cap ? `Up to ${bytes(cap)} per file.` : null,
   }
 }
 

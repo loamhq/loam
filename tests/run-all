@@ -68,7 +68,7 @@ STARTER = "iris"
 
 # Every other path, into the test's scratch folder (its name there).
 SCRATCH_PATHS = {
-    "vault": "vault", "workspaces": "ai-labs", "projects": "projects",
+    "vault": "vault", "large_files": "large-files", "workspaces": "ai-labs", "projects": "projects",
     "plugins": "plugins", "state": "state", "logs": "state/logs",
     "jobs": "state/jobs", "reviewer_state": "state/reviewer",
     "secrets_env": "config/secrets.env", "wake_env": "config/wake.env",

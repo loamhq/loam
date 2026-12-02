@@ -142,6 +142,28 @@ function chooseUpload() {
   filesUploadChooser.click()
 }
 
+let filesResumeTarget = null
+const filesResumeChooser = h('input', {
+  id: host.panelId === 'side' ? 'side-pick-upload-resume' : 'pick-upload-resume',
+  class: 'picker',
+  type: 'file',
+  onchange: () => {
+    const file = filesResumeChooser.files?.[0] ?? null
+    const target = filesResumeTarget
+    filesResumeTarget = null
+    filesResumeChooser.value = ''
+    if (file && target) target.browser.resumeInterruptedUpload(target.rec, file)
+  },
+})
+
+function chooseResumeUpload(browser, rec) {
+  filesResumeTarget = { browser, rec }
+  filesResumeChooser.value = ''
+  filesResumeChooser.click()
+}
+
+if (navigation) files.reconcileFilesUploads()
+
 
 
 // The editor's field: one node, kept across redraws, so the caret stays where
@@ -410,11 +432,11 @@ if (navigation) globalThis.addEventListener?.('popstate', () => {
   if (globalThis.location?.href) host.followPanelAddress(globalThis.location.href)
 })
 
-// A tab closed or reloaded over an unsaved edit asks first, as every other way
-// out of one does.
+// A tab closed or reloaded over an unsaved edit or active upload asks first.
 if (navigation) globalThis.addEventListener?.('beforeunload', (event) => {
   const side = host.panels?.sideHost
-  if (!files.dirty() && !host.threads.dirty() && !side?.files.dirty() && !side?.threads.dirty()) return
+  const uploadingNow = Boolean(host.hasActiveResumableUploads?.())
+  if (!uploadingNow && !files.dirty() && !host.threads.dirty() && !side?.files.dirty() && !side?.threads.dirty()) return
   if (files.dirty()) files.save()
   if (side?.files.dirty()) side.files.save()
   event.preventDefault()
@@ -435,8 +457,17 @@ function pickFromFiles() {
   const thread = host.activeThread()
   if (thread) {
     picker.open({ agent: thread.thread.default ?? undefined, onPick: async (rows) => {
+      const singleCap = host.state.maxAttachmentBytes || 10 * 1024 * 1024
       for (const row of rows) {
         try {
+          if (row.root === 'large' || (row.root === 'vault' && Number.isFinite(row.size) && row.size > singleCap)) {
+            const out = await host.api('POST', '/attachments/from-file', { root: row.root, path: row.path })
+            if (host.activeThread() !== thread) return
+            const attached = out?.attachments?.[0]
+            if (!attached) throw new Error('This file could not be attached. Try again in a moment.')
+            host.attachStoredFile?.(host, attached)
+            continue
+          }
           const res = await fetch(downloadHref(row.root, row.path))
           if (!res.ok) throw new Error('This file could not be attached. Try again in a moment.')
           const bytes = await res.blob()
@@ -595,6 +626,8 @@ function filesHome(browser = files) {
       if (cur?.on && (cur.actions === 'both' || cur.actions === 'daily-note')) browser.openDaily(cur.dailyFolder)
     },
     agentLook: (id) => host.agentLook(id, host.state.agents),
+    resumeUpload: (rec) => chooseResumeUpload(browser, rec),
+    resumeChooser: kept(filesResumeChooser),
   }
 }
 

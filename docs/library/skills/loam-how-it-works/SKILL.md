@@ -83,13 +83,7 @@ while it waits. A retry keeps the same message ID so a lost confirmation
 doesn't create a second copy.
 Hello starts pinned and can be unpinned.
 
-Attach MP4, MOV or WebM by choosing, dropping or pasting a file in a chat.
-Each video can be up to 512 MB. The composer shows upload progress and the
-attachment's × cancels the upload. A failed upload leaves the message draft
-in place. The original stays in Files and can play in the thread when the
-browser supports its codec. Antigravity uses a smaller viewing copy for
-large videos. Claude Code and Codex receive the original file path. Other
-chat attachments can be up to 10 MB each.
+Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (outside vault git history and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Antigravity uses a smaller viewing copy for large videos while Claude Code and Codex receive the original file path.
 
 When an agent adds a local image to a thread with `![caption](path)` — from
 the vault, a workspace, `/tmp`, or the browser tool's shared output folder
@@ -255,6 +249,9 @@ step where there is one, and clears it when agents can run again. A fresh instal
 **Files** brings together **Your files** (the vault: plain Markdown and files
 written by the owner or their agents, for the owner), **Agent files** (each
 agent's workspace and the shared Commons: theirs to write, the owner's to read),
+**Large files** (shown once a large upload exists: raw files over 50 MB kept on
+the server's data disk at `~/large-files`, out of vault git history and device
+sync, and visible in Activity's Storage breakdown),
 and **Shared** when Sharing is on. `About me.md` at the top of the vault is an
 optional personal note the owner and Iris may write together (the owner's to read
 and edit; nothing in Loam relies on it, and each agent keeps its own reading in
@@ -287,12 +284,14 @@ rows with Show more up to a week and 50 rows; engineer writes, receipts and job
 artifacts never appear).
 
 In Files, **Delete** is the last item in the ⋯ menu on a deletable file's row
-or open header. Confirm to move the file to trash. **Undo** is available in the
-status message for five seconds and restores the saved file to its original
-path if the name is free. Trash stays on the vault disk until restored or
-cleared by the operator. **Move…** in a vault file's ⋯ menu moves it to another
-folder. Agents use `move_file`, `delete_file` and `restore_file` for the same
-vault operations.
+or open header (in both **Your files** and **Large files**). Confirm to move
+the file to trash. **Undo** is available in the status message for five seconds
+and restores the saved file to its original path if the name is free. Vault
+trash stays on the vault disk until restored or cleared by the operator; trashed
+large files are swept automatically after 24 hours (or sooner if disk space is
+needed for a new upload). **Move…** in a file's ⋯ menu moves it to another
+folder in the same root. Agents use `move_file`, `delete_file` and
+`restore_file` for vault operations.
 
 **Sharing and Comments & suggestions.** Two independent built-in plugins
 extend Files for any file in the vault (never folders): **Sharing** creates

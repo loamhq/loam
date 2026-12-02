@@ -703,12 +703,21 @@ SCAN_INTERVAL_S = 60
 # names the directory under this, so two front ends never share a folder.
 VAULT = lc.VAULT
 ATTACHMENT_ROOT = VAULT / lc.vault_folder("attachments")
+# Large raw uploads (over LARGE_FILE_THRESHOLD) live on the data disk outside
+# the vault's git history and Syncthing folder, visible in Files as Large files.
+LARGE_FILES_ROOT = lc.LARGE_FILES
 
 # Multipart uploads are held in memory. The video route streams to disk and
-# has its own cap. The separate inline image limit governs what the broker
-# can send directly as an image instead of passing its stored path.
+# has its own cap. Resumable chunked uploads stream sequentially in bounded
+# chunks up to RESUMABLE_UPLOAD_MAX_BYTES (bounded further by live disk room).
+# The separate inline image limit governs what the broker can send directly
+# as an image instead of passing its stored path.
 ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
 VIDEO_ATTACHMENT_MAX_BYTES = 512 * 1024 * 1024
+LARGE_FILE_THRESHOLD = 50 * 1024 * 1024
+RESUMABLE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024 * 1024
+RESUMABLE_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
+RESUMABLE_UPLOAD_MAX_CHUNK_BYTES = 8 * 1024 * 1024
 INLINE_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 
 # What the wire may carry, keyed by the extension, because the extension is the
@@ -734,14 +743,17 @@ ATTACHMENT_TYPES = {
     "odt": "application/vnd.oasis.opendocument.text",
     "epub": "application/epub+zip",
     "rtf": "application/rtf",
-    # An export from another AI service arrives as one ZIP (the library skill
+    # An export from another AI service arrives as one archive (the library skill
     # loam-bringing-context-from-another-ai). Stored as sent, never unpacked
     # here; the agent inspects it without extracting.
     "zip": "application/zip",
+    "gz": "application/gzip", "tgz": "application/gzip",
+    "tar": "application/x-tar",
 
     "txt": "text/plain", "md": "text/markdown", "markdown": "text/markdown",
     "csv": "text/csv", "tsv": "text/tab-separated-values",
     "log": "text/plain", "json": "application/json",
+    "jsonl": "application/x-ndjson",
     "yaml": "application/yaml", "yml": "application/yaml",
     "toml": "application/toml", "ini": "text/plain", "cfg": "text/plain",
     "html": "text/html", "xml": "application/xml", "css": "text/css",
@@ -796,6 +808,13 @@ def attachment_dir(app: str, day: str | None = None, *, root: Path | None = None
     read; the app is in it because two front ends must not collide."""
     day = day or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     return (ATTACHMENT_ROOT if root is None else root) / sanitise_name(app) / day
+
+
+def large_attachment_dir(day: str | None = None, *, root: Path | None = None) -> Path:
+    """Where today's large thread attachments (> LARGE_FILE_THRESHOLD) land
+    inside Large files, outside the vault's git and Syncthing tree."""
+    day = day or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return (LARGE_FILES_ROOT if root is None else root) / "Chats" / day
 
 
 def free_path(directory: Path, name: str) -> Path:

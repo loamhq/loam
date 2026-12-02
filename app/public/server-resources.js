@@ -7,7 +7,7 @@ const capacityNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits:
 const loadNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
 const size = bytes => bytes > 0 && bytes < GiB / 10
   ? `${Math.max(1, Math.round(bytes / 2 ** 20))} MiB` : `${capacityNumber.format(bytes / GiB)} GiB`
-const labels = { vault: 'Your files', workspaces: 'Agent files', records: 'Conversations and records',
+const labels = { vault: 'Your files', large_files: 'Large files', workspaces: 'Agent files', records: 'Conversations and records',
   containers: 'Containers and images', other: 'System and other files' }
 
 function meter(label, { value, capacity, fraction, note, warning, detail } = {}) {
@@ -23,7 +23,9 @@ function meter(label, { value, capacity, fraction, note, warning, detail } = {})
 function storageDetails(storage) {
   const sample = storage.breakdown
   const reserved = storage.total_bytes - storage.used_bytes - storage.free_bytes
-  const rows = Object.entries(labels).sort(([a], [b]) => (sample?.groups?.[b] ?? -1) - (sample?.groups?.[a] ?? -1))
+  const rows = Object.entries(labels)
+    .filter(([key]) => key !== 'large_files' || valid(sample?.groups?.large_files))
+    .sort(([a], [b]) => (sample?.groups?.[b] ?? -1) - (sample?.groups?.[a] ?? -1))
   return h('div', { class: 'resource-breakdown', id: 'storage-breakdown' },
     sample?.groups ? [
       h('ul', {}, rows.map(([key, name]) => {

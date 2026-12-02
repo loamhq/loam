@@ -179,7 +179,9 @@ def human_size(count: int) -> str:
         return f"{count} B"
     if count < 1024 * 1024:
         return f"{round(count / 1024)} KB"
-    return f"{round(count / (1024 * 1024), 1)} MB"
+    if count < 1024**3:
+        return f"{round(count / (1024 * 1024), 1)} MB"
+    return f"{round(count / (1024**3), 1)} GB"
 
 CHOOM = "/usr/bin/choom"
 
@@ -2999,6 +3001,10 @@ class AntigravitySession(Session):
         try:
             await asyncio.to_thread(agy.write_instructions, self.workspace)
             extra_dirs = await asyncio.to_thread(agy.skill_dirs, self.workspace)
+            if cfg.LARGE_FILES_ROOT.is_dir():
+                large_resolved = cfg.LARGE_FILES_ROOT.resolve()
+                if large_resolved not in extra_dirs:
+                    extra_dirs.append(large_resolved)
             self.proc = await asyncio.create_subprocess_exec(
                 *first_to_go(agy.argv(prompt, resume_id, self.model,
                                       self.effort, extra_dirs=extra_dirs)),

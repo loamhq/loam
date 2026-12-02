@@ -1,5 +1,5 @@
 import { hasPlacesGreeting, placesImage, placesDiagram } from './onboarding.js'
-import { isImage, attachmentFilePath } from './attach.js'
+import { isImage, attachmentFileRef, bytes as formatAttachmentBytes } from './attach.js'
 import { openImageView } from './image-view.js'
 import { h, kept, blob, avatarLook, icon } from './ui.js'
 import { imageRefs } from './markdown.js'
@@ -175,19 +175,23 @@ export function messageFiles(files = [], key = null) {
     const name = file.name ?? file.path
     // Only host-stored paths are read, through the existing authenticated,
     // inert Files download route. Never treat an attachment path as a URL.
-    const path = attachmentFilePath(file.path)
+    const ref = attachmentFileRef(file)
     const image = isImage(file.type)
-    const root = file.root === 'spaces' ? 'spaces' : 'vault'
-    const href = `/api/files/download?${new URLSearchParams({ root, path })}`
-    if (path && file.type?.startsWith('video/')) {
+    const href = ref ? `/api/files/download?${new URLSearchParams({ root: ref.root, path: ref.path })}` : null
+    if (ref && file.type?.startsWith('video/')) {
       return h('figure', { class: 'message-video', key: `f${i}` },
         h('video', { src: href, controls: true, playsinline: true, preload: 'metadata', 'aria-label': name }),
         h('figcaption', {}, h('a', { href, download: name, text: name })))
     }
-    if (!image) return h('span', { class: 'attachment-chip sent', key: `f${i}`, title: file.path ?? '' },
-      icon.file(13), h('span', { class: 'chip-name', text: name }))
+    if (!image) {
+      const sizeText = Number.isFinite(file.size) && file.size > 0 ? formatAttachmentBytes(file.size) : ''
+      return h('span', { class: 'attachment-chip sent', key: `f${i}`, title: file.path ?? '' },
+        icon.file(13),
+        h('span', { class: 'chip-name', text: name }),
+        sizeText ? h('span', { class: 'chip-size', text: sizeText }) : null)
+    }
     const words = file.alt || name
-    const loadable = path !== null && !file.missing
+    const loadable = ref !== null && !file.missing
     const at = loadable ? shown.push({ src: href, href, name }) - 1 : -1
     const link = h('a', { class: `message-image${loadable ? '' : ' missing'}`, key: `f${i}`, href: loadable ? href : null,
       title: name, 'aria-label': loadable ? `Open ${words}` : null, onclick: (e) => {
@@ -310,8 +314,8 @@ export function replyImages(message, key = null, { streaming = false } = {}) {
     return pictures.find((file) => path === file.path || path.endsWith(`/${file.path}`)) ?? null
   }
   const src = (file) => {
-    const path = attachmentFilePath(file.path)
-    return file.missing || path === null ? null : `/api/files/download?${new URLSearchParams({ root: file.root === 'spaces' ? 'spaces' : 'vault', path })}`
+    const ref = attachmentFileRef(file)
+    return file.missing || ref === null ? null : `/api/files/download?${new URLSearchParams({ root: ref.root, path: ref.path })}`
   }
   const failed = new Set()
   const open = (file) => {
