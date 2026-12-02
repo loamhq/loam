@@ -14,6 +14,8 @@ Most people cannot answer "what would you like to build?" They do not know yet w
 - something they do every week, or keep by hand in a list, a spreadsheet or a notes app;
 - something they have asked an AI for more than once (if they brought their history over, it is in there).
 
+Imported history shows only what they brought to an AI, so still talk with them about their days before proposing. The best openings are often things they never asked an AI about.
+
 If nothing like this has come up, you do not know them well enough yet. Keep talking about their life and work, not about apps. One question that opens it: which apps do you open every day?
 
 **Rebuilding something they love is one of the best starts.** They already know exactly what it should do, so they can tell at once that it works. Seeing a thing they love running in their own Loam, with their own things in it, is a moment by itself. And it is usually what flips the switch: once it is theirs, they start to see what they would change, often for the first time. Rebuild how it works, not its name or its look; give it a look that belongs in their Loam. Then leave room: the first "what if it did this instead" should be theirs.

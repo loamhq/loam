@@ -27,15 +27,19 @@ link, an encrypted entry, a duplicate name, overlapping entries, more entries
 or more unpacked bytes than the limits, or a compression ratio a real export
 does not have.
 
-`unpack` turns a ChatGPT or Claude export (ZIP or plain conversations JSON)
-into one readable Markdown page per conversation under `OUT_DIR/<year>/` plus
-`Index <year>.md`. It applies the same refusals as `inspect`, reads the archive
-in memory without extracting or running any file from it, leaves out hidden
-reasoning and non-final branches by default, renders spoken turns as their
-transcripts, names images and attachments where they appeared (leaving binaries
-in the ZIP), and redacts credential-shaped values as a best effort. Re-running
-is idempotent and never deletes or overwrites a page the owner edited (any
-skipped edited pages are named in the output; pass `--force` to overwrite).
+`unpack` turns a ChatGPT, Claude or Gemini export (ZIP, plain conversations
+JSON, or Google Takeout MyActivity JSON/HTML) into one readable Markdown page
+per conversation under `OUT_DIR/<year>/` plus `Index <year>.md`. It applies
+the same refusals as `inspect`, reads the archive in memory without extracting
+or running any file from it, leaves out hidden reasoning and non-final branches
+by default, renders spoken turns as their transcripts, names images and
+attachments where they appeared (leaving binaries in the ZIP), and redacts
+credential-shaped values as a best effort. For Gemini Takeout activity logs,
+entries sharing a conversation URL are grouped into one conversation (with
+adjacent Canvas items attached); entries without a conversation URL are grouped
+into chronological sessions. Re-running is idempotent and never deletes or
+overwrites a page the owner edited (any skipped edited pages are named in the
+output; pass `--force` to overwrite).
 
 `list` finds a list of conversations in a JSON file whatever its field names.
 `read` prints conversations I..J as plain text, or, with no --from/--to, the
@@ -61,13 +65,15 @@ and names the line and kind, never the value (exit 1 when it finds one).
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
+import html
 import html.parser
 import json
 import re
 import stat
 import sys
+import urllib.parse
 import zipfile
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -305,12 +311,420 @@ def file_text(data: bytes, name: str) -> str:
     return text
 
 
+class _HTMLToMarkdown(html.parser.HTMLParser):
+    """Best-effort HTML-to-Markdown renderer for Gemini Takeout responses.
+    Standard library only; drops script/style and unsafe URI schemes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._buf: list[str] = []
+        self._skip = 0
+        self._depth = 0
+        self._pre = 0
+        self._code_inline = 0
+        self._lists: list[list] = []         # [["ul"|"ol", count], ...]
+        self._blockquote = 0
+        self._link_stack: list[tuple[str, int]] = []
+        self._in_table = False
+        self._table_rows: list[tuple[list[str], bool]] = []
+        self._cur_row: list[str] | None = None
+        self._cur_row_header = False
+        self._cell_buf: list[str] | None = None
+
+    def _emit(self, s: str) -> None:
+        if self._cell_buf is not None:
+            self._cell_buf.append(s)
+        else:
+            self._buf.append(s)
+
+    def _ensure_blank_line(self) -> None:
+        if self._cell_buf is not None:
+            return
+        tail = "".join(self._buf[-4:])
+        if not tail:
+            return
+        if tail.endswith("\n\n"):
+            return
+        self._buf.append("\n" if tail.endswith("\n") else "\n\n")
+
+    def _ensure_newline(self) -> None:
+        if self._cell_buf is not None:
+            self._cell_buf.append(" ")
+            return
+        tail = "".join(self._buf[-2:])
+        if tail and not tail.endswith("\n"):
+            self._buf.append("\n")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        self._depth += 1
+        if tag in ("script", "style"):
+            self._skip += 1
+            return
+        if self._skip or self._depth > MAX_DEPTH:
+            return
+        attr_map = dict(attrs)
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            level = max(2, int(tag[1]))
+            self._ensure_blank_line()
+            self._emit("#" * level + " ")
+        elif tag == "p":
+            if self._cell_buf is None:
+                self._ensure_blank_line()
+                if self._blockquote:
+                    self._emit("> " * self._blockquote)
+        elif tag == "br":
+            self._emit(" " if self._cell_buf is not None else "\n")
+        elif tag == "hr":
+            self._ensure_blank_line()
+            self._emit("---\n\n")
+        elif tag in ("strong", "b"):
+            self._emit("**")
+        elif tag in ("em", "i"):
+            self._emit("*")
+        elif tag == "pre":
+            self._ensure_blank_line()
+            self._pre += 1
+            self._emit("```\n")
+        elif tag == "code":
+            if self._pre:
+                cls = attr_map.get("class") or ""
+                m = re.search(r"language-([A-Za-z0-9_+#.\-]+)", cls)
+                if m and self._buf and self._buf[-1] == "```\n":
+                    self._buf[-1] = f"```{m.group(1)}\n"
+            else:
+                self._code_inline += 1
+                self._emit("`")
+        elif tag == "ul":
+            if not self._lists:
+                self._ensure_blank_line()
+            else:
+                self._ensure_newline()
+            self._lists.append(["ul", 0])
+        elif tag == "ol":
+            if not self._lists:
+                self._ensure_blank_line()
+            else:
+                self._ensure_newline()
+            self._lists.append(["ol", 0])
+        elif tag == "li":
+            self._ensure_newline()
+            indent = "  " * max(len(self._lists) - 1, 0)
+            if self._lists and self._lists[-1][0] == "ol":
+                self._lists[-1][1] += 1
+                self._emit(f"{indent}{self._lists[-1][1]}. ")
+            else:
+                self._emit(f"{indent}- ")
+        elif tag == "blockquote":
+            self._ensure_blank_line()
+            self._blockquote += 1
+        elif tag == "a":
+            href = (attr_map.get("href") or "").strip()
+            target = self._cell_buf if self._cell_buf is not None else self._buf
+            self._link_stack.append((href, len(target)))
+        elif tag == "table":
+            self._in_table = True
+            self._table_rows = []
+        elif tag == "tr" and self._in_table:
+            self._cur_row = []
+            self._cur_row_header = False
+        elif tag in ("th", "td") and self._cur_row is not None:
+            if tag == "th":
+                self._cur_row_header = True
+            self._cell_buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        self._depth = max(self._depth - 1, 0)
+        if tag in ("script", "style"):
+            if self._skip:
+                self._skip -= 1
+            return
+        if self._skip or self._depth > MAX_DEPTH:
+            return
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6", "p"):
+            self._ensure_blank_line()
+        elif tag in ("strong", "b"):
+            self._emit("**")
+        elif tag in ("em", "i"):
+            self._emit("*")
+        elif tag == "pre":
+            if self._pre:
+                self._pre -= 1
+                self._ensure_newline()
+                self._emit("```\n\n")
+        elif tag == "code":
+            if not self._pre and self._code_inline:
+                self._code_inline -= 1
+                self._emit("`")
+        elif tag in ("ul", "ol"):
+            if self._lists:
+                self._lists.pop()
+            if not self._lists:
+                self._ensure_blank_line()
+        elif tag == "li":
+            self._ensure_newline()
+        elif tag == "blockquote":
+            if self._blockquote:
+                self._blockquote -= 1
+            self._ensure_blank_line()
+        elif tag == "a" and self._link_stack:
+            href, start_idx = self._link_stack.pop()
+            target = self._cell_buf if self._cell_buf is not None else self._buf
+            label = "".join(target[start_idx:]).strip()
+            if re.match(r"^(?:https?://|mailto:)", href, re.I):
+                if label and label != href:
+                    target[start_idx:] = [f"[{label}]({href})"]
+                elif not label:
+                    target[start_idx:] = [href]
+        elif tag in ("th", "td") and self._cell_buf is not None and self._cur_row is not None:
+            cell = " ".join("".join(self._cell_buf).split()).replace("|", "\\|")
+            self._cur_row.append(cell)
+            self._cell_buf = None
+        elif tag == "tr" and self._cur_row is not None:
+            if any(self._cur_row):
+                self._table_rows.append((self._cur_row, self._cur_row_header))
+            self._cur_row = None
+        elif tag == "table" and self._in_table:
+            self._in_table = False
+            if self._table_rows:
+                self._ensure_blank_line()
+                cols = max(len(r) for r, _ in self._table_rows)
+                for idx, (row, _is_hdr) in enumerate(self._table_rows):
+                    padded = row + [""] * (cols - len(row))
+                    self._buf.append("| " + " | ".join(padded) + " |\n")
+                    if idx == 0:
+                        self._buf.append("| " + " | ".join(["---"] * cols) + " |\n")
+                self._buf.append("\n")
+            self._table_rows = []
+
+    def handle_data(self, data: str) -> None:
+        if self._skip or self._depth > MAX_DEPTH:
+            return
+        if self._pre:
+            self._emit(data)
+            return
+        cleaned = data.replace("\u00a0", " ")
+        if not cleaned.strip():
+            # Preserve a single space between inline elements if needed.
+            target = self._cell_buf if self._cell_buf is not None else self._buf
+            if target and not target[-1].endswith((" ", "\n", "**", "*", "`")):
+                self._emit(" ")
+            return
+        cleaned = re.sub(r"[ \t\r\n]+", " ", cleaned)
+        self._emit(cleaned)
+
+
+def _html_to_markdown(raw_html: str) -> str:
+    if not raw_html or not raw_html.strip():
+        return ""
+    parser = _HTMLToMarkdown()
+    parser.feed(raw_html)
+    parser.close()
+    text = "".join(parser._buf)
+    # Clean empty bold/italic wrappers and collapse excessive blank lines outside fences.
+    lines = text.splitlines()
+    out: list[str] = []
+    in_fence = False
+    blank_run = 0
+    for line in lines:
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            blank_run = 0
+            out.append(line.rstrip())
+            continue
+        if in_fence:
+            out.append(line.rstrip())
+            continue
+        stripped = line.rstrip()
+        if not stripped:
+            blank_run += 1
+            if blank_run <= 1 and out:
+                out.append("")
+        else:
+            blank_run = 0
+            out.append(stripped)
+    return "\n".join(out).strip()
+
+
+def _html_plain_text(raw_html: str) -> str:
+    parser = _HTMLText()
+    parser.feed(raw_html)
+    parser.close()
+    return "".join(parser.out).replace("\u00a0", " ").strip()
+
+
 # -- conversations -----------------------------------------------------------------
 
 TITLE_KEYS = ("title", "name", "summary")
-CREATED_KEYS = ("create_time", "created_at", "created", "createdAt", "date")
+CREATED_KEYS = ("create_time", "created_at", "created", "createdAt", "date", "time")
 UPDATED_KEYS = ("update_time", "updated_at", "updated", "updatedAt")
 ID_KEYS = ("id", "uuid", "conversation_id")
+
+_GEMINI_URL_RE = re.compile(r"https?://gemini\.google\.com/app/(?:c/)?([A-Za-z0-9_-]+)")
+_GEMINI_PROMPT_PREFIX_RE = re.compile(
+    r"^(?:Prompted|Asked|Eingegebener Prompt:|Aufforderung)\s+", re.I
+)
+_GEMINI_CANVAS_PREFIX = "Created Gemini Canvas titled "
+_GEMINI_SESSION_GAP_SECS = 30 * 60
+_GEMINI_CANVAS_LINK_GAP_SECS = 5 * 60
+_IMAGE_EXTS = {"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "avif", "tiff", "tif"}
+_AUDIO_EXTS = {"wav", "mp3", "m4a", "ogg", "aac", "flac", "opus", "webm"}
+
+
+def _gemini_conv_id(entry: dict) -> str | None:
+    if not isinstance(entry, dict):
+        return None
+    candidates: list[str] = []
+    turl = entry.get("titleUrl")
+    if isinstance(turl, str):
+        candidates.append(turl)
+    for key in ("details", "subtitles"):
+        items = entry.get(key)
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict):
+                    for uk in ("url", "name", "value"):
+                        val = it.get(uk)
+                        if isinstance(val, str) and "gemini.google.com" in val:
+                            candidates.append(val)
+    for cand in candidates:
+        m = _GEMINI_URL_RE.search(cand)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _is_gemini_record(obj: dict) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    if isinstance(obj.get("mapping"), dict) or isinstance(obj.get("chat_messages"), list):
+        return False
+    header = str(obj.get("header") or "").lower()
+    if "gemini" in header or "bard" in header:
+        return True
+    products = obj.get("products")
+    if isinstance(products, list) and any(
+        isinstance(p, str) and ("gemini" in p.lower() or "bard" in p.lower())
+        for p in products
+    ):
+        return True
+    if _gemini_conv_id(obj):
+        return True
+    if isinstance(obj.get("safeHtmlItem"), list):
+        title = str(obj.get("title") or "")
+        if _GEMINI_PROMPT_PREFIX_RE.match(title) or title.startswith(_GEMINI_CANVAS_PREFIX):
+            return True
+    return False
+
+
+def _is_gemini_activity_list(items: list[dict]) -> bool:
+    if not items:
+        return False
+    if any(isinstance(c.get("mapping"), dict) or isinstance(c.get("chat_messages"), list)
+           for c in items):
+        return False
+    return any(_is_gemini_record(c) for c in items)
+
+
+def _gemini_response_html(entry: dict) -> str:
+    raw = entry.get("safeHtmlItem")
+    if isinstance(raw, list):
+        chunks = []
+        for item in raw:
+            if isinstance(item, dict) and isinstance(item.get("html"), str):
+                chunks.append(item["html"])
+            elif isinstance(item, str):
+                chunks.append(item)
+        return "\n".join(chunks)
+    if isinstance(raw, dict) and isinstance(raw.get("html"), str):
+        return raw["html"]
+    if isinstance(raw, str):
+        return raw
+    return ""
+
+
+def _gemini_attachments(entry: dict) -> list[str]:
+    refs: list[str] = []
+    seen: set[str] = set()
+
+    def add_ref(val) -> None:
+        if isinstance(val, str) and val.strip():
+            s = val.strip()
+            if s not in seen:
+                seen.add(s)
+                refs.append(s)
+        elif isinstance(val, dict):
+            for k in ("name", "fileName", "filename", "path", "file"):
+                v = val.get(k)
+                if isinstance(v, str) and v.strip():
+                    add_ref(v)
+                    return
+
+    af = entry.get("attachedFiles")
+    if isinstance(af, list):
+        for item in af:
+            add_ref(item)
+    img = entry.get("imageFile")
+    if isinstance(img, str):
+        add_ref(img)
+    ai = entry.get("attachmentInfo")
+    if isinstance(ai, list):
+        for item in ai:
+            add_ref(item)
+    return refs
+
+
+def _gemini_record_title(entry: dict) -> str:
+    title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+    if title.startswith(_GEMINI_CANVAS_PREFIX):
+        return title[len(_GEMINI_CANVAS_PREFIX):].strip()
+    return _GEMINI_PROMPT_PREFIX_RE.sub("", title, count=1).strip()
+
+
+def _gemini_messages_plain(entry: dict) -> list[dict]:
+    """Turn one Gemini Takeout activity dict into plain {role, when, text} items
+    for `list` and `read`."""
+    when = _when(_first(entry, CREATED_KEYS))
+    title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+    resp_html = _gemini_response_html(entry)
+    resp_md = _html_to_markdown(resp_html) if resp_html else ""
+    atts = _gemini_attachments(entry)
+    out: list[dict] = []
+
+    if title.startswith(_GEMINI_CANVAS_PREFIX):
+        ctitle = title[len(_GEMINI_CANVAS_PREFIX):].strip()
+        parts: list[str] = []
+        if ctitle:
+            parts.append(f"[Canvas: {ctitle}]")
+        subs = entry.get("subtitles")
+        if isinstance(subs, list):
+            for s in subs:
+                if isinstance(s, dict):
+                    t = s.get("name") or s.get("value")
+                    if isinstance(t, str) and t.strip():
+                        parts.append(t.strip())
+        if resp_md:
+            parts.append(resp_md)
+        body_text = "\n\n".join(parts).strip()
+        if body_text:
+            out.append({"role": "assistant", "text": body_text, "when": when})
+        return out
+
+    is_prompt = bool(_GEMINI_PROMPT_PREFIX_RE.match(title))
+    prompt = _GEMINI_PROMPT_PREFIX_RE.sub("", title, count=1).strip() if is_prompt else title.strip()
+    if not is_prompt and not resp_md and not atts:
+        return []
+    user_bits: list[str] = []
+    if prompt:
+        user_bits.append(prompt)
+    for a in atts:
+        user_bits.append(f"[attached: {a}]")
+    if user_bits:
+        out.append({"role": "user", "text": "\n\n".join(user_bits), "when": when})
+    if resp_md:
+        out.append({"role": "assistant", "text": resp_md, "when": when})
+    return out
 
 
 def _first(obj: dict, keys) -> object:
@@ -412,8 +826,12 @@ def messages(conv: dict, all_branches: bool = False) -> tuple[list[dict], int]:
         active = [m for m in (_message(n.get("message")) for n in reversed(chain)) if m]
         return active, len(every) - len(active)
     raw = next((conv[k] for k in ("chat_messages", "messages")
-                if isinstance(conv.get(k), list)), [])
-    return [m for m in (_message(x) for x in raw) if m], 0
+                if isinstance(conv.get(k), list)), None)
+    if raw is not None:
+        return [m for m in (_message(x) for x in raw) if m], 0
+    if _is_gemini_record(conv):
+        return _gemini_messages_plain(conv), 0
+    return [], 0
 
 
 def body(conv: dict, all_branches: bool) -> tuple[str, int, int]:
@@ -428,8 +846,14 @@ def body(conv: dict, all_branches: bool) -> tuple[str, int, int]:
 
 def summary(i: int, conv: dict, all_branches: bool = False) -> dict:
     text, count, other = body(conv, all_branches)
-    return {"index": i, "title": safe(_first(conv, TITLE_KEYS)),
-            "id": safe(_first(conv, ID_KEYS), 80),
+    if _is_gemini_record(conv):
+        raw_title = _gemini_record_title(conv) or _first(conv, TITLE_KEYS)
+        raw_id = _gemini_conv_id(conv) or _first(conv, ID_KEYS)
+    else:
+        raw_title = _first(conv, TITLE_KEYS)
+        raw_id = _first(conv, ID_KEYS)
+    return {"index": i, "title": safe(raw_title),
+            "id": safe(raw_id, 80),
             "created": _when(_first(conv, CREATED_KEYS)),
             "updated": _when(_first(conv, UPDATED_KEYS)),
             "messages": count, "other_branch_messages": other, "chars": len(text)}
@@ -600,6 +1024,62 @@ def _clean_filename_part(text: str) -> str:
     return " ".join(text.split()).lstrip(".").rstrip(" .")
 
 
+_TZ_ABBR_OFFSETS: dict[str, int] = {
+    "UTC": 0, "GMT": 0,
+    "PST": -8 * 60, "PDT": -7 * 60,
+    "MST": -7 * 60, "MDT": -6 * 60,
+    "CST": -6 * 60, "CDT": -5 * 60,
+    "EST": -5 * 60, "EDT": -4 * 60,
+    "BST": 60,
+    "CET": 60, "MEZ": 60, "CEST": 120, "MESZ": 120,
+    "IST": 5 * 60 + 30, "JST": 9 * 60,
+    "AEST": 10 * 60, "AEDT": 11 * 60,
+}
+
+_TAKEOUT_DT_FORMATS = (
+    "%b %d, %Y, %I:%M:%S %p",
+    "%b %d, %Y, %I:%M %p",
+    "%b %d, %Y, %H:%M:%S",
+    "%b %d, %Y, %H:%M",
+    "%B %d, %Y, %I:%M:%S %p",
+    "%B %d, %Y, %H:%M:%S",
+    "%d %b %Y, %H:%M:%S",
+    "%d %b %Y, %H:%M",
+    "%d %b %Y, %I:%M:%S %p",
+    "%d.%m.%Y, %H:%M:%S",
+    "%d.%m.%Y, %H:%M",
+)
+
+
+def _parse_takeout_dt(raw: str, tz: ZoneInfo) -> datetime | None:
+    """Parse human-formatted timestamps from Google Takeout MyActivity.html."""
+    cleaned = re.sub(r"[\u202f\u00a0\s]+", " ", raw).strip()
+    if not cleaned:
+        return None
+    src_tz: timezone | ZoneInfo = tz
+    m_off = re.search(r"\s+(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$", cleaned, re.I)
+    if m_off:
+        sign = 1 if m_off.group(1) == "+" else -1
+        mins = int(m_off.group(2)) * 60 + int(m_off.group(3) or 0)
+        if mins <= 14 * 60:
+            src_tz = timezone(timedelta(minutes=sign * mins))
+        cleaned = cleaned[:m_off.start()].strip()
+    else:
+        m_abbr = re.search(r"\s+([A-Z]{2,5})$", cleaned)
+        if m_abbr:
+            abbr = m_abbr.group(1)
+            if abbr in _TZ_ABBR_OFFSETS:
+                src_tz = timezone(timedelta(minutes=_TZ_ABBR_OFFSETS[abbr]))
+            cleaned = cleaned[:m_abbr.start()].strip()
+    for fmt in _TAKEOUT_DT_FORMATS:
+        try:
+            dt = datetime.strptime(cleaned, fmt).replace(tzinfo=src_tz)
+            return dt.astimezone(tz)
+        except (ValueError, OverflowError, OSError):
+            continue
+    return None
+
+
 def _parse_dt(value, tz: ZoneInfo) -> datetime | None:
     if isinstance(value, bool) or value is None:
         return None
@@ -612,12 +1092,11 @@ def _parse_dt(value, tz: ZoneInfo) -> datetime | None:
         raw = value.strip()
         if not raw:
             return None
-        if raw.endswith(("Z", "z")):
-            raw = raw[:-1] + "+00:00"
+        iso = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
         try:
-            dt = datetime.fromisoformat(raw)
+            dt = datetime.fromisoformat(iso)
         except ValueError:
-            return None
+            return _parse_takeout_dt(raw, tz)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         try:
@@ -883,13 +1362,482 @@ def _discover_conv_members(namelist: list[str]) -> tuple[list[str], str]:
     return members, chosen_prefix
 
 
+_TAKEOUT_TS_RE = re.compile(
+    r"(?:^|<br\s*/?>)\s*("
+    r"[A-Z][a-z]{2,8}\s+\d{1,2},\s+\d{4},\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?"
+    r"(?:\s+(?:(?:UTC|GMT)[+-]\d{1,2}(?::?\d{2})?|[A-Z]{2,5}))?"
+    r"|\d{1,2}\s+[A-Z][a-z]{2,8}\s+\d{4},\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?"
+    r"(?:\s+(?:(?:UTC|GMT)[+-]\d{1,2}(?::?\d{2})?|[A-Z]{2,5}))?"
+    r"|\d{1,2}\.\d{1,2}\.\d{4},\s+\d{1,2}:\d{2}(?::\d{2})?"
+    r"(?:\s+(?:(?:UTC|GMT)[+-]\d{1,2}(?::?\d{2})?|[A-Z]{2,5}))?"
+    r"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r")\s*(?=<br\s*/?>|$)",
+    re.M,
+)
+_LOCAL_REF_RE = re.compile(r'(?:href|src)=["\']([^"\']+)["\']', re.I)
+_ATTACHED_NOTE_RE = re.compile(r"^Attached\s+\d+\s+files?\.?$", re.I)
+
+
+class _TakeoutHTMLParser(html.parser.HTMLParser):
+    """Extract outer-cell activity cards from Google Takeout MyActivity.html."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self._text = text
+        self._line_starts = [0]
+        for line in text.splitlines(keepends=True):
+            self._line_starts.append(self._line_starts[-1] + len(line))
+        self.cards: list[dict[str, str]] = []
+        self._div_depth = 0
+        self._card: dict[str, str] | None = None
+        self._card_depth = 0
+        self._sub_kind: str | None = None
+        self._sub_depth = 0
+        self._sub_start = 0
+
+    def _offset(self) -> int:
+        lineno, col = self.getpos()
+        if 1 <= lineno <= len(self._line_starts):
+            return self._line_starts[lineno - 1] + col
+        return len(self._text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "div":
+            return
+        self._div_depth += 1
+        classes = set((dict(attrs).get("class") or "").split())
+        if self._card is None and "outer-cell" in classes:
+            self._card = {"header": "", "body": "", "caption": ""}
+            self._card_depth = self._div_depth
+            return
+        if self._card is not None and self._sub_kind is None:
+            kind = None
+            if "header-cell" in classes:
+                kind = "header"
+            elif ("content-cell" in classes and "mdl-typography--body-1" in classes
+                  and "mdl-typography--text-right" not in classes and not self._card["body"]):
+                kind = "body"
+            elif "content-cell" in classes and "mdl-typography--caption" in classes:
+                kind = "caption"
+            if kind is not None:
+                raw_tag = self.get_starttag_text() or ""
+                self._sub_kind = kind
+                self._sub_depth = self._div_depth
+                self._sub_start = self._offset() + len(raw_tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() != "div":
+            return
+        if self._card is not None and self._sub_kind is not None and self._div_depth == self._sub_depth:
+            end_idx = self._offset()
+            self._card[self._sub_kind] = self._text[self._sub_start:end_idx]
+            self._sub_kind = None
+        if self._card is not None and self._div_depth == self._card_depth:
+            self.cards.append(self._card)
+            self._card = None
+            self._sub_kind = None
+        self._div_depth = max(self._div_depth - 1, 0)
+
+
+def _extract_local_refs(html_chunk: str) -> list[str]:
+    refs: list[str] = []
+    seen: set[str] = set()
+    for m in _LOCAL_REF_RE.finditer(html_chunk):
+        val = html.unescape(m.group(1)).strip()
+        if not val or val.startswith("#"):
+            continue
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", val):
+            continue
+        if PurePosixPath(val).name.lower() == "archive_browser.html":
+            continue
+        if val not in seen:
+            seen.add(val)
+            refs.append(val)
+    return refs
+
+
+def _parse_gemini_html_activities(data: bytes, name: str) -> list[dict]:
+    """Parse Google Takeout MyActivity.html into normalized Gemini activity dicts."""
+    text = data.decode("utf-8", errors="replace")
+    parser = _TakeoutHTMLParser(text)
+    parser.feed(text)
+    parser.close()
+    if not parser.cards:
+        raise Refused(f"{safe(name)} does not look like a Google Takeout MyActivity HTML file; "
+                      f"read it as text with `read` and no --from")
+
+    records: list[dict] = []
+    for card in parser.cards:
+        header = _clean_inline(_html_plain_text(card["header"]))
+        caption_html = card["caption"]
+        caption_plain = _html_plain_text(caption_html)
+        body_html = card["body"]
+
+        conv_m = _GEMINI_URL_RE.search(caption_html) or _GEMINI_URL_RE.search(body_html)
+        conv_url = conv_m.group(0) if conv_m else ""
+        is_gem = (
+            "gemini" in header.lower()
+            or "bard" in header.lower()
+            or "gemini" in caption_plain.lower()
+            or "bard" in caption_plain.lower()
+            or bool(conv_url)
+        )
+        if not is_gem:
+            continue
+
+        norm_body = body_html.replace("\u202f", " ").replace("\u00a0", " ")
+        ts_m = _TAKEOUT_TS_RE.search(norm_body)
+        if ts_m:
+            ts_str = ts_m.group(1).strip()
+            before_html = body_html[:ts_m.start()]
+            after_ts = body_html[ts_m.end():]
+            after_ts = re.sub(r"^\s*<br\s*/?>\s*", "", after_ts, count=1, flags=re.I)
+        else:
+            ts_str = ""
+            before_html = body_html
+            after_ts = ""
+
+        br_parts = re.split(r"<br\s*/?>", before_html, flags=re.I)
+        first_part = br_parts[0] if br_parts else ""
+        title = _clean_inline(_html_plain_text(first_part))
+        subtitles: list[dict[str, str]] = []
+        for extra in br_parts[1:]:
+            plain = _clean_inline(_html_plain_text(extra))
+            if not plain or _ATTACHED_NOTE_RE.match(plain):
+                continue
+            # Skip lines that are only local attachment links already captured below.
+            if _extract_local_refs(extra) and plain in _extract_local_refs(extra):
+                continue
+            subtitles.append({"name": plain})
+
+        local_refs = _extract_local_refs(before_html)
+        for ref in _extract_local_refs(after_ts):
+            if ref not in local_refs:
+                local_refs.append(ref)
+
+        rec: dict = {
+            "header": header or "Gemini Apps",
+            "title": title,
+            "time": ts_str,
+            "products": ["Gemini Apps"],
+        }
+        if conv_url:
+            rec["details"] = [{"url": conv_url}]
+        if subtitles:
+            rec["subtitles"] = subtitles
+        if after_ts.strip():
+            rec["safeHtmlItem"] = [{"html": after_ts}]
+        if local_refs:
+            rec["attachedFiles"] = local_refs
+        records.append(rec)
+    return records
+
+
+def _discover_export_members(namelist: list[str]) -> tuple[list[str], str, str]:
+    """Find ChatGPT/Claude conversations.json (or sharded), or Google Takeout
+    Gemini Apps MyActivity.json / MyActivity.html inside a ZIP.
+    Returns (member_names, prefix, kind) where kind is 'json' or 'gemini_html'."""
+    # 1. ChatGPT / Claude conversations.json or conversations-NNN.json
+    if any(_CONV_MEMBER_RE.fullmatch(n) for n in namelist):
+        members, prefix = _discover_conv_members(namelist)
+        return members, prefix, "json"
+
+    def _in_gemini_apps(path_str: str) -> bool:
+        parts = [p.lower() for p in PurePosixPath(path_str).parts[:-1]]
+        return any(p in ("gemini apps", "gemini-apps", "gemini_apps", "bard") for p in parts)
+
+    def _is_activity_basename(base_lower: str, ext: str) -> bool:
+        return base_lower in (f"myactivity.{ext}", f"my activity.{ext}")
+
+    # 2. Gemini Apps JSON inside a Gemini Apps folder
+    gem_json = [n for n in namelist if n.lower().endswith(".json") and _in_gemini_apps(n)]
+    if gem_json:
+        preferred = [n for n in gem_json if _is_activity_basename(PurePosixPath(n).name.lower(), "json")]
+        chosen = sorted(preferred or gem_json)
+        prefix = PurePosixPath(chosen[0]).parent.as_posix()
+        return [chosen[0]], ("" if prefix == "." else prefix), "json"
+
+    # 3. Standalone MyActivity.json at root or in a single folder
+    myact_json = [n for n in namelist if _is_activity_basename(PurePosixPath(n).name.lower(), "json")]
+    if len(myact_json) == 1:
+        prefix = PurePosixPath(myact_json[0]).parent.as_posix()
+        return myact_json, ("" if prefix == "." else prefix), "json"
+    if len(myact_json) > 1:
+        prefixes = ", ".join(sorted(safe(PurePosixPath(p).parent.as_posix(), 80) for p in myact_json))
+        raise Refused(f"multiple MyActivity.json files found ({prefixes}) and none is under "
+                      f"'Gemini Apps'; pass --member")
+
+    # 4. Gemini Apps HTML inside a Gemini Apps folder (Takeout default format)
+    gem_html = [
+        n for n in namelist
+        if n.lower().rsplit(".", 1)[-1] in ("html", "htm")
+        and PurePosixPath(n).name.lower() != "archive_browser.html"
+        and _in_gemini_apps(n)
+    ]
+    if gem_html:
+        preferred = [
+            n for n in gem_html
+            if PurePosixPath(n).name.lower() in ("myactivity.html", "my activity.html",
+                                                 "myactivity.htm", "my activity.htm")
+        ]
+        chosen = sorted(preferred or gem_html)
+        prefix = PurePosixPath(chosen[0]).parent.as_posix()
+        return [chosen[0]], ("" if prefix == "." else prefix), "gemini_html"
+
+    # 5. Standalone MyActivity.html at root or in a single folder
+    myact_html = [
+        n for n in namelist
+        if PurePosixPath(n).name.lower() in ("myactivity.html", "my activity.html",
+                                             "myactivity.htm", "my activity.htm")
+    ]
+    if len(myact_html) == 1:
+        prefix = PurePosixPath(myact_html[0]).parent.as_posix()
+        return myact_html, ("" if prefix == "." else prefix), "gemini_html"
+    if len(myact_html) > 1:
+        prefixes = ", ".join(sorted(safe(PurePosixPath(p).parent.as_posix(), 80) for p in myact_html))
+        raise Refused(f"multiple MyActivity.html files found ({prefixes}) and none is under "
+                      f"'Gemini Apps'; pass --member")
+
+    has_gems_only = any(
+        "gemini" in [p.lower() for p in PurePosixPath(n).parts[:-1]]
+        for n in namelist
+    )
+    if has_gems_only:
+        raise Refused("no Gemini Apps activity file found in the archive (the standalone "
+                      "'Gemini' Takeout product holds Gems/settings, not chat history — "
+                      "export My Activity → Gemini Apps instead); run `inspect` to see what is inside")
+    raise Refused("no conversations.json or Gemini MyActivity.json/MyActivity.html found in "
+                  "the archive; run `inspect` to see what is inside")
+
+
+def _lookup_gemini_member(ref: str, prefix: str, all_names_set: set[str],
+                          member_index: tuple[dict[str, str], dict[str, str]]) -> str | None:
+    """Resolve a Gemini Takeout attachment reference to its ZIP member name."""
+    by_basename, by_prefix = member_index
+    cleaned = urllib.parse.unquote(ref).strip().lstrip("./")
+    base = PurePosixPath(cleaned).name
+    if not base:
+        return None
+    if prefix:
+        direct = f"{prefix}/{cleaned}"
+        if direct in all_names_set:
+            return direct
+        direct_base = f"{prefix}/{base}"
+        if direct_base in all_names_set:
+            return direct_base
+    if cleaned in all_names_set:
+        return cleaned
+    return by_basename.get(base) or by_prefix.get(base.rsplit(".", 1)[0] if "." in base else base)
+
+
+def _format_gemini_title(text: str) -> str:
+    clean = _clean_inline(text)
+    if not clean:
+        return "Untitled"
+    if len(clean) > 80:
+        cut = clean[:80]
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        clean = cut.rstrip(" .,;:") + "…"
+    return clean
+
+
+def _unpack_gemini_record(entry: dict, prefix: str, all_names_set: set[str],
+                          member_index: tuple[dict[str, str], dict[str, str]],
+                          in_zip: bool, tz: ZoneInfo) -> dict | None:
+    """Turn one Gemini Takeout activity record into structured turns and metadata."""
+    dt = _parse_dt(_first(entry, CREATED_KEYS), tz)
+    cid = _gemini_conv_id(entry)
+    raw_title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+    resp_html = _gemini_response_html(entry)
+    resp_md = _clean_body(_html_to_markdown(resp_html)) if resp_html else ""
+    att_refs = _gemini_attachments(entry)
+    subs = entry.get("subtitles") if isinstance(entry.get("subtitles"), list) else []
+
+    voice = any(
+        isinstance(s, dict) and any(
+            isinstance(s.get(k), str) and ("gemini live" in s[k].lower() or "audio" in s[k].lower())
+            for k in ("name", "value")
+        )
+        for s in subs
+    )
+
+    att_lines: list[str] = []
+    seen_att: set[str] = set()
+    for ref in att_refs:
+        member = _lookup_gemini_member(ref, prefix, all_names_set, member_index) if in_zip else None
+        raw_base = PurePosixPath(urllib.parse.unquote(ref)).name or ref
+        label = _clean_filename_part(raw_base) or "attachment"
+        ext = raw_base.rsplit(".", 1)[-1].lower() if "." in raw_base else ""
+        if ext in _AUDIO_EXTS:
+            voice = True
+        key = (member or label).lower()
+        if key in seen_att:
+            continue
+        seen_att.add(key)
+        if member:
+            shown_member = _clean_inline(member).replace("`", "'")
+            where = f", in the ZIP as `{shown_member}`"
+        elif in_zip:
+            where = ", not in the ZIP"
+        else:
+            where = ", not in the archive"
+        if ext in _IMAGE_EXTS:
+            att_lines.append(f"*[image: {label}{where}]*")
+        elif ext in _AUDIO_EXTS:
+            att_lines.append(f"*[audio: {label}{where}]*")
+        else:
+            att_lines.append(f"*[attached: {label}{where}]*" if member else f"*[attached: {label}]*")
+
+    turns: list[tuple[str, datetime | None, str, bool]] = []
+    if raw_title.startswith(_GEMINI_CANVAS_PREFIX):
+        ctitle = raw_title[len(_GEMINI_CANVAS_PREFIX):].strip()
+        canvas_bits: list[str] = []
+        if ctitle:
+            canvas_bits.append(f"**[Gemini Canvas: {_clean_inline(ctitle)}]**")
+        for s in subs:
+            if isinstance(s, dict):
+                val = s.get("name") or s.get("value")
+                if isinstance(val, str) and val.strip() and not _ATTACHED_NOTE_RE.match(val.strip()):
+                    canvas_bits.append(val.strip())
+        if resp_md:
+            canvas_bits.append(resp_md)
+        canvas_bits.extend(att_lines)
+        body_text = _clean_body("\n\n".join(b for b in canvas_bits if b and b.strip()))
+        if not body_text:
+            return None
+        turns.append(("assistant", dt, body_text, voice))
+        return {"dt": dt, "cid": cid, "is_canvas": True, "title_hint": ctitle or "Gemini Canvas",
+                "turns": turns}
+
+    is_prompt = bool(_GEMINI_PROMPT_PREFIX_RE.match(raw_title))
+    prompt = _GEMINI_PROMPT_PREFIX_RE.sub("", raw_title, count=1).strip() if is_prompt else raw_title.strip()
+    if not prompt:
+        for s in subs:
+            if isinstance(s, dict):
+                val = s.get("value") or s.get("name")
+                if isinstance(val, str) and val.strip() and not _ATTACHED_NOTE_RE.match(val.strip()):
+                    prompt = val.strip()
+                    break
+
+    if not is_prompt and not resp_md and not att_lines:
+        return None
+
+    user_bits: list[str] = []
+    if prompt:
+        user_bits.append(prompt)
+    user_bits.extend(att_lines)
+    user_text = _clean_body("\n\n".join(b for b in user_bits if b and b.strip()))
+    if user_text:
+        turns.append(("user", dt, user_text, voice))
+    if resp_md:
+        turns.append(("assistant", dt, resp_md, False))
+    if not turns:
+        return None
+    return {"dt": dt, "cid": cid, "is_canvas": False, "title_hint": prompt or "Gemini activity",
+            "turns": turns}
+
+
+def _group_gemini_activities(records: list[dict], prefix: str, all_names_set: set[str],
+                             member_index: tuple[dict[str, str], dict[str, str]],
+                             in_zip: bool, tz: ZoneInfo) -> tuple[list[dict], int, int]:
+    """Group Gemini Takeout activity records into conversations.
+    Returns (grouped_convs, raw_gemini_count, skipped_empty_count)."""
+    gemini_raw = [r for r in records if _is_gemini_record(r)]
+    events: list[tuple[int, dict]] = []
+    skipped_empty = 0
+    for idx, rec in enumerate(gemini_raw):
+        parsed = _unpack_gemini_record(rec, prefix, all_names_set, member_index, in_zip, tz)
+        if parsed is None:
+            skipped_empty += 1
+            continue
+        events.append((idx, parsed))
+
+    # Attach orphan Canvas items (which lack a conversation URL) to the nearest
+    # adjacent prompt that carries a conversation ID within 5 minutes.
+    for pos, (_idx, ev) in enumerate(events):
+        if not ev["is_canvas"] or ev["cid"] is not None:
+            continue
+        for dist in range(1, 4):
+            linked = None
+            for cand_pos in (pos - dist, pos + dist):
+                if 0 <= cand_pos < len(events):
+                    cand = events[cand_pos][1]
+                    if cand["cid"] is None:
+                        continue
+                    if ev["dt"] and cand["dt"]:
+                        if abs((ev["dt"] - cand["dt"]).total_seconds()) > _GEMINI_CANVAS_LINK_GAP_SECS:
+                            continue
+                    linked = cand["cid"]
+                    break
+            if linked:
+                ev["cid"] = linked
+                break
+
+    by_cid: dict[str, list[tuple[int, dict]]] = {}
+    orphans_dated: list[tuple[int, dict]] = []
+    orphans_undated: list[tuple[int, dict]] = []
+    for item in events:
+        cid = item[1]["cid"]
+        if cid:
+            by_cid.setdefault(cid, []).append(item)
+        elif item[1]["dt"] is not None:
+            orphans_dated.append(item)
+        else:
+            orphans_undated.append(item)
+
+    grouped: list[dict] = []
+
+    def _build_conv(items: list[tuple[int, dict]], cid: str, grouped_by: str) -> dict:
+        ordered = sorted(
+            items,
+            key=lambda it: (0, it[1]["dt"].timestamp(), it[0]) if it[1]["dt"] else (1, 0.0, it[0]),
+        )
+        turns: list[tuple[str, datetime | None, str, bool]] = []
+        for _orig, ev in ordered:
+            turns.extend(ev["turns"])
+        first_prompt = next((ev for _orig, ev in ordered if not ev["is_canvas"]), ordered[0][1])
+        title = _format_gemini_title(first_prompt["title_hint"])
+        dts = [ev["dt"] for _orig, ev in ordered if ev["dt"] is not None]
+        return {
+            "id": cid,
+            "title": title,
+            "created": dts[0] if dts else None,
+            "updated": dts[-1] if len(dts) > 1 and dts[-1] != dts[0] else None,
+            "grouped_by": grouped_by,
+            "turns": turns,
+        }
+
+    for cid, items in by_cid.items():
+        grouped.append(_build_conv(items, cid, "conversation_id"))
+
+    if orphans_dated:
+        orphans_dated.sort(key=lambda it: (it[1]["dt"].timestamp(), it[0]))
+        session: list[tuple[int, dict]] = [orphans_dated[0]]
+        for item in orphans_dated[1:]:
+            prev_dt = session[-1][1]["dt"]
+            curr_dt = item[1]["dt"]
+            if (curr_dt - prev_dt).total_seconds() > _GEMINI_SESSION_GAP_SECS:
+                grouped.append(_build_conv(session, "", "session"))
+                session = [item]
+            else:
+                session.append(item)
+        grouped.append(_build_conv(session, "", "session"))
+
+    for item in orphans_undated:
+        grouped.append(_build_conv([item], "", "activity"))
+
+    return grouped, len(gemini_raw), skipped_empty
+
+
 def unpack(source: Path, out_dir: Path, *, owner: str = "Me", tz_name: str = "UTC",
            service: str | None = None, member: str | None = None,
            all_branches: bool = False, force: bool = False) -> dict:
-    """Turn a ChatGPT or Claude export (ZIP or plain JSON) into one Markdown
-    page per conversation under ``out_dir/<year>/`` plus ``Index <year>.md``.
-    Reads the archive in memory; extracts no file; never deletes existing files
-    or silently overwrites a page the owner edited."""
+    """Turn a ChatGPT, Claude or Gemini export (ZIP, plain JSON, or Takeout
+    MyActivity HTML) into one Markdown page per conversation under
+    ``out_dir/<year>/`` plus ``Index <year>.md``. Reads the archive in memory;
+    extracts no file; never deletes existing files or silently overwrites a
+    page the owner edited."""
     try:
         tz = ZoneInfo(tz_name)
     except (ZoneInfoNotFoundError, KeyError, ValueError):
@@ -906,6 +1854,9 @@ def unpack(source: Path, out_dir: Path, *, owner: str = "Me", tz_name: str = "UT
     member_list: list[str] = []
     entries_count: int | None = None
     convs: list[dict] = []
+    prefix = ""
+    all_names_set: set[str] = set()
+    export_kind = "json"
 
     if is_zip:
         report = inspect(source)
@@ -915,59 +1866,101 @@ def unpack(source: Path, out_dir: Path, *, owner: str = "Me", tz_name: str = "UT
         entries_count = len(report["entries"])
         with zipfile.ZipFile(source) as zf:
             all_names = [i.filename for i in zf.infolist() if not i.is_dir()]
+            all_names_set = set(all_names)
             member_index = _build_member_index(all_names)
             if member:
                 member_list = [member]
                 prefix = PurePosixPath(member).parent.as_posix()
                 prefix = "" if prefix == "." else prefix
+                ext = member.lower().rsplit(".", 1)[-1] if "." in member else ""
+                export_kind = "gemini_html" if ext in ("html", "htm") else "json"
             else:
-                member_list, prefix = _discover_conv_members(all_names)
+                member_list, prefix, export_kind = _discover_export_members(all_names)
 
-            asset_map_candidates = [f"{prefix}/conversation_asset_file_names.json" if prefix
-                                    else "conversation_asset_file_names.json",
-                                    "conversation_asset_file_names.json"]
-            for cand in asset_map_candidates:
-                if cand in all_names:
-                    raw_names = _read_zip_member(zf, cand)
-                    try:
-                        parsed_names = json.loads(raw_names.decode("utf-8", errors="replace"))
-                        if isinstance(parsed_names, dict):
-                            names = parsed_names
-                    except (json.JSONDecodeError, RecursionError):
-                        names = {}
-                    break
+            if export_kind == "json":
+                asset_map_candidates = [f"{prefix}/conversation_asset_file_names.json" if prefix
+                                        else "conversation_asset_file_names.json",
+                                        "conversation_asset_file_names.json"]
+                for cand in asset_map_candidates:
+                    if cand in all_names:
+                        raw_names = _read_zip_member(zf, cand)
+                        try:
+                            parsed_names = json.loads(raw_names.decode("utf-8", errors="replace"))
+                            if isinstance(parsed_names, dict):
+                                names = parsed_names
+                        except (json.JSONDecodeError, RecursionError):
+                            names = {}
+                        break
 
-            for nm in member_list:
-                convs.extend(conversations(_read_zip_member(zf, nm), nm))
+                for nm in member_list:
+                    convs.extend(conversations(_read_zip_member(zf, nm), nm))
+            else:
+                for nm in member_list:
+                    convs.extend(_parse_gemini_html_activities(_read_zip_member(zf, nm), nm))
     else:
         if member:
             raise Refused(f"{source} is not a ZIP, so it has no member {safe(member)!r}")
         data, nm, digest = member_bytes(source, None)
         member_list = [nm]
         member_index = ({}, {})
-        convs = conversations(data, nm)
+        ext = nm.lower().rsplit(".", 1)[-1] if "." in nm else ""
+        if ext in ("html", "htm"):
+            export_kind = "gemini_html"
+            convs = _parse_gemini_html_activities(data, nm)
+        else:
+            convs = conversations(data, nm)
+
+    has_chatgpt = any(isinstance(c.get("mapping"), dict) for c in convs)
+    has_claude = any(isinstance(c.get("chat_messages"), list) for c in convs)
+    in_gemini_path = any(
+        any(p.lower() in ("gemini apps", "gemini-apps", "gemini_apps", "bard")
+            for p in PurePosixPath(m).parts[:-1])
+        for m in member_list
+    )
+    is_gemini = (
+        not has_chatgpt
+        and not has_claude
+        and (export_kind == "gemini_html" or _is_gemini_activity_list(convs) or in_gemini_path)
+    )
 
     if service:
         svc = _clean_inline(service) or "AI"
-    elif any(isinstance(c.get("mapping"), dict) for c in convs):
+    elif has_chatgpt:
         svc = "ChatGPT"
-    elif any(isinstance(c.get("chat_messages"), list) for c in convs):
+    elif has_claude:
         svc = "Claude"
+    elif is_gemini:
+        svc = "Gemini"
     else:
         svc = "AI"
     assistant_name = svc if svc != "AI" else "Assistant"
 
     prepared: list[tuple[datetime | None, int, dict, list[tuple[str, datetime | None, str, bool]], int]] = []
     skipped_empty = 0
-    for idx, c in enumerate(convs):
-        msgs, other = _unpack_messages(c, names, member_index, is_zip, tz, all_branches)
-        if not msgs:
-            skipped_empty += 1
-            continue
-        made = _parse_dt(_first(c, CREATED_KEYS), tz)
-        if made is None:
-            made = next((m[1] for m in msgs if m[1] is not None), None)
-        prepared.append((made, idx, c, msgs, other))
+    activity_records: int | None = None
+    grouped_counts: dict[str, int] | None = None
+    total_conversations = len(convs)
+
+    if is_gemini:
+        grouped_convs, raw_gem_count, skipped_empty = _group_gemini_activities(
+            convs, prefix, all_names_set, member_index, is_zip, tz
+        )
+        activity_records = raw_gem_count
+        total_conversations = len(grouped_convs)
+        grouped_counts = {"conversation_id": 0, "session": 0, "activity": 0}
+        for idx, gc in enumerate(grouped_convs):
+            grouped_counts[gc["grouped_by"]] = grouped_counts.get(gc["grouped_by"], 0) + 1
+            prepared.append((gc["created"], idx, gc, gc["turns"], 0))
+    else:
+        for idx, c in enumerate(convs):
+            msgs, other = _unpack_messages(c, names, member_index, is_zip, tz, all_branches)
+            if not msgs:
+                skipped_empty += 1
+                continue
+            made = _parse_dt(_first(c, CREATED_KEYS), tz)
+            if made is None:
+                made = next((m[1] for m in msgs if m[1] is not None), None)
+            prepared.append((made, idx, c, msgs, other))
 
     prepared.sort(key=lambda item: (0, item[0].timestamp(), item[1]) if item[0] else (1, 0.0, item[1]))
 
@@ -1015,18 +2008,30 @@ def unpack(source: Path, out_dir: Path, *, owner: str = "Me", tz_name: str = "UT
             front.append(f"conversation_id: {cid}")
         if made:
             front.append(f"created: {made:%Y-%m-%d}")
-        upd = _parse_dt(_first(c, UPDATED_KEYS), tz)
+        raw_upd = c.get("updated") if isinstance(c.get("updated"), datetime) else _first(c, UPDATED_KEYS)
+        upd = raw_upd if isinstance(raw_upd, datetime) else _parse_dt(raw_upd, tz)
         if upd:
             front.append(f"updated: {upd:%Y-%m-%d}")
 
         when_human = f"{made:%B} {made.day}, {made:%Y}" if made else "undated"
         msg_word = "message" if len(msgs) == 1 else "messages"
+        if c.get("grouped_by") in ("session", "activity"):
+            intro_line = (
+                f"*{svc} activity, {when_human} (grouped from activity records without a "
+                f"conversation ID). {len(msgs)} {msg_word}"
+                f"{', partly spoken' if voice else ''}. A record of what was said then, "
+                f"not of what is true now.*"
+            )
+        else:
+            intro_line = (
+                f"*An old {svc} conversation, {when_human}. {len(msgs)} {msg_word}"
+                f"{', partly spoken' if voice else ''}. A record of what was said then, "
+                f"not of what is true now.*"
+            )
         body_lines = [
             f"# {title}",
             "",
-            f"*An old {svc} conversation, {when_human}. {len(msgs)} {msg_word}"
-            f"{', partly spoken' if voice else ''}. A record of what was said then, "
-            f"not of what is true now.*",
+            intro_line,
             "",
         ]
         opening = ""
@@ -1094,13 +2099,13 @@ def unpack(source: Path, out_dir: Path, *, owner: str = "Me", tz_name: str = "UT
     dated = [r[1] for r in rows if r[1] is not None]
     years = sorted({d.year for d in dated})
     undated_count = sum(1 for r in rows if r[1] is None)
-    return {
+    result = {
         "source": safe(str(source), 300),
         "service": svc,
         "sha256": digest,
         "members": [safe(m, 300) for m in member_list],
         "out_dir": str(out_dir),
-        "conversations": len(convs),
+        "conversations": total_conversations,
         "pages": len(rows),
         "skipped_empty": skipped_empty,
         "written": counts["written"],
@@ -1117,6 +2122,10 @@ def unpack(source: Path, out_dir: Path, *, owner: str = "Me", tz_name: str = "UT
         "other_branch_messages": other_branch_total,
         "entries": entries_count,
     }
+    if activity_records is not None:
+        result["activity_records"] = activity_records
+        result["grouped_by"] = grouped_counts
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1172,6 +2181,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{summary_out['service']} export (sha256 {summary_out['sha256'][:12]}…): "
                       f"{summary_out['pages']} of {summary_out['conversations']} conversations unpacked "
                       f"({span}) into {summary_out['out_dir']}")
+                if "activity_records" in summary_out:
+                    gb = summary_out.get("grouped_by") or {}
+                    parts = []
+                    if gb.get("conversation_id"):
+                        parts.append(f"{gb['conversation_id']} by conversation ID")
+                    if gb.get("session"):
+                        parts.append(f"{gb['session']} by time session")
+                    if gb.get("activity"):
+                        parts.append(f"{gb['activity']} undated")
+                    detail = f" ({', '.join(parts)})" if parts else ""
+                    print(f"activity records: {summary_out['activity_records']} read{detail}")
                 print(f"files: {summary_out['written']} written, {summary_out['updated']} updated, "
                       f"{summary_out['unchanged']} unchanged"
                       + (f", {summary_out['overwritten']} overwritten" if summary_out["overwritten"] else "")

@@ -157,6 +157,14 @@ def main() -> int:
          "archived by the Wayback Machine on 2026-09-12"),
         ("(text) Claude's steps are said to come from the live page, with its date",
          "the live article, read on 2026-11-17"),
+        ("(text) Gemini's steps come from live Google Help articles with date and Takeout path",
+         "read on 2026-12-02"),
+        ("(text) Gemini points to My Activity -> Gemini Apps, not the standalone Gemini product",
+         "check **Gemini Apps**"),
+        ("(text) several histories sit side by side under Imports/<Service>/",
+         "`Imports/ChatGPT/`, `Imports/Claude/`, `Imports/Gemini/`"),
+        ("(text) conflicts cover two AIs disagreeing about the owner",
+         "if two AIs disagree about the owner"),
         ("(text) the pasted reply is kept as a filtered copy, labelled so", "**filtered copy**"),
         ("(text) a credential in a pasted reply is left out, by kind", "[left out: a credential]"),
         ("(text) unconsented sensitive detail is left out, pending the person's word",
@@ -171,9 +179,15 @@ def main() -> int:
           ("--ledger" in text, "Never write one note per conversation" in text), (False, False))
     check("(text) the pasted reply is never said to be saved unchanged",
           ("Save the reply, unchanged" in text, "Keep it as it came" in text), (False, False))
-    check("(text) both official export pages are cited",
+    check("(text) all three official export pages are cited",
           ("help.openai.com/en/articles/7260999" in text,
-           "support.claude.com/en/articles/9450526" in text), (True, True))
+           "support.claude.com/en/articles/9450526" in text,
+           "support.google.com/accounts/answer/3024190" in text,
+           "support.google.com/gemini/answer/13594961" in text), (True, True, True, True))
+    build_text = (ROOT / "docs" / "library" / "skills" / "loam-finding-something-to-build" / "SKILL.md").read_text()
+    check("(text) loam-finding-something-to-build notes that imported history shows only what went to an AI",
+          ("Imported history shows only what they brought to an AI" in build_text,
+           "things they never asked an AI about" in build_text), (True, True))
 
     # -- an extraction reply, pasted back ------------------------------------------------
     reply = TMP / "From ChatGPT.md"
@@ -793,6 +807,316 @@ def main() -> int:
           (pc, pe, json.loads(po)["service"], json.loads(po)["pages"],
            (claude_plain_out / "Index 2025.md").is_file()),
           (0, "", "Claude", 2, True))
+
+    # -- unpack: Gemini Google Takeout (MyActivity.json, MyActivity.html, standalone) --------
+    # Synthetic fixture modeled on Google Takeout's Takeout/My Activity/Gemini Apps/ schema
+    # (activity array, newest-first, Prompted/Canvas titles, safeHtmlItem, details/titleUrl,
+    # attachedFiles/imageFile; untested on a real Google Takeout file).
+    google_key = "AIzaSyD1234567890abcdefghijklmnopqrstuv"
+    gemini_records = [
+        # Newest-first order, as Google Takeout exports MyActivity.json
+        {
+            "header": "Gemini Apps",
+            "title": "Prompted Which train goes from Milan to Florence?",
+            "time": "2026-02-14T18:00:00.000Z",
+            "products": ["Gemini Apps"],
+            "safeHtmlItem": [{"html": "<p>Frecciarossa runs direct in under two hours.</p>"}],
+        },
+        {
+            "header": "Gemini Apps",
+            "title": "Prompted And how early should I book it?",
+            "time": "2026-02-14T15:10:00.000Z",
+            "products": ["Gemini Apps"],
+            "safeHtmlItem": [{"html": "<p>Two to four weeks ahead for the best fares.</p>"}],
+        },
+        {
+            "header": "Gemini Apps",
+            "title": "Prompted Planning a spring trip to Italy",
+            "time": "2026-02-14T15:00:00.000Z",
+            "products": ["Gemini Apps"],
+            "safeHtmlItem": [{"html": "<p>Start in Milan and head south to Florence.</p>"}],
+        },
+        {
+            "header": "Gemini Apps",
+            "title": f"Prompted Rotate key {google_key} and {SECRET}",
+            "titleUrl": "https://gemini.google.com/app/c/99887766aabb",
+            "time": "2025-11-05T20:00:00.000Z",
+            "products": ["Gemini Apps"],
+            "attachedFiles": [f"creds-{SECRET}.txt"],
+            "safeHtmlItem": [
+                {"html": f"<p>Revoke <code>{google_key}</code> right away.</p>"}
+            ],
+        },
+        # Pure feedback noise (no prompt/response) -> skipped cleanly
+        {
+            "header": "Gemini Apps",
+            "title": "Gave feedback on Gemini Apps",
+            "time": "2025-07-10T16:15:00.000Z",
+            "products": ["Gemini Apps"],
+        },
+        # Non-Gemini record mixed in -> ignored
+        {
+            "header": "Search",
+            "title": "Searched for unrelated query",
+            "time": "2025-07-10T16:12:00.000Z",
+            "products": ["Search"],
+        },
+        # Conversation abcd1234ef56: second turn (newer) + adjacent orphan Canvas + first turn
+        {
+            "header": "Gemini Apps",
+            "title": "Prompted Give me a short Python helper to log watering dates",
+            "time": "2025-07-10T16:05:00.000Z",
+            "products": ["Gemini Apps"],
+            "details": [{"url": "https://gemini.google.com/app/abcd1234ef56"}],
+            "safeHtmlItem": [{
+                "html": (
+                    "<p>Here is a tiny helper:</p>"
+                    '<pre><code class="language-python">def log_water(day):\n    print(day)\n</code></pre>'
+                    "<ul><li>Run daily</li><li>Check soil first</li></ul>"
+                    '<script>alert("never")</script>'
+                    '<p><a href="javascript:alert(1)">bad link</a> and '
+                    '<a href="https://example.com/garden">guide</a></p>'
+                )
+            }],
+        },
+        {
+            "header": "Gemini Apps",
+            "title": "Created Gemini Canvas titled Garden Schedule",
+            "time": "2025-07-10T16:03:00.000Z",
+            "products": ["Gemini Apps"],
+            "subtitles": [{"name": "Monday: water basil. Thursday: feed tomatoes."}],
+        },
+        {
+            "header": "Gemini Apps",
+            "title": "Prompted Can I grow basil next to tomatoes?",
+            "time": "2025-07-10T16:00:00.000Z",
+            "products": ["Gemini Apps"],
+            "details": [{"url": "https://gemini.google.com/app/abcd1234ef56"}],
+            "attachedFiles": ["soil-chart-1122aabb.pdf", "voice-note-7788.wav"],
+            "imageFile": "garden-photo-3344ccdd.jpg",
+            "safeHtmlItem": [{"html": "<p><strong>Yes</strong>, basil and tomatoes pair well.</p>"}],
+        },
+    ]
+    gemini_zip = make_zip(TMP / "takeout-gemini.zip", {
+        "Takeout/archive_browser.html": b"<html><body>Takeout overview</body></html>",
+        "Takeout/My Activity/Search/MyActivity.json": json.dumps([
+            {"header": "Search", "title": "Searched for weather", "time": "2025-07-01T12:00:00Z",
+             "products": ["Search"]}
+        ]).encode(),
+        "Takeout/My Activity/Gemini Apps/MyActivity.json": json.dumps(gemini_records).encode(),
+        "Takeout/My Activity/Gemini Apps/garden-photo-3344ccdd.jpg": b"\xff\xd8\xff\xe0" + b"JPG" * 8,
+        "Takeout/My Activity/Gemini Apps/soil-chart-1122aabb.pdf": b"%PDF-1.4\n",
+        "Takeout/My Activity/Gemini Apps/voice-note-7788.wav": b"RIFF\x00\x00\x00\x00WAVE",
+        "Takeout/tools/run.sh": b"#!/bin/sh\necho never\n",
+    })
+    gem_before = sha(gemini_zip)
+    ic, io_out, _ = run("inspect", gemini_zip, "--json")
+    gem_inspect = json.loads(io_out)
+    check("inspect passes on a Gemini Takeout ZIP and marks a stray script never-open",
+          (ic, gem_inspect["safe"], gem_inspect["sha256"],
+           {e["name"]: e.get("kind") for e in gem_inspect["entries"]}["Takeout/tools/run.sh"]),
+          (0, True, gem_before, "never-open"))
+
+    # list & read work directly on MyActivity.json inside the Takeout ZIP
+    gem_member = "Takeout/My Activity/Gemini Apps/MyActivity.json"
+    lc, lo, _ = run("list", gemini_zip, "--member", gem_member, "--json")
+    lrows = json.loads(lo)["conversations"]
+    rc, ro, _ = run("read", gemini_zip, "--member", gem_member, "--from", "3", "--to", "3")
+    check("list and read work on Gemini MyActivity.json with titles, dates, ids and redaction",
+          (lc, rc, len(lrows), lrows[8]["title"], lrows[8]["id"], lrows[8]["created"],
+           lrows[8]["messages"], google_key in ro, SECRET in ro, "[redacted]" in ro),
+          (0, 0, 9, "Can I grow basil next to tomatoes?", "abcd1234ef56", "2025-07-10",
+           2, False, False, True))
+
+    # unpack Gemini Takeout ZIP (ignores Search/MyActivity.json and archive_browser.html)
+    imports_root = TMP / "Imports"
+    gemini_out = imports_root / "Gemini"
+    gc, go, ge = run("unpack", gemini_zip, gemini_out,
+                     "--owner", "Sam", "--tz", "America/Los_Angeles", "--json")
+    gmeta = json.loads(go)
+    check("unpack picks Gemini Apps/MyActivity.json, groups by conv ID + 30-min sessions, skips noise",
+          (gc, ge, gmeta["service"], gmeta["members"], gmeta["conversations"], gmeta["pages"],
+           gmeta["activity_records"], gmeta["grouped_by"], gmeta["skipped_empty"],
+           gmeta["years"], gmeta["redactions"] >= 4, gmeta["skipped_edited"]),
+          (0, "", "Gemini", [gem_member], 4, 4, 8,
+           {"conversation_id": 2, "session": 2, "activity": 0}, 1,
+           [2025, 2026], True, []))
+
+    gem_files = sorted(p.relative_to(gemini_out).as_posix()
+                       for p in gemini_out.rglob("*") if p.is_file())
+    check("Gemini unpack writes only Markdown pages and yearly indexes, never extracting binaries",
+          (all(p.endswith(".md") for p in gem_files), sha(gemini_zip) == gem_before),
+          (True, True))
+
+    gem_garden = (gemini_out / "2025" / "2025-07-10 Can I grow basil next to tomatoes.md").read_text(encoding="utf-8")
+    gem_italy = (gemini_out / "2026" / "2026-02-14 Planning a spring trip to Italy.md").read_text(encoding="utf-8")
+    gem_idx_2025 = (gemini_out / "Index 2025.md").read_text(encoding="utf-8")
+    gem_idx_2026 = (gemini_out / "Index 2026.md").read_text(encoding="utf-8")
+    check("Gemini conversation page stitches turns chronologically, attaches Canvas, renders Markdown, "
+          "names ZIP media, drops script/javascript links",
+          ("conversation_id: abcd1234ef56" in gem_garden,
+           "**Sam** · 2025-07-10 09:00" in gem_garden,
+           "**Gemini** · 2025-07-10 09:00" in gem_garden,
+           "**Yes**, basil and tomatoes pair well." in gem_garden,
+           "*[image: garden-photo-3344ccdd.jpg, in the ZIP as `Takeout/My Activity/Gemini Apps/garden-photo-3344ccdd.jpg`]*" in gem_garden,
+           "*[attached: soil-chart-1122aabb.pdf, in the ZIP as `Takeout/My Activity/Gemini Apps/soil-chart-1122aabb.pdf`]*" in gem_garden,
+           "*[audio: voice-note-7788.wav, in the ZIP as `Takeout/My Activity/Gemini Apps/voice-note-7788.wav`]*" in gem_garden,
+           "partly spoken" in gem_garden,
+           "**[Gemini Canvas: Garden Schedule]**" in gem_garden,
+           "Monday: water basil. Thursday: feed tomatoes." in gem_garden,
+           "```python\ndef log_water(day):\n    print(day)\n```" in gem_garden,
+           "- Run daily" in gem_garden,
+           "[guide](https://example.com/garden)" in gem_garden,
+           "alert(" in gem_garden,
+           "javascript:" in gem_garden,
+           gem_garden.index("Can I grow basil") < gem_garden.index("Garden Schedule") < gem_garden.index("Python helper")),
+          (True,) * 13 + (False, False, True))
+    check("Gemini records without a conversation ID group by 30-min session with honest subtitle",
+          ("grouped from activity records without a conversation ID" in gem_italy,
+           "Planning a spring trip to Italy" in gem_italy,
+           "And how early should I book it?" in gem_italy,
+           "Milan to Florence" in gem_italy,
+           "[[2026/2026-02-14 Which train goes from Milan to Florence|Which train goes from Milan to Florence?]]" in gem_idx_2026,
+           "[[2025/2025-07-10 Can I grow basil next to tomatoes|Can I grow basil next to tomatoes?]]" in gem_idx_2025),
+          (True, True, True, False, True, True))
+
+    all_gem_text = "\n".join(p.read_text(encoding="utf-8") for p in gemini_out.rglob("*.md"))
+    check("Gemini redacts Google keys and secrets across pages, frontmatter, filenames, indexes and stdout",
+          (google_key in all_gem_text, SECRET in all_gem_text,
+           google_key in "\n".join(gem_files), SECRET in "\n".join(gem_files),
+           google_key in go, SECRET in go),
+          (False,) * 6)
+
+    # Idempotency & owner-edit protection for Gemini
+    gem_garden_path = gemini_out / "2025" / "2025-07-10 Can I grow basil next to tomatoes.md"
+    gem_mtime = gem_garden_path.stat().st_mtime_ns
+    gc2, go2, _ = run("unpack", gemini_zip, gemini_out,
+                      "--owner", "Sam", "--tz", "America/Los_Angeles", "--json")
+    gmeta2 = json.loads(go2)
+    check("re-running Gemini unpack is idempotent: 0 written, 0 updated, all unchanged, mtime preserved",
+          (gc2, gmeta2["written"], gmeta2["updated"], gmeta2["unchanged"],
+           gmeta2["skipped_edited"], gem_garden_path.stat().st_mtime_ns == gem_mtime),
+          (0, 0, 0, 6, [], True))
+
+    gem_note = "\nOwner note: planted sweet basil in May.\n"
+    gem_garden_path.write_text(gem_garden_path.read_text(encoding="utf-8") + gem_note, encoding="utf-8")
+    gem_about = gemini_out / "About this archive.md"
+    gem_about.write_text("# About this archive\nGemini Takeout archive.\n", encoding="utf-8")
+    gemini_records_v2 = list(gemini_records) + [{
+        "header": "Gemini Apps",
+        "title": "Prompted Also check Florence to Rome trains",
+        "time": "2026-02-14T18:10:00.000Z",
+        "products": ["Gemini Apps"],
+        "safeHtmlItem": [{"html": "<p>Direct high-speed trains take 90 minutes.</p>"}],
+    }]
+    gemini_zip_v2 = make_zip(TMP / "takeout-gemini-v2.zip", {
+        "Takeout/My Activity/Gemini Apps/MyActivity.json": json.dumps(gemini_records_v2).encode(),
+        "Takeout/My Activity/Gemini Apps/garden-photo-3344ccdd.jpg": b"\xff\xd8\xff\xe0" + b"JPG" * 8,
+    })
+    gc3, go3, _ = run("unpack", gemini_zip_v2, gemini_out,
+                      "--owner", "Sam", "--tz", "America/Los_Angeles")
+    milan_page = (gemini_out / "2026" / "2026-02-14 Which train goes from Milan to Florence.md").read_text(encoding="utf-8")
+    check("Gemini re-run on newer export updates unedited pages, keeps About this archive.md, "
+          "and leaves owner-edited page untouched while naming it",
+          (gc3, gem_note in gem_garden_path.read_text(encoding="utf-8"), gem_about.exists(),
+           "Direct high-speed trains take 90 minutes." in milan_page,
+           "2025/2025-07-10 Can I grow basil next to tomatoes.md" in go3,
+           "activity records:" in go3),
+          (0, True, True, True, True, True))
+
+    # Gemini Takeout default HTML format (MyActivity.html in ZIP and standalone)
+    gemini_html_doc = f"""<!DOCTYPE html><html><head><style>body{{font-family:sans-serif}}</style></head><body>
+    <div class="outer-cell mdl-cell mdl-cell--12-col mdl-shadow--2dp">
+      <div class="mdl-grid">
+        <div class="header-cell mdl-cell mdl-cell--12-col"><p class="mdl-typography--title">Gemini Apps<br></p></div>
+        <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">
+          Prompted How do I brew cold brew coffee?<br>
+          Attached 1 file.<br><a href="beans-1234abcd.jpg">beans-1234abcd.jpg</a><br>
+          Jul 10, 2025, 4:00:00\u202fPM UTC<br>
+          <p>Use a 1:8 coarse grind ratio and steep for <b>14 hours</b>. Never share {google_key}.</p>
+        </div>
+        <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1 mdl-typography--text-right"></div>
+        <div class="content-cell mdl-cell mdl-cell--12-col mdl-typography--caption">
+          <b>Products:</b><br>&emsp;Gemini Apps<br>
+          <b>Details:</b><br>&emsp;<a href="https://gemini.google.com/app/cafe12345678">https://gemini.google.com/app/cafe12345678</a><br>
+        </div>
+      </div>
+    </div>
+    <div class="outer-cell mdl-cell mdl-cell--12-col mdl-shadow--2dp">
+      <div class="mdl-grid">
+        <div class="header-cell mdl-cell mdl-cell--12-col"><p class="mdl-typography--title">Gemini Apps<br></p></div>
+        <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">
+          Prompted Best mug for iced coffee?<br>
+          14 Aug 2026, 08:52:44 BST<br>
+          <p>Double-walled glass keeps condensation off the desk.</p>
+        </div>
+        <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1 mdl-typography--text-right"></div>
+        <div class="content-cell mdl-cell mdl-cell--12-col mdl-typography--caption">
+          <b>Products:</b><br>&emsp;Gemini Apps<br>
+        </div>
+      </div>
+    </div>
+    </body></html>"""
+    gemini_html_zip = make_zip(TMP / "takeout-gemini-html.zip", {
+        "Takeout/archive_browser.html": b"<html><body>Browser</body></html>",
+        "Takeout/My Activity/Gemini Apps/MyActivity.html": gemini_html_doc.encode("utf-8"),
+        "Takeout/My Activity/Gemini Apps/beans-1234abcd.jpg": b"\xff\xd8\xff\xe0" + b"JPG" * 4,
+    })
+    gem_html_out = TMP / "unpacked-gemini-html"
+    hc, ho, he = run("unpack", gemini_html_zip, gem_html_out,
+                     "--owner", "Sam", "--tz", "America/Los_Angeles", "--json")
+    hmeta = json.loads(ho)
+    coffee_page = (gem_html_out / "2025" / "2025-07-10 How do I brew cold brew coffee.md").read_text(encoding="utf-8")
+    mug_page = (gem_html_out / "2026" / "2026-08-14 Best mug for iced coffee.md").read_text(encoding="utf-8")
+    check("unpack handles default Google Takeout MyActivity.html inside a ZIP (US/UK dates, attachments, redaction)",
+          (hc, he, hmeta["service"], hmeta["pages"], hmeta["years"], hmeta["redactions"],
+           "conversation_id: cafe12345678" in coffee_page,
+           "**Sam** · 2025-07-10 09:00" in coffee_page,
+           "**14 hours**" in coffee_page,
+           "*[image: beans-1234abcd.jpg, in the ZIP as `Takeout/My Activity/Gemini Apps/beans-1234abcd.jpg`]*" in coffee_page,
+           google_key in coffee_page,
+           "**Sam** · 2026-08-14 00:52" in mug_page,
+           "grouped from activity records without a conversation ID" in mug_page),
+          (0, "", "Gemini", 2, [2025, 2026], 1, True, True, True, True, False, True, True))
+
+    # Standalone MyActivity.json and MyActivity.html unpack directly
+    standalone_gem_json = TMP / "MyActivity.json"
+    standalone_gem_json.write_text(json.dumps(gemini_records), encoding="utf-8")
+    sj_out = TMP / "unpacked-gem-standalone-json"
+    sjc, sjo, sje = run("unpack", standalone_gem_json, sj_out, "--owner", "Sam", "--json")
+    standalone_gem_html = TMP / "MyActivity.html"
+    standalone_gem_html.write_text(gemini_html_doc, encoding="utf-8")
+    sh_out = TMP / "unpacked-gem-standalone-html"
+    shc, sho, she = run("unpack", standalone_gem_html, sh_out, "--owner", "Sam", "--json")
+    check("unpack handles standalone Gemini MyActivity.json and MyActivity.html files",
+          (sjc, sje, json.loads(sjo)["service"], json.loads(sjo)["pages"],
+           shc, she, json.loads(sho)["service"], json.loads(sho)["pages"]),
+          (0, "", "Gemini", 4, 0, "", "Gemini", 2))
+
+    # Takeout ZIP with standalone Gemini product (Gems only) and non-Takeout HTML are refused cleanly
+    gems_only_zip = make_zip(TMP / "takeout-gems-only.zip", {
+        "Takeout/Gemini/gems.json": b'[{"name": "Editor"}]',
+    })
+    goc, _, goe = run("unpack", gems_only_zip, TMP / "out-gems-only")
+    non_takeout_html = TMP / "chat-only.html"
+    non_takeout_html.write_text("<html><body><p>Not a Takeout file.</p></body></html>", encoding="utf-8")
+    nhc, _, nhe = run("unpack", non_takeout_html, TMP / "out-non-takeout")
+    check("Gems-only Takeout ZIP and non-Takeout HTML are refused cleanly without writing to disk",
+          (goc, "My Activity" in goe, (TMP / "out-gems-only").exists(),
+           nhc, "MyActivity HTML" in nhe, (TMP / "out-non-takeout").exists()),
+          (2, True, False, 2, True, False))
+
+    # Side-by-side: ChatGPT, Claude and Gemini unpack into sibling folders under Imports/
+    run("unpack", chatgpt_zip, imports_root / "ChatGPT", "--owner", "Sam", "--tz", "America/Los_Angeles")
+    run("unpack", claude_zip, imports_root / "Claude", "--owner", "Sam", "--tz", "America/Los_Angeles")
+    check("several histories sit side by side under Imports/<Service>/ without touching each other",
+          (sorted(p.name for p in imports_root.iterdir()),
+           (imports_root / "ChatGPT" / "Index 2025.md").is_file(),
+           (imports_root / "Claude" / "Index 2025.md").is_file(),
+           (imports_root / "Gemini" / "Index 2025.md").is_file(),
+           gem_about.exists(),
+           gem_note in gem_garden_path.read_text(encoding="utf-8")),
+          (["ChatGPT", "Claude", "Gemini"], True, True, True, True, True))
 
     # -- the upload routes take a ZIP --------------------------------------------------------
     scratch_cfg = TMP / "loam.toml"
