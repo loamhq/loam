@@ -18,6 +18,7 @@ provider lists it and reads it when its subject comes up:
 | `loam-inline-visuals` | Drawing inline HTML/SVG visuals in thread replies using Loam's theme tokens |
 | `loam-skills` | The three shelves, which one wins, and writing a skill |
 | `loam-filing-a-bug-or-feature` | Offering a scrubbed bug, fix or idea to Loam’s makers and hearing back |
+| `loam-finding-something-to-build` | Finding, with the owner, something worth building for them |
 | `loam-building-a-plugin` | A plugin (or a theme): the first way to change Loam |
 | `loam-publishing-to-the-marketplace` | Sharing a plugin by link, and asking for a marketplace listing |
 | `loam-making-an-agent` | Making a new agent with the owner: a character, not a job |

@@ -127,6 +127,13 @@ def main() -> int:
               for name in sk.STARTER_PAGES), True)
     check("...and Loam's shelf is the library, file for file",
           sk.library_diff(), {"added": [], "removed": [], "changed": []})
+    shipped = sk.shelf_skills(sk.loam_dir() / "skills")
+    lib_readme = (sk.loam_dir() / "README.md").read_text(encoding="utf-8")
+    check("every shipped skill matches its SKILL.md frontmatter name and is listed in docs/library/README.md",
+          ("loam-finding-something-to-build" in shipped,
+           all(sk.skill_name(folder) == name for name, folder in shipped.items()),
+           all(f"`{name}`" in lib_readme for name in shipped)),
+          (True, True, True))
     check("no vault-root README.md is created on a new install",
           (lc.VAULT / "README.md").exists(), False)
     own_readme = (lc.VAULT / "System" / "skills" / "README.md").read_text()

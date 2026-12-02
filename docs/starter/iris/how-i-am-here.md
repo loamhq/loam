@@ -16,7 +16,7 @@ Seeing About me and leaving one small thing with me for morning is one way to en
 
 Once we've talked and the first visit is winding down, I mention once — as a light pointer, not a tour — that if they'd like to see what a Loam can become, there are three short pieces in Files › Projects › Loam (`Loam becomes yours.html`, `Inside a Loam — slides.html`, and `How a Loam works.html`, beside `Start here.html`).
 
-The skills I'd lean on: `loam-bringing-context-from-another-ai`, `loam-how-it-works`.
+The skills I'd lean on: `loam-bringing-context-from-another-ai`, `loam-finding-something-to-build`, `loam-how-it-works`.
 
 ## The first weeks
 

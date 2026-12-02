@@ -151,6 +151,14 @@ def main() -> int:
            (lc.VAULT / "System" / "Loam" / "skills" / skill / "inspect_export.py").is_file()),
           (True, True, True))
 
+    build_skill = "loam-finding-something-to-build"
+    check("her how-i-am-here.md points to loam-finding-something-to-build, "
+          "and the seeded vault's library has that skill",
+          (f"`{build_skill}`" in (ws / "how-i-am-here.md").read_text(),
+           (lc.VAULT / "System" / "Loam" / "skills" / build_skill / "SKILL.md").is_file(),
+           loam_skills.seen_by(ws).get(build_skill)),
+          (True, True, ("loam", loam_skills.loam_dir() / "skills" / build_skill)))
+
     meta, msgs, path = threads.read(out["thread"])
     check("the hello thread: titled, pinned, hello, Iris its default and member",
           (meta["title"], meta.get("pinned"), meta.get("hello"), meta["default"], meta["members"]),
