@@ -202,7 +202,7 @@ def main() -> int:
           [(m["id"], m["author"], m["kind"], m.get("preset"), m["text"]) for m in msgs],
           [("m1", "iris", "message", True, st.read_hello()[1])])
     check("...greeting the owner by the name from setup with the visual overview and story link",
-          [m["text"].startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent.\n\n```visual How a first sitting goes\n")
+          [m["text"].startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent.\n\nHere's what we'll do together, in order:\n\n```visual How a first sitting goes\n")
            and "[Loam becomes yours](/files/vault/Projects/Loam/Loam%20becomes%20yours.html)" in m["text"]
            and "I'm a starting point, by the way: you can rename me, change how I talk, or make other agents of your own whenever you like." in m["text"]
            for m in msgs], [True])
