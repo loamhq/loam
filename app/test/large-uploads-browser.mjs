@@ -55,7 +55,7 @@ async function makeFixture({ mode = 'light', theme = 'latte' }) {
     const list = largeCreated
       ? [...roots.roots, {
           root: 'large', name: 'Large files',
-          description: 'Large uploads kept on this server, out of git history and device sync.',
+          description: 'Big uploads. Kept on this server only: not backed up, not synced to your devices.',
           link: '/files/large',
           capabilities: { read: true, download: false, write: false, create: true, rename: false },
         }]
@@ -254,11 +254,22 @@ try {
         await page.locator('.fs-uploaded.resumable').waitFor()
         const fDoneText = await page.locator('.fs-sheet').textContent()
         assert.match(fDoneText, /It’s here/)
+        assert.match(fDoneText, /Stored in Large files\. It is kept on this server only: not backed up, not synced to your devices\./)
+        assert.doesNotMatch(fDoneText, /git history|device sync|—/)
         assert.match(fDoneText, /Open file/)
         await page.screenshot({ path: path.join(out, `files-done-${width}-${mode}.png`), animations: 'disabled' })
 
         const filesAudit = await auditControls(page, '.fs-sheet')
         assertControls(filesAudit, `files ${width} ${mode}`)
+
+        // --- 3. Files home: Large files card ---
+        await page.goto(`${app.url}/files`)
+        await page.locator('.fs-place').first().waitFor()
+        const homeText = (await page.locator('.fs-place').allTextContents()).join('\n')
+        assert.match(homeText, /Large files/)
+        assert.match(homeText, /Big uploads\. Kept on this server only: not backed up, not synced to your devices\./)
+        assert.doesNotMatch(homeText, /git history|device sync|—/)
+        await page.screenshot({ path: path.join(out, `files-home-${width}-${mode}.png`), animations: 'disabled' })
 
         assert.deepEqual(errors, [], `page errors in ${width} ${mode}: ${errors.join('; ')}`)
         console.log(`PASS large-uploads ${width} ${mode}`)

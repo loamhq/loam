@@ -62,8 +62,8 @@ export const ROOT_LOOK = {
   large: {
     name: 'Large files',
     color: 'var(--paper-ink-2)',
-    homeDesc: 'Large uploads kept on this server, out of git history and device sync.',
-    desc: 'Large files kept directly on this server so they never bloat git history or device sync. Agents can read them whenever you attach or link them.',
+    homeDesc: 'Big uploads. Kept on this server only: not backed up, not synced to your devices.',
+    desc: 'Big uploads kept on this server only: not backed up, not synced to your devices. Agents can read them whenever you attach or link them.',
   },
 }
 
@@ -3238,7 +3238,7 @@ export function addSheet(files, { close, nameField, nameValue = () => nameField.
     const onlyResumableDone = !going && hasResumable && doneItems.length === 1 && failed === 0
     return [
       h('div', { class: 'display sheettitle', text: title }),
-      h('div', { class: 'fs-sub', text: relocated ? 'Stored in Large files — kept on this server, out of git history and device sync.' : `Into ${where}` }),
+      h('div', { class: 'fs-sub', text: relocated ? 'Stored in Large files. It is kept on this server only: not backed up, not synced to your devices.' : `Into ${where}` }),
       ...s.items.map((item) => uploadRow(files, item, close)),
       going && hasResumable
         ? h('button', { class: 'pillbtn fs-uploaddone', type: 'button', text: 'Keep uploading in background', onclick: close })
