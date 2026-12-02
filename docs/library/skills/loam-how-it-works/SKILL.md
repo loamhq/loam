@@ -174,8 +174,7 @@ follows `loam-making-an-agent` to explore who they are looking for before
 drafting.
 
 Iris helps with what the owner came for and
-offers an idea when it fits. She can bring over context from another AI
-and show the owner their About me in Files.
+offers an idea when it fits. She can bring over context from another AI.
 She can offer one small overnight job that fits what they told her, or
 think over what they shared and leave a short note. The morning work lives
 in Files, with a short message linking to it. Changing the app, building
@@ -254,9 +253,9 @@ this server only at `~/large-files`, not backed up and not synced to the
 owner's devices, kept separate from the vault so large binaries stay out of
 vault backups and sync, and visible in Activity's Storage breakdown),
 and **Shared** when Sharing is on. `About me.md` at the top of the vault is an
-optional personal note the owner and Iris may write together (the owner's to read
-and edit; nothing in Loam relies on it, and each agent keeps its own reading in
-its own `understanding.md`). New installs seed `About me.md`, four self-contained onboarding pages in
+optional personal note of the owner's own, theirs to write and edit, that no
+agent keeps for them (nothing in Loam relies on it, and each agent keeps its
+own reading in its own `understanding.md`). New installs seed `About me.md`, four self-contained onboarding pages in
 `Projects/Loam/` (`Start here.html`, `Loam becomes yours.html`,
 `Inside a Loam — slides.html`, and `How a Loam works.html`), and
 the machinery folders (no vault-root `README.md`).
