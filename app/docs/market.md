@@ -7,11 +7,24 @@ are in `docs/plugins.md` at the repository's root, "The marketplace".
 
 ## Where it is
 
-- **Settings** has a **Market** row, set a little apart at the end: below a
-  rule in the desktop's navigation, in its own group on a phone.
-- Opening it fills the window (the Settings dialog steps aside): a way back
-  to Settings at the top left, a close at the top right. On a phone it is the
-  whole screen. Escape goes back one page, and closes it from the front page.
+- **On desktop**, **Market** sits in the left navigation rail (`rail.action`,
+  `id: 'market'`) right below the three places (**Chats**, **Files**, **Apps**)
+  and a hairline rule (`.rail-sep`), styled a quiet step down (the Market's
+  four-pointed spark icon at `18 px`, medium label weight, secondary ink
+  `--paper-ink-2`) so it does not read as a fourth primary workspace place.
+  Themes that override `core.rail` and render `rail.action` inherit it
+  automatically. Clicking it opens the Market directly (`back: null`, so there
+  is no `< Settings` back button on the front page), and Escape or Close
+  returns directly to the underlying workspace with focus restored.
+- **On a phone**, nothing is added to the bottom pill: the Market stays inside
+  Settings.
+- **Settings** keeps its **Market** row on both desktop and phone, set a little
+  apart at the end: below a rule in the desktop's navigation, in its own group
+  on a phone.
+- Opening it fills the window (the Settings dialog steps aside when opened from
+  Settings, giving a way back to Settings at the top left, and a close at the
+  top right). On a phone it is the whole screen. Escape goes back one page, and
+  closes it from the front page.
 - **Plugins** and **Appearance** end with a **Find more** row, which opens the
   Market at Extensions and at Themes.
 - On a desktop the Market has an address, like Settings:
@@ -247,6 +260,11 @@ under reduced motion.
   the note against its source, keyboard scrolling, dismissal and focus,
   update text, the pinned install request and a listing without a note.
   [Review screenshots](evidence/market-note/README.md) and [desktop install states](evidence/market-note-desktop/README.md)
+- `test/market-rail.test.js` and `test/market-rail-browser.mjs`: desktop
+  navigation rail entry (default Latte, Foundry, Plain, and a `core.rail`
+  top-bar override), collapsed/open sidebar, direct opening without Settings
+  back link, focus return, Settings › Market preserved, and unchanged phone
+  layout. [Before/after screenshots](evidence/market-rail/README.md).
 - `test/market-card.test.js`: the card's form (what is one and what is
   not, in order, three at most, never in code), an unknown id drawn as its
   words, and the agent's search ranking every query as this page does.

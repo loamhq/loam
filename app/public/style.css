@@ -1791,9 +1791,10 @@ a.ghline { color: var(--paper-ink-2); font-weight: 600; text-decoration: none; }
 .brand { width: 42px; height: 42px; flex: none; display: block; }
 /* Match the rail button corner radius to the account tile at each size. */
 .rail-tabs { display: flex; flex-direction: column; gap: 10px; }
-.rail-sep { width: 24px; height: 1px; background: var(--paper-rule); flex: none; margin: 2px 0; }
+.rail-sep { width: 24px; height: 1px; background: var(--paper-rule); flex: none; margin: 0; }
 .rail-actions { display: flex; flex-direction: column; gap: 10px; }
 .railaction { position: relative; }
+.railaction svg { width: 18px; height: 18px; }
 .railaction .navdot { position: absolute; right: 10px; top: 8px; }
 .railtab {
   width: 56px; height: 56px; border-radius: 18px; border: 0; background: transparent;
@@ -1801,6 +1802,7 @@ a.ghline { color: var(--paper-ink-2); font-weight: 600; text-decoration: none; }
   justify-content: center; gap: 3px;
 }
 .railtab span { font-size: 10.5px; font-weight: 700; letter-spacing: .02em; }
+.railtab.railaction span { font-weight: 500; }
 .railtab.on, .railround.on { background: var(--latte-espresso); color: var(--latte-espresso-ink); }
 @media (hover: hover) { .railtab:hover { background: var(--paper-card); } }
 @media (hover: hover) { .railtab.on:hover, .railround.on:hover { background: var(--latte-espresso-hover); } }
@@ -3019,7 +3021,7 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
   .settings-utility:not(.on):hover { background:transparent; }
   .nav .settings-utility:not(.on):hover { background:var(--paper-pane-glass); }
 }
-.railround:focus:not(:focus-visible),.settings-utility:focus:not(:focus-visible),.settings .sheet-title:focus { outline:none; }
+.railtab:focus:not(:focus-visible),.railround:focus:not(:focus-visible),.settings-utility:focus:not(:focus-visible),.settings .sheet-title:focus { outline:none; }
 .railround:focus-visible,.settings-utility:focus-visible { outline:2px solid var(--signal-crema); outline-offset:3px; }
 
 /* Note headings use the same scale as messages, with more room for documents. */
@@ -3052,8 +3054,10 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 
 /* Quiet navigation and transcript tools keep the same targets and geometry. */
 .railtab:not(.on),.railround:not(.on),.navpill .navbtn:not(.on) { background:transparent; color:var(--paper-pane-ink); }
+.railtab.railaction:not(.on) { color:var(--paper-ink-2); }
 @media (hover: hover) {
   .railtab:not(.on):hover,.railround:not(.on):hover,.navpill .navbtn:not(.on):hover { background:transparent; color:var(--paper-pane-ink); text-decoration:underline; text-underline-offset:4px; }
+  .railtab.railaction:not(.on):hover { color:var(--paper-pane-ink); }
 }
 /* Plugin catalog uses the shared Settings rhythm and native controls. */
 .plugin-group { margin:0; }

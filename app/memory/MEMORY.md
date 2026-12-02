@@ -389,3 +389,18 @@ have never met.
   never remounts main/side panes or reloads embedded app iframes. See
   `test/panels.test.js`, `test/sidebar-rail-browser.mjs`, and
   `docs/evidence/sidebar-rail/README.md`.
+- **Market in the desktop navigation rail** (`public/page/registrations.js`,
+  `public/page/market.js`, `public/style.css`): registered as a core
+  `rail.action` (`id: 'market'`, `title: 'Market'`, `icon: 'spark'`,
+  `order: -10`) rather than a `rail.section`, so it appears only on desktop
+  below `.rail-tabs` (**Chats**, **Files**, **Apps**) and `.rail-sep`, never
+  enters the phone `.navpill`, and is inherited automatically by any
+  `core.rail` override theme that renders `rail.action`. Idle `.railaction`
+  buttons step down visually (`--paper-ink-2`, label `font-weight: 500`, `18 px`
+  icon) so workspace actions stay quieter than the three primary places.
+  Clicking Market in the rail opens the Market surface directly with
+  `back: null` (no `< Settings` back button; closing or pressing Escape returns
+  straight to the mounted workspace and restores focus to the opener), while
+  **Settings › Market** stays in place on both desktop and phone with its back
+  link to Settings intact. See `test/market-rail.test.js`,
+  `test/market-rail-browser.mjs`, and `docs/evidence/market-rail/README.md`.
