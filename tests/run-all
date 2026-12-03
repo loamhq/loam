@@ -14,9 +14,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -37,7 +39,15 @@ finally:
         os.environ["LOAM_TEST_INSTALL_CONFIG"] = _prev_allow
 
 VENV = loam_config.MCP_VENV / "bin" / "python"
-PER_TEST_TIMEOUT = 600
+PER_TEST_TIMEOUT = int(os.environ.get("LOAM_PER_TEST_TIMEOUT") or 600)
+
+_running_lock = threading.Lock()
+_running: dict[str, tuple[float, subprocess.Popen, Path, Path]] = {}
+_stop = threading.Event()
+
+
+class _Terminated(BaseException):
+    """Raised on SIGTERM so the runner reports active tests and cleans them up."""
 
 
 def interpreter(test: Path) -> str:
@@ -76,9 +86,9 @@ SCRATCH_PATHS = {
 }
 
 # Start slow tests early so a single straggler does not extend the whole suite.
-SLOW_FIRST = ("test_sharing_comments.py", "test_schedule.py", "test_app.py",
+SLOW_FIRST = ("test_app.py", "test_schedule.py", "test_settings.py",
               "test_cron_locks.py", "test_stuck_command.py", "test_threads.py",
-              "test_settings.py")
+              "test_sharing_comments.py")
 
 
 def toml_value(value) -> str:
@@ -171,26 +181,109 @@ def sealed_env(scratch: Path, *, jobs: int = 1) -> dict[str, str]:
     env["LOAM_USAGE_READS"] = "off"
     # Isolate credentials and restrict network calls to loopback, including in child processes.
     env["LOAM_OFFLINE"] = "1"
+    # Flush child test output immediately so a timeout reports the last check that ran.
+    env.setdefault("PYTHONUNBUFFERED", "1")
     offline = str(ROOT / "tests" / "offline")
     env["PYTHONPATH"] = os.pathsep.join(
         [offline] + [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x])
     return env
 
 
+def _kill_groups(procs: list[subprocess.Popen], grace: float = 1.5) -> None:
+    """Terminate and reap a list of session-leader test processes and their descendants."""
+    alive = [p for p in procs if p.poll() is None]
+    for p in alive:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + grace
+    while alive and time.monotonic() < deadline:
+        alive = [p for p in alive if p.poll() is None]
+        if alive:
+            time.sleep(0.05)
+    for p in alive:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    for p in procs:
+        try:
+            p.wait(timeout=2)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+
+def _read_log(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _wait_with_progress(proc: subprocess.Popen, out_path: Path,
+                        idle_timeout: float, max_wall: float | None = None,
+                        poll: float = 0.5) -> bool:
+    """Wait until ``proc`` exits, stops producing output for ``idle_timeout`` s,
+    or exceeds ``max_wall`` s total. Returns True on normal exit, False on timeout."""
+    start = time.monotonic()
+    last_activity = start
+    last_size = -1
+    hard_cap = max_wall if max_wall is not None else idle_timeout * 3
+    while True:
+        if proc.poll() is not None or _stop.is_set():
+            return True
+        try:
+            size = out_path.stat().st_size
+        except OSError:
+            size = last_size
+        now = time.monotonic()
+        if size != last_size:
+            last_size = size
+            last_activity = now
+        if now - last_activity >= idle_timeout or now - start >= hard_cap:
+            return False
+        step = min(poll, idle_timeout - (now - last_activity), hard_cap - (now - start))
+        try:
+            proc.wait(timeout=max(0.05, step))
+            return True
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_one(test: Path, live: bool = False, jobs: int = 1) -> tuple[Path, object, str, float]:
+    if _stop.is_set():
+        return test, "interrupted", "", 0.0
     t0 = time.monotonic()
     scratch = Path(tempfile.mkdtemp(prefix=f"loam-t-{test.stem[5:][:12]}-"))
+    out_path = scratch / "output.log"
+    proc: subprocess.Popen | None = None
     try:
-        out = subprocess.run([interpreter(test), str(test)], cwd=ROOT,
-                             capture_output=True, text=True,
-                             timeout=PER_TEST_TIMEOUT,
-                             env=None if live else sealed_env(scratch, jobs=jobs),
-                             stdin=subprocess.DEVNULL)
-        code, text = out.returncode, out.stdout + out.stderr
-    except subprocess.TimeoutExpired as exc:
-        partial = exc.stdout if isinstance(exc.stdout, str) else ""
-        code, text = "timeout", (partial or "") + f"\n(timed out after {PER_TEST_TIMEOUT} s)"
+        with open(out_path, "wb") as out_file:
+            proc = subprocess.Popen(
+                [interpreter(test), str(test)], cwd=ROOT,
+                stdout=out_file, stderr=subprocess.STDOUT,
+                env=None if live else sealed_env(scratch, jobs=jobs),
+                stdin=subprocess.DEVNULL, start_new_session=True)
+            with _running_lock:
+                _running[test.name] = (t0, proc, out_path, scratch)
+            if _stop.is_set():
+                _kill_groups([proc], grace=0.5)
+                return test, "interrupted", _read_log(out_path), time.monotonic() - t0
+            finished = _wait_with_progress(proc, out_path, PER_TEST_TIMEOUT)
+            if _stop.is_set():
+                return test, "interrupted", _read_log(out_path), time.monotonic() - t0
+            if finished:
+                code = proc.returncode
+                text = _read_log(out_path)
+            else:
+                _kill_groups([proc], grace=2.0)
+                partial = _read_log(out_path)
+                code = "timeout"
+                text = (partial + "\n" if partial.strip() else "") + f"(timed out after {PER_TEST_TIMEOUT} s)"
     finally:
+        with _running_lock:
+            _running.pop(test.name, None)
         shutil.rmtree(scratch, ignore_errors=True)
     return test, code, text, time.monotonic() - t0
 
@@ -222,9 +315,19 @@ def main() -> int:
     failed, tails = [], []
     started = time.monotonic()
     print(f"{len(tests)} files, {n} at a time", flush=True)
-    with ThreadPoolExecutor(max_workers=n) as pool:
-        for fut in as_completed([pool.submit(run_one, t, live, n) for t in tests]):
+
+    def _on_term(_signum, _frame) -> None:
+        _stop.set()
+        raise _Terminated()
+
+    prev_term = signal.signal(signal.SIGTERM, _on_term)
+    pool = ThreadPoolExecutor(max_workers=n)
+    try:
+        futures = [pool.submit(run_one, t, live, n) for t in tests]
+        for fut in as_completed(futures):
             test, code, text, took = fut.result()
+            if code == "interrupted":
+                continue
             mark = "ok  " if code == 0 else "FAIL"
             if only:
                 print(text, flush=True)
@@ -235,6 +338,27 @@ def main() -> int:
                 tails.append((test.name, code, "\n".join(lines[-15:]),
                               [ln for ln in lines[:-15] if ln.lstrip().startswith("FAIL")]))
                 print(tails[-1][2], flush=True)
+        pool.shutdown(wait=True)
+    except _Terminated:
+        now = time.monotonic()
+        with _running_lock:
+            active = sorted(_running.items(), key=lambda item: item[1][0])
+        for name, code, text, fails in sorted(tails):
+            print(f"--- {name} (exit {code}) ---", flush=True)
+            if fails:
+                print("\n".join(fails[:10]), flush=True)
+            print(text, flush=True)
+        names = ", ".join(f"{name} ({now - t0:.0f} s)" for name, (t0, _, _, _) in active)
+        print(f"--- interrupted while running: {names or '(none)'} ---", flush=True)
+        for name, (t0, _proc, out_path, _scratch) in active:
+            print(f"--- {name} (still running after {now - t0:.0f} s) ---", flush=True)
+            lines = _read_log(out_path).rstrip().splitlines()
+            print("\n".join(lines[-15:]) if lines else "(no output yet)", flush=True)
+        _kill_groups([proc for _, (_, proc, _, _) in active], grace=1.0)
+        pool.shutdown(wait=True, cancel_futures=True)
+        return 124
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
     # Repeat failures at the end because the launcher retains only the suite output's tail.
     for name, code, text, fails in sorted(tails):
         print(f"--- {name} (exit {code}) ---", flush=True)
