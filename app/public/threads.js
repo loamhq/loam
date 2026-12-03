@@ -244,9 +244,11 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   const archivePage = 50
   let archiveLimit = archivePage, archiveQuery = '', archiveObserver = null, archiveSentinel = null
-  function showArchived(value) {
-    st.archived = value; st.listMenu = false; archiveLimit = archivePage
-    st.resetListScroll = true; st.focusList = true
+  function showArchived(value, { focus = true } = {}) {
+    const next = Boolean(value)
+    if (Boolean(st.archived) === next) return
+    st.archived = next; st.listMenu = false; archiveLimit = archivePage
+    st.resetListScroll = true; if (focus) st.focusList = true
     redraw()
   }
   function moreArchived() { archiveLimit += archivePage; redraw() }

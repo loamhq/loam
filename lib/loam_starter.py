@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,11 +25,27 @@ def marker_path() -> Path:
     return loam_agents.state() / MARKER
 
 
+def _story_segments() -> list[str]:
+    return [seg for part in (lc.vault_folder("projects"), "Loam", "Loam becomes yours.html")
+            for seg in part.strip("/").split("/") if seg]
+
+
+def story_path(vault: Path | None = None) -> Path:
+    """Vault file that story_url() points at, for this install's vault layout."""
+    return (vault or lc.VAULT).joinpath(*_story_segments())
+
+
+def story_url() -> str:
+    """App Files link to the seeded starter story, for this install's vault layout."""
+    return "/files/vault/" + "/".join(urllib.parse.quote(seg, safe="") for seg in _story_segments())
+
+
 def fill(text: str) -> str:
     """A starter file's placeholders, for this install."""
     system = lc.VAULT / lc.vault_folder("system")
     return (lc.expand(text).replace("@SYSTEM@", str(system))
-            .replace("{owner}", lc.OWNER_NAME))
+            .replace("{owner}", lc.OWNER_NAME)
+            .replace("{story_url}", story_url()))
 
 
 def read_hello(root: Path | None = None) -> tuple[str, str]:

@@ -66,11 +66,37 @@ def main() -> int:
     loam_skills.seed_vault(lc.VAULT)
     check("...and never writes it again", about.read_text(), "# About me\n\nSam's own words.\n")
 
-    # Each paragraph needs one source line because the page renders single newlines as
-    # breaks.
+    # Each prose paragraph needs one source line because the page renders single newlines
+    # as breaks; fenced visual blocks carry their own multiline markup.
     _, hello = st.read_hello()
-    check("the hello message has no line break inside a paragraph",
-          [p for p in hello.split("\n\n") if "\n" in p], [])
+    prose_blocks = [p for p in hello.split("\n\n") if not p.startswith("```")]
+    check("the hello message has no line break inside a prose paragraph",
+          [p for p in prose_blocks if "\n" in p], [])
+    check("the hello message carries the titled visual block, story link, and no three-places image",
+          ("```visual How a first sitting goes\n" in hello,
+           "[Loam becomes yours](/files/vault/Projects/Loam/Loam%20becomes%20yours.html)" in hello,
+           "/three-places.svg" in hello,
+           "{story_url}" in hello,
+           "{owner}" in hello),
+          (True, True, False, False, False))
+    check("...and the linked starter story exists in the freshly seeded vault",
+          (lc.VAULT / "Projects" / "Loam" / "Loam becomes yours.html").is_file(), True)
+
+    # Custom vault layouts (e.g. numbered or spaced Projects folders) resolve cleanly.
+    orig_projects = lc.VAULT_FOLDERS["projects"]
+    try:
+        lc.VAULT_FOLDERS["projects"] = "40_PROJECTS"
+        check("story link and path match a numbered vault layout",
+              (st.story_url(), st.story_path()),
+              ("/files/vault/40_PROJECTS/Loam/Loam%20becomes%20yours.html",
+               lc.VAULT / "40_PROJECTS" / "Loam" / "Loam becomes yours.html"))
+        lc.VAULT_FOLDERS["projects"] = "My Projects/Work"
+        check("story link and path match spaces and nested custom project folders",
+              (st.story_url(), st.story_path()),
+              ("/files/vault/My%20Projects/Work/Loam/Loam%20becomes%20yours.html",
+               lc.VAULT / "My Projects" / "Work" / "Loam" / "Loam becomes yours.html"))
+    finally:
+        lc.VAULT_FOLDERS["projects"] = orig_projects
 
     # A retry sets aside the partial workspace left by a failed provision.
     def failing_provision(agent, wake):
@@ -129,8 +155,9 @@ def main() -> int:
     decoy, source = identity.pick_decoy(ws)
     check("a lone starter still probes its real soul against a held-out greeting phrase",
           (source, decoy in st.read_hello()[1], decoy in texts,
+           "<" in decoy or "var(--" in decoy,
            identity.pick_canary(ws) in (ws / "soul.md").read_text()),
-          ("starter greeting", True, False, True))
+          ("starter greeting", True, False, False, True))
     other = lc.WORKSPACES / "second"
     other.mkdir()
     (other / "agent.json").write_text("{}")
@@ -178,14 +205,30 @@ def main() -> int:
     check("...holding one message, by Iris, the starter's text, marked preset",
           [(m["id"], m["author"], m["kind"], m.get("preset"), m["text"]) for m in msgs],
           [("m1", "iris", "message", True, st.read_hello()[1])])
-    check("...greeting the owner by the name from setup",
-          [m["text"].startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent.\n\n![Chats.") for m in msgs], [True])
+    check("...greeting the owner by the name from setup with the visual overview and story link",
+          [m["text"].startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent.\n\n```visual How a first sitting goes\n")
+           and "[Loam becomes yours](/files/vault/Projects/Loam/Loam%20becomes%20yours.html)" in m["text"]
+           and "I'm a starting point, by the way: you can rename me, change how I talk, or make other agents of your own whenever you like." in m["text"]
+           for m in msgs], [True])
     check("...and the record's own comment says so",
           '"preset": true' in path.read_text(), True)
     check("...in the vault's conversations folder", path.parent, lc.VAULT / "Conversations")
     row = threads.summary(out["thread"])
     check("the thread's row says hello and is unread",
           (row["hello"], row["pinned"], row["unread"]), (True, True, 1))
+    check("the thread preview substitutes the visual title and leaks no markup",
+          ("Visual: How a first sitting goes" in row["last"]["text"],
+           "<style>" in row["last"]["text"],
+           "<div" in row["last"]["text"]),
+          (True, False, False))
+    import loam_notifications as notifications  # noqa: PLC0415
+    notif_preview = notifications.format_preview(msgs[0]["text"])
+    check("notification preview strips visual markup and keeps readable opening prose",
+          (notif_preview.startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent."),
+           "<style>" in notif_preview,
+           "<div" in notif_preview,
+           "Loam becomes yours" in notif_preview),
+          (True, False, False, True))
     page = threads.page(out["thread"])
     first = page["messages"][0] if "messages" in page else None
     check("the page's read carries `preset`", (first or {}).get("preset"), True)
@@ -338,12 +381,15 @@ def check_retirement(ws: Path) -> None:
     from loam_starter_update import refresh
 
     prefix = loam_update.prefix() + "docs/starter/"
-    def stock(name):
-        return st.fill(loam_update.show("0.2.13", prefix + name))
+    def stock(name, rev="0.2.13"):
+        return st.fill(loam_update.show(rev, prefix + name))
 
     hello = threads.create("iris", "Hello", extra={"hello": True})
     tid = hello["id"]
     _, old = st.parse_hello(stock("hello.md"))
+    _, three_places = st.parse_hello(stock("hello.md", "0.2.48"))
+    check("0.2.48 stock hello uses the three-places diagram",
+          "/three-places.svg" in three_places, True)
     msg = threads.append(tid, "iris", old, preset=True)
     seeded = {"agent": "iris", "thread": tid, "message": msg["id"]}
     loam_agents._write_json(st.marker_path(), seeded)
@@ -370,13 +416,44 @@ def check_retirement(ws: Path) -> None:
     check("a later explicit engine choice and a one-byte note edit survive",
           (threads.read(tid)[0]["engines"], note.read_text()),
           ({"iris": "claude-code"}, original_note + "\n"))
-    threads.replace_message(tid, msg["id"], [{**msg, "text": old}])
+
+    # Case 1: untouched old three-places Hello with the story page present becomes the new opening.
+    threads.replace_message(tid, msg["id"], [{**msg, "text": three_places}])
+    refresh()
+    refreshed_text = threads.read(tid)[1][0]["text"]
+    check("untouched three-places Hello refreshes to the new opening when the story page exists",
+          (refreshed_text == st.read_hello()[1],
+           "Welcome to your Loam, Sam 👋" in refreshed_text,
+           st.story_url() in refreshed_text,
+           "{owner}" in refreshed_text,
+           "{story_url}" in refreshed_text),
+          (True, True, True, False, False))
+
+    # Case 2: the same untouched three-places Hello without the story page is left alone
+    # (never refreshes into a dead link, while legacy engine overrides still clear).
+    story = st.story_path(threads.VAULT)
+    story_bytes = story.read_bytes()
+    story.unlink()
+    try:
+        threads.replace_message(tid, msg["id"], [{**msg, "text": three_places}])
+        loam_agents._write_json(st.marker_path(), seeded)
+        threads.update(tid, engines={"iris": "claude-code"})
+        refresh()
+        meta_no_story, msgs_no_story, _ = threads.read(tid)
+        check("untouched three-places Hello without the story page stays untouched (and still clears legacy engine)",
+              (msgs_no_story[0]["text"], msgs_no_story[0]["id"], meta_no_story["engines"]),
+              (three_places, msg["id"], {}))
+    finally:
+        story.write_bytes(story_bytes)
+
+    # Case 3: a Hello the owner has replied to is left alone even when the story page exists.
+    threads.replace_message(tid, msg["id"], [{**msg, "text": three_places}])
     threads.append(tid, lc.OWNER_ID, "Hello Iris.")
     before = path.read_bytes()
     note.write_text(original_note)
     loam_agents._write_json(st.marker_path(), seeded)
     refresh()
-    check("a replied legacy Hello keeps every byte of its chat and note",
+    check("a replied Hello keeps every byte of its chat and note",
           (path.read_bytes(), note.read_text()), (before, original_note))
 
     from loam_map_migration import initial_map

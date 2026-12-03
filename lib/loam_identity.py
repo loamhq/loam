@@ -203,7 +203,12 @@ def pick_decoy(
                 and not any(p.parent != project for pattern in ("*/agent.json", "*/soul.md")
                             for p in AI_LABS.glob(pattern))):
             loaded = mine + "".join(p.read_text(encoding="utf-8") for p in assert_imports_resolve(project))
-            choices = [line for line in _sentences(loam_starter.read_hello()[1]) if line not in loaded]
+            greeting = re.sub(
+                r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[ \t]*$|\Z)",
+                "",
+                loam_starter.read_hello()[1],
+            )
+            choices = [line for line in _sentences(greeting) if line not in loaded]
             if choices:
                 return rng.choice(choices), "starter greeting"
     if not eligible:
