@@ -156,7 +156,7 @@ close the page and return to the same address. Usernames are saved in
 lowercase and work with any capitalization. A passkey signs in to the
 same account without typing the username.
 
-Claiming starts the owner’s first day. Health notices begin with checks of the claimed install. Updates never rewrite an existing Hello thread; untouched starter workspace files refresh while each edited file keeps its local edits.
+Claiming starts the owner’s first day. Health notices begin with checks of the claimed install. Updates refresh the original Hello until the owner replies, when the starter story page is present to link to; untouched starter workspace files refresh while each edited file keeps its local edits.
 
 On a fresh install, a phone opens Chats with an unread Hello. A wide screen
 opens Hello. Iris greets the owner by name, lays out how a first sitting goes in an inline visual, links to `Loam becomes yours.html` in Files, and invites them to begin. Empty places explain their purpose until they fill. Details, Branch, Activity, Settings and the desktop's Hide list show a

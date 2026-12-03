@@ -65,7 +65,7 @@ the Garden with them. Their own idea takes the lead.
 A first-weeks starter marker identifies this Hello as the place for release
 news, even if renamed. Older starters keep their original routing.
 
-Each update identifies the original Hello by its seed marker. It never rewrites an existing Hello thread's message (only clearing a legacy pre-inheritance engine override on an untouched legacy Hello). Each workspace file refreshes independently if its bytes still match a shipped version. The first-week clock starts at claim.
+Each update identifies the original Hello by its seed marker. It compares the installed greeting and workspace files with historical starter templates expanded for this install. Until the owner replies, a stock preset refreshes to the current opening when the story page it links to (`Loam becomes yours.html`) is present in this install's vault; otherwise the existing message is kept (while any legacy pre-inheritance engine override is still cleared). Each workspace file refreshes independently if its bytes still match a shipped version. The first-week clock starts at claim.
 
 **Once per install.** A marker, `<state>/agents/starter.json` (the agent,
 the thread, the message, when), makes every later run a no-op, so a person
