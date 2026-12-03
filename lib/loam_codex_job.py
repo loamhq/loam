@@ -147,6 +147,29 @@ def profile(tree: Path, job_dir: Path, protected: list[Path],
                           for k, v in paths.items()) + "}"
 
 
+def resolve_model(model: str | None, effort: str | None) -> tuple[str, str]:
+    """Resolve ``(model, effort)`` for a Codex job.
+
+    Uses the explicit choice when given, else ``CODEX_ENGINEER_MODEL`` /
+    ``CODEX_ENGINEER_EFFORT``. If the chosen model is the built-in default and
+    has fallen out of Codex's cached ``model/list``, fall back to Codex's
+    listed default (or first listed) model so a job does not fail before
+    ``CODEX_ENGINEER_MODEL`` is repinned; ``bin/check-drift`` still flags the
+    stale constant.
+    """
+    chosen_model = model or eng.CODEX_ENGINEER_MODEL
+    chosen_effort = effort or eng.CODEX_ENGINEER_EFFORT
+    if chosen_model == eng.CODEX_ENGINEER_MODEL:
+        listed = loam_codex.read_models()
+        if listed and not any(m.get("id") == chosen_model for m in listed):
+            fallback = next((m for m in listed if m.get("default")), listed[0])
+            chosen_model = fallback["id"]
+            efforts = fallback.get("efforts") or []
+            if efforts and chosen_effort not in efforts:
+                chosen_effort = fallback.get("default_effort") or efforts[0]
+    return chosen_model, chosen_effort
+
+
 def argv(*, workdir: Path, tree: Path, job_dir: Path, prompt: str,
          extra_dirs: list[Path], fork_from: str | None,
          instructions_text: str, protected: list[Path] = (),
@@ -172,12 +195,13 @@ def argv(*, workdir: Path, tree: Path, job_dir: Path, prompt: str,
             "-c", f"permissions.engineer.filesystem={profile(tree, job_dir, list(protected), extra_dirs)}",
             "-c", "permissions.engineer.network.enabled=true",
         ]
+    chosen_model, chosen_effort = resolve_model(model, effort)
     flags = [
         "--json", "--strict-config", "--ignore-user-config",
         "--skip-git-repo-check",
         # The engineer's setting (2026-11-13, eng.choice_for), else built-in.
-        "-m", model or eng.CODEX_ENGINEER_MODEL,
-        "-c", f"model_reasoning_effort={toml_string(effort or eng.CODEX_ENGINEER_EFFORT)}",
+        "-m", chosen_model,
+        "-c", f"model_reasoning_effort={toml_string(chosen_effort)}",
         "-c", 'approval_policy="never"',
         *sandbox,
         # The native clock sleep can block a headless turn for hours. A

@@ -126,6 +126,19 @@ try:
     check("argv: model from its one home",
           argv[argv.index("-m") + 1], eng.CODEX_ENGINEER_MODEL)
     check("argv: effort high", 'model_reasoning_effort="high"' in argv, True)
+    saved_read = loam_codex.read_models
+    try:
+        loam_codex.read_models = lambda: [
+            {"id": "gpt-fallback-old", "default": False, "efforts": ["low", "high"]},
+            {"id": "gpt-fallback-def", "default": True, "efforts": ["low", "medium"],
+             "default_effort": "medium"},
+        ]
+        check("resolve_model: falls back to listed default when built-in is gone",
+              cj.resolve_model(None, None), ("gpt-fallback-def", "medium"))
+        check("resolve_model: explicit model is kept verbatim",
+              cj.resolve_model("gpt-explicit", "low"), ("gpt-explicit", "low"))
+    finally:
+        loam_codex.read_models = saved_read
     check("argv: workspace-write sandbox", 'sandbox_mode="workspace-write"' in argv, True)
     check("argv: never asks", 'approval_policy="never"' in argv, True)
     check("argv: .git and job dir writable",

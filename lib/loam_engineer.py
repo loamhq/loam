@@ -69,11 +69,10 @@ DEFAULT_RUNTIME = "codex"
 
 # The model and effort a Codex engineer runs on: the ONE home, as
 # ENGINEER_MODEL is Claude's, and an id rather than Codex's default for the
-# same reason. `gpt-6.1-sol` since 2026-10-07: the newest Sol in `model/list`
-# for this login (0.159.3), "Latest workhorse model for coding and everyday
-# work", listed beside `gpt-6-sol` "Previous generation" and `gpt-5.6-sol`
-# "Older generation". `bin/check-drift` says when the list stops offering it.
-CODEX_ENGINEER_MODEL = os.environ.get("LOAM_CODEX_ENGINEER_MODEL", "gpt-6.1-sol")
+# same reason. `gpt-6-luna` since 2026-12-03: `gpt-6.1-sol` (pinned 2026-10-07)
+# left Codex's `model/list`, leaving `gpt-6-luna` (default) and `gpt-5.6-luna`.
+# `bin/check-drift` says when the list stops offering it.
+CODEX_ENGINEER_MODEL = os.environ.get("LOAM_CODEX_ENGINEER_MODEL", "gpt-6-luna")
 CODEX_ENGINEER_EFFORT = "high"
 
 # An Antigravity engineer's built-in model (2026-11-15): the one the owner's
