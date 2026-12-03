@@ -181,3 +181,19 @@ test('only accepts_code allows submission and an empty code never posts', async 
   assert.match(text(f.card()), /Paste the code you were given\./)
   assert.equal(f.calls.some((c) => c.path.endsWith('/code')), false)
 })
+
+test('a flow hint renders during pending device-code sign-in and alongside a failure', async () => {
+  const row = providerFixture('codex', 'device-code')
+  const hint = 'OpenAI’s page calls this Codex (what Loam uses for ChatGPT). Enable device code sign-in at the bottom of Settings › Security.'
+  let state = 'pending'
+  const f = setup(row, {
+    api: async () => ({ ...flowFixture(row, state), hint }),
+  })
+  click(find(f.card(), 'primary'))
+  await until(() => find(f.card(), 'sign-in-hint'))
+  assert.equal(text(find(f.card(), 'sign-in-hint')), hint)
+  state = 'failed'
+  click(find(find(f.card(), 'loginflow'), 'primary'))
+  await until(() => find(f.card(), 'reason'))
+  assert.equal(text(find(f.card(), 'sign-in-hint')), hint)
+})

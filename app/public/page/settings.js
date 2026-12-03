@@ -6,7 +6,7 @@ import { owner, ownerInitial } from "../owner.js"
 import { h, icon, kept, blob } from "../ui.js"
 import { settingsNav, segmentedControl, settingsRow } from "../chat-ui.js"
 import { emptyState } from "../empty-state.js"
-import { connectedCount, providerRows, providerDetail, loginView } from "../providers.js"
+import { connectedCount, providerRows, providerDetail, loginView, providerDisplayName } from "../providers.js"
 import { ROOT_LOOK } from "../files.js"
 import { agentLook, createAgents, providerGlyph } from "../sessions.js"
 import { providerMark } from "../marks.js"
@@ -575,7 +575,7 @@ function settingsAgents({ back = true } = {}) {
   const detail = goSettingsDetail
   const providerValue = row => {
     const id = row.effective?.provider
-    return id ? h('span', { class: 'setrow-value', text: host.state.providers.find(p => p.id === id)?.name || id }) : null
+    return id ? h('span', { class: 'setrow-value', text: providerDisplayName(id, host.state.providers) }) : null
   }
   if (host.state.sheet?.archivedAgents) return [settingsBack('Agents', 'agents'), settingsHead('Archived'),
     st.directoryError ? h('p', { role: 'alert', class: 'schedule-error', text: st.directoryError }) : null,
@@ -743,6 +743,7 @@ function settingsProvider(id) {
     h('div', { class: 'provider-hero' },
       tile(providerMark(detail.id, 20, providerGlyph(detail.id)), { kind: `glyph ${detail.id}` }),
       settingsHead(detail.name, detail.connected ? (detail.plan ? `${detail.plan} · connected` : 'Connected') : 'Not connected')),
+    detail.about ? h('p', { class: 'note provider-about', text: detail.about }) : null,
     detail.plan && !hasBackends
       ? h(
           'div',

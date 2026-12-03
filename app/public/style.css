@@ -1611,6 +1611,8 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .icon-tile.glyph.antigravity { background:var(--paper-card); color:var(--paper-card-ink-2); }
 
 .provider-hero { display: flex; align-items: center; gap: 14px; padding: 2px 4px; }
+.provider-about { margin: 0; padding: 0 4px; line-height: 1.5; }
+.sign-in-hint { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 .card { background: var(--paper-card); border-radius: 22px; padding: var(--space-xl); display: flex; flex-direction: column; gap: var(--space-lg); }
 .card > :is(p,h3),.sheet-head > p { margin:0; }
 .card .kicker { color: var(--paper-ink); }

@@ -619,7 +619,7 @@ def run_status(at: float, names: list[str], states: dict) -> dict:
 
     why, action = [], None
     for provider, state in states.items():
-        name = "Claude" if provider == "claude-code" else PROVIDER_NAMES[provider]
+        name = PROVIDER_NAMES[provider]
         if state.get("connected") is False:
             reason = f"Sign in to {name} again"
             if action is None:
