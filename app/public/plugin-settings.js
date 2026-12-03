@@ -6,7 +6,7 @@ import { themePreview } from './theme-preview.js'
 import { themeImageURL, themeImagePosition } from './theme-image.js'
 import { listingAddress, personalUpdate, skippedUpdate } from './market-card.js'
 import { settingsRow } from './chat-ui.js'
-import { modelLabel } from './providers.js'
+import { modelLabel, providerDisplayName } from './providers.js'
 const label = id => ({ 'core.message': 'the message bubble', 'core.thread-list': 'the thread list', 'core.composer': 'the composer', 'core.files.viewer': 'the Files viewer', 'core.files.editor': 'the Files editor', 'core.rail': 'the navigation rail', 'core.activity': 'Activity', 'core.apps': 'Apps', 'core.settings': 'Settings' }[id] ?? id)
 const ORIGINS = { loam: 'Built into Loam', market: 'From the Market', yours: 'Made by you', link: 'From a link' }
 const UNREVIEWED = 'Unreviewed by Loam'
@@ -501,7 +501,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       updateControls(row),
       row.id === 'reviewer' && row.effective && host.openReviewerSettings ? h('div', { class: 'rows' },
         settingsRow({ title: 'Runs on', sub: runsOn?.provider
-          ? [reviewerProvider?.name || runsOn.provider, modelLabel(reviewerProvider, runsOn.model).name || 'Default model'].join(' · ')
+          ? [providerDisplayName(runsOn.provider, host.state?.providers), modelLabel(reviewerProvider, runsOn.model).name || 'Default model'].join(' · ')
           : runsOn ? 'No provider connected' : 'Nightly reviewer settings', onclick: host.openReviewerSettings, props: { type: 'button' } })) : null,
       ...(row.on ? (host.registry?.entries('settings.section') ?? []).filter(entry => entry.plugin === row.id || (entry.group === 'plugin' && entry.owner === row.id))
         .map(entry => h('section', { class: 'plugin-preferences', key: `${entry.owner}:${entry.id}`, 'aria-label': entry.title }, host.registry.invoke(entry, 'render', { plugin: true, back: false }))) : []),
