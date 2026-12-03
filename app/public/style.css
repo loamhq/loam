@@ -3437,6 +3437,11 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .keys-form { display:flex; flex-direction:column; gap:var(--space-md); min-width:0; }
 .keys-field { display:flex; flex-direction:column; gap:6px; min-width:0; }
 .keys-field-label { font-size:13px; font-weight:600; color:var(--paper-ink-2); }
+.keys-json-input { border-radius:14px; min-height:112px; resize:vertical; font-family:var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:13px; line-height:1.45; padding:12px 14px; }
+.keys-upload-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.keys-upload-btn { min-height:44px; }
+.keys-upload-name { margin:0; }
+.keys-file-input { display:none; }
 .keys-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
 .keys-actions .pillbtn { min-height:44px; }
 

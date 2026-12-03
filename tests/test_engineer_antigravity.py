@@ -210,6 +210,24 @@ try:
            senv["LOAM_COMMAND_SCRATCH"], senv["LOAM_COMMAND_STREAM"]),
           (str(aj.SHIM_DIR), str(aj.SHIM_DIR), str(jd / "scratch"), "1"))
 
+    # -- engineer lane MCP servers -----------------------------------------
+    mcp_path = aj.write_mcp_config(jd, {
+        "google": {"command": "/bin/sh", "args": ["-c", "exec python3 google_mcp.py"],
+                   "env": {"LOAM_LANE": "engineer"}, "timeout": 30000},
+        "remote": {"type": "http", "url": "http://127.0.0.1:9999/mcp"},
+    })
+    check("mcp: writes job_dir/.agents/mcp_config.json with 0600 mode",
+          (mcp_path, mcp_path.stat().st_mode & 0o777, mcp_path.parent.stat().st_mode & 0o777),
+          (jd / ".agents" / "mcp_config.json", 0o600, 0o700))
+    mcp_doc = json.loads(mcp_path.read_text())["mcpServers"]
+    check("mcp: translates stdio, env, timeoutSeconds and http serverUrl",
+          (mcp_doc["google"], mcp_doc["remote"]),
+          ({"command": "/bin/sh", "args": ["-c", "exec python3 google_mcp.py"],
+            "env": {"LOAM_LANE": "engineer"}, "timeoutSeconds": 30},
+           {"serverUrl": "http://127.0.0.1:9999/mcp"}))
+    check("mcp: empty servers removes stale config",
+          (aj.write_mcp_config(jd, {}), mcp_path.exists()), (None, False))
+
     # -- the stream --------------------------------------------------------
     usage = {"input_tokens": 100, "output_tokens": 7, "thinking_tokens": 3,
              "cache_read_tokens": 40, "total_tokens": 107}
