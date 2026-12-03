@@ -126,9 +126,11 @@ names its main colours (`{token, name, name_dark}`). Write the guide plain
 first: what you can do, how to use it in at most three steps, what leaves
 the server; then a `---` rule and `## Technical details`. Settings › Plugins
 and its Market page show it in that order. Mark the settings that mean "set
-up" with `setup: true` (an address it needs before it can work): once one
-has a value, its page leads with its controls. `docs/plugins.md` has each
-field; Loam's demo world for screenshots is `app/tools/capture-plugin-shots.mjs`.
+up" with `setup: true` (an address it needs before it can work): the On/Off
+switch sits right under the header, and once the plugin is on and set up,
+"How it works" starts closed below its controls (otherwise it starts open
+below them). `docs/plugins.md` has each field; Loam's demo world for
+screenshots is `app/tools/capture-plugin-shots.mjs`.
 
 **A file beside each thread.** The experimental `thread.file` contribution
 registers one named Markdown document per thread, with an optional

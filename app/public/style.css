@@ -3096,8 +3096,18 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 /* A plugin's own settings (settings.entry): the label above its control, so a
    sentence-long label never folds into a column a few pixels wide. */
 .plugin-entry-settings .plugin-entry { flex-direction:column; align-items:stretch; gap:8px; }
+.plugin-entry-settings .plugin-entry + .plugin-entry { border-top:1px solid var(--paper-rule); border-top-left-radius:0; border-top-right-radius:0; }
+.plugin-enable > .setrow:active,
+.plugin-entry-settings .plugin-entry:active { background:transparent; }
+@media (hover: hover) {
+  .plugin-enable > .setrow:hover,
+  .plugin-entry-settings .plugin-entry:hover { background:transparent; }
+}
 .plugin-entry-settings .plugin-entry .setrow-title { white-space:normal; font-weight:500; font-size:14px; }
-.plugin-entry-settings .plugin-entry > .field-input { width:100%; }
+.plugin-entry-settings .field-input { width:100%; border-radius:var(--radius-md); }
+.plugin-select { position:relative; display:block; width:100%; min-width:0; }
+.plugin-select > select.field-input { appearance:none; -webkit-appearance:none; padding-right:42px; cursor:pointer; }
+.plugin-select > svg { position:absolute; top:50%; right:14px; transform:translateY(-50%); color:var(--paper-ink-3); pointer-events:none; }
 .plugin-entry-settings .plugin-entry-note { margin:0; font-size:13px; }
 .plugin-entry-settings .plugin-entry.plugin-entry-switch { flex-direction:row; align-items:center; justify-content:space-between; gap:12px; }
 .plugin-entry-settings .plugin-entry.plugin-entry-switch .setrow-who { min-width:0; flex:1; }
@@ -3198,7 +3208,7 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .plugin-row-error,.plugin-notice.err { color:var(--danger); }
 .plugin-row-error { margin-top:5px; font-size:12px; overflow-wrap:anywhere; }
 .plugin-notice { font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
-.plugin-preferences { display:flex; flex-direction:column; gap:16px; min-width:0; margin:20px 0; }
+.plugin-preferences { display:flex; flex-direction:column; gap:16px; min-width:0; margin:0; }
 .plugin-preferences > .note { margin:0; }
 .plugin-preferences > .card { margin:0; }
 /* A labeled status card and its adjacent settings rows share a text inset.
@@ -3218,14 +3228,20 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .plugin-enable-question button { margin-top:2px; }
 .plugin-source { display:inline-flex; align-items:center; min-height:44px; }
 /* Plugin details sit below its primary controls. */
-.plugin-hero { display:flex; align-items:center; gap:16px; margin:4px 0 4px; }
-.plugin-hero .plugin-icon { width:56px; height:56px; border-radius:16px; }
-.plugin-hero .plugin-icon-letter { font-size:26px; }
-.plugin-hero-words { min-width:0; display:flex; flex-direction:column; gap:4px; }
+.plugin-hero { display:flex; align-items:flex-start; gap:18px; margin:0; }
+.plugin-hero .plugin-icon { width:64px; height:64px; border-radius:17px; margin-top:2px; }
+.plugin-hero .plugin-icon-letter { font-size:28px; }
+.plugin-hero-words { min-width:0; display:flex; flex-direction:column; gap:6px; }
 .plugin-hero-words .sheet-head { margin:0; padding:0; }
 .plugin-about-origin { margin:0; font-size:13px; line-height:1.45; color:var(--paper-ink-2); overflow-wrap:anywhere; }
+.plugin-about-origin-loam { align-self:flex-start; margin-top:2px; padding:3px 10px; border-radius:999px; background:var(--paper-card); color:var(--paper-ink-2); font-size:12px; font-weight:500; line-height:1.35; }
 .plugin-promise { margin:0; font-size:16px; line-height:1.45; color:var(--paper-ink-2); }
-.plugin-about { margin:8px 0 20px; font-size:15.5px; line-height:1.55; }
+@media (max-width: 480px) {
+  .plugin-hero { gap:14px; }
+  .plugin-hero .plugin-icon { width:60px; height:60px; border-radius:16px; }
+}
+.plugin-about { margin:8px 0 0; font-size:15.5px; line-height:1.55; }
+.plugin-about > :last-child { margin-bottom:0; }
 .plugin-about h2, .plugin-about h3 { font-size:17px; margin:22px 0 8px; }
 .plugin-about ul, .plugin-about ol { padding-left:22px; }
 .plugin-about li { margin:6px 0; }
@@ -3233,7 +3249,7 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .setmain .plugin-gallery-row, .app-modal-body .plugin-gallery-row { gap:var(--space-lg); }
 @media (max-width: 599px) { .plugin-gallery .plugin-gallery-row { grid-template-columns:minmax(0, 1fr); } }
 .plugin-gallery-one .plugin-gallery-row { grid-template-columns:minmax(0, 1fr); }
-.plugin-how { margin:16px 0 8px; border-top:1px solid var(--paper-rule); }
+.plugin-how { margin:0; border-top:1px solid var(--paper-rule); }
 .plugin-how > summary.plugin-how-summary { list-style:none; text-align:left; display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:48px; cursor:pointer; font-size:15px; font-weight:600; color:var(--paper-ink); }
 .plugin-how > summary.plugin-how-summary::-webkit-details-marker { display:none; }
 .plugin-how > summary.plugin-how-summary::marker { content:''; }
@@ -3242,8 +3258,9 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .plugin-how[open] > .plugin-how-summary svg { transform:rotate(180deg); }
 .plugin-how > .plugin-gallery { padding-top:4px; }
 .plugin-how > .plugin-about { margin-top:4px; }
-.plugin-details { margin:32px 0 8px; padding-top:20px; border-top:1px solid var(--paper-rule); color:var(--paper-ink-2); }
-.plugin-details-title { margin-bottom:4px; }
+.plugin-details { margin:0; padding-top:20px; border-top:1px solid var(--paper-rule); color:var(--paper-ink-2); }
+.plugin-how:not([open]) + .plugin-details { margin-top:calc(var(--space-xl) * -1); }
+.plugin-details-title { margin:0 0 8px; }
 .plugin-details .plugin-declaration { margin:12px 0 16px; }
 .plugin-details .plugin-declaration > .kicker { font-size:11px; }
 .plugin-details .plugin-declaration li { font-size:14px; color:var(--paper-ink-2); }
@@ -3449,6 +3466,7 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .keys-user-detail > .pillbtn, .keys-user-detail > .quietlink { align-self:flex-start; }
 .keys-unused, .keys-foot { margin:0; padding:0 6px; }
 .plugin-keys { display:flex; flex-direction:column; gap:10px; }
+.plugin-keys > .kicker { margin:0; padding:0 6px; }
 .plugin-keys .note { margin:0; }
 .plugin-keys .pillbtn { align-self:flex-start; }
 @media (max-width: 480px) {

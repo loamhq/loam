@@ -7,6 +7,7 @@ api: 0
 kind: [extension]
 description: "One-tap buttons at the top of Files for a new note or today’s note."
 default_on: false
+icon: assets/icon.svg
 places: [files.action]
 overrides: []
 touches:

@@ -171,8 +171,10 @@ export function activate(loam) {
     const id = 'gb-every'
     return h('div', { class: 'gb-often' },
       h('label', { for: id, class: 'gb-label', text: 'Back up' }),
-      h('select', { id, class: 'field-input gb-select', onchange: e => act('every', 'every', 'every', { every: e.currentTarget.value }) },
-        ...Object.entries(s.choices).map(([v, words]) => h('option', { value: v, selected: v === s.every, text: words[0].toUpperCase() + words.slice(1) }))))
+      h('span', { class: 'gb-select-wrap' },
+        h('select', { id, class: 'field-input gb-select', onchange: e => act('every', 'every', 'every', { every: e.currentTarget.value }) },
+          ...Object.entries(s.choices).map(([v, words]) => h('option', { value: v, selected: v === s.every, text: words[0].toUpperCase() + words.slice(1) }))),
+        glyph('chevronDown', 14)))
   }
 
   function hero(s) {
