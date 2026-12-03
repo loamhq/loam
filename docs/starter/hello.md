@@ -3,6 +3,8 @@ title: Hello
 ---
 Welcome to your Loam, {owner} 👋 I'm Iris, your first agent.
 
+Here's what we'll do together, in order:
+
 ```visual How a first sitting goes
 <style>
   .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-md); }
