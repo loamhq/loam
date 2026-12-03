@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createUpdate } from '../public/update.js'
 import { createPasskey, authSettingsURL } from '../public/passkey.js'
-import { untouchedHello } from '../public/onboarding.js'
+import { untouchedHello, hasFirstMinuteGreeting, hasPlacesGreeting } from '../public/onboarding.js'
 import { replyChip } from '../public/thread-experience.js'
 import { messageSegments } from '../public/thread-record.js'
 import { fakeBroker, appAgainst, closing, TOKEN } from './harness.js'
@@ -16,6 +16,14 @@ test('only an untouched runtime hello enters onboarding; presets have prose and 
   const synthetic = replyChip({ engine: 'claude-code', model: '<synthetic>', text: 'Failed to authenticate' })
   assert.equal(synthetic.model, null); assert.equal(synthetic.fullModel, null)
   assert.deepEqual(messageSegments(preset), [{ text: 'Hello!' }])
+  const visualPreset = { preset: true, text: 'Welcome\n\n```visual How a first sitting goes\n<div>1</div>\n```' }
+  const placesPreset = { preset: true, text: 'Welcome\n\n![Chats.](/three-places.svg)' }
+  assert.equal(hasFirstMinuteGreeting(visualPreset), true)
+  assert.equal(hasFirstMinuteGreeting(placesPreset), true)
+  assert.equal(hasPlacesGreeting(visualPreset), false)
+  assert.equal(hasPlacesGreeting(placesPreset), true)
+  assert.equal(hasFirstMinuteGreeting(preset), false)
+  assert.equal(hasFirstMinuteGreeting({ ...visualPreset, preset: false }), false)
 })
 test('update routes preserve status, refusal, JSON body, bearer and no-store; other verbs stay unavailable', async t => {
   const routes = {}

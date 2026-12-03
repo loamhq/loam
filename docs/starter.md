@@ -65,10 +65,7 @@ the Garden with them. Their own idea takes the lead.
 A first-weeks starter marker identifies this Hello as the place for release
 news, even if renamed. Older starters keep their original routing.
 
-Each update identifies the original Hello by its seed marker. It compares the
-installed greeting and workspace files with historical starter templates
-expanded for this install. Until the owner replies, a stock preset can refresh. Each workspace file refreshes independently if its bytes still
-match a shipped version. The first-week clock starts at claim.
+Each update identifies the original Hello by its seed marker. It never rewrites an existing Hello thread's message (only clearing a legacy pre-inheritance engine override on an untouched legacy Hello). Each workspace file refreshes independently if its bytes still match a shipped version. The first-week clock starts at claim.
 
 **Once per install.** A marker, `<state>/agents/starter.json` (the agent,
 the thread, the message, when), makes every later run a no-op, so a person
@@ -95,14 +92,18 @@ turn; carry on from it as yours)` after her name (`loam_threads.transcript`).
 From that reply on, the conversation is the model's. What she does in it is
 in her `how-i-am-here.md`, "The hello conversation", which her map tells her
 to read before her first reply. The guidance leaves the choices and wording
-to Iris. The preset introduces Chats, Files and Apps with the diagram from
-`app/public/three-places.svg`. When someone shares what they want remembered,
+to Iris. The preset opens with an inline `visual` block outlining the three
+steps of a first sitting, links directly to `Loam becomes yours.html` in Files
+(resolved for the install's vault layout via `{story_url}`), and invites the
+person to start whenever they're ready. When someone shares what they want remembered,
 Iris can show them their About me in Files. Once they have opened it she
 explains that the files are theirs. They might then leave something with her
 for morning, change the app, build something, or simply keep talking. Once
 they have talked and the first visit is winding down, she mentions once — as
-a light pointer rather than a tour — that three short onboarding pieces live
-in Files › Projects › Loam beside `Start here.html`.
+a light pointer rather than a tour — that beside `Loam becomes yours.html` and
+`Start here.html` in Files › Projects › Loam, two other short pieces
+(`Inside a Loam — slides.html` and `How a Loam works.html`) are there if they'd
+like a closer look.
 
 When the person asks to make an agent, Iris's map points her to
 `loam-making-an-agent` in any thread, including Hello and Settings › Agents

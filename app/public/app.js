@@ -1,5 +1,5 @@
 import { syncFirstUse, usedControl } from './first-use.js'
-import { welcomeScreen, untouchedHello, hasPlacesGreeting } from './onboarding.js'
+import { welcomeScreen, untouchedHello, hasFirstMinuteGreeting } from './onboarding.js'
 import { createQuickActions } from './quick-actions.js'
 import { createSecretSettings } from './plugin-secrets.js'
 import { isOwner, ownerInitial, setOwner } from './owner.js'
@@ -1702,7 +1702,7 @@ else {
     try {
       const record = await api('GET', `/threads/${encodeURIComponent(hello.id)}?seen=0`)
       if (untouchedHello(record)) {
-        onboarding.listOnPhone = record.messages.some(hasPlacesGreeting)
+        onboarding.listOnPhone = record.messages.some(hasFirstMinuteGreeting)
         onboarding.hello = hello.id
         onboarding.needed = !state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)
         if (!onboarding.needed && (isWide() || !onboarding.listOnPhone) && !workspaceHistory.restored && landingURL.pathname === '/' && !landingURL.search && !landingURL.hash) await threads.open(hello.id)

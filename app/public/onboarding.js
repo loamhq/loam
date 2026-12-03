@@ -26,9 +26,15 @@ export function welcomeScreen({ providers, signIn, continueWith, retry, error = 
 
 export const placesImage = '/three-places.svg'
 
-// The new preset identifies the cohort without migrating existing installs.
+// The three-places preset image stays supported for existing untouched Hello threads.
 export function hasPlacesGreeting(message) {
   return message?.preset === true && message.text?.includes(`](${placesImage})`)
+}
+
+// Presets from the first-minute cohort onward (2026-11-20 three-places or later
+// inline-visual overview) start phone users on Chats with Hello unread.
+export function hasFirstMinuteGreeting(message) {
+  return hasPlacesGreeting(message) || (message?.preset === true && /^ {0,3}(?:`{3,}|~{3,})visual\b/m.test(message.text ?? ''))
 }
 
 export function placesDiagram(alt) {
