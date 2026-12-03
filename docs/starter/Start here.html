@@ -179,36 +179,51 @@
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 12px;
   }
   .steps li {
     display: flex;
-    align-items: flex-start;
+    align-items: baseline;
     gap: 12px;
-    padding: 12px 14px;
-    border-radius: 14px;
-    background: var(--card);
+    padding: 13px 2px;
+    border-top: 1px solid var(--rule);
     font-size: 15px;
     color: var(--ink-2);
   }
+  .steps li:first-child {
+    border-top: 0;
+    padding-top: 4px;
+  }
+  .steps li:last-child {
+    padding-bottom: 2px;
+  }
   .steps strong { color: var(--ink); font-weight: 650; }
   .num {
-    width: 24px;
-    height: 24px;
-    border-radius: 999px;
-    background: var(--surface);
+    font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
     color: var(--accent);
-    font-size: 12.5px;
-    font-weight: 700;
-    display: grid;
-    place-items: center;
+    font-size: 15px;
+    font-weight: 400;
+    min-width: 18px;
     flex: none;
-    margin-top: 1px;
+  }
+  a {
+    color: var(--accent);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1.5px;
+    border-radius: 3px;
+  }
+  a:hover {
+    color: var(--ink);
+  }
+  a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   code {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.9em;
-    background: var(--surface);
+    background: var(--card);
     padding: 1px 6px;
     border-radius: 6px;
     color: var(--ink);
@@ -309,26 +324,26 @@
     </div>
     <ol class="steps">
       <li>
-        <span class="num">1</span>
-        <div><strong>Say hello in Chats.</strong> Tell your starter agent what you are working on, or ask it to introduce itself.</div>
+        <span class="num">1.</span>
+        <div><strong>Say hello in Chats.</strong> Open the <strong>Chats</strong> tab to meet your agent — it will get to know you, make something just for you, and help you build your first thing together.</div>
       </li>
       <li>
-        <span class="num">2</span>
-        <div><strong>Shape <code>About me.md</code>.</strong> It lives at the top of Your files — a place for anything you'd like to keep about yourself, yours to read and edit anytime.</div>
+        <span class="num">2.</span>
+        <div><strong>Shape <code>About me.md</code>.</strong> It lives at the top of <strong>Your files</strong> — a place for anything you'd like to keep about yourself, yours to read and edit anytime.</div>
       </li>
       <li>
-        <span class="num">3</span>
-        <div><strong>Pin what matters.</strong> Open any file or folder’s <code>⋯</code> menu and choose <strong>Pin</strong> so it stays one tap away on your Files home.</div>
+        <span class="num">3.</span>
+        <div><strong>See how a Loam grows.</strong> Read <a href="Loam%20becomes%20yours.html">Loam becomes yours</a> to watch one person’s Loam take shape over eight months, from day one to a workspace built around her work.</div>
       </li>
       <li>
-        <span class="num">4</span>
-        <div><strong>Explore Settings › Plugins.</strong> Turn on Files quick actions (for one-tap New note and Today’s note buttons), Images, themes, or extensions from the Market.</div>
+        <span class="num">4.</span>
+        <div><strong>Browse the Market.</strong> Open <strong>Settings › Market</strong> to try a new theme, add extensions, or see what others have built for Loam.</div>
       </li>
     </ol>
   </section>
 
   <footer>
-    This page lives at <code>Projects/Loam/Start here.html</code>, beside <code>Loam becomes yours.html</code>, <code>Inside a Loam — slides.html</code>, and <code>How a Loam works.html</code>. Edit, move, or delete any of them anytime.
+    This page lives at <code>Projects/Loam/Start here.html</code>, beside <a href="Loam%20becomes%20yours.html">Loam becomes yours</a>, <a href="Inside%20a%20Loam%20%E2%80%94%20slides.html">Inside a Loam — slides</a>, and <a href="How%20a%20Loam%20works.html">How a Loam works</a>. Edit, move, or delete any of them anytime.
   </footer>
 </main>
 </body>

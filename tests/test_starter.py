@@ -66,11 +66,33 @@ def main() -> int:
     loam_skills.seed_vault(lc.VAULT)
     check("...and never writes it again", about.read_text(), "# About me\n\nSam's own words.\n")
 
-    # Each paragraph needs one source line because the page renders single newlines as
-    # breaks.
+    # Each prose paragraph needs one source line because the page renders single newlines
+    # as breaks; fenced visual blocks carry their own multiline markup.
     _, hello = st.read_hello()
-    check("the hello message has no line break inside a paragraph",
-          [p for p in hello.split("\n\n") if "\n" in p], [])
+    prose_blocks = [p for p in hello.split("\n\n") if not p.startswith("```")]
+    check("the hello message has no line break inside a prose paragraph",
+          [p for p in prose_blocks if "\n" in p], [])
+    check("the hello message carries the titled visual block, story link, and no three-places image",
+          ("```visual How a first sitting goes\n" in hello,
+           "[Loam becomes yours](/files/vault/Projects/Loam/Loam%20becomes%20yours.html)" in hello,
+           "/three-places.svg" in hello,
+           "{story_url}" in hello,
+           "{owner}" in hello),
+          (True, True, False, False, False))
+    check("...and the linked starter story exists in the freshly seeded vault",
+          (lc.VAULT / "Projects" / "Loam" / "Loam becomes yours.html").is_file(), True)
+
+    # Custom vault layouts (e.g. numbered or spaced Projects folders) resolve cleanly.
+    orig_projects = lc.VAULT_FOLDERS["projects"]
+    try:
+        lc.VAULT_FOLDERS["projects"] = "40_PROJECTS"
+        check("story link matches a numbered vault layout",
+              st.story_url(), "/files/vault/40_PROJECTS/Loam/Loam%20becomes%20yours.html")
+        lc.VAULT_FOLDERS["projects"] = "My Projects/Work"
+        check("story link URL-encodes spaces and nested custom project folders",
+              st.story_url(), "/files/vault/My%20Projects/Work/Loam/Loam%20becomes%20yours.html")
+    finally:
+        lc.VAULT_FOLDERS["projects"] = orig_projects
 
     # A retry sets aside the partial workspace left by a failed provision.
     def failing_provision(agent, wake):
@@ -129,8 +151,9 @@ def main() -> int:
     decoy, source = identity.pick_decoy(ws)
     check("a lone starter still probes its real soul against a held-out greeting phrase",
           (source, decoy in st.read_hello()[1], decoy in texts,
+           "<" in decoy or "var(--" in decoy,
            identity.pick_canary(ws) in (ws / "soul.md").read_text()),
-          ("starter greeting", True, False, True))
+          ("starter greeting", True, False, False, True))
     other = lc.WORKSPACES / "second"
     other.mkdir()
     (other / "agent.json").write_text("{}")
@@ -178,14 +201,30 @@ def main() -> int:
     check("...holding one message, by Iris, the starter's text, marked preset",
           [(m["id"], m["author"], m["kind"], m.get("preset"), m["text"]) for m in msgs],
           [("m1", "iris", "message", True, st.read_hello()[1])])
-    check("...greeting the owner by the name from setup",
-          [m["text"].startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent.\n\n![Chats.") for m in msgs], [True])
+    check("...greeting the owner by the name from setup with the visual overview and story link",
+          [m["text"].startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent.\n\n```visual How a first sitting goes\n")
+           and "[Loam becomes yours](/files/vault/Projects/Loam/Loam%20becomes%20yours.html)" in m["text"]
+           and "I'm a starting point, by the way: you can rename me, change how I talk, or make other agents of your own whenever you like." in m["text"]
+           for m in msgs], [True])
     check("...and the record's own comment says so",
           '"preset": true' in path.read_text(), True)
     check("...in the vault's conversations folder", path.parent, lc.VAULT / "Conversations")
     row = threads.summary(out["thread"])
     check("the thread's row says hello and is unread",
           (row["hello"], row["pinned"], row["unread"]), (True, True, 1))
+    check("the thread preview substitutes the visual title and leaks no markup",
+          ("Visual: How a first sitting goes" in row["last"]["text"],
+           "<style>" in row["last"]["text"],
+           "<div" in row["last"]["text"]),
+          (True, False, False))
+    import loam_notifications as notifications  # noqa: PLC0415
+    notif_preview = notifications.format_preview(msgs[0]["text"])
+    check("notification preview strips visual markup and keeps readable opening prose",
+          (notif_preview.startswith("Welcome to your Loam, Sam 👋 I'm Iris, your first agent."),
+           "<style>" in notif_preview,
+           "<div" in notif_preview,
+           "Loam becomes yours" in notif_preview),
+          (True, False, False, True))
     page = threads.page(out["thread"])
     first = page["messages"][0] if "messages" in page else None
     check("the page's read carries `preset`", (first or {}).get("preset"), True)
@@ -358,9 +397,9 @@ def check_retirement(ws: Path) -> None:
     (ws / "nights.md").write_text(edited)
     refresh()
     meta, messages, path = threads.read(tid)
-    check("refreshing the legacy greeting and engine preserves the original note",
+    check("refreshing a legacy starter clears its legacy engine without rewriting an existing Hello message",
           (messages[0]["text"], messages[0]["id"], meta["engines"], note.read_text()),
-          (st.read_hello()[1], msg["id"], {}, original_note))
+          (old, msg["id"], {}, original_note))
     check("each unchanged sibling refreshes and the edited Iris file survives",
           [(ws / name).read_text() for name in ("map.md", *st.OWN_FILES)],
           [st.draft()["map"], st.own_files()["how-i-am-here.md"], edited])

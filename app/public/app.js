@@ -1,5 +1,5 @@
 import { syncFirstUse, usedControl } from './first-use.js'
-import { welcomeScreen, untouchedHello, hasPlacesGreeting } from './onboarding.js'
+import { welcomeScreen, untouchedHello, hasFirstMinuteGreeting } from './onboarding.js'
 import { createQuickActions } from './quick-actions.js'
 import { createSecretSettings } from './plugin-secrets.js'
 import { isOwner, ownerInitial, setOwner } from './owner.js'
@@ -1157,7 +1157,7 @@ function browseFiles(root, path, { push = true, hidden = false } = {}) {
   schedule()
 }
 
-function showList() {
+function showList({ focus = true } = {}) {
   const id = workspaceHistory.state.tab
   state.navigator = id
   const url = new URL(workspaceHistory.current('list')?.href ?? placeHref(id), 'http://placeholder')
@@ -1165,7 +1165,7 @@ function showList() {
     const at = parseFilesPath(url.pathname)
     page.files.show(at?.root, at?.path, { isFile: false, keepFile: true })
     if (workspaceHistory.state.hiddenLocation) { page.files.st.notice = FILES_LOCATION_HIDDEN; delete workspaceHistory.state.hiddenLocation }
-  } else if (id === 'chats') threads.showArchived(url.searchParams.get('chats') === 'archived')
+  } else if (id === 'chats') threads.showArchived(url.searchParams.get('chats') === 'archived', { focus })
   if (!state.mainItem) state.screen = listScreen(id)
   const section = registry.entries('rail.section').find(entry => entry.id === id && !entry.component)
   if (section?.load) registry.invoke(section, 'load', { host: page })
@@ -1702,7 +1702,7 @@ else {
     try {
       const record = await api('GET', `/threads/${encodeURIComponent(hello.id)}?seen=0`)
       if (untouchedHello(record)) {
-        onboarding.listOnPhone = record.messages.some(hasPlacesGreeting)
+        onboarding.listOnPhone = record.messages.some(hasFirstMinuteGreeting)
         onboarding.hello = hello.id
         onboarding.needed = !state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)
         if (!onboarding.needed && (isWide() || !onboarding.listOnPhone) && !workspaceHistory.restored && landingURL.pathname === '/' && !landingURL.search && !landingURL.hash) await threads.open(hello.id)
@@ -1710,7 +1710,7 @@ else {
     } catch { /* An unavailable starter leaves ordinary Chats accessible. */ }
   }
   if (globalThis.location?.href) {
-    showList()
+    showList({ focus: false })
     if (workspaceHistory.current('main')) restoreSurface('main')
   }
   if (!workspaceHistory.current('main')) {
