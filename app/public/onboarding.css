@@ -23,6 +23,8 @@
 .update-control .rows { margin: 0; }
 .update-version-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
 .update-control :is(.pillbtn, .primary) { min-height: 44px; }
+.update-auto > .setrow:active { background: transparent; }
+@media (hover: hover) { .update-auto > .setrow:hover { background: transparent; } }
 .update-auto-row { gap: 14px; padding: 14px 18px; }
 .update-auto-row .setrow-sub { overflow-wrap: anywhere; }
 .update-auto-note, .update-auto-error { padding: 14px 18px; border-top: 1px solid var(--paper-rule); border-radius: 0; }
