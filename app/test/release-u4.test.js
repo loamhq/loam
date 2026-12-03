@@ -19,16 +19,20 @@ test('only an untouched runtime hello enters onboarding; presets have prose and 
 })
 test('update routes preserve status, refusal, JSON body, bearer and no-store; other verbs stay unavailable', async t => {
   const routes = {}
-  for (const [method, path] of [['GET', '/update'], ['GET', '/update/progress'], ['POST', '/update/check'], ['POST', '/update/apply'], ['POST', '/update/rollback']]) routes[`${method} /v1${path}`] = (req, res, url, raw) => json(res, { refusal: { code: 'library-edits', library: { diff: 'the diff' } }, body: raw }, method === 'POST' ? 409 : 200)
+  for (const [method, path] of [['GET', '/update'], ['PATCH', '/update'], ['GET', '/update/progress'], ['POST', '/update/check'], ['POST', '/update/apply'], ['POST', '/update/rollback']]) routes[`${method} /v1${path}`] = (req, res, url, raw) => json(res, { refusal: { code: 'library-edits', library: { diff: 'the diff' } }, body: raw }, method === 'POST' ? 409 : 200)
   const broker = await fakeBroker(routes), app = await appAgainst(broker); t.after(closing(app, broker))
   for (const key of Object.keys(routes)) {
-    const [method, route] = key.split(' '), response = await fetch(app.url + route.replace('/v1', '/api'), { method, ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: '1.1.0', accept_library_edits: true }) } : {}) })
+    const [method, route] = key.split(' ')
+    const payload = method === 'PATCH' ? { auto_update: false } : { to: '1.1.0', accept_library_edits: true }
+    const hasBody = method === 'POST' || method === 'PATCH'
+    const response = await fetch(app.url + route.replace('/v1', '/api'), { method, ...(hasBody ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) } : {}) })
     assert.equal(response.status, method === 'POST' ? 409 : 200); assert.equal(response.headers.get('cache-control'), 'no-store')
     const body = await response.json(); assert.equal(body.refusal.library.diff, 'the diff')
     assert.equal(broker.seen.at(-1).auth, `Bearer ${TOKEN}`)
-    if (method === 'POST') assert.deepEqual(JSON.parse(body.body), { to: '1.1.0', accept_library_edits: true })
+    if (hasBody) assert.deepEqual(JSON.parse(body.body), payload)
   }
   assert.equal((await fetch(app.url + '/api/update/apply', { method: 'GET' })).status, 404)
+  assert.equal((await fetch(app.url + '/api/update', { method: 'DELETE' })).status, 404)
 })
 test('library refusal requires explicit acceptance; restart errors keep polling and applied reloads once', async () => {
   let reads = 0, reloads = 0, timer, body
@@ -192,4 +196,79 @@ test('a release whose signature does not verify is never offered as ready (docs/
   assert.doesNotMatch(words, /is ready|your agent will tell you what’s new|Update Loam/)
   assert.match(words, /it is not signed/)
   assert.match(words, /checked against 1 maintainer key/)
+})
+
+test('automatic updates toggle defaults on, toggles via PATCH /update, preserves manual controls, and surfaces deferred/paused/error states', async () => {
+  const { installDom } = await import('./fakedom.js'), { all, text } = await import('./browser.js')
+  installDom()
+  const calls = []
+  let autoUpdate = true, auto = null, failPatch = false, lastUpdated = { at: '2026-12-01T12:15:00Z', version: '0.2.48', automatic: true }
+  const snapshot = () => ({
+    current: { version: '0.2.48', kind: 'stock' },
+    check: { latest: { version: '0.2.49' }, available: true, checked_at: '2026-12-02T12:00:00Z', changes: { added: [], changed: [], removed: [] } },
+    auto_update: autoUpdate,
+    auto,
+    last_updated: lastUpdated,
+    running: false,
+    run: null,
+  })
+  const c = createUpdate({
+    changed() {},
+    reload() {},
+    later() {},
+    cancel() {},
+    api: async (method, path, body) => {
+      calls.push([method, path, body])
+      if (method === 'PATCH' && path === '/update') {
+        if (failPatch) throw new Error('Could not reach host')
+        autoUpdate = body.auto_update
+        return snapshot()
+      }
+      if (method === 'POST' && path === '/update/apply') return { run: { outcome: 'starting', from_version: '0.2.48', to_version: '0.2.49', steps: [] } }
+      return snapshot()
+    },
+  })
+  await c.check()
+  let view = c.view()
+  let sw = all(view, 'schedule-switch')[0]
+  assert.equal(sw.getAttribute('role'), 'switch')
+  assert.equal(sw.getAttribute('aria-checked'), 'true')
+  assert.match(text(view), /Automatic updates/)
+  assert.match(text(view), /Last updated automatically to 0\.2\.48/)
+  assert.match(text(view), /scheduled to install overnight while idle/)
+
+  // Turn automatic updates off
+  await c.setAuto(false)
+  assert.deepEqual(calls.at(-1), ['PATCH', '/update', { auto_update: false }])
+  view = c.view()
+  sw = all(view, 'schedule-switch')[0]
+  assert.equal(sw.getAttribute('aria-checked'), 'false')
+  assert.match(text(view), /Off\. Loam still checks for releases/)
+  assert.match(text(view), /Update Loam/)
+
+  // Manual update still works while automatic updates are off
+  await c.run('apply')
+  assert.deepEqual(calls.at(-1), ['POST', '/update/apply', { to: '0.2.49' }])
+  c.st.data = { ...snapshot(), run: null, running: false }
+
+  // Save error shows alert without throwing
+  failPatch = true
+  await c.setAuto(true)
+  assert.match(text(c.view()), /Could not reach host/)
+  failPatch = false
+
+  // Deferred status renders cleanly when auto_update is on
+  autoUpdate = true
+  auto = { status: 'deferred', deferred: { version: '0.2.49', at: '2026-12-02T12:05:00Z', reasons: ['active chat'] } }
+  c.st.data = snapshot()
+  assert.match(text(c.view()), /waiting for a quiet moment to install/i)
+
+  // Paused status renders paused note
+  auto = { status: 'paused', paused: { version: '0.2.49', at: '2026-12-02T12:10:00Z', reason: 'conflict', message: 'Local commits conflicted.' } }
+  c.st.data = snapshot()
+  const pausedText = text(c.view())
+  assert.match(pausedText, /Automatic update paused on Loam 0\.2\.49/)
+  assert.match(pausedText, /Local commits conflicted\./)
+  assert.match(pausedText, /will not retry this version automatically/)
+  c.stop()
 })

@@ -1,0 +1,18 @@
+[Unit]
+Description=Loam — nightly check and idle-safe automatic update
+# Runs bin/loam-update auto --scheduled on loam-auto-update.timer.
+# Checks for a new release once nightly (at/after 04:00 @ZONE_WORD@); when
+# Automatic updates is on and no chat turn, engineer job, wake or cron is
+# active, applies the signed release through the same verified updater path
+# as manual updates. When off, only records whether an update is available.
+# A handled deferral or pause exits 0 so loam-check only alerts on crashes.
+
+[Service]
+Type=oneshot
+TimeoutStartSec=45min
+Nice=@BACKGROUND_NICE@
+IOSchedulingClass=@BACKGROUND_IO_CLASS@
+CPUWeight=@BACKGROUND_CPU_WEIGHT@
+Environment=PATH=@UNIT_PATH@
+Environment=PYTHONPYCACHEPREFIX=@PYCACHE@
+ExecStart=/usr/bin/python3 -B @ROOT@/bin/loam-update auto --scheduled

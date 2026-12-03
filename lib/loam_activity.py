@@ -40,7 +40,7 @@ WAKE_LOGS = eng.LOG_DIR
 FAILURE_LOG = eng.VAULT / loam_inbox.FAILURE_LOG
 
 ACTOR, LANE = lc.OWNER_ID, "app"
-KINDS = ("change", "refused", "fire", "run", "job", "plugin-update", "setting-change")
+KINDS = ("change", "refused", "fire", "run", "job", "plugin-update", "loam-update", "setting-change")
 SETTING_CHANGES_FILE = "setting-changes.jsonl"
 # The tests' seam: a Systemd pointed at a scratch unit directory.
 SYSTEMD: "ls.Systemd | None" = None
@@ -594,6 +594,8 @@ def items(store: dict | None = None) -> list[dict]:
         out.append(ITEM_OF[e["kind"]](ev))
     import loam_plugins
     out += loam_plugins.load_list(strict=False).get("update_history", [])
+    import loam_update
+    out += loam_update.activity_items()
     out += setting_changes()
     out += finished_jobs()
     for item in out:

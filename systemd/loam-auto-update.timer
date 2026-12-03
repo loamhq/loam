@@ -1,0 +1,16 @@
+[Unit]
+Description=Nightly check and idle-safe automatic update for Loam
+
+[Timer]
+# Checks for a new Loam release once nightly (at/after 04:00 @ZONE_WORD@,
+# clear of reflections and the reviewer), staggered across a 45-minute window
+# so a fleet of installs does not hit GitHub Releases at the same moment.
+# Waking every two hours lets a deferred update catch the next idle window
+# without hitting GitHub again until the next night.
+OnCalendar=*-*-* 00/2:45:00 @TZ@
+RandomizedDelaySec=45min
+Persistent=true
+Unit=loam-auto-update.service
+
+[Install]
+WantedBy=timers.target

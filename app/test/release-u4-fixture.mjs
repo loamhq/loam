@@ -7,7 +7,7 @@ export async function u4Fixture({ fresh = false } = {}) {
     { id: 'codex', name: 'Codex', connected: false, models: [] },
     { id: 'antigravity', name: 'Antigravity', connected: false, models: [] },
   ]
-  const state = { providers, signed: null, progressReads: 0, apply: [], rollback: 0, checks: 0, missing: false, dirty: false, library: false, restart: false, progress: null }
+  const state = { providers, signed: null, progressReads: 0, apply: [], rollback: 0, checks: 0, autoUpdate: true, auto: null, missing: false, dirty: false, library: false, restart: false, progress: null }
   for (const p of providers) p.sign_in = { kind: p.id === 'claude-code' ? 'paste-code' : 'device-code', label: 'Sign in', start: `/v1/providers/${p.id}/login`, status: `/v1/providers/${p.id}/login`, code: `/v1/providers/${p.id}/login/code`, cancel: `/v1/providers/${p.id}/login` }
   app.routes['GET /v1/providers'] = (req, res) => json(res, { providers })
   for (const p of providers) {
@@ -34,8 +34,14 @@ export async function u4Fixture({ fresh = false } = {}) {
     app.routes[`GET /v1/threads/${id}/events`] = (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`: open ping=15000\n\ndata: ${JSON.stringify({ type: 'thread.snapshot', thread: id, turn: null })}\n\n`) }
   }
   const library = { any: true, installed: true, edited: ['README.md'], added: [], deleted: [], diff: '--- shipped/README.md\n+++ yours/README.md\n@@ -1 +1 @@\n-Shipped words\n+My own words' }
-  const data = () => ({ current: state.missing ? { version: null } : { version: '1.0.0', kind: 'stock', commit: 'fixture' }, check: state.missing ? { error: { code: 'no-version', message: 'There is no manifest.json yet.' } } : { latest: { version: '1.1.0' }, available: true, checked_at: new Date().toISOString(), changes: { added: ['A small improvement.md'], changed: ['README.md'], removed: [] }, library: state.library ? library : null, blocked: state.dirty ? { code: 'dirty', message: 'There are uncommitted changes in this install.', files: ['local.md'] } : null }, running: ['running', 'starting'].includes(state.progress?.outcome), run: state.progress, rollback: { to_version: '0.9.0', from_version: '1.0.0' } })
+  const data = () => ({ current: state.missing ? { version: null } : { version: '1.0.0', kind: 'stock', commit: 'fixture' }, check: state.missing ? { error: { code: 'no-version', message: 'There is no manifest.json yet.' } } : { latest: { version: '1.1.0' }, available: true, checked_at: new Date().toISOString(), changes: { added: ['A small improvement.md'], changed: ['README.md'], removed: [] }, library: state.library ? library : null, blocked: state.dirty ? { code: 'dirty', message: 'There are uncommitted changes in this install.', files: ['local.md'] } : null }, running: ['running', 'starting'].includes(state.progress?.outcome), run: state.progress, rollback: { to_version: '0.9.0', from_version: '1.0.0' }, auto_update: state.autoUpdate, auto: state.auto })
   app.routes['GET /v1/update'] = (req, res) => json(res, data())
+  app.routes['PATCH /v1/update'] = (req, res, url, raw) => {
+    const body = raw ? JSON.parse(raw) : {}
+    if (typeof body.auto_update !== 'boolean') return json(res, { error: 'auto_update must be true or false' }, 400)
+    state.autoUpdate = body.auto_update
+    json(res, data())
+  }
   app.routes['POST /v1/update/check'] = (req, res) => { state.checks++; json(res, data()) }
   app.routes['POST /v1/update/apply'] = (req, res, url, raw) => {
     const body = JSON.parse(raw); state.apply.push(body)

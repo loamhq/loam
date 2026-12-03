@@ -3697,12 +3697,13 @@ class Server:
     async def update_route(self, method: str, tail: list[str], payload: dict,
                            writer: asyncio.StreamWriter) -> None:
         """``GET /v1/update`` the state (and ``/progress``, the run alone);
+        ``PATCH /v1/update`` ``{"auto_update": true|false}``;
         ``POST /v1/update/check``; ``POST /v1/update/apply`` ``{"to",
         "accept_library_edits"}`` and ``POST /v1/update/rollback``, each
         answered 202 with the run started as its own unit, or 409 with the
         refusal. docs/update.md."""
         nocache = "Cache-Control: no-store\r\n"
-        routes = {((), "GET"), (("progress",), "GET"), (("check",), "POST"),
+        routes = {((), "GET"), ((), "PATCH"), (("progress",), "GET"), (("check",), "POST"),
                   (("apply",), "POST"), (("rollback",), "POST")}
         key = (tuple(tail), method)
         if key not in routes:
@@ -3715,6 +3716,21 @@ class Server:
         try:
             if key == ((), "GET"):
                 body, status = await asyncio.to_thread(loam_update.status), 200
+            elif key == ((), "PATCH"):
+                if not isinstance(payload, dict):
+                    writer.write(response(400, {"error": "Send `auto_update` as true or false."}, nocache))
+                    await writer.drain()
+                    return
+                by = author(payload)
+                fields = {k: v for k, v in payload.items() if k != "by"}
+                if set(fields) != {"auto_update"} or not isinstance(fields.get("auto_update"), bool):
+                    writer.write(response(400, {"error": "Send `auto_update` as true or false."}, nocache))
+                    await writer.drain()
+                    return
+                body = await asyncio.to_thread(loam_update.set_auto_update, fields["auto_update"], by)
+                status = 200
+                print(f"update: auto_update={'on' if body.get('auto_update') else 'off'} "
+                      f"by {by or lc.OWNER_ID}", file=sys.stderr, flush=True)
             elif key == (("progress",), "GET"):
                 body = (await asyncio.to_thread(loam_update.status)).get("run") or {}
                 status = 200

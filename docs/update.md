@@ -1,10 +1,14 @@
 # Updating Loam: `loam update`
 
-An install moves to a newer release in one tap (Settings › About Loam) or one
-command (`loam update apply`). Only what Loam ships is replaced; everything
-that is the person's is never touched. Added 2026-11-14 (first release,
-job L13). The rules are all in `lib/loam_update.py`; the command is
-`bin/loam-update` (`loam update …` through `bin/loam`).
+Loam updates automatically by default on every install through a staggered
+nightly schedule (`loam-auto-update.timer`), and can be turned off in
+**Settings › About Loam** (or `bin/settings set system.auto_update false`) to
+update manually in one tap (Settings › About Loam) or one command
+(`loam update apply`). Only what Loam ships is replaced; everything that is the
+person's is never touched. Added 2026-11-14 (first release, job L13);
+default-on automatic updates added 2026-12-02. The rules are all in
+`lib/loam_update.py`; the command is `bin/loam-update` (`loam update …`
+through `bin/loam`).
 
 ## What an update replaces, and what it never touches
 
@@ -352,8 +356,49 @@ loam update check [--no-tell]   the newest release; can it be applied now; Syste
 loam update diff                System/Loam's edits against the running release's library
 loam update apply [--to V] [--yes] [--no-tell]
 loam update rollback [--no-tell]
+loam update auto [--scheduled] [--no-tell]
         --json for the record; --foreground runs in this process; --no-tell leaves no agent notice
 ```
+
+## Automatic updates (2026-12-02)
+
+Automatic Loam core updates are **on by default** on fresh installs and on
+existing installs upgrading to this release (`<state>/update/settings.json`,
+which lives on the data disk when `--data-dir` is used and persists across
+updates and migrations). Toggle off or on in **Settings › About Loam**, via
+`PATCH /v1/update` (`{"auto_update": false|true}`), or via
+`bin/settings set system.auto_update false|true` (`unattended: false`).
+
+- **Schedule and stagger:** `loam-auto-update.timer` fires every two hours
+  (`OnCalendar=*-*-* 00/2:45:00 @TZ@`) with `RandomizedDelaySec=45min` and
+  `Persistent=true`, invoking `bin/loam-update auto --scheduled`. Network
+  checks against `origin` run once per local night (at/after `04:00` local,
+  clear of reflections and the reviewer); other ticks exit immediately with no
+  network call unless an earlier run deferred while the server was busy, in
+  which case local idle state is checked first so the update catches the next
+  idle window.
+- **When turned off:** the nightly check still runs so **Settings › About Loam**
+  shows when a newer release is available and manual **Check for updates** /
+  **Update Loam** (`loam update apply`) always work; nothing installs unattended.
+- **Idle-safe:** before applying, `idle_blockers()` verifies positive idle
+  evidence across active/queued/warm chat turns (`loam_live.planned_restart_blockers`),
+  admitted runs (wakes, crons, reviewer, running engineer jobs), active agent
+  and live locks, and landing or queued engineer jobs. If anything is active
+  (or if a broker restart defers mid-apply), the run defers cleanly without
+  interrupting work and retries on the next idle window.
+- **Ahead-of-release safe:** if the checkout's version is already at or above
+  the newest tag, or the tag's commit is already an ancestor of `HEAD`, Loam
+  treats the install as up to date and does nothing.
+- **Failure latch and notify-once:** if an automatic update cannot apply
+  (signature failure, merge conflict, dirty/uncommitted tree, local edits in
+  `System/Loam/`, or a non-deferred step failure), it rolls back / leaves the
+  install untouched, records the paused version in `<state>/update/auto.json`,
+  notifies the chosen attention agent **once** for that release tag, and skips
+  that tag on subsequent nights. A newer release tag or an explicit manual
+  retry clears the latch.
+- **Activity and release news:** completed updates append a `loam-update` row
+  to `<state>/update/history.jsonl` (surfaced in **Activity**) and leave the
+  same `applied` release-news notice for the chosen attention agent.
 
 `apply` and `rollback` start the run as its own transient user unit
 (`systemd-run --user --unit=loam-update-<run>`) and then follow it. Started
@@ -397,9 +442,19 @@ app reaches them through its relay (`rest === '/update'…`). Every answer is
   },
   "run": { …the last or current run, below… },
   "running": false,
-  "rollback": {"to_version": "0.9.0", "from_version": "1.0.0", "at": "…"}
+  "rollback": {"to_version": "0.9.0", "from_version": "1.0.0", "at": "…"},
+  "auto_update": true,
+  "auto": {"status": "up-to-date", "last_run_at": "…", "last_daily_date": "…",
+           "last_applied_at": "…", "last_applied_version": "1.0.0",
+           "deferred": null, "paused": null, "last_error": null},
+  "last_updated": {"version": "1.0.0", "from_version": "0.9.0", "at": "…", "automatic": true}
 }
 ```
+
+### `PATCH /v1/update`: `{"auto_update": true|false, "by"?: "<agent>"}`
+
+Persists the automatic-updates preference (default `true`) and answers as
+`GET /v1/update`. Returns `400` if `auto_update` is missing or not a boolean.
 
 - `check` is null until the first check.
 - `check.available` is worked out against the running version on every
@@ -488,14 +543,7 @@ tree, with two local tags.
 
 ## Not yet
 
-- **Nothing checks on a schedule.** The agent mentions a new version once a
-  check has found it (Settings opening Update, or `loam update check`). A
-  daily check timer is one unit away. It waits for the owner's word, because
-  "not automatic for now" (11-14) was about applying, and a check is not
-  an apply.
-- **The app's container** is not rebuilt by an update. The app is not in
-  this tree until the cut (L15). When it is, its deploy joins the table
-  above as a step that reads `app/`.
-- **`systemd/system/`** units that changed are named in the run's
-  `warnings` and in the agent's `applied` notice, but they are not
-  installed. They still need root and are installed by hand, as today.
+- **`systemd/system/`** units that changed (other than swap, claim and the
+  inbound firewall) are named in the run's `warnings` and in the agent's
+  `applied` notice, but they are not installed. They still need root and are
+  installed by hand, as today.

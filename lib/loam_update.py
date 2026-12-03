@@ -107,6 +107,7 @@ import loam_claim_start
 import loam_config as lc
 import loam_deploy
 import loam_engineer
+import loam_live
 import loam_lock
 import loam_release_notes
 import loam_signing
@@ -128,6 +129,11 @@ NOTES_DIR = loam_release_notes.DIRECTORY
 KEEP_BACKUPS = 5
 BROKER_UNIT = "loam-session-broker.service"
 GATEWAY_UNIT = "loam-plugins-gateway.service"
+AUTO_BY = "loam-auto-update"
+AUTO_UPDATE_DEFAULT = True
+AUTO_DAILY_AT = "04:00"
+AUTO_TIMER_UNIT = "loam-auto-update.timer"
+AUTO_SERVICE_UNIT = "loam-auto-update.service"
 # How long a restarted broker has to answer again on a new process.
 BROKER_UP_S = 90
 # A unified diff of the person's edits is cut at this many lines; the files
@@ -319,6 +325,15 @@ def head() -> str:
 def branch() -> str | None:
     done = git("symbolic-ref", "-q", "--short", "HEAD", check=False)
     return done.stdout.strip() or None
+
+
+def is_ahead_of_commit(commit: str | None) -> bool:
+    """True when ``commit`` already exists in this checkout's history and is
+    an ancestor of HEAD (so this install is already at or ahead of that
+    release)."""
+    if not commit or not re.fullmatch(r"[0-9a-fA-F]{7,64}", str(commit)):
+        return False
+    return git("merge-base", "--is-ancestor", commit, "HEAD", check=False).returncode == 0
 
 
 def remote_tags() -> dict[str, str]:
@@ -607,6 +622,212 @@ def running() -> bool:
             return True
         fcntl.flock(fh, fcntl.LOCK_UN)
     return False
+
+
+# -- automatic-update preference, state and Activity history ----------------------
+
+def read_settings() -> dict:
+    """The owner's update preferences, persisted under ``STATE`` (on the data
+    disk when ``--data-dir`` is used). Automatic updates default to on."""
+    raw = read_json("settings.json")
+    if not isinstance(raw, dict):
+        raw = {}
+    enabled = raw.get("auto_update")
+    if not isinstance(enabled, bool):
+        enabled = AUTO_UPDATE_DEFAULT
+    return {
+        "auto_update": enabled,
+        "updated_at": raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else None,
+        "updated_by": raw.get("updated_by") if isinstance(raw.get("updated_by"), str) else None,
+    }
+
+
+def auto_update_enabled() -> bool:
+    return read_settings()["auto_update"]
+
+
+def set_auto_update(enabled, by: str | None = None) -> dict:
+    """Persist the owner's automatic-updates preference and return ``status()``."""
+    if not isinstance(enabled, bool):
+        raise ValueError("`auto_update` must be true or false.")
+    write_json("settings.json", {
+        "auto_update": enabled,
+        "updated_at": now_iso(),
+        "updated_by": by or lc.OWNER_ID,
+    })
+    if not enabled:
+        auto = read_auto()
+        if auto.get("deferred") is not None or auto.get("status") == "deferred":
+            auto["deferred"] = None
+            auto["status"] = "disabled"
+            write_auto(auto)
+    log({"kind": "setting", "auto_update": enabled, "by": by or lc.OWNER_ID})
+    return status()
+
+
+def read_auto() -> dict:
+    """The automatic updater's durable state: last check/apply, active deferral,
+    and any paused-tag latch."""
+    raw = read_json("auto.json")
+    base = {
+        "status": "idle",
+        "last_run_at": None,
+        "last_daily_date": None,
+        "last_applied_at": None,
+        "last_applied_version": None,
+        "deferred": None,
+        "paused": None,
+        "last_error": None,
+    }
+    if isinstance(raw, dict):
+        for key in base:
+            if key in raw:
+                base[key] = raw[key]
+    return base
+
+
+def write_auto(state: dict) -> None:
+    write_json("auto.json", state)
+
+
+def clear_auto_latch() -> None:
+    """Clear any paused-tag latch or deferral (called on explicit manual retry)."""
+    auto = read_auto()
+    paused = auto.get("paused") if isinstance(auto.get("paused"), dict) else None
+    paused_ver = bare(str(paused.get("version") or "")) if paused and paused.get("version") else None
+    if paused_ver:
+        sent = read_json("told.json") or {}
+        if isinstance(sent, dict):
+            kept = {
+                k: v for k, v in sent.items()
+                if k != f"auto-failed:{paused_ver}"
+                and not k.startswith(f"refused:{paused_ver}:")
+            }
+            if len(kept) != len(sent):
+                write_json("told.json", kept)
+    if auto.get("paused") is None and auto.get("deferred") is None:
+        return
+    auto["paused"] = None
+    auto["deferred"] = None
+    if auto.get("status") in ("paused", "deferred"):
+        auto["status"] = "idle"
+    write_auto(auto)
+
+
+def _note_applied_in_auto(rec: dict) -> None:
+    try:
+        auto = read_auto()
+        auto["paused"] = None
+        auto["deferred"] = None
+        auto["last_error"] = None
+        if rec.get("by") == AUTO_BY:
+            auto["status"] = "applied"
+            auto["last_applied_at"] = rec.get("ended_at") or now_iso()
+            auto["last_applied_version"] = rec.get("to_version")
+        elif auto.get("status") in ("paused", "deferred"):
+            auto["status"] = "up-to-date"
+        write_auto(auto)
+    except OSError:
+        pass
+
+
+def _note_paused_in_auto(version: str | None, tag: str | None, code: str,
+                         message: str, *, files: list[str] | None = None,
+                         rolled_back: bool | None = None,
+                         at: str | None = None) -> dict:
+    auto = read_auto()
+    paused = {
+        "version": bare(version) if version else None,
+        "tag": tag or version,
+        "code": code,
+        "message": message,
+        "files": list(files or []),
+        "rolled_back": rolled_back,
+        "at": at or now_iso(),
+    }
+    auto.update(status="paused", paused=paused, deferred=None, last_error=None)
+    write_auto(auto)
+    return auto
+
+
+def _note_deferred_in_auto(version: str | None, tag: str | None,
+                           reasons: list[str], *, at: str | None = None) -> dict:
+    auto = read_auto()
+    auto.update(
+        status="deferred",
+        deferred={
+            "version": bare(version) if version else None,
+            "tag": tag or version,
+            "reasons": list(reasons),
+            "at": at or now_iso(),
+        },
+        last_error=None,
+    )
+    write_auto(auto)
+    return auto
+
+
+def record_history(rec: dict) -> dict:
+    """Append a completed Loam core update to ``STATE/history.jsonl`` for Activity."""
+    automatic = rec.get("by") == AUTO_BY
+    to_ver = rec.get("to_version") or ""
+    from_ver = rec.get("from_version") or ""
+    ended = rec.get("ended_at") or now_iso()
+    entry = {
+        "id": f"loam-update:{rec.get('id') or uuid.uuid4().hex}",
+        "kind": "loam-update",
+        "ts": ended,
+        "started": rec.get("started_at"),
+        "finished": ended,
+        "actor": "loam" if automatic else (rec.get("by") or lc.OWNER_ID),
+        "agent": "loam",
+        "title": f"Version {to_ver}" if to_ver else "Loam update",
+        "from_version": from_ver or None,
+        "version": to_ver or None,
+        "automatic": automatic,
+        "outcome": (
+            (f"updated automatically from {from_ver}" if from_ver else "updated automatically")
+            if automatic
+            else (f"updated from {from_ver}" if from_ver else "updated")
+        ),
+    }
+    path = _path("history.jsonl")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(".history.lock"), "a+", encoding="utf-8") as lfh:
+        fcntl.flock(lfh, fcntl.LOCK_EX)
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        finally:
+            fcntl.flock(lfh, fcntl.LOCK_UN)
+    return entry
+
+
+def _record_history_safe(rec: dict) -> None:
+    try:
+        record_history(rec)
+    except OSError as exc:
+        log({"kind": "history-error", "run": rec.get("id"), "error": str(exc)})
+
+
+def activity_items() -> list[dict]:
+    """Durable Loam core update rows for Activity (lib/loam_activity.py)."""
+    path = _path("history.jsonl")
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out: list[dict] = []
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("kind") == "loam-update" and row.get("id"):
+            out.append(row)
+    return out
 
 
 # -- notices for the person's agent ------------------------------------------------------
@@ -912,13 +1133,28 @@ SIGNATURE_NOTE = (
 
 def tell_refused(tag: str | None, refusal: Refusal) -> None:
     tag = tag or refusal.detail.get("to")
+    ver = bare(tag or "?")
     if refusal.code == "signature":
         notice("refused",
-               f"Loam refused the update to {bare(tag or '?')}: it could not "
+               f"Loam refused the update to {ver}: it could not "
                f"verify the release's signature. Nothing was changed.",
-               SIGNATURE_NOTE.format(to=bare(tag or "?"), message=refusal.message,
+               SIGNATURE_NOTE.format(to=ver, message=refusal.message,
                                      owner=_owner(), root=runtime()),
-               key=f"refused:{tag}:signature:{refusal.detail.get('reason')}")
+               key=f"refused:{ver}:signature:{refusal.detail.get('reason')}")
+        return
+    if refusal.code == "library-edits":
+        lib = refusal.detail.get("library") or {}
+        edited = list(lib.get("edited") or []) + list(lib.get("added") or []) + list(lib.get("deleted") or [])
+        listing = "".join(f"\n  {f}" for f in edited[:40])
+        notice("refused",
+               f"Loam paused the automatic update to {ver}: System/Loam has local edits.",
+               f"Loam's automatic update to {ver} paused because System/Loam "
+               f"has local edits that an update would replace:{listing}\n\n"
+               f"Nothing was changed, and Loam will not retry {ver} automatically. "
+               f"Tell {_owner()} plainly so they can review the diff and update "
+               f"from Settings › About Loam (or `{runtime()}/bin/loam-update apply`) "
+               f"when ready; a backup copy of System/Loam is always kept.",
+               key=f"refused:{ver}:library-edits")
         return
     files = refusal.detail.get("files") or []
     listing = "".join(f"\n  {f}" for f in files[:40])
@@ -927,16 +1163,16 @@ def tell_refused(tag: str | None, refusal: Refusal) -> None:
             root=runtime(), owner=_owner(),
             base=tag_of(running_version()) or "the release tag")
     notice("refused",
-           f"Loam's update{f' to {bare(tag)}' if tag else ''} did not run: "
+           f"Loam's update{f' to {ver}' if tag else ''} did not run: "
            f"{refusal.message}",
-           f"Loam's update{f' to {bare(tag)}' if tag else ''} was refused, and "
+           f"Loam's update{f' to {ver}' if tag else ''} was refused, and "
            f"the job is yours: {refusal.message}{listing}\n\nThe checkout is "
            f"{runtime()}. Find out what this is (state that leaked into the "
            f"tree, an edit, a conflicting local change), explain it to "
            f"{_owner()} in plain words, and with their yes put it right. Then "
            f"`{runtime()}/bin/loam-update apply` (or Settings › About Loam) runs "
            f"the update again. Never discard a change of theirs without asking.",
-           key=f"refused:{tag}:{refusal.code}:{len(files)}")
+           key=f"refused:{ver}:{refusal.code}:{len(files)}")
 
 
 def tell_applied(rec: dict) -> None:
@@ -945,9 +1181,10 @@ def tell_applied(rec: dict) -> None:
     kept = (f" System/Loam had edits; they were replaced, and the copy is "
             f"kept at {rec['backup']}." if edits.get("any") else "")
     warn = "".join(f" Also: {w}." for w in rec.get("warnings") or [])
+    auto_word = " automatically" if rec.get("by") == AUTO_BY else ""
     notice("applied",
            f"Loam updated from {rec.get('from_version')} to {rec['to_version']}.",
-           f"Loam was updated from {rec.get('from_version')} to "
+           f"Loam was updated{auto_word} from {rec.get('from_version')} to "
            f"{rec['to_version']}. Its notes are in {notes}. "
            + _release_message("what is new for them")
            + f" Do not paste the notes or list commits.{kept} If something is wrong with it, "
@@ -956,7 +1193,8 @@ def tell_applied(rec: dict) -> None:
            release_commit=rec.get("to_commit"))
 
 
-def tell_failed(rec: dict, why: str) -> None:
+def tell_failed(rec: dict, why: str, *, once: bool = False) -> None:
+    ver = bare(str(rec.get("to_tag") or rec.get("to_version") or "?"))
     notice("failed",
            f"Loam's update to {rec['to_version']} failed at "
            f"“{STEP_WORDS.get(rec.get('failed_step'), rec.get('failed_step'))}” "
@@ -966,7 +1204,8 @@ def tell_failed(rec: dict, why: str) -> None:
            f"undone and {rec.get('from_version')} is running"
            f"{'' if rec.get('rolled_back') else ' — except that the undo itself did not finish; see the record'}"
            f". The record is {_path('apply.json')} and the log {LOG}. Tell "
-           f"{_owner()} plainly what happened; nothing of theirs was changed.")
+           f"{_owner()} plainly what happened; nothing of theirs was changed.",
+           key=f"auto-failed:{ver}" if once else None)
 
 
 # -- check ------------------------------------------------------------------------------
@@ -1018,6 +1257,7 @@ def check(tell: bool = True) -> dict:
             tag = next(iter(tags))
             out["latest"] = {"version": bare(tag), "tag": tag, "commit": tags[tag]}
             newer = (version_key(tag) > version_key(cur["version"])
+                     and not is_ahead_of_commit(tags[tag])
                      if version_key(cur["version"]) else False)
             out["available"] = bool(newer)
             if cur["version"] is None:
@@ -1155,15 +1395,52 @@ def status() -> dict:
         rollback = {"to_version": last.get("from_version"),
                     "from_version": last.get("to_version"), "at": last.get("at")}
     chk = read_json("check.json")
+    cur_vk = version_key(cur.get("version"))
     if chk:
-        latest = (chk.get("latest") or {}).get("version")
-        newer = (version_key(latest) or (0,)) > (version_key(cur.get("version")) or (0,)) \
-            if version_key(cur.get("version")) else False
+        latest_info = chk.get("latest") or {}
+        latest = latest_info.get("version")
+        newer = (
+            (version_key(latest) or (0,)) > (cur_vk or (0,))
+            and not is_ahead_of_commit(latest_info.get("commit"))
+            if cur_vk else False
+        )
         chk = {**chk, "available": bool(newer)}
         if not newer:
             chk.update(blocked=None, changes=None)
+    settings = read_settings()
+    auto = read_auto()
+    paused = auto.get("paused")
+    if isinstance(paused, dict) and cur_vk and version_key(paused.get("version")):
+        if cur_vk >= version_key(paused.get("version")):
+            auto["paused"] = None
+            if auto.get("status") == "paused":
+                auto["status"] = "up-to-date"
+    deferred = auto.get("deferred")
+    if isinstance(deferred, dict):
+        dv = version_key(deferred.get("version"))
+        if not settings["auto_update"] or (cur_vk and dv and cur_vk >= dv):
+            auto["deferred"] = None
+            if auto.get("status") == "deferred":
+                auto["status"] = "disabled" if not settings["auto_update"] else "up-to-date"
+    last_updated = None
+    if last and last.get("to_version") and last.get("at"):
+        last_updated = {
+            "version": last.get("to_version"),
+            "from_version": last.get("from_version"),
+            "at": last.get("at"),
+            "automatic": bool(last.get("automatic")),
+        }
+    elif auto.get("last_applied_at") and auto.get("last_applied_version"):
+        last_updated = {
+            "version": auto.get("last_applied_version"),
+            "from_version": None,
+            "at": auto.get("last_applied_at"),
+            "automatic": True,
+        }
     return {"current": cur, "check": chk,
-            "run": run, "running": busy, "rollback": rollback}
+            "run": run, "running": busy, "rollback": rollback,
+            "auto_update": settings["auto_update"],
+            "auto": auto, "last_updated": last_updated}
 
 
 # A run that was started is given this long to take its lock before a
@@ -1206,6 +1483,8 @@ def preflight(target: str | None = None, accept_library_edits: bool = False) -> 
         raise Refusal("not-newer", f"Loam is already at {cur['version']}"
                       + ("" if bare(tag) == cur["version"]
                          else f", newer than {bare(tag)}") + ".")
+    if is_ahead_of_commit(tags[tag]):
+        raise Refusal("not-newer", f"Loam is already ahead of {bare(tag)}.")
     fetch_tag(tag)
     # Before anything else is read from the release: its signature, against
     # the keys of the release running now. From here on the release is the
@@ -1226,7 +1505,7 @@ def preflight(target: str | None = None, accept_library_edits: bool = False) -> 
     if edits["any"] and not accept_library_edits:
         raise Refusal("library-edits", "System/Loam has edits that this update "
                       "would replace. Look at them first; a copy is kept when "
-                      "you go ahead.", library=edits)
+                      "you go ahead.", library=edits, to=bare(tag))
     return {"current": cur, "tag": tag, "version": bare(tag), "commit": commit,
             "signature": {k: sig.get(k) for k in ("checked", "principal",
                                                    "fingerprint", "message")},
@@ -1787,11 +2066,36 @@ def remove_docker_idle_watch_if_older(target: str) -> None:
     )
 
 
+def remove_auto_update_if_older(target: str) -> None:
+    """Called under the live lock before moving back to a release that predates
+    loam-auto-update.{timer,service}: disables and removes both user units so
+    the timer cannot invoke an older bin/loam-update that lacks ``auto``."""
+    timer = lc.USER_UNIT_DIR / AUTO_TIMER_UNIT
+    service = lc.USER_UNIT_DIR / AUTO_SERVICE_UNIT
+    if not timer.exists() and not service.exists():
+        return
+    if show(target, prefix() + f"systemd/{AUTO_TIMER_UNIT}") is not None:
+        return
+    if lc.is_install_config():
+        for unit in (AUTO_TIMER_UNIT, AUTO_SERVICE_UNIT):
+            subprocess.run(["systemctl", "--user", "disable", "--now", unit],
+                           capture_output=True, text=True, check=False)
+    timer.unlink(missing_ok=True)
+    service.unlink(missing_ok=True)
+    for wants in lc.USER_UNIT_DIR.glob("*.wants"):
+        (wants / AUTO_TIMER_UNIT).unlink(missing_ok=True)
+        (wants / AUTO_SERVICE_UNIT).unlink(missing_ok=True)
+    if lc.is_install_config():
+        subprocess.run(["systemctl", "--user", "daemon-reload"],
+                       capture_output=True, text=True, check=False)
+
+
 def reset_to(commit: str) -> str:
     with loam_lock.live("Loam", "update"):
         combine_if_older(commit)
         restore_container_login_if_older(commit)
         remove_docker_idle_watch_if_older(commit)
+        remove_auto_update_if_older(commit)
         git("merge", "--abort", check=False)
         git("reset", "--quiet", "--hard", commit)
     return f"the checkout is at {commit[:12]} again"
@@ -1860,11 +2164,18 @@ def resume_apply(box: Box | None = None, run_id: str | None = None,
         return {"outcome": "refused", "refusal": r.as_dict(), "message": r.message}
 
 
+def _is_broker_deferred(rec: dict | None) -> bool:
+    return bool(rec and any(e.get("name") == "broker" and e.get("deferred")
+                            for e in rec.get("steps") or []))
+
+
 def _apply(target, accept_library_edits, box, run_id, by, *,
            tell: bool = True, reexec: bool = False,
            reexec_extra: list[str] | None = None,
            lock_fd: int | None = None) -> dict:
     _preload_for_move()
+    if by != AUTO_BY:
+        clear_auto_latch()
     run = Run("apply", {"id": run_id, "by": by, "to_version": target and bare(target)})
     box.on_line = run.note
     try:
@@ -1872,14 +2183,23 @@ def _apply(target, accept_library_edits, box, run_id, by, *,
     except Refusal as r:
         run.rec["refusal"] = r.as_dict()
         res = run.end("refused", r.message)
-        # Edits waiting on a yes are the person's to look at, not a refusal
-        # to hand on.
-        if tell and r.code != "library-edits":
-            _safe_tell("refused", lambda: tell_refused(target and (tag_of(target) or target), r), run)
+        if by == AUTO_BY and r.code not in ("busy", "not-newer", "no-release", "no-version", "unreachable"):
+            ref_ver = r.detail.get("to") or (target and bare(target))
+            _note_paused_in_auto(ref_ver, r.detail.get("to") or target, r.code, r.message,
+                                 files=r.detail.get("files"))
+        # Edits waiting on a yes are the person's to look at during a manual
+        # apply, not a refusal to hand on; an unattended auto-update pauses and
+        # tells the attention agent once.
+        if tell and (r.code != "library-edits" or by == AUTO_BY):
+            ref_tag = r.detail.get("to") or (target and (tag_of(target) or target))
+            _safe_tell("refused", lambda: tell_refused(ref_tag, r), run)
         return res
     except StepFailed as f:
-        return run.end("failed", f"The check before the update failed: {f.message}. "
-                                 f"Nothing was changed.")
+        res = run.end("failed", f"The check before the update failed: {f.message}. "
+                                f"Nothing was changed.")
+        if by == AUTO_BY and target:
+            _note_paused_in_auto(bare(target), target, "preflight", f.message, rolled_back=True)
+        return res
     cur, tag = plan["current"], plan["tag"]
     run.rec.update(from_version=cur["version"], from_commit=cur["commit"],
                    from_tag=tag_of(cur["version"]), to_version=plan["version"],
@@ -1908,6 +2228,9 @@ def _apply(target, accept_library_edits, box, run_id, by, *,
             run.rec["refusal"] = r.as_dict()
             _path("pending.json").unlink(missing_ok=True)
             res = run.end("refused", r.message)
+            if by == AUTO_BY and r.code != "busy":
+                _note_paused_in_auto(plan["version"], tag, r.code, r.message,
+                                     files=r.detail.get("files"), rolled_back=True)
             if tell:
                 _safe_tell("refused", lambda: tell_refused(tag, r), run)
             return res
@@ -1930,8 +2253,11 @@ def _apply(target, accept_library_edits, box, run_id, by, *,
                       f"The update failed at “{STEP_WORDS.get(f.step, f.step)}”: "
                       f"{f.message.strip().splitlines()[-1] if f.message.strip() else ''}. "
                       f"Loam is {state} {cur['version']}.")
+        if by == AUTO_BY:
+            _note_paused_in_auto(plan["version"], tag, f.step, res["message"],
+                                 rolled_back=run.rec["rolled_back"])
         if tell:
-            _safe_tell("failed", lambda: tell_failed(run.rec, f.message), run)
+            _safe_tell("failed", lambda: tell_failed(run.rec, f.message, once=(by == AUTO_BY)), run)
         return res
     if reexec and _target_supports_resume("apply"):
         try:
@@ -1949,6 +2275,7 @@ def _finish_apply(run: Run, pending: dict, box: Box, *, tell: bool = True) -> di
     backup = pending.get("backup")
     done: list[str] = list(pending.get("ran") or [])
     new = head()
+    by = run.rec.get("by")
     try:
         run.step("verify", verify, to_version)
         pending["library_replaced"] = True
@@ -1973,20 +2300,32 @@ def _finish_apply(run: Run, pending: dict, box: Box, *, tell: bool = True) -> di
             _path("pending.json").unlink(missing_ok=True)
         else:
             write_json("pending.json", {**pending, "ran": done})
+        deferred = _is_broker_deferred(run.rec)
         state = "back at" if run.rec["rolled_back"] else "trying to put back"
         res = run.end("failed",
                       f"The update failed at “{STEP_WORDS.get(f.step, f.step)}”: "
                       f"{f.message.strip().splitlines()[-1] if f.message.strip() else ''}. "
                       f"Loam is {state} {from_version}.")
-        if tell:
-            _safe_tell("failed", lambda: tell_failed(run.rec, f.message), run)
+        if by == AUTO_BY and deferred:
+            _note_deferred_in_auto(to_version, run.rec.get("to_tag") or to_version,
+                                   ["active work held the broker restart; rolled back cleanly"])
+        else:
+            if by == AUTO_BY:
+                _note_paused_in_auto(to_version, run.rec.get("to_tag") or to_version,
+                                     f.step, res["message"],
+                                     rolled_back=run.rec["rolled_back"])
+            if tell:
+                _safe_tell("failed", lambda: tell_failed(run.rec, f.message, once=(by == AUTO_BY)), run)
         return res
     write_json("last.json", {"from_version": from_version, "from_commit": from_commit,
                              "to_version": to_version, "to_commit": head(),
                              "kind": kind, "backup": backup, "ran": done,
-                             "at": now_iso(), "run": run.rec["id"]})
+                             "at": now_iso(), "run": run.rec["id"],
+                             "by": by, "automatic": by == AUTO_BY})
     _path("pending.json").unlink(missing_ok=True)
     res = run.end("applied", f"Loam is at {to_version}.")
+    _record_history_safe(res)
+    _note_applied_in_auto(res)
     if tell:
         _safe_tell("applied", lambda: tell_applied(run.rec), run)
     return res
@@ -2179,11 +2518,14 @@ def start(action: str, target: str | None = None, accept_library_edits: bool = F
     if running():
         raise Refusal("busy", "An update is already running.")
     if action == "apply":
+        if by != AUTO_BY:
+            clear_auto_latch()
         try:
             preflight(target, accept_library_edits)
         except Refusal as r:
             if tell and r.code != "library-edits":
-                _safe_tell("refused", lambda: tell_refused(target and (tag_of(target) or target), r))
+                ref_tag = r.detail.get("to") or (target and (tag_of(target) or target))
+                _safe_tell("refused", lambda: tell_refused(ref_tag, r))
             raise
     elif action == "rollback":
         rollback_preflight()
@@ -2236,3 +2578,378 @@ def spawn(argv: list[str], run_id: str) -> None:
     out = open(_path(f"runs/{run_id}.log"), "a")  # noqa: SIM115
     subprocess.Popen(argv, stdout=out, stderr=out, stdin=subprocess.DEVNULL,
                      start_new_session=True, env=keep, cwd="/")
+
+
+# -- idle detection and scheduled automatic updates ------------------------------------
+
+def _flock_held(path: Path) -> bool:
+    """True when another open file description holds an exclusive flock on
+    ``path``. Uses read-only open + LOCK_SH | LOCK_NB so the lock file is never
+    created or truncated."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        return False
+    return False
+
+
+def idle_blockers(*, broker_view=None, lock_dir: Path | None = None,
+                  projects=None) -> list[str]:
+    """Positive reasons an automatic update must defer now; empty means the box
+    is idle (no active/warm chat turns, engineer jobs, wakes, crons, reviewer,
+    landings, live locks, or running updates)."""
+    reasons: list[str] = []
+    if running():
+        reasons.append("an update is already running")
+    view = loam_live.broker_live() if broker_view is None else (
+        broker_view() if callable(broker_view) else broker_view)
+    reasons.extend(loam_live.planned_restart_blockers(view))
+
+    ldir = lock_dir or loam_lock.LOCK_DIR
+    seen_pids: set[int] = set()
+    try:
+        run_paths = sorted(ldir.glob("run-*.lock")) if ldir.is_dir() else []
+    except OSError:
+        run_paths = []
+    for path in run_paths:
+        if not _flock_held(path):
+            continue
+        holder = loam_lock._read_holder(path)  # noqa: SLF001
+        if holder:
+            pid = holder.get("pid")
+            if isinstance(pid, int):
+                seen_pids.add(pid)
+            lane = str(holder.get("lane") or "")
+            if lane.startswith("job:"):
+                reasons.append(f"engineer job {lane[4:]} running")
+            else:
+                reasons.append(loam_lock.describe(holder))
+        else:
+            reasons.append(f"active run lock ({path.name})")
+
+    try:
+        agent_locks = sorted(ldir.glob("agent-*.lock")) if ldir.is_dir() else []
+    except OSError:
+        agent_locks = []
+    for path in agent_locks:
+        if not _flock_held(path):
+            continue
+        holder = loam_lock._read_holder(path)  # noqa: SLF001
+        if holder and isinstance(holder.get("pid"), int) and holder["pid"] in seen_pids:
+            continue
+        who = path.stem.removeprefix("agent-")
+        reasons.append(f"{who}'s scheduled run active" if not holder
+                       else loam_lock.describe(holder))
+
+    try:
+        live_locks = sorted(ldir.glob("live-*.lock")) if ldir.is_dir() else []
+    except OSError:
+        live_locks = []
+    for path in live_locks:
+        if not _flock_held(path):
+            continue
+        holder = loam_lock._read_holder(path)  # noqa: SLF001
+        reasons.append(f"{path.stem} held by {loam_lock.describe(holder)}")
+
+    proj_list = (loam_engineer.projects().values() if projects is None
+                 else (projects() if callable(projects) else projects))
+    for proj in proj_list:
+        jobs_dir = proj.jobs if hasattr(proj, "jobs") else Path(proj)
+        if not jobs_dir.is_dir():
+            continue
+        try:
+            landing_markers = sorted(jobs_dir.glob("*/landing"))
+            queued_markers = sorted(jobs_dir.glob("*/queued"))
+        except OSError:
+            continue
+        for marker in landing_markers:
+            jdir = marker.parent
+            if (jdir / "result.json").is_file() or (jdir / "cancelled").is_file():
+                continue
+            try:
+                st = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            pid = st.get("pid") if isinstance(st, dict) else None
+            if isinstance(pid, int) and _pid_alive(pid):
+                phase = st.get("phase") or "landing"
+                reasons.append(f"engineer job {jdir.name} {phase}")
+        for marker in queued_markers:
+            jdir = marker.parent
+            if (jdir / "result.json").is_file() or (jdir / "cancelled").is_file():
+                continue
+            reasons.append(f"engineer job {jdir.name} queued")
+
+    return list(dict.fromkeys(reasons))
+
+
+def _local_day(at: float) -> tuple[str, str]:
+    """(YYYY-MM-DD, HH:MM) in the install's configured timezone."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError  # noqa: PLC0415
+    try:
+        tz = ZoneInfo(lc.TIMEZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = timezone.utc
+    local = datetime.fromtimestamp(at, tz)
+    return local.strftime("%Y-%m-%d"), local.strftime("%H:%M")
+
+
+def _read_idle_blockers(idle_reader=None) -> list[str]:
+    try:
+        found = idle_reader() if idle_reader is not None else idle_blockers()
+        return [str(x) for x in found if x]
+    except Exception as exc:  # noqa: BLE001 -- an unreadable box is busy
+        return [f"could not verify box idle state ({exc}; counted as busy)"]
+
+
+def _run_apply_subprocess(target: str, run_id: str, *, tell: bool = True) -> dict:
+    """Invoke ``bin/loam-update apply --foreground`` in a child process so it
+    can re-exec cleanly into the target release's code and still return final
+    outcome control to ``auto_run()``."""
+    argv = [sys.executable, "-B", str(runtime() / "bin" / "loam-update"),
+            "apply", "--foreground", "--quiet", "--to", target,
+            "--by", AUTO_BY, "--run-id", run_id]
+    if not tell:
+        argv.append("--no-tell")
+    env = {"PYTHONPYCACHEPREFIX": str(lc.PYCACHE), **os.environ}
+    done = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
+    rec = read_json("apply.json") or {}
+    if rec.get("id") == run_id:
+        return rec
+    err = (done.stderr or done.stdout or f"exit {done.returncode}").strip()[-500:]
+    return {"id": run_id, "action": "apply", "outcome": "failed",
+            "to_version": bare(target), "rolled_back": False,
+            "message": f"Automatic update ended unexpectedly: {err}"}
+
+
+def auto_run(*, scheduled: bool = False, box: Box | None = None,
+             idle_reader=None, now: float | None = None,
+             reexec: bool | None = None, tell: bool = True) -> dict:
+    """One automatic-update pass (called by ``loam-auto-update.service`` with
+    ``scheduled=True`` or directly via ``loam update auto``).
+
+    - When ``scheduled=True``: hits ``origin`` once per local night (at/after
+      ``AUTO_DAILY_AT``). On other ticks, returns immediately with zero network
+      calls unless a previous run deferred on active work, in which case it
+      checks local idle state first and applies once idle.
+    - When ``auto_update`` is off: checks for new releases so Settings › About
+      Loam shows available updates, and never applies anything.
+    - When already at or ahead of the latest release tag: clean no-op.
+    - When active work is detected (chat turns, engineer jobs, wakes, crons,
+      landings): defers cleanly without interrupting anything or latching.
+    - When an apply is refused or fails (and rolls back): records a per-tag
+      latch in ``auto.json``, notifies the attention agent once for that tag,
+      and skips repeating that tag on subsequent nights until a newer tag ships
+      or the owner retries manually.
+    """
+    at = time.time() if now is None else now
+    at_iso = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    today, hhmm = _local_day(at)
+    enabled = auto_update_enabled()
+    state = read_auto()
+
+    if scheduled:
+        daily_due = (state.get("last_daily_date") != today) and (hhmm >= AUTO_DAILY_AT)
+        retry_deferred = bool(enabled and state.get("status") == "deferred" and state.get("deferred"))
+        if not daily_due and not retry_deferred:
+            return {"action": "noop", "reason": "not-due",
+                    "auto_update": enabled, "auto": state}
+        if retry_deferred and not daily_due:
+            reasons = _read_idle_blockers(idle_reader)
+            if reasons:
+                deferred = dict(state.get("deferred") or {})
+                deferred.update(reasons=reasons, at=at_iso)
+                state.update(status="deferred", last_run_at=at_iso, deferred=deferred)
+                write_auto(state)
+                return {"action": "deferred", "version": deferred.get("version"),
+                        "reasons": reasons, "auto_update": enabled, "auto": state}
+    else:
+        daily_due = True
+
+    st = check(tell=(tell and not enabled))
+    state = read_auto()
+    state["last_run_at"] = at_iso
+    if daily_due:
+        state["last_daily_date"] = today
+
+    cur = st.get("current") or {}
+    chk = st.get("check") or {}
+    err = chk.get("error")
+    latest = chk.get("latest") or {}
+    latest_ver = latest.get("version")
+    latest_tag = latest.get("tag")
+
+    if not enabled:
+        state["deferred"] = None
+        if err and err.get("code") not in ("no-release", "no-version"):
+            state.update(status="error", last_error=err)
+        else:
+            state.update(status="disabled", last_error=None)
+        write_auto(state)
+        log({"kind": "auto", "outcome": "disabled",
+             "available": bool(chk.get("available")), "latest": latest_ver})
+        return {"action": "disabled", "available": bool(chk.get("available")),
+                "latest": latest_ver, "auto_update": False, "auto": state}
+
+    if err:
+        if err.get("code") in ("no-release", "no-version"):
+            state.update(status="up-to-date", deferred=None, last_error=None)
+            write_auto(state)
+            return {"action": "up-to-date", "reason": err.get("code"),
+                    "auto_update": True, "auto": state}
+        state.update(status="error", last_error=err)
+        write_auto(state)
+        log({"kind": "auto", "outcome": "error", "error": err})
+        return {"action": "error", "error": err, "auto_update": True, "auto": state}
+
+    if not chk.get("available") or not latest_ver:
+        paused = state.get("paused")
+        if (isinstance(paused, dict) and version_key(cur.get("version"))
+                and version_key(paused.get("version"))
+                and version_key(cur.get("version")) >= version_key(paused.get("version"))):
+            state["paused"] = None
+        state.update(status="up-to-date", deferred=None, last_error=None)
+        write_auto(state)
+        log({"kind": "auto", "outcome": "up-to-date",
+             "current": cur.get("version"), "latest": latest_ver})
+        return {"action": "up-to-date", "current": cur.get("version"),
+                "latest": latest_ver, "auto_update": True, "auto": state}
+
+    # Check failure latch for this release tag.
+    paused = state.get("paused")
+    if isinstance(paused, dict) and paused.get("version"):
+        pv, lv = version_key(paused.get("version")), version_key(latest_ver)
+        if pv and lv and lv <= pv:
+            state.update(status="paused", deferred=None, last_error=None)
+            write_auto(state)
+            log({"kind": "auto", "outcome": "skipped-latched",
+                 "version": latest_ver, "code": paused.get("code")})
+            return {"action": "skipped-latched", "version": latest_ver,
+                    "paused": paused, "auto_update": True, "auto": state}
+        # Newer release tag arrived: clear the old latch.
+        state["paused"] = None
+
+    # Check preflight blockers before checking idle or touching the checkout.
+    blocked = chk.get("blocked")
+    if isinstance(blocked, dict):
+        detail = {k: v for k, v in blocked.items() if k not in ("code", "message")}
+        detail.setdefault("to", latest_ver)
+        refusal = Refusal(blocked.get("code") or "refused",
+                          blocked.get("message") or "The update could not be applied.",
+                          **detail)
+        state = _note_paused_in_auto(
+            latest_ver, latest_tag, refusal.code, refusal.message,
+            files=blocked.get("files"), rolled_back=None, at=at_iso)
+        state["last_run_at"] = at_iso
+        if daily_due:
+            state["last_daily_date"] = today
+        write_auto(state)
+        if tell:
+            _safe_tell("refused", lambda: tell_refused(latest_tag, refusal))
+        log({"kind": "auto", "outcome": "paused", "version": latest_ver,
+             "code": refusal.code})
+        return {"action": "paused", "version": latest_ver,
+                "paused": state["paused"], "auto_update": True, "auto": state}
+
+    lib_edits = chk.get("library")
+    if isinstance(lib_edits, dict) and lib_edits.get("any"):
+        refusal = Refusal(
+            "library-edits",
+            "System/Loam has local edits that an automatic update will not overwrite without your review.",
+            library=lib_edits, to=latest_ver)
+        state = _note_paused_in_auto(
+            latest_ver, latest_tag, "library-edits", refusal.message,
+            files=list(lib_edits.get("edited") or []) + list(lib_edits.get("added") or [])
+            + list(lib_edits.get("deleted") or []),
+            rolled_back=None, at=at_iso)
+        state["last_run_at"] = at_iso
+        if daily_due:
+            state["last_daily_date"] = today
+        write_auto(state)
+        if tell:
+            _safe_tell("refused", lambda: tell_refused(latest_tag, refusal))
+        log({"kind": "auto", "outcome": "paused", "version": latest_ver,
+             "code": "library-edits"})
+        return {"action": "paused", "version": latest_ver,
+                "paused": state["paused"], "auto_update": True, "auto": state}
+
+    # Never interrupt active work: defer cleanly until idle.
+    reasons = _read_idle_blockers(idle_reader)
+    if reasons:
+        state = _note_deferred_in_auto(latest_ver, latest_tag, reasons, at=at_iso)
+        state["last_run_at"] = at_iso
+        if daily_due:
+            state["last_daily_date"] = today
+        write_auto(state)
+        log({"kind": "auto", "outcome": "deferred", "version": latest_ver,
+             "reasons": reasons})
+        return {"action": "deferred", "version": latest_ver, "reasons": reasons,
+                "auto_update": True, "auto": state}
+
+    # Persist last_run_at / last_daily_date / cleared latch before applying.
+    write_auto(state)
+    use_subproc = (box is None) if reexec is None else (reexec and box is None)
+    run_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    if use_subproc:
+        rec = _run_apply_subprocess(latest_ver, run_id, tell=tell)
+    else:
+        rec = apply(target=latest_ver, accept_library_edits=False, box=box,
+                    run_id=run_id, by=AUTO_BY, tell=tell, reexec=False)
+
+    outcome = rec.get("outcome")
+    if outcome == "applied":
+        state = read_auto()
+        state.update(status="applied", last_run_at=at_iso,
+                     last_applied_at=rec.get("ended_at") or at_iso,
+                     last_applied_version=latest_ver,
+                     deferred=None, paused=None, last_error=None)
+        if daily_due:
+            state["last_daily_date"] = today
+        write_auto(state)
+        log({"kind": "auto", "outcome": "applied", "version": latest_ver, "run": rec.get("id")})
+        return {"action": "applied", "version": latest_ver, "run": rec,
+                "auto_update": True, "auto": state}
+
+    refusal = rec.get("refusal") or {}
+    if outcome == "refused" and refusal.get("code") == "busy":
+        state = _note_deferred_in_auto(
+            latest_ver, latest_tag, ["another update is already running"], at=at_iso)
+        state["last_run_at"] = at_iso
+        if daily_due:
+            state["last_daily_date"] = today
+        write_auto(state)
+        return {"action": "deferred", "version": latest_ver,
+                "reasons": state["deferred"]["reasons"], "run": rec,
+                "auto_update": True, "auto": state}
+
+    if outcome == "failed" and _is_broker_deferred(rec):
+        state = _note_deferred_in_auto(
+            latest_ver, latest_tag,
+            ["active work held the broker restart; rolled back cleanly"], at=at_iso)
+        state["last_run_at"] = at_iso
+        if daily_due:
+            state["last_daily_date"] = today
+        write_auto(state)
+        return {"action": "deferred", "version": latest_ver,
+                "reasons": state["deferred"]["reasons"], "run": rec,
+                "auto_update": True, "auto": state}
+
+    code = refusal.get("code") or rec.get("failed_step") or outcome or "failed"
+    msg = rec.get("message") or refusal.get("message") or "The automatic update could not apply."
+    state = _note_paused_in_auto(
+        latest_ver, latest_tag, code, msg,
+        files=refusal.get("files"), rolled_back=rec.get("rolled_back"),
+        at=rec.get("ended_at") or at_iso)
+    state["last_run_at"] = at_iso
+    if daily_due:
+        state["last_daily_date"] = today
+    write_auto(state)
+    log({"kind": "auto", "outcome": "paused", "version": latest_ver,
+         "code": code, "run": rec.get("id")})
+    return {"action": "paused", "version": latest_ver, "paused": state["paused"],
+            "run": rec, "auto_update": True, "auto": state}

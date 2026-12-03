@@ -13,7 +13,7 @@ export const ACTIVITY_KINDS = [
   ['change', 'Schedule changes'], ['refused', 'Refusals'], ['fire', 'Scheduled runs'],
   ['run', 'Run requests'], ['job', 'Engineer jobs'],
 ]
-export const ACTIVITY_FILTERS = [['', 'All'], ['chat', 'Chats'], ['fire,run', 'Runs'], ['job', 'Jobs'], ['change,refused,setting-change', 'Changes']]
+export const ACTIVITY_FILTERS = [['', 'All'], ['chat', 'Chats'], ['fire,run', 'Runs'], ['job', 'Jobs'], ['change,refused,setting-change,plugin-update,loam-update', 'Changes']]
 const PAGE = 30
 const number = (n) => Number.isInteger(n) && n >= 0
 const validTime = (value) => typeof value === 'string' && Number.isFinite(Date.parse(value))
@@ -270,7 +270,7 @@ export function createActivity({ registry = createCoreRegistry(), api, redraw, a
   // Detailed job context, day headings and filters belong in All activity.
   function compactEntry({ item, chat, ts }) {
     const words = item ? activityWords(item) : null
-    const label = item?.kind === 'job' ? 'Engineer job' : ({ fire: 'Scheduled run', run: 'Run request', change: 'Schedule change', refused: 'Schedule change', 'setting-change': 'Setting change' })[item?.kind] || 'Activity'
+    const label = item?.kind === 'job' ? 'Engineer job' : ({ fire: 'Scheduled run', run: 'Run request', change: 'Schedule change', refused: 'Schedule change', 'plugin-update': 'Plugin update', 'loam-update': 'Loam update', 'setting-change': 'Setting change' })[item?.kind] || 'Activity'
     const secondary = chat ? chatInfo(chat).status || 'Thread' : [label, words.action].filter(Boolean).join(' · ')
     return h('button', { class: 'setrow profile-recent-row', key: chat ? `chat:${chat.id ?? chat.session_id}` : item.id,
       onclick: event => chat ? openChat(chat) : open(item, event.currentTarget) },
@@ -366,7 +366,9 @@ export function createActivity({ registry = createCoreRegistry(), api, redraw, a
         ? scheduleChange(item, { ...st.actions.get(item.id), undo: item.kind === 'change' ? () => undo(item) : null })
         : item.kind === 'plugin-update'
           ? h('p', { class: 'muted', text: `Version ${item.from_version} → ${item.version}. Its declared access stayed within what you approved.` })
-          : item.kind === 'setting-change'
+          : item.kind === 'loam-update'
+            ? h('p', { class: 'muted', text: `Version ${item.from_version || 'earlier'} → ${item.version || 'latest'}. ${item.automatic ? 'Updated automatically while this server was idle.' : 'Updated manually.'}` })
+            : item.kind === 'setting-change'
             ? h('p', { class: 'muted', text: item.title })
             : h('p', { class: 'muted', text: 'No receipt or output was supplied for this item.' }),
       item.stage ? h('p', { class: 'activity-meta', text: `Stage: ${item.stage}` }) : null,

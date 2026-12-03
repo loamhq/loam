@@ -20,6 +20,14 @@
 .passkey-item .pillbtn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; text-decoration: none; flex: none; }
 .passkey-manage { min-height: 44px; display: inline-flex; align-items: center; }
 .update-control .card { padding: 22px; margin: 0; min-width: 0; gap: 12px; }
+.update-control .rows { margin: 0; }
+.update-version-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.update-control :is(.pillbtn, .primary) { min-height: 44px; }
+.update-auto-row { gap: 14px; padding: 14px 18px; }
+.update-auto-row .setrow-sub { overflow-wrap: anywhere; }
+.update-auto-note, .update-auto-error { padding: 14px 18px; border-top: 1px solid var(--paper-rule); border-radius: 0; }
+.update-auto-note .setrow-sub, .update-auto-error .setrow-sub { overflow-wrap: anywhere; }
+.update-auto-error .setrow-sub { color: var(--danger); }
 .update-control h3 { font-size: 19px; margin: 0 0 10px; }
 .update-control p { margin: 10px 0 16px; }
 .update-number { font-size: 28px; line-height: 1.2; }

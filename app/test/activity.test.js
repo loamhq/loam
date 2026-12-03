@@ -255,3 +255,44 @@ test('missing host, malformed response and empty filter differ', async () => {
   await empty.load()
   assert.match(text(empty.view()), /No activity matches these filters/)
 })
+
+test('loam-update items appear under Changes with concise automatic/manual summaries and detail dialog', async () => {
+  assert.ok(ACTIVITY_FILTERS.find(([, label]) => label === 'Changes')[0].split(',').includes('loam-update'))
+  const updateItem = {
+    id: 'loam-update:20261202-120000-abc123',
+    kind: 'loam-update',
+    ts: TS,
+    started: TS,
+    finished: TS,
+    actor: 'loam',
+    agent: 'loam',
+    title: 'Version 0.2.49',
+    from_version: '0.2.48',
+    version: '0.2.49',
+    automatic: true,
+    outcome: 'updated automatically from 0.2.48',
+  }
+  const manualItem = { ...updateItem, id: 'loam-update:manual', actor: 'owner', automatic: false, outcome: 'updated from 0.2.48' }
+  assert.equal(activityWords(updateItem).summary, 'Version 0.2.49 updated automatically from 0.2.48')
+  assert.equal(activityWords(manualItem).summary, 'Version 0.2.49 updated from 0.2.48')
+  const fixture = activityFixture(agents)
+  const feed = controller(fixture, {
+    api: async (method, path) => {
+      if (path.startsWith('/activity?')) return { items: [updateItem, manualItem], jobs: null, jobs_error: null, next_offset: null, total: 2 }
+      throw new Error(`unexpected ${method} ${path}`)
+    },
+  })
+  await feed.load()
+  const view = feed.view()
+  assert.match(text(view), /Version 0\.2\.49/)
+  assert.match(text(view), /updated automatically from 0\.2\.48/)
+  feed.open(updateItem)
+  const autoDetail = text(feed.dialogNodes()[0].__keep)
+  assert.match(autoDetail, /Version 0\.2\.48 → 0\.2\.49/)
+  assert.match(autoDetail, /Updated automatically while this server was idle/)
+  feed.closeDetail()
+  feed.open(manualItem)
+  const manualDetail = text(feed.dialogNodes()[0].__keep)
+  assert.match(manualDetail, /Version 0\.2\.48 → 0\.2\.49/)
+  assert.match(manualDetail, /Updated manually/)
+})

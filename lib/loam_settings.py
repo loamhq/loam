@@ -495,6 +495,17 @@ ENTRIES: list[Entry] = [
                "it decides what to do and whether to tell the owner, in a "
                "thread or with a notification, in its own words. A persona's "
                "own failed run is still told to that persona at its next turn."),
+    Entry("system.auto_update", "setting",
+          "Update Loam automatically when a newer release is published",
+          "PATCH /api/update", route="PATCH /v1/update",
+          values="true (default) or false",
+          body=lambda v, m: {"auto_update": v}, read="GET /v1/update",
+          pick=lambda a, m: a.get("auto_update"),
+          unattended=False,
+          note="On by default. Verified releases install overnight while Loam "
+               "is idle without interrupting active chats, jobs, wakes or crons. "
+               "When off, Loam still checks for releases so you can update "
+               "manually from Settings › About Loam or `loam update apply`."),
 
     # -- Settings > Agents > System: the nightly reviewer (2026-11-13) ------
     *[Entry(f"reviewer.{field}", "setting", label,
@@ -880,6 +891,8 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "rest === '/files/delete'": ["files.write"],
     "rest === '/files/restore'": ["files.write"],
     "rest === '/system/persona'": ["system.persona"],
+    "rest === '/update'": ["system.auto_update"],
+    "rest === '/update/progress'": "a read: the running update's steps",
     "rest === '/system/reviewer/instructions'": "a read",
     "rest === '/system/reviewer'": ["reviewer.schedule", "reviewer.provider",
                                     "reviewer.model", "reviewer.effort"],
@@ -935,12 +948,6 @@ PAGE_RELAY_AHEAD: dict[str, list[str] | str] = {
     # itself, not relayed; nothing to change.
     "rest === '/account'": "a read: who is signed in, from the login's own headers",
     "rest === '/server'": "a read: the machine Loam runs on (processors, memory, storage)",
-    # Loam's update, as the page shows it (loam-ui 2d2eace, 2026-11-14). The
-    # page also relays POST /update/check, /apply and /rollback, from an
-    # `includes([...])` list `relay_routes` does not read; they are the
-    # owner's buttons on lib/loam_update.py, not agent settings.
-    "rest === '/update'": "a read: the installed release, the newest, and whether an update is running",
-    "rest === '/update/progress'": "a read: the running update's steps",
     # The marketplace's list (2026-11-17, lib/loam_marketplace.py). Installing
     # from it is `rest === '/plugins'`, plugin.install, by the entry's link.
     "rest === '/marketplace'": "a read: the marketplace's list, each entry marked installed or not",

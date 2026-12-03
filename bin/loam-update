@@ -19,6 +19,8 @@
                                   unit and follows it here.
   loam-update rollback [--yes]    put back the release the last update
                                   replaced, in one command
+  loam-update auto [--scheduled]  check for a newer release and apply it when
+                                  automatic updates are on and the server is idle
 
   --json         print the record instead of sentences
   --foreground   run apply or rollback in this process (what the unit runs;
@@ -79,6 +81,17 @@ def show_status(st: dict) -> None:
             + ")")
     if (cur.get("signing") or {}).get("message"):
         say(cur["signing"]["message"])
+    auto_on = st.get("auto_update", True)
+    auto = st.get("auto") or {}
+    say(f"Automatic updates: {'on' if auto_on else 'off'}")
+    if auto_on and auto.get("status") == "deferred" and isinstance(auto.get("deferred"), dict):
+        d = auto["deferred"]
+        why = "; ".join((d.get("reasons") or [])[:3])
+        say(f"  Waiting for a quiet moment to install {d.get('version') or 'the update'}"
+            + (f" ({why})" if why else ""))
+    elif auto.get("status") == "paused" and isinstance(auto.get("paused"), dict):
+        p = auto["paused"]
+        say(f"  Paused on {p.get('version') or '?'}: {p.get('message') or p.get('code')}")
     chk = st.get("check")
     if chk:
         latest = (chk.get("latest") or {}).get("version")
@@ -190,13 +203,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="loam-update", add_help=True,
                                  description=__doc__.split("\n")[0])
     ap.add_argument("action", nargs="?", default="update",
-                    choices=["update", "status", "check", "diff", "apply", "rollback"])
+                    choices=["update", "status", "check", "diff", "apply", "rollback", "auto"])
     ap.add_argument("--to", default=None)
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--foreground", action="store_true")
     ap.add_argument("--no-tell", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--scheduled", action="store_true")
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--by", default=os.environ.get("LOAM_AGENT") or None)
     ap.add_argument("--resume-apply", action="store_true", help=argparse.SUPPRESS)
@@ -236,6 +250,30 @@ def main() -> int:
     if a.action == "diff":
         lib = up.library_edits("HEAD")
         say(json.dumps(lib, indent=2, ensure_ascii=False)) if a.json else show_edits(lib)
+        return 0
+    if a.action == "auto":
+        res = up.auto_run(scheduled=a.scheduled, tell=not a.no_tell)
+        if a.json:
+            say(json.dumps(res, indent=2, ensure_ascii=False))
+        elif not a.quiet:
+            act = res.get("action")
+            if act == "noop":
+                say("Automatic update: not due.")
+            elif act == "disabled":
+                avail = f" (Loam {res['latest']} is available for manual update)" if res.get("available") and res.get("latest") else ""
+                say(f"Automatic updates are off{avail}.")
+            elif act == "up-to-date":
+                say(f"Loam is up to date ({res.get('current') or res.get('reason') or 'ok'}).")
+            elif act == "applied":
+                say(f"Loam updated automatically to {res.get('version')}.")
+            elif act == "deferred":
+                why = "; ".join((res.get("reasons") or [])[:3])
+                say(f"Automatic update to {res.get('version') or 'latest'} deferred: {why or 'server busy'}.")
+            elif act in ("paused", "skipped-latched"):
+                p = res.get("paused") or {}
+                say(f"Automatic update paused on {res.get('version')}: {p.get('message') or p.get('code')}.")
+            elif act == "error":
+                say(f"Automatic update check error: {(res.get('error') or {}).get('message') or 'unknown error'}")
         return 0
 
     return run(a)
