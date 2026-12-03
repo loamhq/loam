@@ -3,9 +3,9 @@ export async function u4Fixture({ fresh = false } = {}) {
   const app = await u3Fixture()
   const json = (res, body, status = 200) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)) }
   const providers = [
-    { id: 'claude-code', name: 'Claude Code', connected: !fresh, models: [{ id: 'fable', name: 'Fable' }] },
-    { id: 'codex', name: 'Codex', connected: false, models: [] },
-    { id: 'antigravity', name: 'Antigravity', connected: false, models: [] },
+    { id: 'claude-code', name: 'Claude', connected: !fresh, models: [{ id: 'fable', name: 'Fable' }] },
+    { id: 'codex', name: 'ChatGPT', connected: false, models: [] },
+    { id: 'antigravity', name: 'Gemini', connected: false, models: [] },
   ]
   const state = { providers, signed: null, progressReads: 0, apply: [], rollback: 0, checks: 0, autoUpdate: true, auto: null, missing: false, dirty: false, library: false, restart: false, progress: null }
   for (const p of providers) p.sign_in = { kind: p.id === 'claude-code' ? 'paste-code' : 'device-code', label: 'Sign in', start: `/v1/providers/${p.id}/login`, status: `/v1/providers/${p.id}/login`, code: `/v1/providers/${p.id}/login/code`, cancel: `/v1/providers/${p.id}/login` }

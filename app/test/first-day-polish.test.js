@@ -157,7 +157,7 @@ test('2. Loam’s lines use plain language and a creation card resolves by agent
 
 // ---------------------------------------------------------------- 3
 test('3. a failed turn is a system line that says what happened and what to do, the raw error behind Details', async (t) => {
-  const providers = [{ id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }]
+  const providers = [{ id: 'claude-code', name: 'Claude' }, { id: 'codex', name: 'ChatGPT' }]
   const expired = { id: 'm2', author: 'iris', kind: 'message', engine: 'claude-code', model: '<synthetic>', text: 'Failed to authenticate: OAuth session expired and could not be refreshed', at: '2026-11-16T17:49:30Z' }
   const info = failedTurnInfo(expired, { agentName: () => 'Iris', providers })
   assert.equal(info.summary, 'Iris couldn’t reach Claude. Sign in again in Settings › Connections.')

@@ -7,6 +7,7 @@ api: 0
 kind: [extension]
 description: "A fresh pair of eyes on each of your agents' work, once a night."
 default_on: true
+icon: assets/icon.svg
 places: []
 overrides: []
 touches:

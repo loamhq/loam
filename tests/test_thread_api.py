@@ -268,7 +268,7 @@ async def main():
     status, body = await call(server, "POST", f"/v1/threads/{tid}/messages",
                               {"text": "@iris quick one", "model": "claude-sonnet-5"})
     check("a per-turn model is checked against the tagged member's engine",
-          (status, "Codex lists" in body.get("error", "")), (400, True))
+          (status, "ChatGPT lists" in body.get("error", "")), (400, True))
     status, body = await call(server, "POST", f"/v1/threads/{tid}/messages",
                               {"text": "@iris quick one", "model": "gpt-6-luna"})
     await settle(server, tid)

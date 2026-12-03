@@ -559,11 +559,16 @@ class CodexLoginFlow:
         self._buf = ""
         self._tasks: list[asyncio.Task] = []
 
+    _DEVICE_HINT_RE = re.compile(
+        r"device[- ]?code|security|403|forbidden|not enabled|disabled|workspace",
+        re.IGNORECASE,
+    )
+
     def snapshot(self) -> dict:
         out = {"provider": "codex", "kind": "device-code",
                "state": self.state, "url": self.url, "code": self.code,
                "accepts_code": False,
-               "instructions": None, "message": self.message,
+               "instructions": None, "hint": None, "message": self.message,
                "started_at": self.started_at, "finished_at": self.finished_at,
                "expires_at": self.expires_at,
                "login": codex.login_state()}
@@ -572,6 +577,9 @@ class CodexLoginFlow:
                 "Open the URL, sign in to ChatGPT, and enter the one-time "
                 "code. This page notices the login by itself: GET this route "
                 "again for the state.")
+            out["hint"] = cfg.CODEX_DEVICE_CODE_HINT
+        elif self.state == "failed" and self.message and self._DEVICE_HINT_RE.search(self.message):
+            out["hint"] = cfg.CODEX_DEVICE_CODE_HINT
         return out
 
     async def start(self) -> dict:
@@ -895,12 +903,12 @@ def choices(payload: dict, provider: str | None = None) -> dict:
             if field == "model" and not codex.model_ok(value):
                 listed = ", ".join(m["id"] for m in codex.read_models())
                 raise BrokerError(
-                    400, f"model {value!r} is not one Codex lists ({listed}). "
+                    400, f"model {value!r} is not one {cfg.PROVIDER_NAMES['codex']} lists ({listed}). "
                          f"GET /v1/providers lists them with their names.")
             offered = codex.efforts()
             if field == "effort" and offered and value not in offered:
                 raise BrokerError(
-                    400, f"effort {value!r} is not a Codex level: "
+                    400, f"effort {value!r} is not a {cfg.PROVIDER_NAMES['codex']} level: "
                          f"{', '.join(offered)}.")
             out[field] = value
             continue
@@ -4104,6 +4112,7 @@ class Server:
         for provider in cfg.PROVIDERS:
             row = {"id": provider,
                    "name": cfg.PROVIDER_NAMES[provider],
+                   "about": cfg.PROVIDER_ABOUT.get(provider),
                    "connected": False,
                    "reason": cfg.NOT_WIRED,
                    "models": [], "efforts": []}
@@ -4217,7 +4226,7 @@ class Server:
             "reason": reason,
             "usage": usage,
             "usage_reason": None if usage is not None else
-            "no reading yet: the read failed and no Codex turn has run",
+            "no reading yet: the read failed and no turn has run",
             "login": Server.codex_login(state),
             "models": [{"id": m["id"], "name": m["name"],
                         "default": bool(m.get("default")),

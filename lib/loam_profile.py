@@ -17,9 +17,7 @@ from pathlib import Path
 import loam_config as lc
 import loam_provider_defaults as providers
 
-PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
-PROVIDER_NAMES = {"claude-code": "Claude Code", "codex": "Codex",
-                  "antigravity": "Antigravity", "opencode": "OpenCode"}
+from loam_broker import PROVIDERS, PROVIDER_NAMES
 # `wake_schedule` and `wake_timezone` left 2026-11-19: the daily wake's time
 # is its reflection record's alone (lib/loam_schedule.wake_time).
 BASE_KEYS = ("name", "display", "emoji", "workspace", "vault")
@@ -85,9 +83,10 @@ def lane_choice(config: dict, wake_model: str, pinned: bool = False) -> dict:
     if provider == "claude-code":
         choice["model"] = wake_model if pinned else choice["model"] or wake_model
     if provider is None:
+        supported = ", ".join(PROVIDER_NAMES[p] for p in LANE_PROVIDERS[:-1])
         choice["note"] = (f"Wakes and scheduled runs do not support {PROVIDER_NAMES[explicit]}."
                           if explicit else
-                          "Connect Claude Code, Codex, or OpenCode to run wakes and scheduled runs.")
+                          f"Connect {supported}, or {PROVIDER_NAMES[LANE_PROVIDERS[-1]]} to run wakes and scheduled runs.")
     else:
         choice["note"] = None
     return choice
@@ -788,7 +787,7 @@ def update_engineer(name: str, patch: dict, check) -> dict:
                 # model id carries the level, so there is no second knob
                 # to disagree with it.
                 raise ProfileError(
-                    "an Antigravity engineer's thinking level is part of its "
+                    f"a {PROVIDER_NAMES['antigravity']} engineer's thinking level is part of its "
                     "model id (gemini-4-hydrogen-high, -xhigh, ...): set "
                     "`model` to the id with the level you want")
             else:
@@ -990,7 +989,7 @@ def update_reviewer(patch: dict, check) -> dict:
                         clean.setdefault(k, None)
             if patch[field] is not None and field == "effort" and provider == "antigravity":
                 raise ProfileError(
-                    "on Antigravity the reviewer's thinking level is part of its "
+                    f"on {PROVIDER_NAMES['antigravity']} the reviewer's thinking level is part of its "
                     "model id (gemini-4-hydrogen-high, claude-opus-5-5-high, ...): "
                     "set `model` to the id with the level you want")
             clean[field] = (None if patch[field] is None

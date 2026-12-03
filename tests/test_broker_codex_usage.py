@@ -110,7 +110,7 @@ async def broker_cases() -> None:
     row = broker_mod.Server.codex_row()
     check("before any reading, usage is null and says why",
           (row["usage"], row["usage_reason"]),
-          (None, "no reading yet: the read failed and no Codex turn has run"))
+          (None, "no reading yet: the read failed and no turn has run"))
 
     session = broker_mod.CodexSession("probe")
     emitted: list[dict] = []

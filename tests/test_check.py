@@ -287,7 +287,7 @@ refused = {"provider": "codex", "ok": False, "stage": "account_refused"}
 ledger("ada", [{**refused, "ts": ck.iso(AT - 100)}, {**refused, "ts": ck.iso(AT - 50)}])
 status = ck.current_run_status()
 check("availability: all used providers blocked, with evidence of Codex refusals",
-      status["agents_can_run"] is False and "Codex refused its recent runs." in status["why"], status)
+      status["agents_can_run"] is False and "ChatGPT refused its recent runs." in status["why"], status)
 ledger("ada", [{**refused, "ts": ck.iso(AT - 100)}, {**refused, "ts": ck.iso(AT - 50)},
                {"provider": "codex", "ok": True, "ts": ck.iso(AT - 10)}])
 check("availability: a later successful wake clears the account refusal",

@@ -1,6 +1,6 @@
 /* Git backup's section in Settings › Plugins. Tokens only (app/public/tokens.css),
    so every theme, light and dark, dresses it. */
-.gb { display: grid; gap: var(--space-lg); max-width: 640px; }
+.gb { display: grid; gap: var(--space-lg); width: 100%; }
 .gb .note { margin: 0; }
 .gb-mono { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
 .gb-offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
@@ -78,7 +78,9 @@
 .gb-confirm p { margin: 0; }
 
 .gb-often { display: grid; gap: 6px; max-width: 320px; }
-.gb-select { border-radius: var(--radius-md); }
+.gb-select-wrap { position: relative; display: block; }
+.gb-select { border-radius: var(--radius-md); appearance: none; -webkit-appearance: none; padding-right: 42px; cursor: pointer; }
+.gb-select-wrap > svg { position: absolute; top: 50%; right: 14px; transform: translateY(-50%); color: var(--paper-ink-3); pointer-events: none; }
 .gb-floor { max-width: 60ch; }
 
 @media (max-width: 520px) {

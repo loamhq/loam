@@ -26,7 +26,7 @@ import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
 import { agentLook, createAgents, when, providerGlyph } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelsOf, modelLabel, modelTooltip } from './providers.js'
+import { modelsOf, modelLabel, modelTooltip, providerDisplayName } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
@@ -1783,7 +1783,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   const providerCatalog = () => fixtureProviders ?? providers()
   const engineOverride = (member) => member && Object.hasOwn(member, 'engine_override') ? member.engine_override : member?.engine
-  const providerName = (member) => providerCatalog().find((p) => p.id === member.engine)?.name ?? member.engine ?? 'Connect a provider'
+  const providerName = (member) => providerDisplayName(member.engine, providerCatalog()) ?? 'Connect a provider'
   const modelName = (member) => modelLabel(providerCatalog().find((p) => p.id === member.engine), member.model).name ?? 'Agent’s default'
   const modelTitle = (member) => modelTooltip(providerCatalog().find((p) => p.id === member.engine), member.model) || 'Agent’s default'
   function openConfiguration() {

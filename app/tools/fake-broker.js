@@ -56,8 +56,9 @@ const RUN_TURN = TURNS[0].length // where the second recording begins
 const PROVIDERS = [
   {
     id: 'claude-code',
-    name: 'Claude Code',
-    sign_in: { kind: 'paste-code', start: '/v1/providers/claude-code/login', status: '/v1/providers/claude-code/login', cancel: '/v1/providers/claude-code/login', code: '/v1/providers/claude-code/login/code', sign_out: null },
+    name: 'Claude',
+    about: 'Loam talks to Claude through Claude Code, Anthropic’s coding agent.',
+    sign_in: { kind: 'paste-code', label: 'Sign in with Claude', start: '/v1/providers/claude-code/login', status: '/v1/providers/claude-code/login', cancel: '/v1/providers/claude-code/login', code: '/v1/providers/claude-code/login/code', sign_out: null },
     connected: true,
     reason: null,
     // What a chat on this provider can be set to. The page offers exactly these
@@ -103,8 +104,9 @@ const PROVIDERS = [
   // entering it on OpenAI's page eight seconds after it is handed out.
   {
     id: 'codex',
-    name: 'Codex',
-    sign_in: { kind: 'device-code', start: '/v1/providers/codex/login', status: '/v1/providers/codex/login', cancel: '/v1/providers/codex/login', code: null, sign_out: null },
+    name: 'ChatGPT',
+    about: 'Loam talks to ChatGPT through Codex, OpenAI’s coding agent.',
+    sign_in: { kind: 'device-code', label: 'Sign in with ChatGPT', start: '/v1/providers/codex/login', status: '/v1/providers/codex/login', cancel: '/v1/providers/codex/login', code: null, sign_out: null },
     connected: false,
     reason: 'no login on the box',
     models: [
@@ -118,6 +120,7 @@ const PROVIDERS = [
   {
     id: 'opencode',
     name: 'OpenCode',
+    about: 'Loam connects to open-weight models through OpenCode, using your Fireworks AI or OpenCode Go key.',
     sign_in: null,
     connected: false,
     reason: 'Add a Fireworks API key or connect OpenCode Go',
@@ -780,6 +783,7 @@ const server = http.createServer(async (req, res) => {
           url: 'https://example.invalid/codex/device',
           code: 'FAKE-12345',
           instructions: 'Open the URL, sign in to ChatGPT, and enter the one-time code. This page notices the login by itself: GET this route again for the state.',
+          hint: 'OpenAI’s page calls this Codex (what Loam uses for ChatGPT). If it asks you to enable device code sign-in, open ChatGPT › Settings › Security (at the very bottom) and turn on device code sign-in for Codex.',
           expires_at: new Date(Date.now() + 15 * 60000).toISOString(),
           at: Date.now(),
         }

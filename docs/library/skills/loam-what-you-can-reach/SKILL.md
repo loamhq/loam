@@ -92,7 +92,7 @@ picture in the vault, a workspace, `/tmp`, or a screenshot path returned by
 the browser tool — and it shows in your message; up to three. With the Images
 plugin on, use its `generate_image` MCP tool on any
 provider. It uses the installation's OpenAI or Google Gemini API key. With
-Images off, Codex and Antigravity can use their subscription's image tools.
+Images off, ChatGPT and Gemini can use their subscription's image tools.
 
 **Inline visuals in a reply.** Put a fenced `visual` block (` ```visual Optional title `)
 anywhere in your reply to draw self-contained HTML or SVG inline in the owner's

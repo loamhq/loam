@@ -51,11 +51,12 @@ test('thread-list activity stays in the subtitle and icon, without separate coun
   threads.pause()
 })
 test('reply provider/model names are historical facts, with old, unknown and unavailable-list fallbacks', () => {
-  const providers = [{ id: 'codex', name: 'Codex', connected: false, models: [{ id: 'gpt-example', name: 'GPT Example' }] }]
-  assert.deepEqual(replyLabels({ engine: 'codex', model: 'gpt-example' }, providers), { provider: 'Codex', model: 'GPT Example' })
-  assert.deepEqual(replyLabels({ engine: 'codex' }, providers), { provider: 'Codex', model: null })
-  assert.deepEqual(replyLabels({ engine: 'codex', model: 'future-id' }, providers), { provider: 'Codex', model: 'future-id' })
-  assert.deepEqual(replyLabels({ engine: 'codex', model: 'gpt-example' }), { provider: 'codex', model: 'gpt-example' })
+  const providers = [{ id: 'codex', name: 'ChatGPT', connected: false, models: [{ id: 'gpt-example', name: 'GPT Example' }] }]
+  assert.deepEqual(replyLabels({ engine: 'codex', model: 'gpt-example' }, providers), { provider: 'ChatGPT', model: 'GPT Example' })
+  assert.deepEqual(replyLabels({ engine: 'codex' }, providers), { provider: 'ChatGPT', model: null })
+  assert.deepEqual(replyLabels({ engine: 'codex', model: 'future-id' }, providers), { provider: 'ChatGPT', model: 'future-id' })
+  assert.deepEqual(replyLabels({ engine: 'codex', model: 'gpt-example' }), { provider: 'ChatGPT', model: 'gpt-example' })
+  assert.deepEqual(replyLabels({ engine: 'unknown-engine', model: 'gpt-example' }), { provider: 'unknown-engine', model: 'gpt-example' })
   assert.deepEqual(replyLabels({}), { provider: null, model: null })
 })
 test('Everyone is first and filters by either alias, without hiding ordinary agent matches', () => {

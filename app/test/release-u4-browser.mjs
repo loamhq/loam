@@ -51,11 +51,11 @@ try {
       assert.equal(await page.locator('.welcome-providers .provider-sign-in').count(), 3)
       await shot('welcome')
       // One shared card supports both device-code and pasted-code providers.
-      const codex = page.getByRole('region', { name: 'Codex sign-in', exact: true })
+      const codex = page.getByRole('region', { name: 'ChatGPT sign-in', exact: true })
       await codex.getByRole('button', { name: 'Sign in', exact: true }).click()
       await codex.getByText('DEVICE12', { exact: true }).waitFor(); await shot('welcome-device-code')
       await codex.getByRole('button', { name: 'Cancel', exact: true }).click()
-      const claude = page.getByRole('region', { name: 'Claude Code sign-in', exact: true })
+      const claude = page.getByRole('region', { name: 'Claude sign-in', exact: true })
       await claude.getByRole('button', { name: 'Sign in', exact: true }).click()
       await page.getByLabel('Paste the code you were given', { exact: true }).waitFor(); await shot('welcome-sign-in')
       await page.getByLabel('Paste the code you were given', { exact: true }).fill('fixture-provider-code')

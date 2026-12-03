@@ -104,12 +104,13 @@ The body after the closing `---` is the guide, for a person and an agent.
 needs and what leaves the server, all in words a person who does not build
 software reads easily. Then a rule (`---`) or a `## Technical details`
 heading, and below it everything exact: hosts, files, permissions,
-settings. A plugin's page shows the plain part at the top and the technical
-part under Details at its foot. Once the plugin is on and set up (its
-declared keys saved, and a value in any `settings.entry` marked
-`setup: true`, as Git backup's repositories are), its page leads with its
-controls and keeps the pictures and plain words in a closed "How it works"
-under them; off or not yet set up, they open above its switch.
+settings. A plugin's page puts its On/Off switch right under the header,
+followed by its controls and keys, then "How it works" (its screenshots and
+plain guide) and Details (with the technical part collapsed) at the foot.
+Once the plugin is on and set up (its declared keys saved, and a value in
+any `settings.entry` marked `setup: true`, as Git backup's repositories
+are), "How it works" starts closed; when off or not yet set up, it starts
+open below the switch and controls.
 
 **A README read by the Market** (2026-11-19) may mark what its listing's page
 already shows: its one-line promise between `<!-- loam:hero -->` and

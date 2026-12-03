@@ -6,7 +6,7 @@ import { themePreview } from './theme-preview.js'
 import { themeImageURL, themeImagePosition } from './theme-image.js'
 import { listingAddress, personalUpdate, skippedUpdate } from './market-card.js'
 import { settingsRow } from './chat-ui.js'
-import { modelLabel } from './providers.js'
+import { modelLabel, providerDisplayName } from './providers.js'
 const label = id => ({ 'core.message': 'the message bubble', 'core.thread-list': 'the thread list', 'core.composer': 'the composer', 'core.files.viewer': 'the Files viewer', 'core.files.editor': 'the Files editor', 'core.rail': 'the navigation rail', 'core.activity': 'Activity', 'core.apps': 'Apps', 'core.settings': 'Settings' }[id] ?? id)
 const ORIGINS = { loam: 'Built into Loam', market: 'From the Market', yours: 'Made by you', link: 'From a link' }
 const UNREVIEWED = 'Unreviewed by Loam'
@@ -61,6 +61,7 @@ export function guideParts(text) {
 // A guide's first heading that only repeats the plugin's name is not drawn.
 const withoutTitle = (text, name) => text.replace(/^#\s+(.+)\n+/, (all, title) => title.trim().toLowerCase() === String(name ?? '').trim().toLowerCase() ? '' : all)
 const SERVICE = { running: 'Running', asleep: 'Asleep', starting: 'Starting', failing: 'Failing', stopping: 'Stopping', stopped: 'Stopped' }
+const BUILTIN_DOWN = { stopped: 'Not running', failing: 'Not running (failing)', starting: 'Starting', stopping: 'Stopping' }
 const serviceHealthy = state => state === 'running' || state === 'asleep'
 const external = source => { try { const u = new URL(source?.url); return u.protocol === 'https:' ? u.href : null } catch { return null } }
 export function createPluginSettings({ loader, theme, host, changed = () => {} }) {
@@ -370,8 +371,10 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
           h('span', { 'aria-hidden': 'true' })))
     }
     const control = entry.choices?.length
-      ? h('select', { id, class: 'field-input', value: String(value), ...(noteId ? { 'aria-describedby': noteId } : {}), onchange: e => saveEntry(row, entry.key, e.currentTarget.value) },
-        ...entry.choices.map(c => h('option', { value: c, text: entry.labels?.[c] ?? c, selected: c === value })))
+      ? h('span', { class: 'plugin-select' },
+          h('select', { id, class: 'field-input', value: String(value), ...(noteId ? { 'aria-describedby': noteId } : {}), onchange: e => saveEntry(row, entry.key, e.currentTarget.value) },
+            ...entry.choices.map(c => h('option', { value: c, text: entry.labels?.[c] ?? c, selected: c === value }))),
+          icon.chevronDown(14))
       : h('input', { id, class: 'field-input', value: String(value), ...(noteId ? { 'aria-describedby': noteId } : {}), onchange: e => saveEntry(row, entry.key, e.currentTarget.value) })
     return h('div', { class: 'setrow plugin-entry', key: entry.key }, h('label', { class: 'setrow-who', for: id }, h('div', { class: 'setrow-title', text: entry.label })), control,
       entry.note ? h('p', { class: 'note plugin-entry-note', id: noteId, text: entry.note }) : null)
@@ -407,32 +410,38 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     return gallery
   }
   function details(row, declaration, technical, url) {
+    const origin = originOf(row), builtIn = origin === 'loam'
     const who = row.author || (row.source?.kind === 'loam' ? 'Loam' : null)
     const fact = (label, value) => value ? h('div', {}, h('dt', { text: label }), h('dd', {}, value)) : null
+    const serverState = row.on && row.service
+      ? (builtIn ? (!serviceHealthy(row.service.state) ? (BUILTIN_DOWN[row.service.state] ?? 'Not running') : null)
+        : (SERVICE[row.service.state] ?? row.service.state))
+      : null
     return h('section', { class: 'plugin-details', 'aria-labelledby': `plugin-details-${row.id}` },
       h('h3', { class: 'kicker plugin-details-title', id: `plugin-details-${row.id}`, text: 'Details' }),
-      declarations(declaration),
+      builtIn ? null : declarations(declaration),
       h('dl', { class: 'plugin-facts' },
         fact('Version', row.version || 'Unknown'),
-        originOf(row) !== 'market' ? fact('Made by', who) : null,
-        row.on && row.service ? fact('Its server', `${SERVICE[row.service.state] ?? row.service.state}`) : null,
-        url ? fact('Source', h('a', { class: 'quietlink plugin-source', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View source', icon.external(12))) : null),
+        !builtIn && origin !== 'market' ? fact('Made by', who) : null,
+        fact('Its server', serverState),
+        !builtIn && url ? fact('Source', h('a', { class: 'quietlink plugin-source', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View source', icon.external(12))) : null),
       technical ? h('details', { class: 'plugin-guide', open: st.guide, ontoggle: event => { st.guide = event.currentTarget.open } }, h('summary', { text: 'Technical details' }),
         h('div', { class: 'md' }, ...[host.markdown?.(technical, { soft: true }) ?? h('p', { text: technical })].flat())) : null)
   }
   function aboutOrigin(row) {
-    const line = (...words) => h('p', { class: 'plugin-about-origin' }, ...words)
+    const line = (cls, ...words) => h('p', { class: cls ? `plugin-about-origin ${cls}` : 'plugin-about-origin' }, ...words)
     const origin = originOf(row)
+    if (origin === 'loam') return line('plugin-about-origin-loam', ORIGINS.loam)
     if (origin === 'market') {
       const author = marketEntry(row)?.author || row.author
-      return line(h('a', { class: 'quietlink', href: listingAddress('', row.id), onclick: event => {
+      return line('', h('a', { class: 'quietlink', href: listingAddress('', row.id), onclick: event => {
         if (!host.openMarket || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         event.preventDefault()
         host.openMarket({ id: row.id, from: { label: 'Plugins' }, back: { page: 'plugins', provider: row.id } })
       } }, ORIGINS.market), author ? ` · By ${author}` : '')
     }
-    if (origin === 'yours' && row.folder) return line(`${ORIGINS.yours} · ${row.folder}`)
-    return line(originText(origin))
+    if (origin === 'yours' && row.folder) return line('', `${ORIGINS.yours} · ${row.folder}`)
+    return line('', originText(origin))
   }
   // Set up: on, its keys saved (every one it needs, or any one of keys it
   // can choose between), and, when entries are marked `setup` (Git backup's
@@ -456,12 +465,11 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     const declaration = row.declaration ?? { touches: row.touches, overrides: row.overrides, page_code: row.has?.page_main }
     const url = external(row.source)
     const guide = guideParts(st.detail?.plugin?.guide), plain = withoutTitle(guide.plain, row.name || row.id)
-    // A plugin's page (2026-11-19): its promise first. A plugin that is on
-    // and set up leads with its controls, since that is what one comes back
-    // for (Git backup's status and Back up now), and its pictures and plain
-    // words wait in a closed "How it works" under them; one that is off or
-    // not yet set up opens with them, above its switch. Details, quietly, at
-    // the foot. A theme leads with its preview, which is the point of it.
+    // A plugin's page: its promise first, then its On/Off switch right under
+    // the header so turning it on is never a scroll away. Controls and keys
+    // follow; "How it works" sits below them, starting closed when the plugin
+    // is on and set up and open when it is off or not yet set up. Details sit
+    // quietly at the foot. A theme leads with its preview, which is the point.
     const theme = Boolean(row.kind?.includes?.('theme')), ready = theme || setUp(row)
     const shots = theme ? null : picture(row)
     const how = shots || plain ? h('details', { class: 'plugin-how', key: `how:${row.id}`, open: st.how[row.id] ?? !ready,
@@ -471,27 +479,30 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     const back = { class: 'backbtn plugin-back', 'aria-label': 'Back to Plugins' }
     const runsOn = reviewer?.effective
     const reviewerProvider = host.state?.providers?.find(p => p.id === runsOn?.provider)
+    const keysNote = row.keys?.length ? (row.keys.every(k => k.optional) && row.keys.length > 1
+      ? `Uses your ${row.keys.map(k => k.name).join(' or ')} key, whichever you have. Keys are saved under API keys, in Connections.`
+      : `Uses your ${row.keys.map(k => k.name).join(' and ')} ${row.keys.length > 1 ? 'keys' : 'key'}, saved under API keys in Connections.`) : null
     return [host.appModalHistory ? host.settingsBack('Plugins', 'plugins', back) : h('button', { ...back, onclick: clear }, icon.chevronLeft(18), 'Plugins'),
       h('header', { class: 'plugin-hero' }, pluginIcon(row),
         h('div', { class: 'plugin-hero-words' }, host.settingsHead(row.name || row.id),
-          aboutOrigin(row), row.description ? h('p', { class: 'plugin-promise', text: row.description }) : null)),
+          row.description ? h('p', { class: 'plugin-promise', text: row.description }) : null,
+          aboutOrigin(row))),
       notice(row.broken), notice(loader.st.failures.get(row.id)),
       row.service && row.on && !serviceHealthy(row.service.state) ? serviceView(row) : null,
       theme ? picture(row) : null,
-      ready || row.id === 'images' ? null : how,
-      row.shadows ? h('p', { class: 'plugin-mark', text: 'Changes a shipped plugin.' }) : null,
-      updateControls(row),
       notice(st.error), notice(st.detailError),
-      st.opening ? h('p', { class: 'note', role: 'status', text: 'Reading plugin details…' }) : null,
       row.switch === 'plugin' && !row.broken ? h('div', { class: 'rows plugin-enable' }, h('div', { class: 'setrow' },
         h('div', { class: 'setrow-who' },
           h('div', { class: 'setrow-title', text: row.on ? 'On' : row.id === 'git-backup' ? 'Off-box backup is off' : 'Off' }),
           h('div', { class: 'setrow-sub', text: row.on ? (row.id === 'images' ? 'Agents use Images with an OpenAI or Google Gemini API key.' : 'Settings are kept when you turn this off.') : row.id === 'git-backup' ? 'Nothing is backed up off this machine yet. Turn on Git backup to back up your vault and agents to private repositories.' : 'Turn on to use this plugin and its settings.' })),
-        h('button', { class: 'schedule-switch', role: 'switch', 'aria-label': `Enable ${row.name || row.id}`, 'aria-checked': String(Boolean(row.on)), disabled: st.opening || images?.key === row.key || loader.st.writing.has(`/plugins/${row.id}`), onclick: () => toggle(row) }, h('span'))), imageQuestion(row)) : null,
+        h('button', { type: 'button', class: 'schedule-switch', role: 'switch', 'aria-label': `Enable ${row.name || row.id}`, 'aria-checked': String(Boolean(row.on)), disabled: st.opening || images?.key === row.key || loader.st.writing.has(`/plugins/${row.id}`), onclick: () => toggle(row) }, h('span'))), imageQuestion(row)) : null,
+      st.opening ? h('p', { class: 'note', role: 'status', text: 'Reading plugin details…' }) : null,
+      row.shadows ? h('p', { class: 'plugin-mark', text: 'Changes a shipped plugin.' }) : null,
+      updateControls(row),
       row.id === 'reviewer' && row.effective && host.openReviewerSettings ? h('div', { class: 'rows' },
         settingsRow({ title: 'Runs on', sub: runsOn?.provider
-          ? [reviewerProvider?.name || runsOn.provider, modelLabel(reviewerProvider, runsOn.model).name || 'Default model'].join(' · ')
-          : runsOn ? 'No provider connected' : 'Nightly reviewer settings', onclick: host.openReviewerSettings })) : null,
+          ? [providerDisplayName(runsOn.provider, host.state?.providers), modelLabel(reviewerProvider, runsOn.model).name || 'Default model'].join(' · ')
+          : runsOn ? 'No provider connected' : 'Nightly reviewer settings', onclick: host.openReviewerSettings, props: { type: 'button' } })) : null,
       ...(row.on ? (host.registry?.entries('settings.section') ?? []).filter(entry => entry.plugin === row.id || (entry.group === 'plugin' && entry.owner === row.id))
         .map(entry => h('section', { class: 'plugin-preferences', key: `${entry.owner}:${entry.id}`, 'aria-label': entry.title }, host.registry.invoke(entry, 'render', { plugin: true, back: false }))) : []),
       // A plugin whose own section draws its settings (`entries: 'own'`, Git
@@ -499,12 +510,16 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       row.on && !(host.registry?.entries('settings.section') ?? []).some(entry => entry.entries === 'own' && (entry.plugin === row.id || entry.owner === row.id)) ? entrySettings(row) : null,
       row.on ? secretSettings?.view() : null,
       row.keys?.length ? h('section', { class: 'plugin-keys', 'aria-label': 'Keys' }, h('h3', { class: 'kicker', text: 'Keys' }),
-        h('p', { class: 'note', text: row.keys.every(k => k.optional) && row.keys.length > 1
-          ? `Uses your ${row.keys.map(k => k.name).join(' or ')} key, whichever you have. Keys are saved under API keys, in Connections.`
-          : `Uses your ${row.keys.map(k => k.name).join(' and ')} ${row.keys.length > 1 ? 'keys' : 'key'}, saved under API keys in Connections.` }),
-        host.goSettings ? button('Open API keys', () => row.keys.length === 1 ? host.goSettings('api-key', row.keys[0].provider) : host.goSettings('api-keys'), 'pillbtn content-mark') : null) : null,
+        host.goSettings
+          ? h('div', { class: 'rows' }, settingsRow({
+              title: 'Open API keys',
+              sub: keysNote,
+              onclick: () => row.keys.length === 1 ? host.goSettings('api-key', row.keys[0].provider) : host.goSettings('api-keys'),
+              props: { type: 'button' },
+            }))
+          : h('p', { class: 'note', text: keysNote })) : null,
       loader.st.failures.has(row.id) ? button('Try again', () => loader.refresh(), 'pillbtn content-mark') : null,
-      ready || row.id === 'images' ? how : null,
+      how,
       details(row, declaration, guide.technical, url),
       row.layer === 'yours' ? (st.remove ? h('div', { class: 'plugin-remove-question' }, h('p', { text: `Remove ${row.name || row.id}?${row.shadows ? ' The shipped copy will take over.' : ''}` }),
         button('Keep plugin', () => { st.remove = false; changed() }, 'pillbtn content-mark'), button('Remove', () => remove(row), 'pillbtn primary danger', { disabled: loader.st.writing.has(`/plugins/${row.id}`) })) : button('Remove plugin', () => { st.remove = true; changed() }, 'pillbtn content-mark danger')) : null]
