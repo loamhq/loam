@@ -431,7 +431,29 @@ async def main() -> None:
     check("every provider the page draws a row for",
           [row["id"] for row in answer["providers"]], list(cfg.PROVIDERS))
     check("...each with the name the owner uses",
-          rows["claude-code"]["name"], "Claude Code")
+          {pid: rows[pid]["name"] for pid in cfg.PROVIDERS},
+          {"claude-code": "Claude", "codex": "ChatGPT",
+           "antigravity": "Gemini", "opencode": "OpenCode"})
+    check("...and each carries an about line naming its underlying tool for the detail page",
+          ("Claude Code" in (rows["claude-code"].get("about") or "")
+           and "Codex" in (rows["codex"].get("about") or "")
+           and "Antigravity" in (rows["antigravity"].get("about") or "")
+           and "OpenCode" in (rows["opencode"].get("about") or "")),
+          True)
+    codex_flow = broker_mod.CodexLoginFlow()
+    codex_flow.state = "pending"
+    codex_flow.url = "https://auth.openai.com/codex/device"
+    codex_flow.code = "ABCD-12345"
+    pending_snap = codex_flow.snapshot()
+    check("ChatGPT device-code pending flow carries the Codex + Settings › Security hint",
+          ("Codex" in (pending_snap.get("hint") or "")
+           and "Settings › Security" in (pending_snap.get("hint") or "")),
+          True)
+    codex_flow.state = "failed"
+    codex_flow.message = "device code login is not enabled for this account"
+    failed_snap = codex_flow.snapshot()
+    check("...and keeps that hint when a device-code failure comes back",
+          failed_snap.get("hint"), cfg.CODEX_DEVICE_CODE_HINT)
     check("opencode is disconnected until a backend is connected",
           (rows["opencode"]["connected"], [b["id"] for b in rows["opencode"]["backends"]]),
           (False, ["fireworks", "opencode-go"]))

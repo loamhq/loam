@@ -264,10 +264,21 @@ async def run_broker_tests() -> None:
     def drain_notify_tasks() -> None:
         async def _drain() -> None:
             while True:
-                pending = list(getattr(srv.threads, "_notify_tasks", ()) or ())
+                pending = [
+                    t for t in list(getattr(srv.threads, "_notify_tasks", ()) or ())
+                    if not t.done()
+                ]
                 if not pending:
-                    break
+                    # Yield a tick so done callbacks (tasks.discard) run before re-checking.
+                    await asyncio.sleep(0)
+                    if not [
+                        t for t in list(getattr(srv.threads, "_notify_tasks", ()) or ())
+                        if not t.done()
+                    ]:
+                        break
+                    continue
                 await asyncio.gather(*pending, return_exceptions=True)
+                await asyncio.sleep(0)
 
         asyncio.run_coroutine_threadsafe(_drain(), loop).result(timeout=15)
 

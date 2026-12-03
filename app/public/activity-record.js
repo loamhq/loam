@@ -1,3 +1,5 @@
+import { PROVIDER_NAMES } from './providers.js'
+
 // Fold only jobs with an explicit host chain. The newest outcome/receipt wins;
 // loaded pages may be partial, so continuation counts also use the host field.
 export function foldJobChains(items) {
@@ -16,7 +18,7 @@ export function foldJobChains(items) {
   return result
 }
 
-export const engineLabel = engine => ({ 'claude-code': 'Claude Code', claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' })[engine] || engine || null
+export const engineLabel = engine => PROVIDER_NAMES[engine] || engine || null
 export const jobThread = job => job.thread || null
 export function jobContext(job) {
   return job.caller === 'wake' ? 'from a wake' : job.caller === 'cron' ? 'from a schedule'

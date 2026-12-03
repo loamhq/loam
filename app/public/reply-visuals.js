@@ -532,11 +532,13 @@ export function openVisualView({ html, lang = 'visual', title = '', api = null, 
 // --------------------------------------------------- replyVisuals controller
 
 export function replyVisuals(message, key = null, { streaming = false, api = null, openRef = null } = {}) {
+  const allowSave = message?.preset !== true
+
   function drawClosed(block, index) {
     const lang = block.lang ?? 'visual'
     const html = block.text ?? ''
     const title = visualTitle(lang, html)
-    const cacheKey = key === null ? null : `${key}|${index}|${lang}|${hashText(html)}`
+    const cacheKey = key === null ? null : `${key}|${index}|${lang}|${allowSave ? 1 : 0}|${hashText(html)}`
     const cached = cacheKey === null ? null : visualViews.get(cacheKey)
     if (cached) {
       cached.api = api
@@ -551,8 +553,8 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
       'data-visual-title': title || null,
     })
     const slot = h('div', { class: 'reply-visual-slot' })
-    const tools = h('div', { class: 'reply-visual-tools' })
-    const saveNote = h('span', { class: 'reply-visual-status', role: 'status' })
+    const tools = h('div', { class: 'reply-visual-tools', hidden: !allowSave })
+    const saveNote = allowSave ? h('span', { class: 'reply-visual-status', role: 'status' }) : null
 
     const expandBtn = h(
       'button',
@@ -564,14 +566,14 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
         'aria-label': title ? `Expand ${title}` : 'Expand visual',
         onclick: (e) => {
           e.stopPropagation()
-          openVisualView({ html, lang, title, api: record.api, openRef: record.openRef, naturalWidth: record.naturalWidth })
+          openVisualView({ html, lang, title, api: allowSave ? record.api : null, openRef: record.openRef, naturalWidth: record.naturalWidth })
         },
       },
       icon.expand(13),
       h('span', { text: 'Expand' }),
     )
 
-    const saveBtn = h(
+    const saveBtn = allowSave ? h(
       'button',
       {
         class: 'reply-visual-action',
@@ -606,9 +608,11 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
       },
       icon.folder(13),
       h('span', { text: 'Save to Files' }),
-    )
+    ) : null
 
-    tools.append(saveNote, expandBtn, saveBtn)
+    if (saveNote) tools.append(saveNote)
+    tools.append(expandBtn)
+    if (saveBtn) tools.append(saveBtn)
     const mounted = mountSealedFrame({
       html,
       title: title || 'Visual',
@@ -616,6 +620,7 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
       onMetrics: ({ canExpand, naturalWidth }) => {
         record.naturalWidth = naturalWidth
         expandBtn.hidden = !canExpand
+        if (!allowSave) tools.hidden = !canExpand
       },
       onFail: () => {
         container.classList?.add?.('failed')
@@ -647,7 +652,7 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
 
   return {
     streaming,
-    signature: `visuals:${Boolean(streaming)}`,
+    signature: `visuals:${Boolean(streaming)}:${allowSave ? 1 : 0}`,
     visuals: {
       draw(block, index) {
         if (!block.closed) {

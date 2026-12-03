@@ -2,9 +2,10 @@
 
 AI agents that are yours, not the model company's. Each agent's personality,
 instructions, skills and memory are plain files on your own server, which you
-can read and edit by hand or ask an agent to change. Claude Code, Codex or
-Antigravity, signed in to your own subscription, does the thinking, and you
-can move an agent from one to another without it forgetting who it is.
+can read and edit by hand or ask an agent to change. Claude, ChatGPT,
+Gemini or OpenCode, signed in to your own subscription or key, does the
+thinking, and you can move an agent from one to another without it
+forgetting who it is.
 
 - **A workspace you share with them.** Your notes, journals and projects live
   in one folder of Markdown files that you and every agent read and write, and
@@ -76,8 +77,8 @@ Encrypt for each address by themselves; nothing else to set up.
 - **A server** running Debian 12 or 13, or Ubuntu 24.04 or 26.04, with a
   public IPv4 address, at least 4 GB of memory and 15 GB of free disk.
 - **A domain of your own** whose DNS you can change.
-- **An account with an AI provider**: Claude (Claude Code), ChatGPT (Codex)
-  or Google (Antigravity). You sign in from the app; Loam signs in to nothing
+- **An account with an AI provider**: Claude (via Claude Code), ChatGPT (via Codex),
+  Gemini (via Antigravity), or OpenCode. You sign in from the app; Loam signs in to nothing
   on your behalf.
 
 The eleven steps, and what each one leaves on the server, are in

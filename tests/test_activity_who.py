@@ -308,10 +308,10 @@ async def broker_checks():
     rows = {r["id"]: r for r in wr.json()["sessions"]}
     check("a session row: run kind, engine, its label, the model it runs and the ask",
           {k: rows["c-1"][k] for k in ("run_kind", "engine", "engine_label", "model", "model_asked")},
-          {"run_kind": "conversation", "engine": "claude-code", "engine_label": "Claude Code",
+          {"run_kind": "conversation", "engine": "claude-code", "engine_label": "Claude",
            "model": "claude-opus-5-5", "model_asked": "opus"})
-    check("...a Codex one says Codex and its thread's model",
-          (rows["c-2"]["engine_label"], rows["c-2"]["model"]), ("Codex", "gpt-6.1-sol"))
+    check("...a Codex one says ChatGPT and its thread's model",
+          (rows["c-2"]["engine_label"], rows["c-2"]["model"]), ("ChatGPT", "gpt-6.1-sol"))
 
     # Delivery.
     record = {"job": "20261112-120000-cccccccc", "thread": tid, "persona": "ada",

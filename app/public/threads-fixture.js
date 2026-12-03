@@ -6,7 +6,7 @@ import { quoteLine } from './thread-replies.js'
 export function createThreadFixture({ modern = true } = {}) {
   if (!owner().id) setOwner({ id: 'preview-owner', name: 'You', accepts: ['preview-owner'] })
   const agents = [ { id: 'sprout', name: 'Sprout' }, { id: 'quill', name: 'Quill' }, { id: 'scout', name: 'Scout' }, { id: 'ledger', name: 'Ledger' }, { id: 'pip', name: 'Pip' } ]
-  const providers = [ { id: 'claude-code', name: 'Claude Code', connected: true, models: [{ id: 'swift', name: 'Swift' }, { id: 'deep', name: 'Deep' }] }, { id: 'codex', name: 'Codex', connected: true }, { id: 'antigravity', name: 'Antigravity', connected: true, usage: null } ]
+  const providers = [ { id: 'claude-code', name: 'Claude', connected: true, models: [{ id: 'swift', name: 'Swift' }, { id: 'deep', name: 'Deep' }] }, { id: 'codex', name: 'ChatGPT', connected: true }, { id: 'antigravity', name: 'Gemini', connected: true, usage: null } ]
   const now = () => new Date().toISOString()
   let counter = 10
   const members = agents.map((a) => ({ persona: a.id, engine: 'claude-code', ...(modern ? { model: null, last_spoke_at: a.id === 'sprout' || a.id === 'quill' ? now() : null, busy: false } : {}) }))

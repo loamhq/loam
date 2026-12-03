@@ -12,6 +12,7 @@ import os
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -38,6 +39,14 @@ RECORD = "worktree.json"
 HARNESS = ("CLAUDE.md", "role.md", "project.md", ".claude", "memory")
 
 TEST_TIMEOUT = 900
+# Grace seconds after SIGTERM to the test process group before SIGKILL, so the
+# runner can report which test was running, flush stdout, and reap children.
+TEST_TERM_GRACE = 5
+TEST_TIMEOUT_RE = re.compile(r"\(timed out after \d+ s[^)]*\)\s*$")
+# Per-project lock suffix for queuing heavy platform landings (and serialized
+# retries after an outside-the-lock timeout) without holding the live lock.
+TEST_QUEUE_SUFFIX = "-test-queue"
+RETRY_LOCK_SUFFIX = TEST_QUEUE_SUFFIX
 
 # How much of a failing test run a receipt quotes.
 TAIL_LINES = 40
@@ -1170,6 +1179,18 @@ def tail(text: str, lines: int = TAIL_LINES) -> str:
     return "\n".join(text.rstrip().splitlines()[-lines:])
 
 
+def is_test_timeout(out: str | None) -> bool:
+    """Whether `run_tests` output ended in a suite timeout rather than a normal exit."""
+    return bool(out and TEST_TIMEOUT_RE.search(out))
+
+
+def _shell_term_wrapper(command: str) -> str:
+    """Run ``command`` under POSIX sh so SIGTERM to the process group lets the
+    command finish its own SIGTERM cleanup (reporting active tests and reaping
+    children) before sh exits and returns child CPU to RUSAGE_CHILDREN."""
+    return f"trap 'wait $p; exit $?' TERM; ( {command} ) & p=$!; wait $p"
+
+
 def platform_argv(tree: Path, command: str) -> list[str]:
     """Build the sealed test command described in tests/README.md.
 
@@ -1191,7 +1212,7 @@ def platform_argv(tree: Path, command: str) -> list[str]:
         mounts.append(f"mount -t tmpfs -o ro,size=64k,mode=0755 loam-sealed {_q(str(path))}")
     mounts.append("ip link set lo up")
     inner = (f"cd {eng.AGENTS} && exec unshare -U --map-user={uid} "
-             f"--map-group={gid} sh -c {_q(command)}")
+             f"--map-group={gid} sh -c {_q(_shell_term_wrapper(command))}")
     script = " && ".join(mounts + [f"exec sh -c {_q(inner)}"])
     return ["unshare", "-Urmn", "sh", "-c", script]
 
@@ -1242,6 +1263,39 @@ def low_priority_argv(argv: list[str], *, which=shutil.which) -> list[str]:
     return prefix + argv
 
 
+def _wait_with_progress(proc: subprocess.Popen, out_path: Path,
+                        idle_timeout: float, max_wall: float | None = None,
+                        poll: float = 0.5) -> str | None:
+    """Wait until ``proc`` exits, stops producing output for ``idle_timeout`` s,
+    or exceeds ``max_wall`` s total. Returns None on normal exit, else a short
+    timeout reason string."""
+    start = time.monotonic()
+    last_activity = start
+    last_size = -1
+    hard_cap = max_wall if max_wall is not None else idle_timeout * 3
+    while True:
+        if proc.poll() is not None:
+            return None
+        try:
+            size = out_path.stat().st_size
+        except OSError:
+            size = last_size
+        now = time.monotonic()
+        if size != last_size:
+            last_size = size
+            last_activity = now
+        if now - last_activity >= idle_timeout:
+            return f"(timed out after {int(idle_timeout)} s with no output)"
+        if now - start >= hard_cap:
+            return f"(timed out after {int(hard_cap)} s)"
+        step = min(poll, idle_timeout - (now - last_activity), hard_cap - (now - start))
+        try:
+            proc.wait(timeout=max(0.05, step))
+            return None
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_tests(project: eng.Project, tree: Path) -> tuple[bool | None, str, str]:
     """(passed, the command, the output's tail). None when there is no test
     command to run, which a landing treats as a failure to be reported."""
@@ -1252,7 +1306,7 @@ def run_tests(project: eng.Project, tree: Path) -> tuple[bool | None, str, str]:
         (tree / "mcp" / ".venv").mkdir(parents=True, exist_ok=True)
         argv, cwd = platform_argv(tree, command), str(tree)
     else:
-        argv, cwd = ["sh", "-c", command], str(tree)
+        argv, cwd = ["sh", "-c", _shell_term_wrapper(command)], str(tree)
     argv = low_priority_argv(argv)
     # The test command runs project code. Strip job restrictions and inherited credentials.
     env = {k: v for k, v in os.environ.items()
@@ -1265,17 +1319,36 @@ def run_tests(project: eng.Project, tree: Path) -> tuple[bool | None, str, str]:
     locks = Path(tempfile.mkdtemp(prefix="loam-test-locks-"))
     env["LOAM_LOCK_DIR"] = str(locks)
     env.pop("LOAM_LIVE_LOCKS", None)
+    out_path = locks / "test-output.log"
     try:
-        result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
-                                check=False, timeout=TEST_TIMEOUT, env=env,
-                                stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-        return False, command, tail(out) + f"\n(timed out after {TEST_TIMEOUT} s)"
+        with open(out_path, "wb") as out_file:
+            proc = subprocess.Popen(
+                argv, cwd=cwd, stdout=out_file, stderr=subprocess.STDOUT,
+                env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+            timeout_note = _wait_with_progress(proc, out_path, TEST_TIMEOUT)
+            if timeout_note is not None:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=TEST_TERM_GRACE)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    proc.wait()
+        try:
+            out = out_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            out = ""
+        if timeout_note is not None:
+            body = tail(out)
+            return False, command, (body + "\n" if body else "") + timeout_note
+        return proc.returncode == 0, command, tail(out)
     finally:
         shutil.rmtree(locks, ignore_errors=True)
-    return result.returncode == 0, command, tail(
-        (result.stdout or "") + (result.stderr or ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1574,10 +1647,11 @@ def _land_pr_locked(project, repo, tree, branch, keep_tree, result, say,
     say("landing: testing the branch")
     with timed(result, "branch_tests"):
         passed, command, out = run_tests(project, tree)
+    timed_out = passed is False and is_test_timeout(out)
     result["test"] = {"command": command, "passed": passed, "tail": out,
-                      "tree": "branch"}
+                      "tree": "branch", **({"timed_out": True} if timed_out else {})}
     if passed is False:
-        result.update(reason="branch_tests")
+        result.update(reason="test_timeout" if timed_out else "branch_tests")
         return
     untested = passed is None
     body = (summary or "").strip() or f"`{branch}`, from an engineer job."
@@ -1636,7 +1710,7 @@ def _land_pr_locked(project, repo, tree, branch, keep_tree, result, say,
 
 MEMORY_PATCH = "memory-note.patch"
 MEMORY_COMMIT = "Engineer memory (committed by the landing)"
-MEMORY_RETRY = ("branch_tests", "merged_tests", "error")
+MEMORY_RETRY = ("branch_tests", "merged_tests", "test_timeout", "error")
 
 
 def memory_prefix(project: eng.Project) -> str:
@@ -1901,6 +1975,7 @@ def _land_once(project: eng.Project, record: dict, message: str, *,
                                          "detail": str(exc)[:400]}
 
         lock = lambda: live_held(project, branch, result, on_wait, say)  # noqa: E731
+        queue_lock = lambda: queue_held(project, branch, result, on_wait, say)  # noqa: E731
         if project.pull_request:
             with lock():
                 say("landing: holding the live lock")
@@ -1910,10 +1985,17 @@ def _land_once(project: eng.Project, record: dict, message: str, *,
                                 say, record, title or message, summary,
                                 target_pr, reply, cancelled)
                 finish()
+        elif project.platform:
+            with queue_lock():
+                if stop_for_cancel(cancelled, result, say):
+                    return result
+                _land_tested(project, repo, tree, branch, message, keep_tree,
+                             result, say, record, cancelled, lock, finish,
+                             require_tests=bool(release), retry_lock=None)
         else:
             _land_tested(project, repo, tree, branch, message, keep_tree,
                          result, say, record, cancelled, lock, finish,
-                         require_tests=bool(release))
+                         require_tests=bool(release), retry_lock=queue_lock)
         rel = result.get("release") or {}
         if project.platform and rel.get("state") == "pushed" and rel.get("sha"):
             pin = _sync_marketplace_pin(repo, rel["tag"], rel["sha"], say=say)
@@ -2179,8 +2261,8 @@ def timed(result: dict, step: str):
 
 
 # Accumulate test and lock times across retries so the receipt accounts for contention.
-TIMED_STEPS = ("merge", "branch_tests", "merge_tests", "lock_wait", "lock_held",
-               "push")
+TIMED_STEPS = ("queue_wait", "merge", "branch_tests", "merge_tests",
+               "lock_wait", "lock_held", "push")
 
 
 def timing_cell(result: dict | None) -> str:
@@ -2201,6 +2283,8 @@ def timing_cell(result: dict | None) -> str:
                      f"({timing[step]['cpu_s']:.1f} s CPU)")
     if parts and "retests" in result:
         parts.append(f"re-tests {result['retests']}")
+    if parts and result.get("timeout_retries"):
+        parts.append(f"timeout retries {result['timeout_retries']}")
     return "; ".join(parts) if parts else "—"
 
 
@@ -2257,6 +2341,25 @@ def live_held(project: eng.Project, branch: str, result: dict, on_wait,
             if say:
                 say(f"landing: let go of the live lock after {held:.1f} s "
                     f"(waited {wall1 - wall0:.1f} s)")
+
+
+@contextmanager
+def queue_held(project: eng.Project, branch: str, result: dict, on_wait,
+               say=None):
+    """Serialize heavy test runs (platform landings and timeout retries) on a
+    dedicated per-project queue lock without holding the project's live lock."""
+    wall0, cpu0 = time.monotonic(), cpu_seconds()
+    with loam_lock.live(project.live_lock + TEST_QUEUE_SUFFIX,
+                        f"land-queue {branch}",
+                        wait_seconds=max(loam_lock.WAIT_SECONDS, TEST_TIMEOUT * 6),
+                        on_wait=on_wait, poll=LAND_POLL_S):
+        wall1, cpu1 = time.monotonic(), cpu_seconds()
+        waited = wall1 - wall0
+        if waited >= 0.1:
+            add_time(result, "queue_wait", waited, cpu1 - cpu0)
+            if say:
+                say(f"landing: entered the test queue after waiting {waited:.1f} s")
+        yield
 
 
 @contextmanager
@@ -2369,14 +2472,20 @@ def _prepare(project, repo, tree, branch, message, result, say, record, want,
         + ("" if locked else ", outside the live lock"))
     with timed_add(result, step):
         passed, command, out_text = run_tests(project, tree)
+    timed_out = passed is False and is_test_timeout(out_text)
     result["test"] = {"command": command, "passed": passed, "tail": out_text,
-                      "tree": which}
+                      "tree": which, **({"timed_out": True} if timed_out else {})}
     if passed is None:
         back_to_branch(tree, branch, merged, result, force=True)
         result.update(reason="no_tests")
         return None
     if not passed:
         back_to_branch(tree, branch, merged, result, force=True)
+        if timed_out:
+            result.update(reason="test_timeout")
+            if which == "merge":
+                result["main"] = main_sha
+            return None
         if which == "branch":
             result.update(reason="branch_tests")
             return None
@@ -2385,7 +2494,13 @@ def _prepare(project, repo, tree, branch, message, result, say, record, want,
         say("landing: the merge fails its tests; testing the branch alone")
         with timed_add(result, "branch_tests"):
             b_passed, b_command, b_out = run_tests(project, tree)
-        if b_passed is False:
+        if b_passed is False and is_test_timeout(b_out):
+            # Preserve the real merge failure instead of burying it under a
+            # branch-check timeout.
+            result["branch_check_timed_out"] = True
+            result["branch_check_tail"] = b_out
+            result.update(reason="merged_tests", main=main_sha)
+        elif b_passed is False:
             result["test"] = {"command": b_command, "passed": False,
                               "tail": b_out, "tree": "branch"}
             result.update(reason="branch_tests")
@@ -2478,12 +2593,13 @@ def _finish_landed(project, repo, tree, branch, keep_tree, result, say,
 
 def _land_tested(project, repo, tree, branch, message, keep_tree, result,
                  say, record, cancelled, lock, finish, *,
-                 require_tests: bool = False) -> None:
+                 require_tests: bool = False, retry_lock=None) -> None:
     """A `main`-merging landing; see the section above."""
     result["retests"] = 0
     result["tested_under_lock"] = False
     want = job_identity(project, repo)
     expected = want["name"], want["email"]
+    retried_timeout = False
     for attempt in range(OUTSIDE_TRIES + 1):
         if attempt == OUTSIDE_TRIES:
             # Lost every race: today's order, under the lock throughout.
@@ -2513,6 +2629,19 @@ def _land_tested(project, repo, tree, branch, message, keep_tree, result,
             return
         ready = _prepare(project, repo, tree, branch, message, result, say,
                          record, want, require_tests=require_tests)
+        if (ready is None and result.get("reason") == "test_timeout"
+                and not retried_timeout and retry_lock is not None):
+            retried_timeout = True
+            result["timeout_retries"] = result.get("timeout_retries", 0) + 1
+            say("landing: tests timed out outside the live lock; "
+                "queuing one serialized retry")
+            with retry_lock():
+                if stop_for_cancel(cancelled, result, say):
+                    return
+                result["reason"] = None
+                result.pop("main", None)
+                ready = _prepare(project, repo, tree, branch, message, result,
+                                 say, record, want, require_tests=require_tests)
         if ready is None:
             return
         main_sha, tip, merged = ready
@@ -2577,6 +2706,7 @@ REASONS = {
     "branch_tests": "the tests fail on the branch itself, so it was not merged",
     "conflict": "merging it into main conflicts",
     "merged_tests": "it merges cleanly, but the tests fail on the merged tree",
+    "test_timeout": "the test suite timed out before finishing (not a failing assertion)",
     "no_tests": "the project has no test command registered "
                 "(`test_command` in the project's registry record), and nothing "
                 "lands untested",
@@ -2710,6 +2840,13 @@ def continuation_brief(project: eng.Project, job_id: str, result: dict) -> str:
                          f"Run `git merge main` in your tree, make the tests "
                          f"pass, and commit; the launcher lands it when you "
                          f"finish."),
+        "test_timeout": (f"Your branch `{branch}` did not land because the test "
+                         f"suite timed out before finishing, even after a "
+                         f"queued retry — this is a timeout, not a failing "
+                         f"assertion. Check the running test named in the "
+                         f"receipt: if your change hangs or slows it, fix that "
+                         f"and commit; if the box was only overloaded, confirm "
+                         f"the tests pass and finish so the launcher lands it."),
     }
     body = steps.get(result.get("reason"), (
         f"Your branch `{branch}` did not land: "
@@ -2935,12 +3072,26 @@ def receipt_section(project: eng.Project, job_id: str, result: dict | None) -> s
                         f"`{(pr.get('before') or '')[:10]}`" if pr.get("head") else "")
                      + ". Nothing was pushed to it and no reply was posted.")
     if test.get("command") and test.get("passed") is False:
-        parts.append(f"Failing run of `{test['command']}` on the "
+        heading = "Timed-out run" if test.get("timed_out") else "Failing run"
+        parts.append(f"{heading} of `{test['command']}` on the "
                      f"{'merged tree' if test.get('tree') == 'merge' else 'branch'}:"
                      f"\n\n```\n{test.get('tail', '')}\n```")
-    parts.append("The continuation that resolves it — send it as a brief to "
-                 f"{project.name} with `continue_job: {job_id}`:\n\n"
-                 + "\n".join("> " + line if line else ">"
-                             for line in continuation_brief(
-                                 project, job_id, result).splitlines()))
+    if result.get("branch_check_timed_out"):
+        parts.append("Note: the follow-up check of the branch alone timed out; "
+                     "the merged-tree failure above is kept so it is not hidden "
+                     "by the timeout.")
+    if result.get("reason") == "test_timeout":
+        parts.append("No automatic continuation is dispatched for a suite timeout "
+                     "(a timeout is not treated as a broken branch). If you want "
+                     "to investigate or retry the landing, send this brief to "
+                     f"{project.name} with `continue_job: {job_id}`:\n\n"
+                     + "\n".join("> " + line if line else ">"
+                                 for line in continuation_brief(
+                                     project, job_id, result).splitlines()))
+    else:
+        parts.append("The continuation that resolves it — send it as a brief to "
+                     f"{project.name} with `continue_job: {job_id}`:\n\n"
+                     + "\n".join("> " + line if line else ">"
+                                 for line in continuation_brief(
+                                     project, job_id, result).splitlines()))
     return "\n\n".join(parts)

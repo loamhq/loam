@@ -342,11 +342,32 @@ SHUTDOWN_EXIT_S = 60
 # key) and/or OpenCode Go.
 PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 PROVIDER_NAMES = {
-    "claude-code": "Claude Code",
-    "codex": "Codex",
-    "antigravity": "Antigravity",
+    "claude-code": "Claude",
+    "codex": "ChatGPT",
+    "antigravity": "Gemini",
     "opencode": "OpenCode",
 }
+# One plain line per provider, shown only inside that provider's detail page in
+# Settings › Connections so an owner learns which underlying tool Loam uses
+# without meeting tool names in lists or onboarding.
+PROVIDER_ABOUT = {
+    "claude-code": "Loam talks to Claude through Claude Code, Anthropic’s coding agent.",
+    "codex": "Loam talks to ChatGPT through Codex, OpenAI’s coding agent.",
+    "antigravity": (
+        "Loam talks to Gemini through Antigravity, Google’s coding agent. "
+        "A Gemini subscription also includes some access to models from other "
+        "makers through Antigravity."
+    ),
+    "opencode": (
+        "Loam connects to open-weight models through OpenCode, using your "
+        "Fireworks AI or OpenCode Go key."
+    ),
+}
+CODEX_DEVICE_CODE_HINT = (
+    "OpenAI’s page calls this Codex (what Loam uses for ChatGPT). "
+    "If it asks you to enable device code sign-in, open ChatGPT › Settings › "
+    "Security (at the very bottom) and turn on device code sign-in for Codex."
+)
 WIRED_PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 NOT_WIRED = "not wired"
 DEFAULT_PROVIDER = "claude-code"
