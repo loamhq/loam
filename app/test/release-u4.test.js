@@ -280,3 +280,33 @@ test('automatic updates toggle defaults on, toggles via PATCH /update, preserves
   assert.match(pausedText, /will not retry this version automatically/)
   c.stop()
 })
+
+test('About Loam says "new releases" and plain signing copy while unsigned, and "verified releases" when signing keys are present', async () => {
+  const { installDom } = await import('./fakedom.js'), { text } = await import('./browser.js')
+  installDom()
+  const unsigned = { keys: 0, checked: false, message: 'Releases are not checked: the running release carries no maintainer key.' }
+  const c1 = createUpdate({
+    changed() {}, reload() {}, later() {}, cancel() {},
+    api: async () => ({ current: { version: '0.2.50', kind: 'stock', signing: unsigned }, check: null, auto_update: true, run: null }),
+  })
+  await c1.check()
+  const w1 = text(c1.view())
+  assert.match(w1, /New releases install automatically overnight while Loam is idle\./)
+  assert.match(w1, /Install new releases overnight while Loam is idle\./)
+  assert.match(w1, /Releases are not signed yet, so Loam installs them as published\./)
+  assert.doesNotMatch(w1, /verified releases/i)
+  assert.doesNotMatch(w1, /Releases are not checked/)
+  c1.stop()
+
+  const signed = { keys: 1, checked: true, message: 'Releases are checked against 1 maintainer key(s) before they run.' }
+  const c2 = createUpdate({
+    changed() {}, reload() {}, later() {}, cancel() {},
+    api: async () => ({ current: { version: '0.2.50', kind: 'stock', signing: signed }, check: null, auto_update: true, run: null }),
+  })
+  await c2.check()
+  const w2 = text(c2.view())
+  assert.match(w2, /Verified releases install automatically overnight while Loam is idle\./)
+  assert.match(w2, /Install verified releases overnight while Loam is idle\./)
+  assert.match(w2, /Releases are checked against 1 maintainer key\(s\) before they run\./)
+  c2.stop()
+})

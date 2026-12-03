@@ -502,7 +502,7 @@ ENTRIES: list[Entry] = [
           body=lambda v, m: {"auto_update": v}, read="GET /v1/update",
           pick=lambda a, m: a.get("auto_update"),
           unattended=False,
-          note="On by default. Verified releases install overnight while Loam "
+          note="On by default. New releases install overnight while Loam "
                "is idle without interrupting active chats, jobs, wakes or crons. "
                "When off, Loam still checks for releases so you can update "
                "manually from Settings › About Loam or `loam update apply`."),

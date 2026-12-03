@@ -90,6 +90,13 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
     const problem = st.error || refusal?.message || (check?.error?.code !== 'no-version' ? check?.error?.message : '')
     const checkedAt = check?.checked_at ? formatDateTime(check.checked_at) : ''
     const lastUpdated = data?.last_updated?.at ? formatDateTime(data.last_updated.at) : ''
+    const signing = data?.current?.signing ?? null
+    const signingChecked = signing?.checked === true
+    const signingText = signing
+      ? (signing.checked === false
+          ? 'Releases are not signed yet, so Loam installs them as published.'
+          : signing.message || '')
+      : ''
     const summaryText = noVersion
       ? 'No numbered release is installed yet. You can keep using Loam as usual.'
       : check?.blocked?.code === 'signature'
@@ -107,7 +114,9 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
             : checkedAt
               ? `Last checked ${checkedAt}`
               : autoOn
-                ? 'Verified releases install automatically overnight while Loam is idle.'
+                ? (signingChecked
+                    ? 'Verified releases install automatically overnight while Loam is idle.'
+                    : 'New releases install automatically overnight while Loam is idle.')
                 : 'Automatic updates are off. Check and update manually whenever you like.'
     const metaParts = [
       check?.available && checkedAt ? `Last checked ${checkedAt}` : null,
@@ -117,7 +126,9 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
       ? 'Off. Loam still checks for releases so you can update manually whenever you’re ready.'
       : deferred
         ? `Waiting for a quiet moment to install Loam ${deferred.version || 'the next release'} without interrupting active work.`
-        : 'Install verified releases overnight while Loam is idle. Active chats, jobs, wakes and crons are never interrupted.'
+        : (signingChecked
+            ? 'Install verified releases overnight while Loam is idle. Active chats, jobs, wakes and crons are never interrupted.'
+            : 'Install new releases overnight while Loam is idle. Active chats, jobs, wakes and crons are never interrupted.')
     const pausedNote = paused ? {
       title: `Automatic update paused on Loam ${paused.version || 'latest'}`,
       body: [
@@ -138,7 +149,7 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
         h('p', { class: 'note update-summary', text: summaryText }),
         metaParts.length ? h('p', { class: 'note update-meta', text: metaParts.join(' · ') }) : null,
         data?.current?.kind && data.current.kind !== 'stock' && localDetails ? h('p', { class: 'note', text: localDetails }) : null,
-        data?.current?.signing?.message ? h('p', { class: 'note update-signing', text: data.current.signing.message }) : null,
+        signingText ? h('p', { class: 'note update-signing', text: signingText }) : null,
         h('div', { class: 'update-version-actions' },
           button(st.busy && st.operation === 'check' ? 'Checking…' : 'Check for updates', checkUpdate, false, locked, 'account-action'))),
       h('section', { class: 'rows update-auto', 'aria-label': 'Automatic updates' },
