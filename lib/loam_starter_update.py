@@ -125,6 +125,14 @@ def refresh() -> None:
                             and not meta["models"] and not threads.provider_card(agent).get("provider"))
             if clear_engine:
                 meta["engines"].clear()
+            story = starter.story_path(threads.VAULT)
+            update_text = (msg["text"] != current
+                           and (starter.story_url() not in current
+                                or (story.is_file() and not story.is_symlink())))
+            if update_text:
+                threads._write_atomic(path, threads.render_front(meta)
+                                      + threads.render_message({**msg, "text": current}))
+            elif clear_engine:
                 threads._rewrite(path, meta)
             upgraded = {"inherits_engine": True, "first_weeks": True, "week_one": True,
                         "used_controls": seeded.get("used_controls", [])}

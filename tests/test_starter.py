@@ -86,11 +86,15 @@ def main() -> int:
     orig_projects = lc.VAULT_FOLDERS["projects"]
     try:
         lc.VAULT_FOLDERS["projects"] = "40_PROJECTS"
-        check("story link matches a numbered vault layout",
-              st.story_url(), "/files/vault/40_PROJECTS/Loam/Loam%20becomes%20yours.html")
+        check("story link and path match a numbered vault layout",
+              (st.story_url(), st.story_path()),
+              ("/files/vault/40_PROJECTS/Loam/Loam%20becomes%20yours.html",
+               lc.VAULT / "40_PROJECTS" / "Loam" / "Loam becomes yours.html"))
         lc.VAULT_FOLDERS["projects"] = "My Projects/Work"
-        check("story link URL-encodes spaces and nested custom project folders",
-              st.story_url(), "/files/vault/My%20Projects/Work/Loam/Loam%20becomes%20yours.html")
+        check("story link and path match spaces and nested custom project folders",
+              (st.story_url(), st.story_path()),
+              ("/files/vault/My%20Projects/Work/Loam/Loam%20becomes%20yours.html",
+               lc.VAULT / "My Projects" / "Work" / "Loam" / "Loam becomes yours.html"))
     finally:
         lc.VAULT_FOLDERS["projects"] = orig_projects
 
@@ -377,12 +381,15 @@ def check_retirement(ws: Path) -> None:
     from loam_starter_update import refresh
 
     prefix = loam_update.prefix() + "docs/starter/"
-    def stock(name):
-        return st.fill(loam_update.show("0.2.13", prefix + name))
+    def stock(name, rev="0.2.13"):
+        return st.fill(loam_update.show(rev, prefix + name))
 
     hello = threads.create("iris", "Hello", extra={"hello": True})
     tid = hello["id"]
     _, old = st.parse_hello(stock("hello.md"))
+    _, three_places = st.parse_hello(stock("hello.md", "0.2.48"))
+    check("0.2.48 stock hello uses the three-places diagram",
+          "/three-places.svg" in three_places, True)
     msg = threads.append(tid, "iris", old, preset=True)
     seeded = {"agent": "iris", "thread": tid, "message": msg["id"]}
     loam_agents._write_json(st.marker_path(), seeded)
@@ -397,9 +404,9 @@ def check_retirement(ws: Path) -> None:
     (ws / "nights.md").write_text(edited)
     refresh()
     meta, messages, path = threads.read(tid)
-    check("refreshing a legacy starter clears its legacy engine without rewriting an existing Hello message",
+    check("refreshing the legacy greeting and engine preserves the original note",
           (messages[0]["text"], messages[0]["id"], meta["engines"], note.read_text()),
-          (old, msg["id"], {}, original_note))
+          (st.read_hello()[1], msg["id"], {}, original_note))
     check("each unchanged sibling refreshes and the edited Iris file survives",
           [(ws / name).read_text() for name in ("map.md", *st.OWN_FILES)],
           [st.draft()["map"], st.own_files()["how-i-am-here.md"], edited])
@@ -409,13 +416,44 @@ def check_retirement(ws: Path) -> None:
     check("a later explicit engine choice and a one-byte note edit survive",
           (threads.read(tid)[0]["engines"], note.read_text()),
           ({"iris": "claude-code"}, original_note + "\n"))
-    threads.replace_message(tid, msg["id"], [{**msg, "text": old}])
+
+    # Case 1: untouched old three-places Hello with the story page present becomes the new opening.
+    threads.replace_message(tid, msg["id"], [{**msg, "text": three_places}])
+    refresh()
+    refreshed_text = threads.read(tid)[1][0]["text"]
+    check("untouched three-places Hello refreshes to the new opening when the story page exists",
+          (refreshed_text == st.read_hello()[1],
+           "Welcome to your Loam, Sam 👋" in refreshed_text,
+           st.story_url() in refreshed_text,
+           "{owner}" in refreshed_text,
+           "{story_url}" in refreshed_text),
+          (True, True, True, False, False))
+
+    # Case 2: the same untouched three-places Hello without the story page is left alone
+    # (never refreshes into a dead link, while legacy engine overrides still clear).
+    story = st.story_path(threads.VAULT)
+    story_bytes = story.read_bytes()
+    story.unlink()
+    try:
+        threads.replace_message(tid, msg["id"], [{**msg, "text": three_places}])
+        loam_agents._write_json(st.marker_path(), seeded)
+        threads.update(tid, engines={"iris": "claude-code"})
+        refresh()
+        meta_no_story, msgs_no_story, _ = threads.read(tid)
+        check("untouched three-places Hello without the story page stays untouched (and still clears legacy engine)",
+              (msgs_no_story[0]["text"], msgs_no_story[0]["id"], meta_no_story["engines"]),
+              (three_places, msg["id"], {}))
+    finally:
+        story.write_bytes(story_bytes)
+
+    # Case 3: a Hello the owner has replied to is left alone even when the story page exists.
+    threads.replace_message(tid, msg["id"], [{**msg, "text": three_places}])
     threads.append(tid, lc.OWNER_ID, "Hello Iris.")
     before = path.read_bytes()
     note.write_text(original_note)
     loam_agents._write_json(st.marker_path(), seeded)
     refresh()
-    check("a replied legacy Hello keeps every byte of its chat and note",
+    check("a replied Hello keeps every byte of its chat and note",
           (path.read_bytes(), note.read_text()), (before, original_note))
 
     from loam_map_migration import initial_map

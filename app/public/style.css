@@ -3544,6 +3544,7 @@ html.image-view-open, html.image-view-open body { overflow:hidden; }
 :root[data-theme="dark"] .reply-visual-frame { color-scheme:dark; }
 .reply-visual-frame.loading { opacity:0; }
 .reply-visual-tools { display:flex; align-items:center; justify-content:flex-end; gap:2px; margin-top:2px; min-height:24px; }
+.reply-visual-tools[hidden] { display:none; }
 .reply-visual-status { margin-right:auto; color:var(--paper-ink-3); font-size:var(--type-caption); line-height:1.4; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .reply-visual-action { display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border:0; border-radius:var(--radius-sm); background:transparent; color:var(--paper-ink-3); font:500 var(--type-caption)/1 var(--font-body); cursor:pointer; -webkit-tap-highlight-color:transparent; transition:opacity var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard); }
 .reply-visual-action[hidden] { display:none; }
