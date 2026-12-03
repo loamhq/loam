@@ -88,7 +88,8 @@ try:
 
     for state in ({"state": "landed"}, {"state": "nothing"},
                   {**conflict, "reason": "incomplete"},
-                  {**conflict, "reason": "uncommitted"}):
+                  {**conflict, "reason": "uncommitted"},
+                  {**conflict, "reason": "test_timeout"}):
         check(f"no dispatch for {state.get('reason') or state['state']}",
               job.plan_dispatch(project, "20261002-100000-aaaaaaaa", meta, state),
               None)
