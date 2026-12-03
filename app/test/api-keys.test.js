@@ -94,3 +94,64 @@ test('provider note, checked subject, and validated https action link render cle
   const page2 = h('div', {}, keys2.view({ provider: 'discord', back: null }))
   assert.equal(find(page2, 'keys-link'), null)
 })
+
+test('json key field renders a textarea and .json file upload, clears after submit, never stores content in state', async () => {
+  installDom()
+  const calls = []
+  const sampleJson = '{\n  "web": {\n    "client_id": "123.apps.googleusercontent.com",\n    "client_secret": "GOCSPX-fake"\n  }\n}\n'
+  const base = (over = {}) => ({
+    id: 'google-loam-app', name: "Google (Loam's app)",
+    where: 'https://console.cloud.google.com/auth/clients',
+    note: 'Paste or upload the downloaded Web OAuth client JSON.',
+    checks: true,
+    fields: [{ name: 'GOOGLE_LOAM_CLIENT_JSON', label: 'OAuth client JSON', secret: true, format: 'json' }],
+    set: false, source: null, shown: {}, checked: null, refused: null,
+    plugins: [{ id: 'fleet-health', name: 'Fleet health', on: true, why: 'Runs the sign-in relay', optional: true, uses: 'shared', has_key: false, checked: null }],
+    ...over,
+  })
+  let list = [base()]
+  const api = async (method, path, body) => {
+    calls.push([method, path, body])
+    if (method === 'GET') return { providers: list }
+    if (method === 'PUT') {
+      list = [base({
+        set: true, source: 'saved', shown: { GOOGLE_LOAM_CLIENT_JSON: 'set' },
+        checked: { ok: true, why: 'Valid Google Web OAuth client JSON (loam · 123).', subject: 'loam · 123' },
+      })]
+      return list[0]
+    }
+    return list[0]
+  }
+  const keys = createApiKeys({ api })
+  await keys.load()
+  const page = h('div', {}, keys.view({ provider: 'google-loam-app', back: null }))
+  const form = find(page, 'keys-form')
+  const area = find(form, 'keys-json-input')
+  const fileInput = find(form, 'keys-file-input')
+  const uploadBtn = find(form, 'keys-upload-btn')
+  assert.ok(area && area.nodeName === 'TEXTAREA')
+  assert.ok(fileInput && fileInput.getAttribute('accept') === '.json,application/json')
+  assert.ok(uploadBtn && text(uploadBtn) === 'Choose .json file')
+
+  // Reject oversized file before reading.
+  await fileInput.__on.change({ currentTarget: Object.assign(fileInput, { files: [{ name: 'huge.json', size: 65536, text: async () => '' }] }) })
+  assert.match(keys.st.failure, /too large/)
+
+  // Pick a .json file: populates the textarea and records only the filename.
+  await fileInput.__on.change({ currentTarget: Object.assign(fileInput, { files: [{ name: 'client_secret_123.json', size: sampleJson.length, text: async () => sampleJson }] }) })
+  assert.equal(area.value, sampleJson)
+  assert.equal(fileInput.value, '')
+  assert.ok(!JSON.stringify(keys.st).includes('GOCSPX-fake'), 'file contents are never stored in page state')
+  const loadedPage = h('div', {}, keys.view({ provider: 'google-loam-app', back: null }))
+  assert.ok(text(loadedPage).includes('Loaded client_secret_123.json'))
+
+  // Submit sends the JSON, clears the textarea, and renders saved status without secret tail.
+  form.__on.submit({ preventDefault() {}, currentTarget: form })
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(calls.at(-1), ['PUT', '/keys/google-loam-app', { values: { GOOGLE_LOAM_CLIENT_JSON: sampleJson } }])
+  assert.equal(area.value, '')
+  assert.deepEqual(keys.st.loadedFiles, {})
+  const after = h('div', {}, keys.view({ provider: 'google-loam-app', back: null }))
+  assert.ok(text(after).includes('Saved · loam · 123'))
+  assert.ok(!text(after).includes('GOCSPX-fake'))
+})

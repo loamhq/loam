@@ -66,6 +66,20 @@ else:
         "link": {"label": "Should Not Keep", "href": "https://example.com/nope"}
     }))
 """)
+json_checker = TMP / "check-json.py"
+json_checker.write_text("""import json, sys
+raw = json.load(sys.stdin)["APP_CLIENT_JSON"]
+doc = json.loads(raw)
+web = doc.get("web") or {}
+if not web.get("client_id") or not web.get("client_secret"):
+    print(json.dumps({"ok": False, "why": "Missing client_id or client_secret"}))
+else:
+    print(json.dumps({
+        "ok": True,
+        "why": f"Valid Web JSON for {web['client_id']} (leaked {web['client_secret']})",
+        "subject": web.get("project_id") or web["client_id"]
+    }))
+""")
 config = TMP / "loam.toml"
 original = os.environ.get("LOAM_CONFIG")
 config.write_text((Path(original).read_text() if original else "") + f"""
@@ -81,6 +95,13 @@ where = "https://example.com/portal"
 note = "Enable both bot intents in the portal."
 fields = [{{name = "BOT_TOKEN", label = "Bot token"}}]
 check_command = [{json.dumps(sys.executable)}, {json.dumps(str(meta_checker))}]
+
+[keys.providers.example-json]
+name = "Example JSON App"
+where = "https://example.com/clients"
+note = "Upload the downloaded Web client JSON."
+fields = [{{name = "APP_CLIENT_JSON", label = "OAuth client JSON", format = "json"}}]
+check_command = [{json.dumps(sys.executable)}, {json.dumps(str(json_checker))}]
 """)
 os.environ["LOAM_CONFIG"] = str(config)
 
@@ -100,6 +121,11 @@ plugin("talk", "keys:\n  - provider: google\n    why: speaks\n")
 plugin("plain", "")
 plugin("odd", "keys:\n  - provider: replicate\n    name: Replicate\n    why: runs models\n"
               "    fields: [{name: REPLICATE_API_TOKEN, label: API token}]\n")
+plugin("jsonplug", "keys:\n  - provider: custom-json\n    name: Custom JSON\n    why: holds a client json\n"
+                   "    fields: [{name: CUSTOM_CLIENT_JSON, label: Client JSON, format: json}]\n"
+                   "  - provider: example-json\n    why: uses the host json provider\n")
+plugin("badfmt", "keys:\n  - provider: bad-fmt\n    name: Bad Format\n    why: wrong format\n"
+                 "    fields: [{name: BAD_FMT_KEY, label: Key, format: xml}]\n")
 plugin("wrong", "keys:\n  - provider: replicate\n    why: no fields\n")
 plugin("twice", "keys: [openai, openai]\n")
 # A manifest can declare a provider key alongside the legacy secret with the same name.
@@ -195,7 +221,7 @@ check("the listing never carries the value; it shows the last four",
       and answer["source"] == "saved" and answer["checked"]["ok"], answer)
 ids = [p["id"] for p in k.listing()["providers"]]
 check("API keys lists Loam's stock providers first, then the ones plugins declare",
-      ids == ["openai", "google", "fireworks", "replicate"], ids)
+      ids == ["openai", "google", "fireworks", "custom-json", "example-json", "replicate"], ids)
 
 # -- resolution ---------------------------------------------------------------------
 check("a declaring plugin gets the shared key", c.secret_for("pics", "OPENAI_API_KEY") == GOOD)
@@ -391,6 +417,69 @@ check("unsafe link scheme is dropped and secret in subject is redacted",
 bot_forgot = k.forget_shared("example-bot")
 check("forgetting clears checked subject and link",
       not bot_forgot["set"] and bot_forgot["checked"] is None, bot_forgot)
+
+# -- format = "json" key fields (host provider + manifest) --------------------------
+check("manifest format: json is accepted and unknown format breaks the row",
+      row("jsonplug")["keys"][0]["fields"][0].get("format") == "json"
+      and "format" in (row("badfmt")["broken"] or ""),
+      (row("jsonplug")["keys"][0]["fields"], row("badfmt")["broken"]))
+
+json_meta = k.one("example-json")
+check("listing exposes format=json on the field",
+      json_meta["fields"] == [{"name": "APP_CLIENT_JSON", "label": "OAuth client JSON",
+                               "secret": True, "format": "json"}],
+      json_meta["fields"])
+
+pretty_json = json.dumps({
+    "web": {
+        "client_id": "1234567890-abc.apps.googleusercontent.com",
+        "project_id": "loam-hosted-test",
+        "client_secret": "GOCSPX-synthetic-secret-value",
+        "redirect_uris": ["https://example.com/google/callback"],
+    }
+}, indent=2) + "\n"
+compact_expected = json.dumps(json.loads(pretty_json), separators=(",", ":"), ensure_ascii=True)
+
+json_saved = k.set_shared("example-json", {"value": pretty_json})
+json_env_path = k.keys_dir() / "example-json.env"
+check("multi-line JSON normalizes to compact single-line in .env and round-trips",
+      json_saved["set"]
+      and json_env_path.read_text() == f"APP_CLIENT_JSON={compact_expected}\n"
+      and c.secret_for("jsonplug", "APP_CLIENT_JSON") == compact_expected
+      and json.loads(c.secret_for("jsonplug", "APP_CLIENT_JSON"))["web"]["project_id"] == "loam-hosted-test",
+      json_env_path.read_text())
+check("JSON secret is never echoed, shown is 'set', and nested client_secret is redacted",
+      "GOCSPX-synthetic-secret-value" not in json.dumps(json_saved)
+      and compact_expected not in json.dumps(json_saved)
+      and json_saved["shown"] == {"APP_CLIENT_JSON": "set"}
+      and json_saved["checked"]["subject"] == "loam-hosted-test"
+      and "[redacted]" in json_saved["checked"]["why"],
+      json_saved)
+
+k.sync()
+j_kf = k.keys_file("jsonplug").read_text()
+check("keys.env carries the compact single-line JSON cleanly",
+      f"APP_CLIENT_JSON={compact_expected}" in j_kf
+      and k._read_env(k.keys_file("jsonplug"))["APP_CLIENT_JSON"] == compact_expected, j_kf)
+
+for label, bad_val in (
+    ("invalid JSON refused with 400", "{not json"),
+    ("non-object JSON array refused with 400", '["a", "b"]'),
+    ("oversized JSON (> 8192 bytes) refused with 400", json.dumps({"pad": "x" * 9000})),
+):
+    try:
+        k.set_shared("example-json", {"value": bad_val})
+        check(label, False)
+    except k.KeyError_ as exc:
+        check(label, exc.status == 400, str(exc))
+
+# Manifest-declared JSON field also round-trips without check_command.
+k.set_shared("custom-json", {"value": "{\n  \"k\": \"v\"\n}"})
+check("manifest-declared format: json field normalizes and round-trips",
+      c.secret_for("jsonplug", "CUSTOM_CLIENT_JSON") == '{"k":"v"}',
+      c.secret_for("jsonplug", "CUSTOM_CLIENT_JSON"))
+k.forget_shared("example-json")
+k.forget_shared("custom-json")
 
 # -- the shipped plugins --------------------------------------------------------------
 for name in ("read-aloud", "dictation"):

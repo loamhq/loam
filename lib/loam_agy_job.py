@@ -166,6 +166,38 @@ def prompt_arg(job_dir: Path, text: str) -> str:
             f"and it binds you.")
 
 
+def write_mcp_config(job_dir: Path, mcp_servers: dict[str, dict] | None) -> Path | None:
+    """Write the engineer lane's plugin MCP servers into
+    ``job_dir/.agents/mcp_config.json`` (discovered by Antigravity through
+    ``--add-dir job_dir`` without writing into the git worktree). Removes any
+    stale file when ``mcp_servers`` is empty."""
+    path = job_dir / agy.MCP_FILE
+    if not mcp_servers:
+        path.unlink(missing_ok=True)
+        return None
+    out: dict[str, dict] = {}
+    for name, spec in mcp_servers.items():
+        if spec.get("type") == "http":
+            entry: dict = {"serverUrl": spec["url"]}
+        else:
+            entry = {"command": spec["command"], "args": list(spec.get("args") or [])}
+            if spec.get("env"):
+                entry["env"] = dict(spec["env"])
+        if "timeout" in spec:
+            entry["timeoutSeconds"] = spec["timeout"] // 1000
+        out[name] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"mcpServers": out}, indent=2) + "\n")
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def argv(*, prompt: str, job_dir: Path, conversation: str | None,
          model: str | None = eng.AGY_ENGINEER_MODEL, effort: str | None = None,
          extra_dirs: list[Path] = ()) -> list[str]:

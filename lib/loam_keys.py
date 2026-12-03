@@ -44,6 +44,9 @@ FIELD_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 KEYS_MAX = 8                 # providers one plugin may declare
 WHY_MAX, LABEL_MAX = 300, 60
 VALUE_MAX = 4096
+JSON_VALUE_MAX = 8192
+FIELD_FORMATS = ("text", "json")
+SECRET_JSON_KEY_RE = re.compile(r"secret|private_key|token|password", re.I)
 PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 
 
@@ -136,8 +139,15 @@ def _fields_of(pid: str, value) -> list[dict]:
         if not isinstance(secret, bool) or not isinstance(optional, bool):
             raise ValueError(f"keys: {pid}'s {f['name']}: `secret` and `optional` "
                              f"are true or false")
-        out.append({"name": f["name"], "label": label, "secret": secret,
-                    "optional": optional})
+        fmt = f.get("format")
+        if fmt is not None and (not isinstance(fmt, str) or fmt not in FIELD_FORMATS):
+            raise ValueError(f"keys: {pid}'s {f['name']}: `format` must be "
+                             f"{' or '.join(FIELD_FORMATS)}")
+        row = {"name": f["name"], "label": label, "secret": secret,
+               "optional": optional}
+        if fmt == "json":
+            row["format"] = "json"
+        out.append(row)
     names = [f["name"] for f in out]
     if len(set(names)) != len(names):
         raise ValueError(f"keys: {pid} names a field twice")
@@ -207,7 +217,10 @@ def _read_env(path: Path) -> dict[str, str]:
     for line in text.splitlines():
         k, sep, v = line.partition("=")
         if sep and k.strip() and not k.strip().startswith("#"):
-            out[k.strip()] = v.strip().strip('"').strip("'")
+            val = v.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            out[k.strip()] = val
     return out
 
 
@@ -512,8 +525,12 @@ def _shown_values(fields: list[dict], values: dict[str, str]) -> dict[str, str]:
         v = values.get(f["name"])
         if not v:
             continue
-        out[f["name"]] = v if not f.get("secret", True) else (
-            f"…{v[-4:]}" if len(v) >= 16 else "set")
+        if not f.get("secret", True):
+            out[f["name"]] = v
+        elif f.get("format") == "json":
+            out[f["name"]] = "set"
+        else:
+            out[f["name"]] = f"…{v[-4:]}" if len(v) >= 16 else "set"
     return out
 
 
@@ -554,6 +571,7 @@ def listing(*, include: str | None = None) -> dict:
                     "checks": bool(prov["check"] or prov.get("check_command")),
                     "fields": [{k: f[k] for k in ("name", "label", "secret")}
                                | ({"optional": True} if f.get("optional") else {})
+                               | ({"format": f["format"]} if f.get("format") else {})
                                for f in fields],
                     "set": source is not None, "source": source,
                     "shown": _shown_values(fields, values) if not prov.get("projects") else {},
@@ -602,6 +620,23 @@ def _clean(fields: list[dict], body) -> dict[str, str]:
         if not isinstance(v, str):
             raise KeyError_(f"{names[n]['label']} is text")
         v = v.strip()
+        if names[n].get("format") == "json":
+            if len(v.encode("utf-8")) > JSON_VALUE_MAX * 4:
+                raise KeyError_(f"that {names[n]['label']} is too large "
+                                f"(at most {JSON_VALUE_MAX} bytes)")
+            try:
+                parsed = json.loads(v)
+            except json.JSONDecodeError:
+                raise KeyError_(f"that does not look like valid JSON for "
+                                f"{names[n]['label']}") from None
+            if not isinstance(parsed, dict):
+                raise KeyError_(f"{names[n]['label']} must be a JSON object")
+            compact = json.dumps(parsed, separators=(",", ":"), ensure_ascii=True)
+            if len(compact.encode("utf-8")) > JSON_VALUE_MAX:
+                raise KeyError_(f"that {names[n]['label']} is too large "
+                                f"(at most {JSON_VALUE_MAX} bytes)")
+            out[n] = compact
+            continue
         if len(v) > VALUE_MAX or any(ord(c) < 32 or c in "\"'" for c in v):
             raise KeyError_(f"that does not look like a {names[n]['label']}: it is too "
                             f"long or has a character no key has")
@@ -611,10 +646,32 @@ def _clean(fields: list[dict], body) -> dict[str, str]:
     return out
 
 
+def _json_secret_fragments(obj) -> list[str]:
+    out: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, str) and len(v) >= 6 and SECRET_JSON_KEY_RE.search(str(k)):
+                out.append(v)
+            else:
+                out.extend(_json_secret_fragments(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_json_secret_fragments(item))
+    return out
+
+
 def _redact_values(text: str, values: dict[str, str]) -> str:
     for value in values.values():
-        if value:
-            text = text.replace(value, "[redacted]")
+        if not value:
+            continue
+        text = text.replace(value, "[redacted]")
+        if value.startswith("{"):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                continue
+            for secret in _json_secret_fragments(parsed):
+                text = text.replace(secret, "[redacted]")
     return text
 
 

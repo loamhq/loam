@@ -2795,6 +2795,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             instructions = f"{instructions.rstrip()}\n\n{plugin_words}\n"
         p["dir"].joinpath(agy_job.INSTRUCTIONS).write_text(
             instructions, encoding="utf-8")
+        agy_job.write_mcp_config(p["dir"], contributions.lane_servers("engineer"))
         # Antigravity has no write sandbox to name the harness in, so the
         # wall holds it, where the tree does not track it (as for Codex).
         if not project.platform:

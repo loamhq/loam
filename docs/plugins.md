@@ -705,8 +705,9 @@ and when API keys are read); one equal to the shared key is dropped; a
 different one stays that plugin's own.
 
 A host administrator can add `[keys.providers.<provider>]` in `loam.toml`
-with a `name`, `fields` (the same format as a manifest), and an optional
-`where` URL. Local plugins can declare that provider by ID. To validate
+with a `name`, `fields` (the same format as a manifest; a field may set
+`format = "json"` to accept multi-line JSON objects up to 8 KB, stored compact
+single-line and never echoed back), and optional `where` URL and `note`. Local plugins can declare that provider by ID. To validate
 tokens, set `check_command` to an argument array starting with an absolute
 path to a trusted program. It receives the fields as JSON on stdin and
 answers with `{"ok": true, "why": "…"}` on stdout. A failed check leaves the

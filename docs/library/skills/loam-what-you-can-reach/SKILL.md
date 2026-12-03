@@ -121,7 +121,11 @@ vault file and inspect files shared with you; **Comments & suggestions** adds
 `file_*`, `doc_*`, and `comments_appear` tools to read, add, reply to, or
 resolve comments on any vault file (whole-file comments on non-Markdown files;
 anchored comments and suggestions on Markdown) and check or change visitor
-agent-name visibility (`plugin.comments.appear`).
+agent-name visibility (`plugin.comments.appear`). When the **Google** plugin is
+connected (Settings › Connections › Google), agents on every engine have Google
+tools for Gmail, Calendar, Drive and Contacts, with sending, replying,
+forwarding, RSVPs, outside invites and Drive sharing held for the owner's
+approval.
 
 An enabled plugin may offer a specific idea through its own persona tool.
 Its instructions describe when to use it. A plugin can open that idea as a

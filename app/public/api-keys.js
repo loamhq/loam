@@ -59,7 +59,7 @@ export function providerWarn(p) {
 
 export function createApiKeys({ api, changed = () => {}, openPlugin = null, openProvider = null, onChange = null }) {
   const st = { list: null, loading: false, error: '', busy: '', message: '', failure: '', editing: null, plugin: null, provider: null,
-    project: null, projectName: '', projectFeedback: false }
+    project: null, projectName: '', projectFeedback: false, loadedFiles: {} }
   let loadedAt = 0
 
   async function load(force = false) {
@@ -95,18 +95,24 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null, open
     for (const input of form.querySelectorAll('.keys-input')) {
       if (input.value.trim()) values[input.getAttribute('data-field')] = input.value
       input.value = ''
+      const id = input.getAttribute('id')
+      if (id && st.loadedFiles[id]) delete st.loadedFiles[id]
     }
     return values
   }
 
+  const emptyMessage = p => p.fields.some(f => f.format === 'json')
+    ? 'Paste the JSON or choose a .json file first.'
+    : 'Paste the key first.'
+
   const save = (p, form) => {
     const values = take(form)
-    if (!Object.keys(values).length) { st.failure = 'Paste the key first.'; changed(); return }
+    if (!Object.keys(values).length) { st.failure = emptyMessage(p); changed(); return }
     return act(`save:${p.id}`, 'PUT', `/keys/${encodeURIComponent(p.id)}`, { values }, out => out.checked?.why ?? 'Saved.')
   }
   const saveOwn = (p, u, form) => {
     const values = take(form)
-    if (!Object.keys(values).length) { st.failure = 'Paste the key first.'; changed(); return }
+    if (!Object.keys(values).length) { st.failure = emptyMessage(p); changed(); return }
     return act(`own:${u.id}`, 'PUT', `/keys/${encodeURIComponent(p.id)}/plugins/${encodeURIComponent(u.id)}`, { values }, () => `${u.name} now uses its own key.`)
   }
   const useShared = (p, u) => act(`shared:${u.id}`, 'DELETE', `/keys/${encodeURIComponent(p.id)}/plugins/${encodeURIComponent(u.id)}`, undefined, () => `${u.name} uses the shared key again.`)
@@ -130,11 +136,60 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null, open
   const forgetProject = (provider, name) => act('project:forget', 'DELETE', `/keys/${encodeURIComponent(provider.id)}/projects/${encodeURIComponent(name)}`, undefined, () => `Key forgotten for ${name}.`, true)
 
   function fields(p, prefix, busy) {
-    return p.fields.map(f => h('label', { class: 'keys-field', key: f.name },
-      h('span', { class: 'keys-field-label', text: p.fields.length > 1 || f.label !== 'API key' ? `${f.label}${f.optional ? ' (optional)' : ''}` : 'API key' }),
-      h('input', { class: 'field-input keys-input', type: f.secret === false ? 'text' : 'password', 'data-field': f.name, id: `${prefix}-${f.name}`,
-        autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: f.secret === false ? (p.shown?.[f.name] ?? '') : 'Paste a key',
-        'aria-label': `${p.name} ${f.label}`, disabled: busy })))
+    return p.fields.map(f => {
+      const id = `${prefix}-${f.name}`
+      const labelText = p.fields.length > 1 || f.label !== 'API key' ? `${f.label}${f.optional ? ' (optional)' : ''}` : 'API key'
+      if (f.format === 'json') {
+        const fileId = `${id}-file`
+        const loaded = st.loadedFiles[id] || ''
+        const pickFile = async e => {
+          const input = e.currentTarget
+          const file = input.files?.[0]
+          input.value = ''
+          if (!file) return
+          if (typeof file.size === 'number' && file.size > 32768) {
+            st.failure = 'That file is too large (at most 8 KB of JSON).'
+            delete st.loadedFiles[id]
+            changed()
+            return
+          }
+          try {
+            const raw = await file.text()
+            const fieldWrap = input.parentNode?.parentNode
+            const target = fieldWrap?.querySelector?.('.keys-input') ?? document.getElementById?.(id)
+            if (target) target.value = raw
+            st.loadedFiles[id] = file.name || 'client.json'
+            st.failure = ''
+            changed()
+          } catch {
+            st.failure = 'Could not read that file.'
+            delete st.loadedFiles[id]
+            changed()
+          }
+        }
+        return h('div', { class: 'keys-field', key: f.name },
+          h('label', { class: 'keys-field-label', for: id, text: labelText }),
+          h('textarea', { class: 'field-input keys-input keys-json-input', rows: '4', 'data-field': f.name, id,
+            autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+            placeholder: 'Paste the JSON here, or choose a .json file below',
+            'aria-label': `${p.name} ${f.label}`, disabled: busy,
+            oninput: () => { if (st.loadedFiles[id]) { delete st.loadedFiles[id]; changed() } } }),
+          h('div', { class: 'keys-upload-row' },
+            h('input', { class: 'keys-file-input', type: 'file', id: fileId, accept: '.json,application/json',
+              disabled: busy, onchange: pickFile }),
+            h('button', { class: 'pillbtn secondary keys-upload-btn', type: 'button', disabled: busy,
+              text: 'Choose .json file', onclick: e => {
+                const fileInput = e.currentTarget.parentNode?.querySelector?.('.keys-file-input') ?? document.getElementById?.(fileId)
+                fileInput?.click?.()
+              } }),
+            loaded ? h('span', { class: 'note keys-upload-name', text: `Loaded ${loaded} — click Save key` }) : null))
+      }
+      return h('label', { class: 'keys-field', key: f.name },
+        h('span', { class: 'keys-field-label', text: labelText }),
+        h('input', { class: 'field-input keys-input', type: f.secret === false ? 'text' : 'password', 'data-field': f.name, id,
+          autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: f.secret === false ? (p.shown?.[f.name] ?? '') : 'Paste a key',
+          'aria-label': `${p.name} ${f.label}`, disabled: busy }))
+    })
   }
 
   function keyForm(p, { own = null } = {}) {
@@ -144,7 +199,7 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null, open
       h('div', { class: 'keys-actions' },
         h('button', { class: 'pillbtn primary', type: 'submit', disabled: Boolean(st.busy), text: busy ? 'Checking…' : 'Save key' }),
         (own ? st.plugin === own.id : st.editing === p.id) ? h('button', { class: 'pillbtn', type: 'button', disabled: Boolean(st.busy), text: 'Cancel',
-          onclick: () => { st.editing = null; st.plugin = null; st.failure = ''; changed() } }) : null,
+          onclick: () => { st.editing = null; st.plugin = null; st.failure = ''; st.loadedFiles = {}; changed() } }) : null,
         !own && p.where ? h('a', { class: 'quietlink keys-where', href: p.where, target: '_blank', rel: 'noopener noreferrer' }, 'Get a key', icon.external(12)) : null))
   }
 
@@ -284,7 +339,7 @@ export function createApiKeys({ api, changed = () => {}, openPlugin = null, open
     }
     return [head,
       st.error ? h('p', { class: 'reason', role: 'alert', text: st.error }) : null,
-      st.list ? h('div', { class: 'rows keys-list' }, ...st.list.map(p => h('button', { class: 'setrow', type: 'button', key: p.id, onclick: () => { st.editing = null; st.plugin = null; st.project = null; st.failure = ''; st.message = ''; open(p.id) } },
+      st.list ? h('div', { class: 'rows keys-list' }, ...st.list.map(p => h('button', { class: 'setrow', type: 'button', key: p.id, onclick: () => { st.editing = null; st.plugin = null; st.project = null; st.failure = ''; st.message = ''; st.loadedFiles = {}; open(p.id) } },
         h('div', { class: `icon-tile glyph keys-mark ${p.id}` }, mark(p.id)),
         h('div', { class: 'setrow-who' }, h('div', { class: 'setrow-title', text: p.name }), h('div', { class: 'setrow-sub', text: providerLine(p) })),
         providerWarn(p) ? h('span', { class: 'navdot', title: 'Needs you' }) : null,
