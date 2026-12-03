@@ -30,8 +30,7 @@ RUN_KINDS = ("thread", "conversation", "wake", "cron", "reviewer", "job")
 ENGINES = {"claude": "claude-code", "claude-code": "claude-code",
            "codex": "codex", "antigravity": "antigravity", "agy": "antigravity",
            "opencode": "opencode"}
-ENGINE_LABELS = {"claude-code": "Claude Code", "codex": "Codex",
-                 "antigravity": "Antigravity", "opencode": "OpenCode"}
+from loam_broker import PROVIDER_NAMES as ENGINE_LABELS
 
 
 def engine_id(value: str | None) -> str | None:

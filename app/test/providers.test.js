@@ -9,7 +9,7 @@ import { formatTime, formatDate } from '../public/time.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { connectedCount, providerRows, providerDetail, windowLabel, windowView, quotaRing, usageFromRateLimit, mergeUsage, loginView, defaultsOf, effortsOf, effortFits, startChoices, modelWindowOf } from '../public/providers.js'
+import { connectedCount, providerRows, providerDetail, windowLabel, windowView, quotaRing, usageFromRateLimit, mergeUsage, loginView, defaultsOf, effortsOf, effortFits, startChoices, modelWindowOf, PROVIDER_NAMES, providerDisplayName } from '../public/providers.js'
 
 const NOW = Date.parse('2026-09-18T12:00:00Z')
 
@@ -453,4 +453,18 @@ test('a model’s context window is the row’s figure, or null', () => {
   assert.equal(modelWindowOf(row, 'plain'), null)
   assert.equal(modelWindowOf(row, 'missing'), null)
   assert.equal(modelWindowOf(null, 'big'), null)
+})
+
+test('provider display names and detail about lines come from one table with host overrides', () => {
+  assert.equal(PROVIDER_NAMES['claude-code'], 'Claude')
+  assert.equal(PROVIDER_NAMES.codex, 'ChatGPT')
+  assert.equal(PROVIDER_NAMES.antigravity, 'Gemini')
+  assert.equal(PROVIDER_NAMES.opencode, 'OpenCode')
+  assert.equal(providerDisplayName('codex', []), 'ChatGPT')
+  assert.equal(providerDisplayName('antigravity', [{ id: 'antigravity', name: 'Gemini' }]), 'Gemini')
+  assert.equal(providerDisplayName('custom', []), 'custom')
+  assert.match(providerDetail({ id: 'codex', name: 'ChatGPT', connected: false }).about, /Codex/)
+  assert.match(providerDetail({ id: 'antigravity', name: 'Gemini', connected: false }).about, /Antigravity/)
+  assert.equal(providerDetail({ id: 'codex', name: 'ChatGPT', about: 'Custom line.', connected: false }).about, 'Custom line.')
+  assert.equal(providerDetail({ id: 'unknown', name: 'Unknown', connected: false }).about, null)
 })

@@ -348,7 +348,8 @@ def test_mcp_matches_claude() -> None:
 
 def test_wired_and_engines() -> None:
     assert "antigravity" in cfg.WIRED_PROVIDERS
-    assert cfg.PROVIDER_NAMES["antigravity"] == "Antigravity"
+    assert cfg.PROVIDER_NAMES["antigravity"] == "Gemini"
+    assert "Antigravity" in cfg.PROVIDER_ABOUT["antigravity"]
     assert "antigravity" in threads.ENGINES
 
 

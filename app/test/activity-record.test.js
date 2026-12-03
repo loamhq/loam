@@ -23,7 +23,9 @@ test('continuations fold across pages under the newest result, with no title mat
   assert.equal(first.continuationCount, undefined)
   assert.equal(jobContext({ caller: 'cron' }), 'from a schedule')
   assert.equal(jobContext({ caller: null }), null)
-  assert.equal(engineLabel('codex'), 'Codex')
+  assert.equal(engineLabel('claude-code'), 'Claude')
+  assert.equal(engineLabel('codex'), 'ChatGPT')
+  assert.equal(engineLabel('antigravity'), 'Gemini')
 })
 
 test('working integrations group by service, with account counts and no invented services', () => {

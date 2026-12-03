@@ -170,6 +170,8 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
           h('div', { class: 'devcode', text: flow.code }), copyButton(flow.code)) : null,
         pending && !device && flow.accepts_code === true ? h('div', { class: 'field flat' },
           h('label', { for: 'login-code', text: 'Paste the code you were given' }), kept(field)) : null,
+        pending && typeof flow?.hint === 'string' && flow.hint.trim()
+          ? h('p', { class: 'note sign-in-hint', text: flow.hint.trim() }) : null,
         h('div', { class: 'loginbtns' },
           h('button', { class: 'primary', type: device ? 'button' : 'submit',
             disabled: Boolean(run.busy) || (!device && flow?.accepts_code !== true),
@@ -178,7 +180,9 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
         : h('div', { class: `loginbtns${signedIn ? ' sign-in-actions' : ''}` }, signedIn
           ? onboarding ? h('span', { class: 'welcome-connected', text: '✓ Connected' }) : [button('Sign in again', () => start(provider)), descriptor.sign_out ? button(run?.busy ? 'Signing out…' : 'Sign out', () => signOut(provider)) : null]
           : startButton()),
-      error ? h('div', { class: 'reason', role: 'alert', text: error }) : null)
+      error ? h('div', { class: 'reason', role: 'alert', text: error }) : null,
+      !pending && error && typeof flow?.hint === 'string' && flow.hint.trim()
+        ? h('p', { class: 'note sign-in-hint', text: flow.hint.trim() }) : null)
   }
   return { card, cancel, poll: () => check({ quiet: true }) }
 }

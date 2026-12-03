@@ -35,31 +35,35 @@ can ask an agent to carry the name into current documents
 (`loam-agent-name-and-face`). Saved messages, including the first chat's
 greeting, keep the words they were written with.
 
-**Providers.** Connect an account in Settings › Connections. A provider
-is ready when its CLI is installed and its sign-in (or model source) is usable. One
-connected provider is enough for the first hello and any agent that uses
-automatic selection. With several, conversations prefer Claude Code,
-then Codex, then Antigravity, and fall back to OpenCode when it is the sole
-connected provider. OpenCode connects through either Loam's shared **Fireworks AI**
-key (entered once under Settings › Connections › API keys — standard `fw_...` or
-Fire Pass `fpk_...` keys — and also shareable with plugins that declare `fireworks`)
-or an **OpenCode Go** API key entered on the OpenCode page, or both at once, reading
-its live models from the connected source(s) and showing thinking levels only for
-models that support them. An explicit choice in Settings › Agents or
-a thread's Providers & models stays selected if its sign-in stops working.
-A thread using the agent's default inherits it on the next turn. Changing
-a member's model applies to its next turn. Claude Code's acknowledgement
+**Providers.** Connect an account in Settings › Connections (**Claude**,
+**ChatGPT**, **Gemini**, or **OpenCode**; each provider’s detail page names the
+underlying tool Loam uses — Claude Code, Codex, Antigravity, or OpenCode). A
+provider is ready when its CLI is installed and its sign-in (or model source) is
+usable. One connected provider is enough for the first hello and any agent that
+uses automatic selection. With several, conversations prefer Claude, then
+ChatGPT, then Gemini, and fall back to OpenCode when it is the sole connected
+provider. OpenCode connects through either Loam's shared **Fireworks AI** key
+(entered once under Settings › Connections › API keys — standard `fw_...` or
+Fire Pass `fpk_...` keys — and also shareable with plugins that declare
+`fireworks`) or an **OpenCode Go** API key entered on the OpenCode page, or both
+at once, reading its live models from the connected source(s) and showing
+thinking levels only for models that support them. An explicit choice in
+Settings › Agents or a thread's Providers & models stays selected if its sign-in
+stops working. A thread using the agent's default inherits it on the next turn.
+Changing a member's model applies to its next turn. Claude's acknowledgement
 stays in the session journal, and the thread waits for the agent's reply. An
-automatic choice stays empty until a provider connects. Models and
-thinking levels belong to their provider. Loam uses the selected provider's
-defaults when a different provider's settings do not apply. Each CLI gets
-the same agent files in its own format and stays on the version pinned by
-the Loam release: Antigravity loads rendered `trigger: always_on` rule parts
-under `.agents/rules/loam-persona-*.md` (split below its 24 KB per-file rule
-cap and refreshed before every turn, including resumed conversations) and
+automatic choice stays empty until a provider connects. Models and thinking
+levels belong to their provider (a Gemini subscription also includes some access
+to models from other makers through Antigravity). Loam uses the selected
+provider's defaults when a different provider's settings do not apply. Each CLI
+gets the same agent files in its own format and stays on the version pinned by
+the Loam release: Antigravity (Gemini) loads rendered `trigger: always_on` rule
+parts under `.agents/rules/loam-persona-*.md` (split below its 24 KB per-file
+rule cap and refreshed before every turn, including resumed conversations) and
 reads `.agents/skills/` with the shared skill shelves passed via `--add-dir`;
-OpenCode loads rendered instructions and MCP servers through `.opencode/opencode.json`
-and shared plus personal skills through `.agents/skills/`.
+OpenCode loads rendered instructions and MCP servers through
+`.opencode/opencode.json` and shared plus personal skills through
+`.agents/skills/`.
 
 **Threads.** The owner talks with agents in threads. Loam writes each
 thread's record into the vault as it happens (never edit one). A message
@@ -83,7 +87,7 @@ while it waits. A retry keeps the same message ID so a lost confirmation
 doesn't create a second copy.
 Hello starts pinned and can be unpinned.
 
-Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Antigravity uses a smaller viewing copy for large videos while Claude Code and Codex receive the original file path.
+Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Gemini uses a smaller viewing copy for large videos while Claude and ChatGPT receive the original file path.
 
 When an agent adds a local image to a thread with `![caption](path)` — from
 the vault, a workspace, `/tmp`, or the browser tool's shared output folder
@@ -122,13 +126,13 @@ to the host closes admission and proceeds only when sessions and queued
 turns are idle. During a brief outage the app keeps submitted messages in this browser and delivers them
 in order when the service returns.
 
-While an agent is working on a reply — including when a Codex agent spawns
+While an agent is working on a reply — including when a ChatGPT (Codex) agent spawns
 helper sub-agents — the chat shows its live step progress in the reply slot
-before prose arrives. A Codex agent's helpers stay part of the open turn:
+before prose arrives. A ChatGPT agent's helpers stay part of the open turn:
 they appear as `Agent` steps with their sub-steps nested beneath them, and
 the reply waits until every helper has finished rather than landing early
 and waking empty follow-up turns. Background work that genuinely outlives a
-turn (such as Claude background tasks or long-running Codex root calls)
+turn (such as Claude background tasks or long-running ChatGPT root calls)
 still shows in the thread header, and a quiet notification turn with no
 words posts nothing and shows nothing.
 
@@ -197,10 +201,10 @@ while it says `enabled: true`, and a change to it takes effect within a
 minute: the agent writes its own, giving a `reason:` for each change, and
 the owner can open and edit any of them in the app. A run starts when the
 box has memory for it; nothing caps how long it runs. Wakes, crons and background
-deliveries can use Claude Code, Codex or OpenCode. An automatic choice uses the first
+deliveries can use Claude, ChatGPT or OpenCode. An automatic choice uses the first
 connected provider those runs support. An explicit unsupported provider
-pauses those runs. The nightly reviewer and engineer jobs can use Claude Code, Codex or
-Antigravity.
+pauses those runs. The nightly reviewer and engineer jobs can use Claude, ChatGPT or
+Gemini.
 
 **Notifications.** The owner manages enabled devices and the account-wide level in Settings › Notifications: **Everything** (default — automatic push notifications on every finished agent reply or post in a thread, plus explicit agent `notify` calls), **Up to my agents** (no automatic reply notifications; explicit agent `notify` calls only), or **Off**. Every agent can call `mcp__engineer__notify` (or `bin/notify`) to send a push notification linking to a thread or vault file; notifications targeting a thread the owner currently has open and visible on a device are suppressed on that device.
 
@@ -362,7 +366,7 @@ rights, runs the app's tests, and a deploy restarts the app alone; work
 that also touches the server is a `Loam` brief with no scope. Each engineer, Loam's
 included, runs its next job on the provider, model and tiers set in
 Settings › Agents. An unset engineer uses the connected providers, with
-project engineers preferring Codex when it is connected. An existing
+project engineers preferring ChatGPT when it is connected. An existing
 project record can pin a runtime. A running job or a continuation keeps
 its provider. The engineer's role and scope are in Loam files under
 `System/engineer/` (`role.md`, `projects/loam.md`) — or `<projects>/Loam/engineer/`

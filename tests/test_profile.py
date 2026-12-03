@@ -386,7 +386,7 @@ async def main():
         check("Antigravity: wakes are paused, and the profile says why",
               status == 200 and d["wakes"]["provider"] is None
               and d["wakes"]["model"] is None and d["not_honoured"]
-              and "Antigravity" in d["not_honoured"][0], d)
+              and "Gemini" in d["not_honoured"][0], d)
         status, body = await http(port, "PATCH", "/v1/agents/ada",
                                   {"provider": "chatgpt"})
         check("a provider there is none of is a 400", status == 400, body)
