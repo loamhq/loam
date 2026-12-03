@@ -3743,3 +3743,39 @@ listener for immediate notification in an open page.
   `app/src/server.js` gates `/api/uploads*` and `/api/attachments/from-file` on
   `signedIn(req.headers).username` (`Remote-User`). `tests/run-all` includes
   `large_files` in `SCRATCH_PATHS` so `_guard_test_config` stays isolated.
+
+## 2026-12-02 — Landing test timeouts, process-group cleanup, and asyncio drain loops
+
+- **Never drain a `set` cleaned by `task.add_done_callback(tasks.discard)` with
+  `while tasks: await asyncio.gather(*tasks)`.** If a task completes in the same
+  event-loop tick that the drain starts, `task.done()` is already `True` while
+  `tasks.discard` is queued for the next tick. `asyncio.gather` on already-done
+  tasks resolves synchronously without yielding, so the `while True` loop spins
+  at 100% CPU forever and wedges the event loop (`tests/test_notifications.py`
+  `drain_notify_tasks`). Filter `if not t.done()` and `await asyncio.sleep(0)` so
+  done callbacks always run.
+- **`wait_idle` on `ThreadEngine` must check `eng.workers`, not only `eng.turns`
+  and `eng.queues`.** `_worker` dequeues a turn and `await`s `persona_defaults`
+  before inserting into `eng.turns`, so under CPU load a `wait_idle` that omits
+  `eng.workers[(tid, persona)].done()` returns mid-retry
+  (`tests/test_thread_provider_errors.py`).
+- **`subprocess.TimeoutExpired.stdout` is `bytes` even with `text=True`**, and
+  `subprocess.run` kills only the direct child PID rather than its process group.
+  `lib/loam_worktree.py:run_tests` and `tests/run-all` now stream output to a
+  file, run each command/test in its own session (`start_new_session=True`),
+  wrap shell commands in `trap 'wait $p; exit $?' TERM; ( cmd ) & p=$!; wait $p`
+  so `SIGTERM` to the process group lets `tests/run-all` print active test names
+  and output tails and reap children into `RUSAGE_CHILDREN`, and follow up with
+  `SIGKILL` after a short grace window.
+- **Platform landings queue on `<live_lock>-test-queue` (separate from
+  `live_lock`)**, so concurrent Loam jobs run `tests/run-all` one at a time
+  without thrashing the host or invalidating each other's merges, while keeping
+  `live_lock` free for deploys and reconciles. Non-platform landings stay
+  parallel outside the lock and queue one serialized retry on the same
+  `<live_lock>-test-queue` lock if an outside run times out. Both `run_tests`
+  and `tests/run-all` treat their timeouts as idle/no-output timeouts (with a
+  3× hard cap) so actively progressing suites — including `tests/test_app.py`,
+  which now streams progress lines instead of buffering `npm test` silently —
+  are not falsely killed under multi-job contention. A persistent timeout stops
+  with `reason="test_timeout"` (outside `AUTO_REASONS`), so no "make the tests
+  pass" continuation is auto-dispatched for a timeout.
