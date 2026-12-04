@@ -34,6 +34,7 @@ function nav() {
       'button',
       { class: `roundbtn settings-utility${sheet?.kind === 'settings' ? ' on' : ''}`, 'aria-expanded': String(sheet?.kind === 'settings'), title: 'Settings', 'aria-label': 'Settings', onclick: () => host.openSheet({ kind: 'settings', page: 'root' }) },
       icon.sliders(20),
+      host.pendingCards?.warn?.() ? h('span', { class: 'navdot settings-utility-dot', 'aria-label': host.pendingCards.summary() }) : null,
     ),
   )
 }
@@ -148,7 +149,7 @@ function builtinRail() {
       h('button', { class: `iconbtn railround${host.state.sheet?.kind === 'activity' ? ' on' : ''}`, title: 'Activity', 'aria-expanded': String(host.state.sheet?.kind === 'activity'),
         'aria-label': 'Activity', onclick: host.goActivity },
         icon.clock(20)),
-      h('button', { class: `iconbtn railround settings-utility${host.state.sheet?.kind === 'settings' ? ' on' : ''}`, 'aria-expanded': String(host.state.sheet?.kind === 'settings'), title: 'Settings', 'aria-label': 'Settings', onclick: settings }, icon.sliders(20)),
+      h('button', { class: `iconbtn railround settings-utility${host.state.sheet?.kind === 'settings' ? ' on' : ''}`, 'aria-expanded': String(host.state.sheet?.kind === 'settings'), title: 'Settings', 'aria-label': 'Settings', onclick: settings }, icon.sliders(20), host.pendingCards?.warn?.() ? h('span', { class: 'navdot settings-utility-dot', 'aria-label': host.pendingCards.summary() }) : null),
     ),
   )
 }

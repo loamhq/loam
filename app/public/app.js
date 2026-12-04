@@ -63,6 +63,7 @@ import { createStore, fileShortcuts, toggleFileShortcut } from './store.js'
 
 import { createSchedules, schedulePanel } from './schedules.js'
 import { createNotifications } from './notifications.js'
+import { createPendingCards, renderCard } from './reply-cards.js'
 import { createTheme } from './theme.js'
 import { agentLook, createAgents, providerGlyph, longAgo } from './sessions.js'
 import { connectedCount, providerRows, providerDetail, loginView, listedModelName } from './providers.js'
@@ -281,9 +282,22 @@ const moved = Object.fromEntries(Object.entries({
 }).flatMap(([group, names]) => names.split(' ').map(name => [name, group])))
 const sendKeys = composerKeys({ api, changed: () => schedule(), initial: globalThis.__loamAppearance?.sendKey ?? null })
 const notifications = createNotifications({ api, changed: () => schedule() })
+const pendingCards = createPendingCards({
+  api,
+  changed: () => schedule(),
+  agentName: id => state.agents.list.find(a => a.id === id)?.name ?? (id ? id[0].toUpperCase() + id.slice(1) : 'Loam'),
+  openThread: threadId => {
+    if (!threadId) return
+    closeSheet()
+    state.screen = 'threads'
+    threads.open(threadId)
+    schedule()
+  },
+})
 const shell = Object.defineProperties({}, {
   sendKeys: { get: () => sendKeys },
   notifications: { get: () => notifications },
+  pendingCards: { get: () => pendingCards },
   workspaceHistory: { get: () => workspaceHistory },
   recordSide: { get: () => recordSide },
   browseFiles: { get: () => browseFiles },
@@ -1693,7 +1707,7 @@ registerPage({ ...coreScope, ui: { host: page } })
 let previousSection = null
 const pluginThemes = createPluginThemes({ theme, failed: (id, error) => { if (error) pluginLoader.failed(id, error); else pluginLoader.st.failures.delete(id) } })
 pluginLoader = createPluginLoader({ registry, themes: pluginThemes, request: api, changed: schedule,
-  ui: { ...sharedUI, ...chatUI, askAgentButton, errorBanner, errorActions, createSecretSettings, menuSurface, audioSessionType, markdown, host: page, token: name => globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() },
+  ui: { ...sharedUI, ...chatUI, askAgentButton, errorBanner, errorActions, createSecretSettings, renderCard, menuSurface, audioSessionType, markdown, host: page, token: name => globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() },
   fallback: async () => (await (await fetch('/shipped-plugins.json')).json()).plugins,
   importer: url => import(url.startsWith('/plugins/') ? new URL('.' + url, import.meta.url).href : url),
 })
@@ -1978,6 +1992,9 @@ function openNotificationTarget(data) {
   }
   return false
 }
+
+coreScope.events.on('card.updated', e => pendingCards.applyEvent(e))
+pendingCards.load({ quiet: true })
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js')

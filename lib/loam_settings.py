@@ -802,6 +802,13 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/threads\\/([^/]+)\\/branch$/": "branching a conversation into a new "
                                          "thread (2026-11-11): starting a "
                                          "conversation, not a setting",
+    r"/^\/threads\/([^/]+)\/cards\/([^/]+)\/(respond|save-key|send|close|reopen)$/":
+        "owner actions on an inline card in a thread (reply, submit, save a key "
+        "to Loam's key store, send to a declared host, close or reopen; 2026-12-04): "
+        "a conversation action, not a setting",
+    r"/^\/cards(?:\/([^/]+)(?:\/(resolve|respond|save-key|send|close|reopen))?)?$/":
+        "pending plugin and unattended thread cards synced between threads and "
+        "Settings › Notifications (2026-12-04): an owner action queue, not a setting",
     # GET and DELETE of one session are Running now's; its PATCH (a classic
     # chat's name, pin, archive, read mark, model, effort) is retired.
     "/^\\/sessions\\/([^/]+)$/": ["session.end"],

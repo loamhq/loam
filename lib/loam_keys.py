@@ -267,6 +267,59 @@ def _checks_path() -> Path:
     return keys_dir() / "checks.json"
 
 
+def _custom_path() -> Path:
+    return keys_dir() / "custom.json"
+
+
+def _custom_providers() -> dict[str, dict]:
+    try:
+        data = json.loads(_custom_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for pid, raw in data.items():
+        if not isinstance(pid, str) or not PROVIDER_ID.fullmatch(pid) or not isinstance(raw, dict):
+            continue
+        name = raw.get("name")
+        fields = raw.get("fields")
+        if not isinstance(name, str) or not name.strip() or not isinstance(fields, list) or not fields:
+            continue
+        clean_fields = [f for f in fields if isinstance(f, dict) and isinstance(f.get("name"), str)
+                        and FIELD_NAME.fullmatch(f["name"])]
+        if not clean_fields:
+            continue
+        out[pid] = {
+            "id": pid,
+            "name": name.strip()[:LABEL_MAX],
+            "fields": [{"name": f["name"], "label": str(f.get("label") or "Key")[:LABEL_MAX],
+                        "secret": bool(f.get("secret", True)),
+                        **({"optional": True} if f.get("optional") else {}),
+                        **({"format": f["format"]} if f.get("format") in FIELD_FORMATS else {})}
+                       for f in clean_fields],
+            "note": raw.get("note") if isinstance(raw.get("note"), str) else "Saved from a thread card.",
+            "custom": True,
+        }
+    return out
+
+
+def _save_custom_provider(pid: str, entry: dict | None) -> None:
+    data = _custom_providers()
+    if entry is None:
+        if data.pop(pid, None) is None:
+            return
+    else:
+        data[pid] = entry
+    if not data:
+        try:
+            _custom_path().unlink()
+        except OSError:
+            pass
+        return
+    _write_private(_custom_path(), json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
 def _checks() -> dict:
     try:
         data = json.loads(_checks_path().read_text(encoding="utf-8"))
@@ -321,12 +374,17 @@ def provider(pid: str, rows: list[dict] | None = None) -> dict:
                 "shown": bool(p.get("shown")),
                 "projects": bool(p.get("projects"))}
     users = declared_by(rows).get(pid) or []
-    if not users:
-        raise KeyError_(f"no provider {pid!r}: Loam knows "
-                        f"{', '.join(sorted(PROVIDERS))}, and no plugin here declares "
-                        f"another", 404)
-    return {"id": pid, "name": users[0]["provider_name"], "fields": users[0]["fields"],
-            "check": None, "where": None, "shown": False}
+    if users:
+        return {"id": pid, "name": users[0]["provider_name"], "fields": users[0]["fields"],
+                "check": None, "where": None, "shown": False}
+    custom = _custom_providers().get(pid)
+    if custom:
+        return {"id": pid, "name": custom["name"], "fields": custom["fields"],
+                "check": None, "where": None, "note": custom.get("note"),
+                "shown": False, "custom": True}
+    raise KeyError_(f"no provider {pid!r}: Loam knows "
+                    f"{', '.join(sorted(PROVIDERS))}, and no plugin here declares "
+                    f"another", 404)
 
 
 def plugin_keys(plugin_id: str, rows: list[dict] | None = None) -> list[dict]:
@@ -375,9 +433,9 @@ def shared_source(pid: str, fields: list[dict]) -> str | None:
 
 
 def shared_secret(pid: str, field: str | None = None) -> tuple[str | None, str | None]:
-    """The shared secret value for a known provider ``pid``, and its source
-    (``saved``, ``box``, or None). Never raises for a missing key."""
-    prov = PROVIDERS.get(pid)
+    """The shared secret value for a known or custom saved provider ``pid``, and
+    its source (``saved``, ``box``, or None). Never raises for a missing key."""
+    prov = PROVIDERS.get(pid) or _custom_providers().get(pid)
     if not prov:
         return None, None
     fields = prov["fields"]
@@ -542,13 +600,14 @@ def listing(*, include: str | None = None) -> dict:
     users = declared_by(rows)
     checks = _checks()
     ids = [p for p, d in PROVIDERS.items() if d.get("shown")]
+    custom = _custom_providers()
     saved_providers = {f.stem for f in keys_dir().glob("*.env")}
     if include:
         saved_providers.add(include)
     saved_providers.update(pid for pid, prov in PROVIDERS.items()
                            if prov.get("projects") and _project_dir(pid).is_dir())
-    ids += sorted(p for p in set(users) | saved_providers
-                  if p not in ids and (p in PROVIDERS or p in users))
+    ids += sorted(p for p in set(users) | saved_providers | set(custom)
+                  if p not in ids and (p in PROVIDERS or p in users or p in custom))
     out = []
     for pid in ids:
         prov = provider(pid, rows)
@@ -757,15 +816,70 @@ def set_shared(pid: str, body, by: str | None = None) -> dict:
     return one(pid)
 
 
+def set_custom(pid: str, body, *, label: str | None = None,
+               field: str | None = None, by: str | None = None) -> dict:
+    """Save an owner-provided secret under an arbitrary named slot when ``pid``
+    is not already a known or plugin-declared provider (e.g. from a thread card).
+    If ``pid`` is already known or declared by a plugin, delegates to ``set_shared``
+    so provider checks still run. Never returns the raw secret."""
+    if not isinstance(pid, str) or not PROVIDER_ID.fullmatch(pid):
+        raise KeyError_("Key name must be lowercase letters, digits, or dashes (starting with a letter, up to 40 chars).")
+    rows = _rows()
+    if pid in PROVIDERS or pid in declared_by(rows):
+        return set_shared(pid, body, by=by)
+    existing = _custom_providers().get(pid)
+    display_name = (label or "").strip()[:LABEL_MAX] or (existing["name"] if existing else pid.replace("-", " ").title()[:LABEL_MAX])
+    if field is not None and str(field).strip():
+        fname = str(field).strip().upper()
+        if not FIELD_NAME.fullmatch(fname):
+            raise KeyError_("Key field must be uppercase letters, digits, or underscores (like SYNC_API_KEY).")
+    elif existing:
+        fname = existing["fields"][0]["name"]
+    else:
+        base = re.sub(r"[^A-Z0-9]+", "_", pid.upper()).strip("_") or "CUSTOM"
+        if not base[0].isalpha():
+            base = f"K_{base}"
+        fname = base if base.endswith(("_KEY", "_TOKEN", "_SECRET")) else f"{base}_KEY"
+        fname = fname[:64]
+    fields = [{"name": fname, "label": "Key", "secret": True}]
+    values = _clean(fields, body)
+    _save_custom_provider(pid, {
+        "name": display_name,
+        "fields": fields,
+        "note": "Saved from a thread card.",
+        "custom": True,
+    })
+    _write_env(keys_dir() / f"{pid}.env", values, keep_other=False)
+    _record(pid, {"at": _now(), "ok": True,
+                  "why": "Saved from a thread card.", "by": by})
+    _record(f"{pid}:refused", None)
+    sync(rows)
+    return one(pid)
+
+
 def forget_shared(pid: str, by: str | None = None) -> dict:
     prov = provider(pid)
     path = keys_dir() / f"{pid}.env"
     if not path.exists():
+        if prov.get("custom"):
+            _save_custom_provider(pid, None)
+            _record(pid, None)
+            return {"id": pid, "name": prov["name"], "where": None,
+                    "checks": False, "fields": prov["fields"],
+                    "set": False, "source": None, "shown": {},
+                    "checked": None, "refused": None, "plugins": []}
         raise KeyError_(f"no {prov['name']} key is saved in API keys, in Settings › Connections" + (
             "; the one in use is in this box's own secrets file, which Loam does "
             "not change" if shared_source(pid, prov["fields"]) == "box" else ""), 404)
     path.unlink()
     _record(pid, None)
+    if prov.get("custom") and pid not in PROVIDERS and pid not in declared_by():
+        _save_custom_provider(pid, None)
+        sync()
+        return {"id": pid, "name": prov["name"], "where": None,
+                "checks": False, "fields": prov["fields"],
+                "set": False, "source": None, "shown": {},
+                "checked": None, "refused": None, "plugins": []}
     sync()
     return one(pid)
 

@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url'
 import { readConfig, configComplaints } from './config.js'
 import { buildPreview, PREVIEW_POLICY, PREVIEW_LIMITS } from './preview.js'
 import { renderVisualFrame, visualFrameHeaders, visualFrameNonce } from './visual-frame.js'
+import { renderCardHost, cardHostHeaders, renderCardFrame, cardFrameHeaders, cardFrameNonce } from './card-frame.js'
+import { classifyCardUrl } from '../public/card-doc.js'
 import { createContent } from './content.js'
 import { fileLink } from './file-links.js'
 import { createBroker, BrokerNotConfigured } from './broker.js'
@@ -134,6 +136,22 @@ export function createApp({
         const nonce = visualFrameNonce()
         res.writeHead(200, visualFrameHeaders(nonce))
         return res.end(req.method === 'HEAD' ? '' : renderVisualFrame(nonce))
+      }
+
+      // Sandboxed live iframe shells for interactive agent cards in replies:
+      // `/card-host.html` enforces `frame-src 'self'` so the inner opaque frame
+      // cannot self-navigate outside Loam; `/card-frame.html` runs agent script
+      // under `sandbox allow-scripts`, `connect-src 'none'`, and a per-response
+      // nonce with WebRTC/network globals locked down before agent code runs.
+      if (pathname === '/card-host.html' && ['GET', 'HEAD'].includes(req.method)) {
+        const nonce = cardFrameNonce()
+        res.writeHead(200, cardHostHeaders(nonce))
+        return res.end(req.method === 'HEAD' ? '' : renderCardHost(nonce))
+      }
+      if (pathname === '/card-frame.html' && ['GET', 'HEAD'].includes(req.method)) {
+        const nonce = cardFrameNonce()
+        res.writeHead(200, cardFrameHeaders(nonce))
+        return res.end(req.method === 'HEAD' ? '' : renderCardFrame(nonce))
       }
 
       if (pathname.startsWith('/api/')) {
@@ -424,6 +442,104 @@ export function createApp({
       if (!['GET', 'PUT'].includes(method)) return sendJson(res, 405, { error: 'Use GET or PUT for a thread file.' })
       const body = method === 'PUT' ? await readBody(req, FILES_TEXT_BODY) : undefined
       return await relayJson(res, method, '/v1' + rest, body)
+    }
+    async function relayCardSend(brokerBase, parsed) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return sendJson(res, 400, { error: 'Card send payload must be a JSON object.' })
+      const appHost = String(req.headers.host || '').trim()
+      const appOrigin = appHost ? `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${appHost}` : ''
+      const appsDomain = installation.appsDomain && installation.appsDomain !== 'example.com' ? installation.appsDomain : ''
+      const withHost = { ...parsed, _app_host: appHost }
+      const dest = classifyCardUrl(parsed.url, { appOrigin, appsDomain })
+      if (dest.kind === 'app') {
+        const auth = await broker.json('POST', `${brokerBase}/send`, { ...withHost, authorize_only: true }, { signal: AbortSignal.timeout(10000) })
+        if (auth.status !== 200) {
+          res.writeHead(auth.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          return res.end(auth.body)
+        }
+        const spec = JSON.parse(auth.body)
+        const fwdHeaders = { ...(spec.headers || {}) }
+        // Forward the owner's login cookie ONLY to inside-Loam `*.<appsDomain>` apps, never outside.
+        if (req.headers.cookie) fwdHeaders.cookie = req.headers.cookie
+        const bodyVal = !['GET', 'HEAD'].includes(spec.method) && parsed.body !== undefined && parsed.body !== null
+          ? (typeof parsed.body === 'string' ? parsed.body : JSON.stringify(parsed.body))
+          : undefined
+        let upstream
+        try {
+          upstream = await fetch(spec.url, { method: spec.method, headers: fwdHeaders, body: bodyVal, redirect: 'manual', signal: AbortSignal.timeout(20000) })
+        } catch (err) {
+          return sendJson(res, 502, { error: `Could not reach ${spec.host}: ${err?.message || 'network error'}` })
+        }
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const loc = upstream.headers.get('location') || ''
+          const redir = loc ? classifyCardUrl(new URL(loc, spec.url).href, { appOrigin, appsDomain }) : { kind: 'blocked' }
+          if (redir.kind !== 'app' && redir.kind !== 'plugin') {
+            return sendJson(res, 403, { error: 'Blocked redirect outside this Loam.' })
+          }
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer()).subarray(0, 256 * 1024)
+        const text = buf.toString('utf8')
+        const ctype = upstream.headers.get('content-type') || ''
+        let data = null
+        if (ctype.toLowerCase().includes('json') || /^\s*[\[{]/.test(text)) {
+          try { data = JSON.parse(text) } catch { data = null }
+        }
+        const out = { ok: upstream.status >= 200 && upstream.status < 300, status: upstream.status, host: spec.host, content_type: ctype, text, data }
+        const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : ''
+        if (out.ok && (parsed.done || summary)) {
+          const doneRes = await broker.json('POST', `${brokerBase}/respond`, {
+            action: 'done', summary: summary || `Sent to ${spec.host}`, reply: parsed.reply !== false && Boolean(summary), _app_host: appHost,
+          }, { signal: AbortSignal.timeout(10000) })
+          if (doneRes.status === 200) {
+            try {
+              const doneBody = JSON.parse(doneRes.body)
+              if (doneBody.state) out.state = doneBody.state
+              if (doneBody.card_states) out.card_states = doneBody.card_states
+              if (doneBody.card) out.card = doneBody.card
+              if (doneBody.message) out.message = doneBody.message
+            } catch {}
+          }
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        return res.end(JSON.stringify(out))
+      }
+      return await relayJson(res, 'POST', `${brokerBase}/send`, withHost, { signal: AbortSignal.timeout(25000) })
+    }
+    const threadCard = /^\/threads\/([^/]+)\/cards\/([^/]+)\/(respond|save-key|send|close|reopen)$/.exec(rest)
+    if (threadCard) {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST for card actions.' })
+      const body = await readBody(req).catch((error) => error)
+      if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.tooLarge ? 'Card payload is too large.' : body.message })
+      const base = `/v1/threads/${encodeURIComponent(dec(threadCard[1]))}/cards/${encodeURIComponent(dec(threadCard[2]))}`
+      const action = threadCard[3]
+      if (action === 'send') return await relayCardSend(base, body)
+      const bodyOut = body && typeof body === 'object' && !Array.isArray(body) ? { ...body, _app_host: String(req.headers.host || '').trim() } : body
+      return await relayJson(res, 'POST', `${base}/${action}`, bodyOut, { signal: AbortSignal.timeout(action === 'save-key' ? 25000 : 15000) })
+    }
+    const cardsRoute = /^\/cards(?:\/([^/]+)(?:\/(resolve|respond|save-key|send|close|reopen))?)?$/.exec(rest)
+    if (cardsRoute) {
+      const [, cardId, action] = cardsRoute
+      const allowed = !cardId ? ['GET', 'POST'].includes(method)
+        : action ? method === 'POST'
+        : ['GET', 'PATCH', 'DELETE'].includes(method)
+      if (!allowed) return sendJson(res, 405, { error: 'This operation is not available for cards.' })
+      if (method === 'GET') {
+        const query = new URLSearchParams()
+        for (const key of ['thread_id', 'plugin', 'status', 'include_inline']) {
+          if (url.searchParams.has(key)) query.set(key, url.searchParams.get(key))
+        }
+        if (req.headers.host) query.set('_app_host', String(req.headers.host).trim())
+        const target = `/v1/cards${cardId ? `/${encodeURIComponent(dec(cardId))}` : ''}${query.size ? `?${query}` : ''}`
+        return await relayJson(res, 'GET', target)
+      }
+      if (method === 'DELETE') {
+        return await relayJson(res, 'DELETE', `/v1/cards/${encodeURIComponent(dec(cardId))}`)
+      }
+      const body = await readBody(req).catch((error) => error)
+      if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.tooLarge ? 'Card payload is too large.' : body.message })
+      const base = `/v1/cards${cardId ? `/${encodeURIComponent(dec(cardId))}` : ''}`
+      if (action === 'send') return await relayCardSend(base, body)
+      const bodyOut = body && typeof body === 'object' && !Array.isArray(body) ? { ...body, _app_host: String(req.headers.host || '').trim() } : body
+      return await relayJson(res, method, `${base}${action ? `/${action}` : ''}`, bodyOut, { signal: AbortSignal.timeout(action === 'save-key' ? 25000 : 15000) })
     }
     const threadBranch = /^\/threads\/([^/]+)\/branch$/.exec(rest)
     if (threadBranch) {

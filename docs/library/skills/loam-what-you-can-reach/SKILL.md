@@ -100,6 +100,13 @@ active theme and mode, sealed with no scripts or network access. Use it when a
 visual carries what prose cannot; read `loam-inline-visuals` for tokens, base
 styles, tooltips, and examples.
 
+**Interactive cards in a reply.** Put a fenced `card` block (` ```card Optional title `,
+adding `send=host.example` only when sending outside this Loam) to draw a live
+HTML/CSS/script card with `window.loam` (`reply`, `submit`, `saveKey`, `send`,
+`done`, `close`). Every card is closable with **×** and never blocks the
+composer; outside destinations show Loam's **Leaves Loam** mark automatically,
+and saved keys never enter the thread, prompt, or logs. Read `loam-inline-cards`.
+
 **The Market.** When the owner wants something Loam can't do yet, look in
 the Market first: `mcp__engineer__market` with their words as `query` (or
 `loam market search <words>`). When one fits, put its `card` line on a line

@@ -135,6 +135,28 @@ export function applyThreadEvent(open, e) {
       for (const id of open.permissions.keys()) if (!pending.has(id)) open.permissions.delete(id)
       for (const p of e.pending) applyThreadEvent(open, { ...p, type: 'broker.permission_request' })
     }
+    if (e.card_states && typeof e.card_states === 'object') {
+      open.cardStates = { ...e.card_states }
+    }
+    if (Array.isArray(e.pending_cards)) {
+      open.pendingCards = e.pending_cards.filter((c) => c && c.status === 'pending')
+    }
+  }
+  if (e.type === 'card.updated') {
+    if (e.card_states && typeof e.card_states === 'object') {
+      open.cardStates = { ...e.card_states }
+    }
+    if (Array.isArray(e.pending_cards)) {
+      open.pendingCards = e.pending_cards.filter((c) => c && c.status === 'pending')
+    } else if (e.card?.id) {
+      const list = Array.isArray(open.pendingCards) ? open.pendingCards.filter((c) => c.id !== e.card.id) : []
+      if (e.card.status === 'pending' && (!e.card.thread_id || e.card.thread_id === open.thread?.id)) {
+        list.push(e.card)
+      }
+      open.pendingCards = list
+    } else if (e.removed && e.card_id && Array.isArray(open.pendingCards)) {
+      open.pendingCards = open.pendingCards.filter((c) => c.id !== e.card_id)
+    }
   }
   if (e.type === 'thread.changed' && e.summary?.id === open.thread.id) open.thread = e.summary
   if (['thread.snapshot', 'members'].includes(e.type)) {

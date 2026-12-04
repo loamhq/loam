@@ -28,6 +28,20 @@ export function pluginData(request) {
   return { request,
     agentSettings: { get: (plugin, agent) => request('GET', `/plugins/${segment(plugin)}/agents${agent ? `/${segment(agent)}` : ''}`), patch: (plugin, agent, values) => request('PATCH', `/plugins/${segment(plugin)}/agents/${segment(agent)}`, { values }) },
     state: { get: plugin => request('GET', `/plugins/${segment(plugin)}/data`), put: (plugin, value, options) => request('PUT', `/plugins/${segment(plugin)}/data`, options && Object.hasOwn(options, 'base_revision') ? { value, base_revision: options.base_revision } : { value }) },
+    cards: {
+      list: (params = {}) => {
+        const q = new URLSearchParams()
+        for (const key of ['thread_id', 'plugin', 'status', 'include_inline']) {
+          if (params && params[key] !== undefined && params[key] !== null && params[key] !== '') q.set(key, String(params[key]))
+        }
+        return request('GET', `/cards${q.size ? `?${q}` : ''}`)
+      },
+      get: id => request('GET', `/cards/${segment(id)}`),
+      create: body => request('POST', '/cards', body),
+      update: (id, body) => request('PATCH', `/cards/${segment(id)}`, body),
+      resolve: (id, body) => request('POST', `/cards/${segment(id)}/resolve`, body),
+      remove: id => request('DELETE', `/cards/${segment(id)}`),
+    },
     threads: { list: () => request('GET', '/threads?archived=1'), get: id => request('GET', `/threads/${segment(id)}`), create: body => request('POST', '/threads', body), patch: (id, body) => request('PATCH', `/threads/${segment(id)}`, body) },
     messages: { parts: messageSegments, list: (id, query = '') => request('GET', `/threads/${segment(id)}/messages${query ? `?${query}` : ''}`), send: (id, body) => request('POST', `/threads/${segment(id)}/messages`, body) },
     files: { read: (root, path) => request('GET', `/files/read?${new URLSearchParams({ root, path })}`), write: body => request('PUT', '/files/text', body), list: (root, path = '') => request('GET', `/files/list?${new URLSearchParams({ root, path })}`) },

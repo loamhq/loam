@@ -627,6 +627,14 @@ class PresenceTracker:
                 return False
             return thread_id in threads
 
+    def any_visible(self, thread_id: str, *, now: float | None = None) -> bool:
+        if not thread_id:
+            return False
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            self._prune_unlocked(ts)
+            return any(thread_id in threads for threads, _ in self._entries.values())
+
     def _prune_unlocked(self, ts: float) -> None:
         expired = [k for k, (_, exp) in self._entries.items() if ts >= exp]
         for k in expired:
@@ -684,6 +692,9 @@ _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _VISUAL_FENCE_RE = re.compile(
     r"(?ms)^[ \t]*(`{3,}|~{3,})[ \t]*visual\b[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)"
 )
+_CARD_FENCE_RE = re.compile(
+    r"(?ms)^[ \t]*(`{3,}|~{3,})[ \t]*card\b[^\n]*\n.*?(?:^[ \t]*\1[ \t]*$|\Z)"
+)
 _CODE_FENCE_LINE_RE = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[^\n]*$")
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _EMBED_WIKI_RE = re.compile(r"!\[\[([^\]]+)\]\]")
@@ -737,6 +748,7 @@ def format_preview(
     """Turn a thread message into a clean, readable single-line plain-text preview."""
     raw = text if isinstance(text, str) else ""
     had_visual = False
+    had_card = False
     had_image = _has_image_attachment(attachments)
 
     s = _THREAD_TITLE_RE.sub("", raw)
@@ -748,7 +760,13 @@ def format_preview(
         had_visual = True
         return " "
 
+    def _drop_card(_m: re.Match[str]) -> str:
+        nonlocal had_card
+        had_card = True
+        return " "
+
     s = _VISUAL_FENCE_RE.sub(_drop_visual, s)
+    s = _CARD_FENCE_RE.sub(_drop_card, s)
     s = _CODE_FENCE_LINE_RE.sub("", s)
 
     def _drop_image(_m: re.Match[str]) -> str:
@@ -800,6 +818,8 @@ def format_preview(
             return "Sent an image"
         if had_visual:
             return "Shared a visual"
+        if had_card:
+            return "Shared a card"
         if attachments:
             return "Sent an attachment"
         return "Replied"

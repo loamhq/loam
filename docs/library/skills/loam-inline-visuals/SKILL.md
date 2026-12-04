@@ -5,7 +5,7 @@ description: Draw inline HTML and SVG visuals inside thread replies — comparis
 
 # Inline visuals in replies
 
-Use a visual when it carries what prose cannot — a side-by-side comparison, a quantity or trend, a shape, a tradeoff. Otherwise write prose.
+Use a visual when it carries what prose cannot — a side-by-side comparison, a quantity or trend, a shape, a tradeoff. Otherwise write prose. When the owner should *answer* or *act* in place (a choice, ranking, approval, saved secret key, or endpoint send), use a live `card` block instead (`loam-inline-cards`).
 
 ## How to write one
 

@@ -3779,3 +3779,40 @@ listener for immediate notification in an open page.
   are not falsely killed under multi-job contention. A persistent timeout stops
   with `reason="test_timeout"` (outside `AUTO_REASONS`), so no "make the tests
   pass" continuation is auto-dispatched for a timeout.
+
+## 2026-12-04 — Interactive inline `card` blocks and `/v1/cards` seam
+
+- **Two-layer card sandbox (`/card-host.html` → `/card-frame.html`).** Opaque
+  `sandbox="allow-scripts allow-forms"` inner frames still allow top-ignored
+  self-navigation (`location.href = "https://..."`) unless wrapped in a thin
+  same-origin relay whose `frame-src 'self'` CSP forbids leaving origin.
+  `allow-forms` is required so Chromium fires JS `submit` events on
+  `<form data-loam-reply|key|submit>`, while `form-action 'none'` plus a locked
+  `HTMLFormElement.prototype.submit` keep native form navigation blocked.
+  Inline `on*` handlers are lifted under the per-response script nonce using
+  alpha-prefixed `data-loam-hid="h<n>"` selectors (bare numeric tokens are
+  invalid CSS attribute selectors without quotes).
+- **Keep card widget state out of `progressiveProse`'s `signature`.** Changing
+  the signature forces a message rebuild, detaching sibling iframes and
+  causing browsers to reload them blank. `replyCards` uses
+  `cards:${streaming ? 1 : 0}` and calls `widget.sync(...)` in place on cached
+  widgets when `card_states` or `movedOn` changes.
+- **Playwright nested iframe clicks under `body { zoom }`.** The UI scales with
+  `zoom: var(--ui-scale, 1)`. Real mouse clicks hit nested iframes directly,
+  whereas Playwright's `frame.click()` uses unzoomed coordinates; browser tests
+  scale `boundingBox()` by computed `body` zoom.
+- **Custom saved keys from cards live in `<state>/plugins/keys/custom.json`
+  (`0600`).** `lib/loam_keys.set_custom()` stores ad-hoc named secrets saved via
+  `loam.saveKey()` and exposes them in `provider()`, `shared_secret()`,
+  `listing()`, and `forget_shared()`, while keeping `set_shared()` /
+  `PUT /v1/keys/<unknown>` strict (`404`).
+- **Outside `loam.send()` authority is always the stored message record.** The
+  broker re-parses the card fence (`send=<host>`) from the stored message (or
+  pending card row), strips cookies/auth headers, blocks the broker loopback
+  host and cross-host redirects to undeclared hosts, and keeps the mandatory
+  `Leaves Loam` mark rendered outside the iframe in Loam chrome.
+- **`app/test/app-shape.test.js` fixes the exact 9 `SETTINGS_SECTIONS` labels.**
+  Waiting unattended and plugin cards therefore live inside Settings ›
+  Notifications (with a `.navdot` rendered only when count > 0, leaving zero
+  extra DOM when empty).
+

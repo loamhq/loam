@@ -1025,12 +1025,22 @@ class ThreadEngine:
                      "summary": self.summary(thread_id)}
         except (threads.ThreadError, OSError, KeyError):
             return
-        for queue in list(self.list_listeners):
+        for queue in list(getattr(self, "list_listeners", None) or ()):
             queue.put_nowait(event)
 
     def publish_removed(self, thread_id: str) -> None:
         for queue in list(self.list_listeners):
             queue.put_nowait({"type": "thread.removed", "thread": thread_id})
+
+    def publish_card(self, thread_id: str | None, detail: dict | None = None) -> None:
+        """Broadcast a card state change to both the open thread stream and
+        global list stream so threads and Settings stay synced live."""
+        event = {"type": "card.updated", **(detail or {})}
+        if thread_id:
+            event["thread"] = thread_id
+            self.publish(thread_id, event)
+        for queue in list(getattr(self, "list_listeners", None) or ()):
+            queue.put_nowait(event)
 
     def on_agent_renamed(self, old: str, new: str) -> list[str]:
         """Synchronize in-memory thread engine state after ``old`` was renamed to ``new``."""
@@ -1081,7 +1091,11 @@ class ThreadEngine:
                     model: str | None = None,
                     reply_to: str | None = None, submission_id: str | None = None,
                     signature: str | None = None, reply_thread: str | None = None,
-                    error_handoff: dict | None = None) -> dict:
+                    error_handoff: dict | None = None,
+                    card_receipt: dict | None = None,
+                    card_data: object = None,
+                    has_card_data: bool = False,
+                    target_persona: str | None = None) -> dict:
         """Store the message and attachments before scheduling its recipients. Mentions
         take precedence over the default member. A thread with neither retains the
         message for future turns. A per-message model overrides the member choice."""
@@ -1096,7 +1110,10 @@ class ThreadEngine:
         meta, msgs, _ = threads.read(thread_id)
         awake = threads.roster()
         named = threads.mentions(text) if handoff is None else []
-        recipients = named or ([meta["default"]] if meta.get("default") else [])
+        target = (target_persona or "").strip().lower() if handoff is None else ""
+        if target and (threads.is_owner(target) or target not in awake):
+            target = ""
+        recipients = named or ([target] if target else ([meta["default"]] if meta.get("default") else []))
         fanout = threads.mentions_all(text) if handoff is None else False
         if fanout:
             pool = dict.fromkeys([*named, *meta["members"], meta.get("default")])
@@ -1125,6 +1142,8 @@ class ThreadEngine:
                    "recipients": recipients, "fanout": fanout,
                    "first": owner_before == 0,
                    **({"error_handoff": handoff} if handoff is not None else {}),
+                   **({"card_receipt": card_receipt} if card_receipt else {}),
+                   **({"card_data": card_data, "has_card_data": True} if has_card_data else {}),
                    **({"auto_title_for": auto_title_for} if auto_title_for else {})}
         if handoff is None and not meta.get("default") and named and not any(m.get("first_tag") for m in msgs):
             request["first_tag"] = named[0]
@@ -1269,9 +1288,15 @@ class ThreadEngine:
             extra["reply_source"] = request["reply_source"]
         if request.get("error_handoff"):
             extra["error_handoff"] = request["error_handoff"]
+        if request.get("card_receipt"):
+            extra["card_receipt"] = request["card_receipt"]
         if key:
             extra.update(submission_id=key, submission_hash=request["submission_hash"])
         msg = threads.append(thread_id, threads.OWNER, text, **extra)
+        if request.get("has_card_data"):
+            import loam_cards  # noqa: PLC0415
+            cid = str((request.get("card_receipt") or {}).get("card_id") or "")
+            loam_cards.save_submission_data(thread_id, msg["id"], cid, request.get("card_data"))
         meta = threads.read(thread_id)[0]
         self.publish(thread_id, {"type": "message.done", "message": msg})
         self.clear_mark(thread_id, "")
@@ -3295,7 +3320,8 @@ class ThreadEngine:
             self._finish_auto_title(turn.thread_id, turn.persona, raw_title)
             turn.auto_title = False
         if created:
-            if not active.pop("notified", False):
+            card_notified = self._handle_message_cards(turn.thread_id, msg, external=False)
+            if not active.pop("notified", False) and not card_notified:
                 self._schedule_auto_notify(turn.thread_id, msg)
             seen_refs = {u["ref"] for u in unkept}
             for att in msg.get("attachments") or []:
@@ -3507,7 +3533,8 @@ class ThreadEngine:
                 self._finish_auto_title(turn.thread_id, turn.persona, raw_title)
             if created:
                 active = self.turns.get(turn.key) or {}
-                if not active.pop("notified", False):
+                card_notified = self._handle_message_cards(turn.thread_id, msg, external=False)
+                if not active.pop("notified", False) and not card_notified:
                     self._schedule_auto_notify(turn.thread_id, msg)
 
     def mark_turn_notified(self, thread_id: str | None, persona: str | None) -> bool:
@@ -3522,6 +3549,63 @@ class ThreadEngine:
         if active is None:
             return False
         active["notified"] = True
+        return True
+
+    def _handle_message_cards(self, thread_id: str, msg: dict, *, external: bool = False) -> bool:
+        """Track inline ```card blocks on a persisted agent message. Clears any
+        earlier waiting cards by the same author (moved on) and, when no one is
+        watching (wake/cron bulletin, external post, or thread not open/visible),
+        registers new cards in Settings with one deduplicated notification."""
+        import loam_cards  # noqa: PLC0415
+
+        if not isinstance(msg, dict) or msg.get("preset") or msg.get("kind") == "system":
+            return False
+        author = str(msg.get("author") or "").strip().lower()
+        if not author or author == "system" or threads.is_owner(author):
+            return False
+        broker = getattr(self, "broker", None)
+        presence = getattr(broker, "notification_presence", None)
+        visible = bool(presence and presence.any_visible(thread_id))
+        has_listeners = bool((getattr(self, "listeners", None) or {}).get(thread_id))
+        is_bulletin = msg.get("kind") == "bulletin"
+        unattended = (is_bulletin or external or (not visible and not has_listeners)) and not visible
+        try:
+            res = loam_cards.register_message_cards(thread_id, msg, unattended=unattended)
+        except Exception as exc:  # noqa: BLE001
+            steps.log(f"cards: register failed for {thread_id}: {exc}")
+            return False
+        if res.get("changed"):
+            self.publish_card(thread_id, {
+                "card_states": loam_cards.thread_card_states(thread_id),
+                "message_id": msg.get("id"),
+            })
+        to_notify = res.get("to_notify") or []
+        if not to_notify:
+            return False
+        # One notification for the message's first waiting card (deduplicated).
+        first = to_notify[0]
+        label = first.get("title") or (f"{len(to_notify)} cards" if len(to_notify) > 1 else "")
+
+        sender = getattr(broker, "notification_sender", None)
+
+        def _send() -> None:
+            try:
+                loam_cards.notify_waiting_card(
+                    persona=author, title=label, thread_id=thread_id,
+                    presence=presence, sender=sender,
+                )
+            except Exception as exc:  # noqa: BLE001
+                steps.log(f"cards: notify failed for {thread_id}: {exc}")
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _send()
+            return True
+        task = loop.create_task(asyncio.to_thread(_send))
+        tasks = self.__dict__.setdefault("_notify_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
         return True
 
     def _schedule_auto_notify(self, thread_id: str, msg: dict) -> None:
@@ -3575,7 +3659,8 @@ class ThreadEngine:
         seen.add((thread_id, message_id))
         self.publish(thread_id, {"type": "message.done", "message": msg})
         active = self.turns.get((thread_id, by)) or {}
-        if not active.pop("notified", False):
+        card_notified = self._handle_message_cards(thread_id, msg, external=True)
+        if not active.pop("notified", False) and not card_notified:
             self._schedule_auto_notify(thread_id, msg)
         text = msg.get("text") or ""
         live = self.turn_live.get((thread_id, by))

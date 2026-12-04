@@ -111,6 +111,29 @@ visuals (quotes, thread search, Activity previews, classic Markdown in Files,
 share pages, and Read aloud) fall back to the visual's label instead of raw
 markup. See `loam-inline-visuals`.
 
+For in-thread choices, rankings, approvals, saved keys, or endpoint forms, an
+agent can also write a fenced `card` block (` ```card Optional title ` — or
+`send=host.example` when sending outside this Loam). Each card runs in a
+two-layer sandboxed iframe (`/card-host.html` + opaque `/card-frame.html`,
+`connect-src 'none'`, per-response script nonce, direct network and WebRTC
+locked down) whose only bridge out is `window.loam` (`reply`, `submit`,
+`saveKey`, `send`, `done`, `close`). Loam owns the outer **×** close control
+(`You closed this · open again`) and — whenever a card declares a host outside
+this Loam — draws a quiet **Leaves Loam** mark explaining where the data goes
+by host; undeclared outside hosts and cross-host redirects are blocked by the
+broker. Replies and structured `submit` calls post a compact `✓ …` owner
+receipt bubble (keeping full submitted JSON out of the visible thread record
+while delivering it in the agent's prompt) and wake or resume the agent even
+after its run has ended. Secrets saved via `saveKey` go straight to
+**Settings › Connections › API keys** (`0600`, supporting both known/plugin
+providers with checks and ad-hoc custom saved keys) and never enter the thread
+record, prompts, transcripts, or logs. Answering folds the card away, a later
+message from the same agent retires earlier unanswered cards, and the composer
+is never blocked. Unattended cards (from wakes, crons, or when no one is
+watching the thread) and plugin-raised pending cards (`/v1/cards`) also wait in
+**Settings › Notifications** with one push notification; answering in either
+place clears both over SSE (`card.updated`). See `loam-inline-cards`.
+
 **Dictation and Read aloud.** These Market plugins work without a key in browsers that support speech recognition or speech synthesis, respectively. With a server key, they select Google first and OpenAI second. A provider error stays with that provider. Each plugin’s settings show the active provider. The Gemini key guide walks through creating, checking and saving a shared key. Dictation can suggest it once after a take that used browser recognition. Record first and Polish, spoken Briefs and generated table descriptions need a server key.
 
 From Dictation 1.2.3, Record first shows Polish, the recording limit, microphone selection and Names and terms. Create or open the terms note in Files from that card. Add one name or term per line. Record first reads it fresh for each take and sends the terms to the transcriber. As you speak uses browser recognition and keeps your Record first preferences for when you switch back.

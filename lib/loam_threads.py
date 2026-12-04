@@ -827,7 +827,7 @@ def render_message(msg: dict, quoted: dict | None = None) -> str:
     # and runtime-authored presets through serialization.
     for key in ("persona", "engine", "model", "segments", "attachments", "late",
                 "link", "after", "steered", "preset", "journal_reply", "submission_id", "submission_hash",
-                "occasion", "first_tag", "unaddressed", "answer_for", "error_handoff"):
+                "occasion", "first_tag", "unaddressed", "answer_for", "error_handoff", "card_receipt"):
         if msg.get(key):
             meta[key] = msg[key]
     text = (msg.get("text") or "").strip()
@@ -1977,7 +1977,7 @@ def _snippet(text: str, limit: int = 200) -> str:
             info = m.group(2).strip()
             lang = (info.split(None, 1)[0] if info else "").lower()
             close_re = re.compile(rf"^ {{0,3}}{re.escape(ch)}{{{length},}}\s*$")
-            if lang == "visual":
+            if lang in ("visual", "card"):
                 body: list[str] = []
                 i += 1
                 while i < len(lines) and not close_re.match(lines[i]):
@@ -1985,7 +1985,11 @@ def _snippet(text: str, limit: int = 200) -> str:
                     i += 1
                 if i < len(lines):
                     i += 1
-                out.append(_visual_label(info[6:].strip(), "\n".join(body)))
+                if lang == "visual":
+                    out.append(_visual_label(info[6:].strip(), "\n".join(body)))
+                else:
+                    import loam_cards  # noqa: PLC0415
+                    out.append(loam_cards.card_fallback_line(info, "\n".join(body)))
                 continue
             out.append(lines[i])
             i += 1
@@ -2336,7 +2340,8 @@ def error_handoff_block(handoff: dict) -> str:
 
 
 def transcript(msgs: list[dict], record: list[dict] | None = None,
-               record_file: str | None = None) -> str:
+               record_file: str | None = None,
+               thread_id: str | None = None) -> str:
     """Format the member's next prompt window with message IDs. Resolve reply targets
     against the full record when available.
     """
@@ -2357,6 +2362,24 @@ def transcript(msgs: list[dict], record: list[dict] | None = None,
         if isinstance(m.get("error_handoff"), dict):
             handoff_text = error_handoff_block(m["error_handoff"])
             body = f"{body}\n\n{handoff_text}" if body else handoff_text
+        receipt = m.get("card_receipt")
+        if isinstance(receipt, dict):
+            rkind = receipt.get("kind")
+            if rkind == "submit" and thread_id and m.get("id"):
+                import loam_cards  # noqa: PLC0415
+                submitted = loam_cards.read_submission_data(thread_id, m["id"])
+                if submitted is not None:
+                    dumped = json.dumps(submitted.get("data"), ensure_ascii=False, indent=2)
+                    cid = submitted.get("card_id") or receipt.get("card_id") or "card"
+                    body += f"\n[Card data from {cid}, not printed in the thread:]\n```json\n{dumped}\n```"
+            elif rkind == "save_key":
+                key_id = receipt.get("key_id") or ""
+                field_name = receipt.get("field") or ""
+                if key_id:
+                    fld = f" (field {field_name})" if field_name else ""
+                    body += (f"\n[Saved to Loam's key store under \"{key_id}\"{fld} "
+                             f"in Settings › Connections › API keys. The secret value "
+                             f"is private and not included in the thread or prompt.]")
         files = [f"- {attachment_path(a)}" for a in (m.get("attachments") or [])
                  if isinstance(a, dict) and a.get("path")]
         if files:
@@ -2495,7 +2518,7 @@ def turn_prompt(meta: dict, persona: str, msgs: list[dict], fresh: bool,
             "its id.")
     if auto_title:
         tail += "\n\n" + AUTO_TITLE_INSTRUCTION
-    return head + transcript(msgs, record, record_file) + pointer + tail
+    return head + transcript(msgs, record, record_file, thread_id=meta.get("id")) + pointer + tail
 
 
 def steer_prompt(meta: dict, persona: str, msgs: list[dict],
@@ -2514,7 +2537,7 @@ def steer_prompt(meta: dict, persona: str, msgs: list[dict],
             f"before your next step: change course if it asks you to, and "
             f"answer it in the reply this turn is writing.]\n"
             f"[{clock_line(now)}]\n\n")
-    body = head + transcript(msgs, record, record_file)
+    body = head + transcript(msgs, record, record_file, thread_id=meta.get("id"))
     if auto_title:
         body += "\n\n" + AUTO_TITLE_INSTRUCTION
     return body

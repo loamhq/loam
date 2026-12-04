@@ -312,7 +312,7 @@ function builtinSettingsSheet(sheet) {
 }
 
 function settingsItems() {
-  return host.registry.entries('settings.section').filter(item => !item.component && !item.group && (!item.children || host.registry.entries('settings.section').some(child => child.group === item.children))).map(item => ({ ...item, label: item.title, glyph: typeof item.icon === 'function' ? item.icon(16) : (icon[item.icon] ?? icon.code)(16), dot: item.id === 'connections' && (providersWarn() || apiKeys.warn() || integrationsWarn()) }))
+  return host.registry.entries('settings.section').filter(item => !item.component && !item.group && (!item.children || host.registry.entries('settings.section').some(child => child.group === item.children))).map(item => ({ ...item, label: item.title, glyph: typeof item.icon === 'function' ? item.icon(16) : (icon[item.icon] ?? icon.code)(16), dot: (item.id === 'connections' && (providersWarn() || apiKeys.warn() || integrationsWarn())) || (item.id === 'notifications' && Boolean(host.pendingCards?.warn?.())) }))
 }
 
 function settingsDialog(...args) { return host.registry.component('core.settings', { args, variant: 'settingsDialog', defaultView: () => builtinSettingsDialog(...args) }) }
@@ -421,7 +421,10 @@ function goSettings(page, provider = null) {
   if (page === 'account') { passkey.loadPasskeys(); loadAccount() }
   if (page === 'about') loadServer()
   if (page === 'connections' || page === 'api-key' || page === 'root') apiKeys.load(page === 'connections')
-  if (page === 'notifications' || page === 'root') host.notifications?.load({ quiet: page === 'root' })
+  if (page === 'notifications' || page === 'root') {
+    host.notifications?.load({ quiet: page === 'root' })
+    host.pendingCards?.load({ quiet: true })
+  }
   if (page === 'chats') host.sendKeys.refresh()
   host.registry.emit('settings.opened', { page })
   if (page === 'agents') host.settingsProfiles.directory()
@@ -477,7 +480,15 @@ function providerCount() {
 }
 
 function settingsNotifications({ back = true } = {}) {
-  return host.notifications.view({ back, settingsBack, settingsHead })
+  const base = host.notifications.view({ back, settingsBack, settingsHead })
+  const waiting = host.pendingCards?.view?.()
+  if (!waiting) return base
+  const items = Array.isArray(base) ? [...base] : [base]
+  // Place waiting cards calmly right beneath the back link + heading.
+  const insertAt = items.findIndex(n => n && n.classList?.contains?.('notifications-sections'))
+  if (insertAt >= 0) items.splice(insertAt, 0, waiting)
+  else items.push(waiting)
+  return items
 }
 
 function settingsChats({ back = true } = {}) {
@@ -504,7 +515,7 @@ function settingsRoot() {
   const version = updates.st.data?.current?.version
   const summaries = { account: who.username && who.username !== who.name ? `${who.name} · ${who.username}` : who.name,
     appearance: `${({ system: 'System', sun: 'Sun', dark: 'Dark', light: 'Light' })[host.theme.value.mode]} · ${host.theme.value.size}%`,
-    notifications: host.notifications?.summary?.() ?? 'Devices and level',
+    notifications: [host.pendingCards?.summary?.(), host.notifications?.summary?.() ?? 'Devices and level'].filter(Boolean).join(' · '),
     chats: 'Message shortcuts', agents: `${host.state.agents.list.length} agents`,
     connections: [providerCount(), ...services, apiKeys.st.list ? apiKeys.summary() : null].filter(Boolean).join(' · ') || 'AI providers, services and API keys',
     files: 'Pinned, quick actions and exports', plugins: 'Themes and extensions',

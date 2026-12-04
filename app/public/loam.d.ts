@@ -67,6 +67,7 @@ export interface Data {
   request(method: string, path: string, body?: any): Promise<any>
   agentSettings: { get(plugin: string, agent?: string): Promise<any>; patch(plugin: string, agent: string, values: Record<string, any>): Promise<any> }
   state: { get(plugin: string): Promise<any>; put(plugin: string, value: Record<string, any>, options?: Record<string, any>): Promise<any> }
+  cards: { list(params?: Record<string, any>): Promise<any>; get(id: string): Promise<any>; create(body: Record<string, any>): Promise<any>; update(id: string, body: Record<string, any>): Promise<any>; resolve(id: string, body?: Record<string, any>): Promise<any>; remove(id: string): Promise<any> }
   threads: { list(): Promise<any>; get(id: string): Promise<any>; create(body: any): Promise<any>; patch(id: string, body: any): Promise<any> }
   messages: { parts(message: any): any[]; list(id: string, query?: string): Promise<any>; send(id: string, body: any): Promise<any> }
   files: { read(root: string, path: string): Promise<any>; write(body: any): Promise<any>; list(root: string, path?: string): Promise<any> }
@@ -97,6 +98,7 @@ export interface UI {
   segmentedControl(options: Record<string, any>): HTMLElement
   audioSessionType(type: string): void
   createSecretSettings(options: { id: string; request(method: string, path: string, body?: unknown): Promise<any>; redraw?(): void }): { load(): Promise<void>; view(): HTMLElement }
+  renderCard(card: Record<string, any>, options?: Record<string, any>): Node
   host: Page
   /** Local keys stay local; other state keys and page operations delegate. */
   extension(options?: { state?: object; store?: object; helpers?: object; host?: Page }): { host: Page; attach<T extends object>(controller: T): T }

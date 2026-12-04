@@ -22,6 +22,8 @@ import { askAgentButton, errorBanner, formatErrorHandoffRows } from './error-han
 import { markdown, strip } from './markdown.js'
 import { replyVisuals } from './reply-visuals.js'
 import { stripVisualBlocks } from './visual-doc.js'
+import { replyCards, renderCard } from './reply-cards.js'
+import { stripCardBlocks, countClosedCards, receiptLabel } from './card-doc.js'
 import { splitCards, plainWords } from './market-card.js'
 import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
@@ -348,6 +350,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       const current = st.open && body.threads.find((t) => t.id === st.open.thread.id)
       if (current) { st.open.summaryBarrier = null; updateRow(current) }
     } else if (e.type === 'thread.changed' && e.summary) updateRow(e.summary)
+    else if (e.type === 'card.updated') { registry.emit('card.updated', e); return }
     else if (e.type === 'thread.removed') {
       if (typeof e.thread === 'string') confirmRemoval(e.thread)
     } else return
@@ -536,7 +539,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       o.firstUnseen = body.first_unseen_message_id ?? o.firstUnseen
       updateOpening(o)
       if (st.open.latestSummary) { st.open.thread = st.open.latestSummary; delete st.open.latestSummary }
-      applyThreadEvent(o, { type: 'thread.snapshot', turns: threadTurns(body) })
+      applyThreadEvent(o, { type: 'thread.snapshot', turns: threadTurns(body), card_states: body.card_states, pending_cards: body.pending_cards })
       for (const p of body.pending_permissions ?? []) applyThreadEvent(st.open, { ...p, type: 'broker.permission_request' })
       // The broker replays completions after this ID, including a reply that
       // arrived between the page read and stream attachment.
@@ -569,10 +572,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       // A newly formatted node must replace its plain node, rather than lend
       // its children to it: this cache keeps the actual node across redraws.
       plain: (text, key, media) => {
-        const plain = stripVisualBlocks(media?.pictures ? media.pictures.words(text) : text)
+        const plain = stripCardBlocks(stripVisualBlocks(media?.pictures ? media.pictures.words(text) : text))
         return h('div', { key: `prose:${++proseSerial}`, class: 'tt-prose-content tt-prose-plain', 'data-prose-pending': key, text: plain })
       },
-      build: (text, media) => h('div', { key: `prose:${++proseSerial}`, class: 'tt-prose-content' }, ...mentionMarkdown(text, media?.pictures ?? null, media?.visuals ?? null)),
+      build: (text, media) => h('div', { key: `prose:${++proseSerial}`, class: 'tt-prose-content' }, ...mentionMarkdown(text, media?.pictures ?? null, media?.visuals ?? null, media?.cards ?? null)),
       changed: (format) => { if (st.open !== o) return; rememberReading(o); format(); redraw() },
     })
   }
@@ -690,6 +693,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (e.type !== 'thread.changed') applyThreadEvent(o, e)
     else if (!st.listLive && e.summary?.id === o.thread.id) updateRow(e.summary)
     registry.emit('thread.event', { thread: o.thread, event: e })
+    if (e.type === 'card.updated') registry.emit('card.updated', e)
     if (e.type === 'message.done' || e.type === 'broker.user_message') registry.emit('message.arrived', { thread: o.thread, event: e })
     if (e.type === 'turn.finished') { registry.emit('turn.ended', { thread: o.thread, event: e }); if (!st.fixture) agentDraftController.load(o.thread.id) }
     if (e.type === 'turn.started') registry.emit('turn.started', { thread: o.thread, event: e })
@@ -1665,7 +1669,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const o = st.open
     // An agent's pictures are not words: Copy takes the words around them.
     const pictures = isOwner(message.author) ? null : replyImages(message)
-    const copied = await copyText(messageSegments(message).filter((p) => p.text).map((p) => stripVisualBlocks(pictures ? pictures.words(p.text) : p.text)).filter((t) => t?.trim()).join('\n\n') || quoteLine(message))
+    const copied = await copyText(messageSegments(message).filter((p) => p.text).map((p) => stripCardBlocks(stripVisualBlocks(pictures ? pictures.words(p.text) : p.text))).filter((t) => t?.trim()).join('\n\n') || quoteLine(message))
     if (!copied || st.open !== o) return
     clearTimeout(o.copyMessageTimer)
     o.copiedMessage = message.id; redraw()
@@ -1858,13 +1862,56 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     }
     const mine = isOwner(m.author) || m === st.open.pending
     const permissions = [...st.open.permissions.values()].filter((p) => p.message_id === m.id)
+    const anchoredCards = (st.open.pendingCards ?? []).filter((c) => c.status === 'pending' && c.message_id === m.id)
     const viewKey = `${st.open.thread.id}:${m.viewKey ?? m.id}`
-    // An agent's images and inline visuals sit where it wrote them; what has no
+    const handleCardChange = ({ cardId, state, response }) => {
+      const openNow = st.open
+      if (!openNow) return
+      if (response?.card_states && typeof response.card_states === 'object') {
+        openNow.cardStates = { ...response.card_states }
+      } else if (cardId && state) {
+        openNow.cardStates = { ...(openNow.cardStates ?? {}), [cardId]: state }
+      }
+      if (response?.card?.id) {
+        applyThreadEvent(openNow, { type: 'card.updated', card: response.card })
+      }
+      if (response?.message?.id && !openNow.messages.some((row) => row.id === response.message.id)) {
+        applyThreadEvent(openNow, { type: 'message.done', message: response.message })
+      }
+      registry.emit('card.updated', { type: 'card.updated', thread: openNow.thread.id, card_id: cardId, card: response?.card })
+      redraw()
+    }
+    const movedOn = !mine && !m.streaming && (() => {
+      const idx = st.open.messages.findIndex((row) => row.id === m.id)
+      if (idx < 0) return false
+      for (let j = idx + 1; j < st.open.messages.length; j += 1) {
+        const later = st.open.messages[j]
+        if (!later || later.streaming || later.kind === 'system') continue
+        if (later.author === m.author) return true
+      }
+      return false
+    })()
+    // An agent's images, inline visuals, and interactive cards sit where it wrote them; what has no
     // place in its words, and everything the owner attached, is drawn as files.
     const pictures = mine ? null : replyImages(m, viewKey, { streaming: Boolean(m.streaming) })
     const visuals = mine ? null : replyVisuals(m, viewKey, { streaming: Boolean(m.streaming), api: st.fixture ? null : transport, openRef })
-    const mediaContext = pictures || visuals ? { pictures, visuals, signature: `${pictures?.signature ?? ''}|${visuals?.signature ?? ''}` } : null
+    const cards = mine ? null : replyCards(m, viewKey, {
+      threadId: st.open.thread.id,
+      streaming: Boolean(m.streaming),
+      movedOn,
+      states: st.open.cardStates ?? null,
+      api: st.fixture ? null : transport,
+      onStateChange: handleCardChange,
+    })
     const segments = messageSegments(m), lastText = segments.findLastIndex((part) => part.text?.trim())
+    const cardOffsets = new Map()
+    let seenCards = 0
+    segments.forEach((part, idx) => {
+      if (part.text !== undefined) {
+        cardOffsets.set(idx, seenCards)
+        seenCards += countClosedCards(part.text)
+      }
+    })
     const files = messageFiles(pictures ? pictures.rest(segments.filter((part) => part.text).map((part) => part.text)) : m.attachments, viewKey)
     const footer = messageFooter(m, segments, mine)
     const key = `thread:${st.open.thread.id}:${m.id}`, long = longMessages.has(key), shown = openMessages.has(key)
@@ -1873,17 +1920,33 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const liveText = (text) => {
       let out = pictures ? pictures.live(text) : text
       if (visuals) out = visuals.live(out)
+      if (cards) out = cards.live(out)
       return out
     }
-    const prose = (text, slot) => st.open.prose && !m.streaming && !m.viewKey ? kept(st.open.prose.node(text, `${m.id}:${slot}`, mediaContext)) : mentionMarkdown(liveText(text), pictures, visuals)
+    const prose = (text, slot, cardOffset = 0) => {
+      const slotCards = cards ? cards.forOffset(cardOffset) : null
+      const mediaContext = pictures || visuals || cards
+        ? { pictures, visuals, cards: slotCards, signature: `${pictures?.signature ?? ''}|${visuals?.signature ?? ''}|${cards?.signature ?? ''}:${cardOffset}` }
+        : null
+      return st.open.prose && !m.streaming && !m.viewKey
+        ? kept(st.open.prose.node(text, `${m.id}:${slot}`, mediaContext))
+        : mentionMarkdown(liveText(text), pictures, visuals, slotCards)
+    }
     // Render the listing card separately so installation changes can update it while the reply stays cached.
     const said = (text, slot) => {
+      const baseOffset = cardOffsets.get(slot) ?? 0
       const pieces = splitCards(text)
-      if (pieces.length === 1 && pieces[0].text !== undefined) return prose(text, slot)
+      if (pieces.length === 1 && pieces[0].text !== undefined) return prose(text, slot, baseOffset)
       const from = st.open.thread.title || 'the thread'
-      return pieces.map((piece, j) => piece.cards
-        ? marketCards?.(piece.cards, { from, key: `${m.id}:${slot}:${j}` }) ?? h('p', { class: 'market-card-plain', key: `cards:${m.id}:${slot}:${j}`, text: piece.cards.map(plainWords).join(', ') })
-        : prose(piece.text, `${slot}:${j}`))
+      let runningOffset = baseOffset
+      return pieces.map((piece, j) => {
+        if (piece.cards) {
+          return marketCards?.(piece.cards, { from, key: `${m.id}:${slot}:${j}` }) ?? h('p', { class: 'market-card-plain', key: `cards:${m.id}:${slot}:${j}`, text: piece.cards.map(plainWords).join(', ') })
+        }
+        const off = runningOffset
+        runningOffset += countClosedCards(piece.text)
+        return prose(piece.text, `${slot}:${j}`, off)
+      })
     }
     const handoff = mine && m.error_handoff && typeof m.error_handoff === 'object' ? m.error_handoff : null
     const handoffKey = handoff ? `handoff:${st.open.thread.id}:${m.id}` : ''
@@ -1891,6 +1954,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const handoffTitle = handoff
       ? (handoff.agent ? `You asked ${name(handoff.agent)} about an error` : (m.text || 'You asked your agent about an error'))
       : ''
+    const isReceipt = mine && !handoff && Boolean(m.card_receipt) && !files
     const body = handoff
       ? h('div', { class: 'line right' }, h('div', { class: 'mine tt-handoff-wrap' },
           h('div', { class: 'tt-error-handoff', 'data-error-handoff-card': '' },
@@ -1910,8 +1974,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
                 h('dd', { class: row.mono ? 'mono' : null, text: row.value }),
               ]))) : null),
           footer))
-      : mine ? h('div', { class: 'line right' }, h('div', { class: 'mine' }, userBubble({ class: `${(m.queued || m.id === 'pending-send') ? 'pending ' : ''}tt-bubble${files ? ' with-files' : ''}${long ? ' foldable' : ''}${long && !shown ? ' clamped' : ''}`, 'data-mine': key }, files, messageQuote(m), h('div', { class: 'user-message-body' }, prose(m.text, 'person')),
-      long ? button(shown ? 'Show less' : 'Show more', () => { if (shown) openMessages.delete(key); else openMessages.add(key); redraw() }, { class: 'morebtn', 'aria-expanded': String(shown) }) : null), footer))
+      : mine ? h('div', { class: 'line right' }, h('div', { class: 'mine' }, userBubble({ class: `${(m.queued || m.id === 'pending-send') ? 'pending ' : ''}tt-bubble${isReceipt ? ' tt-bubble-receipt' : ''}${files ? ' with-files' : ''}${long ? ' foldable' : ''}${long && !shown ? ' clamped' : ''}`, 'data-mine': key }, files, isReceipt ? null : messageQuote(m), isReceipt
+      ? h('div', { class: 'user-message-body tt-receipt-body' }, h('span', { class: 'tt-receipt-tick', 'aria-hidden': 'true', text: '✓' }), h('span', { class: 'tt-receipt-text', text: receiptLabel(m.text) }))
+      : h('div', { class: 'user-message-body' }, prose(m.text, 'person')),
+      long && !isReceipt ? button(shown ? 'Show less' : 'Show more', () => { if (shown) openMessages.delete(key); else openMessages.add(key); redraw() }, { class: 'morebtn', 'aria-expanded': String(shown) }) : null), footer))
       : segments.map((part, index) => {
         if (part.text !== undefined) return h('div', { class: 'line left', key: `text:${index}` }, agentProse([
           said(part.text, index),
@@ -1956,6 +2022,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         variant: 'inline',
         compact: true,
       })) : null,
+      ...anchoredCards.map((c) => h('div', { class: 'line left tt-pending-card-line', key: `pc:${c.id}` }, renderCard(c, { scope: `thread:${st.open.thread.id}`, api: st.fixture ? null : transport, onStateChange: handleCardChange }))),
       ...permissions.map(permission), branchLinks(m))
   }
   async function retryTurn(m) {
@@ -2142,10 +2209,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         pulse && id !== 'more' && !entry.leaving ? h('span', { key: `pulse:${o.pulse}`, class: 'tt-listener-ripple', 'aria-hidden': 'true' }) : null,
         h('span', { class: 'tt-listener-look' }, id === 'more' ? h('span', { class: 'tt-listener-more', text: `+${extra || o.listenerExtra || 0}` }) : avatar(id, 26)))))
   }
-  function mentionMarkdown(text, pictures = null, visuals = null) {
-    const nodes = renderText(text ?? '', { images: pictures?.images, visuals: visuals?.visuals })
+  function mentionMarkdown(text, pictures = null, visuals = null, cards = null) {
+    const nodes = renderText(text ?? '', { images: pictures?.images, visuals: visuals?.visuals, cards })
     const visit = (node) => {
-      if (['CODE', 'PRE', 'A', 'FIGURE', 'IFRAME', 'DETAILS'].includes(node.nodeName) || node.classList?.contains?.('reply-visual')) return
+      if (['CODE', 'PRE', 'A', 'FIGURE', 'IFRAME', 'DETAILS'].includes(node.nodeName) || node.classList?.contains?.('reply-visual') || node.classList?.contains?.('thread-card-wrap')) return
       for (const child of [...(node.childNodes ?? [])]) {
         if (child.nodeType !== 3) { visit(child); continue }
         const parts = String(child.nodeValue).split(/((?<![\w@])@[\p{L}\p{N}_-]+)/u)
@@ -2439,8 +2506,19 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       return !agent || showReply(o, m)
     }
     const placed = placePermissions(messages, displayMessages, unmatched, isMessageVisible)
+    const shownMsgIds = new Set(displayMessages.map((m) => m.id))
+    const trailingCards = (o.pendingCards ?? []).filter((c) => c.status === 'pending' && (!c.message_id || !shownMsgIds.has(c.message_id)))
+    const onTrailingCardChange = ({ response }) => {
+      if (response?.card?.id) applyThreadEvent(o, { type: 'card.updated', card: response.card })
+      if (response?.message?.id && !o.messages.some((row) => row.id === response.message.id)) {
+        applyThreadEvent(o, { type: 'message.done', message: response.message })
+      }
+      registry.emit('card.updated', { type: 'card.updated', thread: o.thread.id, card: response?.card })
+      redraw()
+    }
     const messageRows = [
       ...messageRuns(displayMessages, placed),
+      ...trailingCards.map((c) => h('div', { class: 'line left tt-pending-card-line', key: `pc:${c.id}` }, renderCard(c, { scope: `thread:${o.thread.id}`, api: st.fixture ? null : transport, onStateChange: onTrailingCardChange }))),
       ...placed.trailing.map((p) => permission(p, { trailing: true })),
     ]
     const listeners = listeningFaces()

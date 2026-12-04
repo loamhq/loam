@@ -38,6 +38,7 @@
 
 import { h } from './ui.js'
 import { isVisualLang, visualTitle, visualFallbackLine } from './visual-doc.js'
+import { isCardLang, cardTitle, cardFallbackLine } from './card-doc.js'
 
 // ------------------------------------------------------------------ the page
 
@@ -55,7 +56,7 @@ import { isVisualLang, visualTitle, visualFallbackLine } from './visual-doc.js'
 // (`onTask(n, checked)`, the nth task in the note) and an embed drawn
 // (`embed(target)`, a node). In a chat none of that is asked for and a task is
 // a box nobody can tick.
-export function markdown(text, { copy = null, from = null, onLink = null, anchors = false, vault = false, onTask = null, embed = null, images = null, visuals = null, soft = false } = {}) {
+export function markdown(text, { copy = null, from = null, onLink = null, anchors = false, vault = false, onTask = null, embed = null, images = null, visuals = null, cards = null, soft = false } = {}) {
   const before = linking
   const beforeSoft = softening
   softening = soft
@@ -64,9 +65,13 @@ export function markdown(text, { copy = null, from = null, onLink = null, anchor
   const beforeImages = imaging
   const beforeVisuals = visualizing
   const beforeVisualIndex = visualIndex
+  const beforeCards = cardizing
+  const beforeCardIndex = cardIndex
   imaging = images
   visualizing = visuals
   visualIndex = 0
+  cardizing = cards
+  cardIndex = 0
   const handler = onLink ?? fileLinks
   linking = handler ? { handler, from } : null
   anchoring = anchors
@@ -83,6 +88,8 @@ export function markdown(text, { copy = null, from = null, onLink = null, anchor
     imaging = beforeImages
     visualizing = beforeVisuals
     visualIndex = beforeVisualIndex
+    cardizing = beforeCards
+    cardIndex = beforeCardIndex
     softening = beforeSoft
   }
 }
@@ -90,6 +97,8 @@ export function markdown(text, { copy = null, from = null, onLink = null, anchor
 let vaulting = null
 let visualizing = null
 let visualIndex = 0
+let cardizing = null
+let cardIndex = 0
 
 // A document's soft line breaks (2026-11-19). A chat reply's single newline is
 // a break, because that is how people type in a chat; a README is written
@@ -333,7 +342,7 @@ function stripBlock(block, out) {
       out.push(stripInline(block.children))
       return
     case 'code':
-      out.push(isVisualLang(block.lang) ? visualFallbackLine(block.lang, block.text) : block.text)
+      out.push(isVisualLang(block.lang) ? visualFallbackLine(block.lang, block.text) : isCardLang(block.lang) ? cardFallbackLine(block.lang, block.text) : block.text)
       return
     case 'quote':
     case 'callout':
@@ -1145,6 +1154,21 @@ function renderBlock(block, copy = null) {
             { class: 'md-visual-fallback-head' },
             h('span', { class: 'md-visual-fallback-title', text: title ? `Visual · ${title}` : 'Visual' }),
             h('span', { class: 'md-visual-fallback-note', text: 'Shown inline in threads' }),
+          ),
+          h('pre', { class: 'md-visual-fallback-src' }, h('code', { text: block.text })),
+        )
+      }
+      if (isCardLang(block.lang)) {
+        if (cardizing) return cardizing.draw(block, cardIndex++)
+        const title = cardTitle(block.lang, block.text)
+        return h(
+          'details',
+          { class: 'md-visual-fallback md-card-fallback' },
+          h(
+            'summary',
+            { class: 'md-visual-fallback-head' },
+            h('span', { class: 'md-visual-fallback-title', text: title ? `Card · ${title}` : 'Card' }),
+            h('span', { class: 'md-visual-fallback-note', text: 'Interactive in threads' }),
           ),
           h('pre', { class: 'md-visual-fallback-src' }, h('code', { text: block.text })),
         )
