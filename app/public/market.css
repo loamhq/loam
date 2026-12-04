@@ -122,6 +122,8 @@
 .market-name { display: block; font-weight: 600; color: var(--paper-ink); }
 .market-desc { display: block; margin: 2px 0 0; font-size: 14.5px; line-height: 1.5; color: var(--paper-ink-2); }
 .market-by { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--space-md); margin: 0; font-size: 13px; color: var(--paper-ink-3); }
+.market-dl { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.market-dl svg { width: 1em; height: 1em; flex: none; transform: translateY(-.04em); }
 .market-reach { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--paper-ink-3); }
 .market-reach i { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
 .market-reach-out i { background: var(--signal-crema); }
