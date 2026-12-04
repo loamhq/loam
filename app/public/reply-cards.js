@@ -279,7 +279,7 @@ async function runPluginSameOriginSend(dest, msg, { api, basePath }) {
 
 // ------------------------------------------------------ sandboxed frame mount
 
-function mountCardFrame({ html, title, outsideHosts, insetClose, hostEl, onFail, onClose, onRpc }) {
+function mountCardFrame({ html, title, outsideHosts, insetClose, hostEl, onFail, onClose, onRpc, onFirstSize }) {
   ensureGlobalListeners()
   const id = nextFrameId()
   const iframe = h('iframe', {
@@ -296,6 +296,7 @@ function mountCardFrame({ html, title, outsideHosts, insetClose, hostEl, onFail,
     iframe,
     hostEl,
     ready: false,
+    sized: false,
     mountedOnce: false,
     lastLook: null,
     onClose,
@@ -335,9 +336,14 @@ function mountCardFrame({ html, title, outsideHosts, insetClose, hostEl, onFail,
       })
     },
     onSize(height) {
+      const first = !ctrl.sized
+      ctrl.sized = true
       ctrl.mountedOnce = true
       dress(iframe, { height: `${height}px` })
-      iframe.classList?.remove?.('loading')
+      if (first) {
+        iframe.classList?.remove?.('loading')
+        onFirstSize?.(height)
+      }
     },
   }
   liveFrames.set(id, ctrl)
@@ -358,6 +364,11 @@ function mountCardFrame({ html, title, outsideHosts, insetClose, hostEl, onFail,
   }
   return {
     iframe,
+    resetLoading() {
+      ctrl.sized = false
+      ctrl.ready = false
+      iframe.classList?.add?.('loading')
+    },
     destroy() {
       ctrl.cleanup()
       liveFrames.delete(id)
@@ -398,6 +409,7 @@ export function createCardWidget({
     popOpen: false,
     failed: false,
     mounted: null,
+    cardBox: null,
     onStateChange,
     onOpenThread,
     mode: null,
@@ -416,6 +428,7 @@ export function createCardWidget({
       rec.mounted.destroy()
       rec.mounted = null
     }
+    rec.cardBox = null
   }
 
   async function doClose() {
@@ -633,7 +646,7 @@ export function createCardWidget({
 
     rec.mode = 'open'
     root.dataset.cardState = 'open'
-    root.className = 'thread-card-wrap'
+    root.className = 'thread-card-wrap loading'
 
     const hasTopBar = hosts.length > 0 || Boolean(contextMeta)
     const closeBtn = canClose
@@ -707,9 +720,10 @@ export function createCardWidget({
       : null
 
     const cardBox = h('section', {
-      class: 'thread-card',
+      class: 'thread-card loading',
       'aria-label': resolvedTitle || 'Interactive card',
     })
+    rec.cardBox = cardBox
     const slot = h('div', { class: 'thread-card-slot' })
 
     rec.mounted = mountCardFrame({
@@ -720,6 +734,12 @@ export function createCardWidget({
       hostEl: cardBox,
       onClose: () => doClose(),
       onRpc: handleRpc,
+      onFirstSize: () => {
+        if (rec.cardBox !== cardBox || rec.mode !== 'open') return
+        root.classList?.remove?.('loading')
+        cardBox.classList?.remove?.('loading')
+        cardBox.classList?.add?.('thread-card-ready')
+      },
       onFail: () => {
         rec.failed = true
         render()
@@ -741,6 +761,13 @@ export function createCardWidget({
     cardId,
     root,
     stub: kept(root),
+    prepareReconnect() {
+      if (rec.mode !== 'open' || !rec.mounted || !rec.cardBox) return
+      rec.mounted.resetLoading()
+      root.classList?.add?.('loading')
+      rec.cardBox.classList?.remove?.('thread-card-ready')
+      rec.cardBox.classList?.add?.('loading')
+    },
     sync({ state: nextState, movedOn: nextMovedOn, api: nextApi, basePath: nextBasePath, onStateChange: nextCb, onOpenThread: nextOpen } = {}) {
       if (nextApi !== undefined) rec.api = nextApi
       if (nextBasePath !== undefined) rec.basePath = nextBasePath
@@ -783,6 +810,7 @@ export function replyCards(message, key = null, {
     const cacheKey = key === null ? null : `${key}|${index}|${lang}|${hashText(html)}`
     const cached = cacheKey === null ? null : cardViews.get(cacheKey)
     if (cached) {
+      if (cached.root.isConnected === false) cached.prepareReconnect?.()
       cached.sync({ state, movedOn, api, basePath, onStateChange })
       return cached.stub
     }
@@ -887,6 +915,7 @@ export function renderCard(card, {
   const cacheKey = `${scope}|${card.id}|${hashText(card.html || '')}|${(card.send || []).join(',')}|${card.kicker || ''}`
   const cached = pendingViews.get(cacheKey)
   if (cached) {
+    if (cached.root.isConnected === false) cached.prepareReconnect?.()
     cached.sync({ state, movedOn: false, api, basePath, onStateChange, onOpenThread })
     return cached.stub
   }

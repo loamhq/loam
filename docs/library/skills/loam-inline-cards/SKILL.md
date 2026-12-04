@@ -58,7 +58,7 @@ Cards inherit all live Loam theme tokens (`loam-inline-visuals`) and zero-specif
 
 - **Never blocks the composer:** the owner can close any card with **×** or just reply in their own words.
 - **Folds away when answered:** answered cards collapse beside the owner's `✓ …` receipt bubble.
-- **Stops when you move on:** once you post a later message in the thread, earlier unanswered cards stop taking answers.
+- **Stops when you move on:** once you post a later message in the thread that is not answering a card from that same message, earlier unanswered cards stop taking answers. Answering one card in a multi-card message leaves its sibling cards open through your reply until they are answered, closed, or you move on to something else; the owner typing in the thread does not expire them either.
 - **Unattended posts (wakes, crons, or when no one is watching):** waiting cards also appear in **Settings › Notifications** with one push notification. Answering in either place clears both and wakes/resumes you.
 
 ## Examples

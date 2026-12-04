@@ -3815,4 +3815,23 @@ listener for immediate notification in an open page.
   Waiting unattended and plugin cards therefore live inside Settings ›
   Notifications (with a `.navdot` rendered only when count > 0, leaving zero
   extra DOM when empty).
+- **Sibling cards stay open across card-answer replies (`card_reply_to`).**
+  `ThreadEngine.post_reply()` stamps `card_reply_to` with the source message id
+  when a turn was triggered by (and only took in) inline card receipt(s) from
+  that same agent message (`_card_reply_to`, persisted in `render_message`).
+  Both `loam_cards.has_agent_moved_on()` and `card-doc.js:hasAgentMovedOn()`
+  skip later agent messages whose `card_reply_to === message_id` (and
+  `register_message_cards()` preserves sibling `waiting` flags), while owner
+  messages never expire cards and any non-card agent reply still retires
+  remaining unanswered cards with HTTP 409.
+- **Keep `.thread-card-wrap.loading` collapsed and invisible until first
+  `size`.** Showing a fixed-height bordered shell before `/card-host.html` →
+  `/card-frame.html` reports its measured height draws empty boxes with
+  floating chrome and creates an intermediate height that can push a sticky
+  author pill over the message's opening line on narrow screens. Collapsing
+  `.thread-card-wrap.loading` (`height: 0; margin: 0; overflow: hidden;
+  opacity: 0; pointer-events: none`) keeps full width for exact measurement
+  while hiding the box until `onFirstSize` reveals and fades it in (and
+  `prepareReconnect()` re-arms `.loading` if a cached widget is re-attached
+  after navigating away).
 

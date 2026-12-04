@@ -547,8 +547,22 @@ def format_receipt_text(summary: str) -> str:
 # Inline card lifecycle
 # ---------------------------------------------------------------------------
 
+def card_source_message_id(msg: dict[str, Any] | None) -> str | None:
+    """Return the source message id (e.g. ``m2``) when ``msg`` is a card
+    receipt answering an inline card, else ``None``."""
+    if not isinstance(msg, dict):
+        return None
+    receipt = msg.get("card_receipt")
+    if not isinstance(receipt, dict):
+        return None
+    cid = str(receipt.get("card_id") or "").strip()
+    m = _INLINE_ID_RE.fullmatch(cid)
+    return m.group(1) if m else None
+
+
 def has_agent_moved_on(msgs: list[dict[str, Any]], message_id: str, author: str) -> bool:
-    """True when ``author`` has a later completed non-system message after ``message_id``."""
+    """True when ``author`` has a later completed non-system message after
+    ``message_id`` that is not simply a response to a card in ``message_id``."""
     seen = False
     for m in msgs:
         if m.get("id") == message_id:
@@ -559,6 +573,8 @@ def has_agent_moved_on(msgs: list[dict[str, Any]], message_id: str, author: str)
         if m.get("kind") == "system" or m.get("streaming"):
             continue
         if m.get("author") == author:
+            if m.get("card_reply_to") == message_id:
+                continue
             return True
     return False
 
@@ -700,14 +716,18 @@ def register_message_cards(thread_id: str, msg: dict[str, Any], *,
     now = _now_iso()
     changed = False
     to_notify: list[dict[str, Any]] = []
+    card_reply_to = str(msg.get("card_reply_to") or "").strip()
     with _locked():
         all_states = _read_json(_inline_path(), {})
         tmap = dict(all_states.get(thread_id) or {})
-        # Clear waiting flag on earlier unanswered cards from the same author.
+        # Clear waiting flag on earlier unanswered cards from the same author,
+        # except sibling cards in the message this turn is answering.
         for cid, st in list(tmap.items()):
             if not isinstance(st, dict) or not st.get("waiting"):
                 continue
             if st.get("persona") == author and not cid.startswith(f"{msg_id}:"):
+                if card_reply_to and cid.startswith(f"{card_reply_to}:"):
+                    continue
                 updated = dict(st)
                 updated["waiting"] = False
                 updated["updated_at"] = now

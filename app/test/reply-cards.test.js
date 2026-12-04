@@ -15,6 +15,7 @@ import {
   holdPartialCardFence,
   countClosedCards,
   receiptLabel,
+  hasAgentMovedOn,
 } from '../public/card-doc.js'
 import {
   cardFrameNonce,
@@ -89,6 +90,29 @@ test('fallback labels, stripping, partial fence hold, counts, and receipt text',
   assert.equal(holdPartialCardFence('Hello\n```card'), 'Hello')
   assert.equal(holdPartialCardFence('Hello\n```css'), 'Hello\n```css')
   assert.equal(receiptLabel('✓ Always allow reading mail'), 'Always allow reading mail')
+})
+
+test('hasAgentMovedOn keeps siblings open across card replies and owner messages until agent moves on', () => {
+  const base = [
+    { id: 'm1', author: 'ada', kind: 'message', text: 'Three cards' },
+    { id: 'm2', author: 'owner', kind: 'message', text: '✓ First', card_receipt: { card_id: 'm1:0', kind: 'reply' } },
+    { id: 'm3', author: 'ada', kind: 'message', text: 'Got First.', card_reply_to: 'm1' },
+    { id: 'm4', author: 'owner', kind: 'message', text: '✓ Second', card_receipt: { card_id: 'm1:1', kind: 'reply' } },
+    { id: 'm5', author: 'ada', kind: 'message', text: 'Got Second.', card_reply_to: 'm1' },
+    { id: 'm6', author: 'owner', kind: 'message', text: 'Typing my own note here' },
+    { id: 'm7', author: 'lin', kind: 'message', text: 'Another agent chiming in' },
+    { id: 'm8', author: 'ada', kind: 'system', text: 'System notice' },
+    { id: 'm9', author: 'ada', kind: 'message', text: 'Still typing…', streaming: true },
+  ]
+  assert.equal(hasAgentMovedOn(base, 'm1', 'ada'), false)
+
+  // A completed later message by ada without card_reply_to='m1' moves on.
+  const moved = [...base, { id: 'm10', author: 'ada', kind: 'message', text: 'Moving on to the new topic.' }]
+  assert.equal(hasAgentMovedOn(moved, 'm1', 'ada'), true)
+
+  // A card_reply_to pointing at a different message also counts as moving on for m1.
+  const otherCard = [...base, { id: 'm10', author: 'ada', kind: 'message', text: 'Answering m7 card', card_reply_to: 'm7' }]
+  assert.equal(hasAgentMovedOn(otherCard, 'm1', 'ada'), true)
 })
 
 test('card-host and card-frame CSP headers enforce opaque sandbox and strict nonce without unsafe-inline/eval', () => {

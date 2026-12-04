@@ -23,7 +23,7 @@ import { markdown, strip } from './markdown.js'
 import { replyVisuals } from './reply-visuals.js'
 import { stripVisualBlocks } from './visual-doc.js'
 import { replyCards, renderCard } from './reply-cards.js'
-import { stripCardBlocks, countClosedCards, receiptLabel } from './card-doc.js'
+import { stripCardBlocks, countClosedCards, receiptLabel, hasAgentMovedOn } from './card-doc.js'
 import { splitCards, plainWords } from './market-card.js'
 import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
@@ -1881,16 +1881,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       registry.emit('card.updated', { type: 'card.updated', thread: openNow.thread.id, card_id: cardId, card: response?.card })
       redraw()
     }
-    const movedOn = !mine && !m.streaming && (() => {
-      const idx = st.open.messages.findIndex((row) => row.id === m.id)
-      if (idx < 0) return false
-      for (let j = idx + 1; j < st.open.messages.length; j += 1) {
-        const later = st.open.messages[j]
-        if (!later || later.streaming || later.kind === 'system') continue
-        if (later.author === m.author) return true
-      }
-      return false
-    })()
+    const movedOn = !mine && !m.streaming && hasAgentMovedOn(st.open.messages, m.id, m.author)
     // An agent's images, inline visuals, and interactive cards sit where it wrote them; what has no
     // place in its words, and everything the owner attached, is drawn as files.
     const pictures = mine ? null : replyImages(m, viewKey, { streaming: Boolean(m.streaming) })

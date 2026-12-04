@@ -323,6 +323,23 @@ export function countClosedCards(text) {
   return count
 }
 
+// True when `author` has a later completed non-system message after `messageId`
+// that is not simply a response to a card from `messageId`. Matches
+// `lib/loam_cards.py:has_agent_moved_on`.
+export function hasAgentMovedOn(messages, messageId, author) {
+  if (!Array.isArray(messages) || !messageId || !author) return false
+  const idx = messages.findIndex((row) => row?.id === messageId)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j += 1) {
+    const later = messages[j]
+    if (!later || later.streaming || later.kind === 'system') continue
+    if (later.author !== author) continue
+    if (later.card_reply_to === messageId) continue
+    return true
+  }
+  return false
+}
+
 // Strip a single leading `✓ ` from receipt text so Markdown records stay readable
 // (`✓ Always allow`) while the app paints the green tick cleanly without doubling it.
 export function receiptLabel(text) {

@@ -496,6 +496,114 @@ def main() -> int:
                   and body_r["message"]["text"] == "✓ Allowed once"
                   and not cards.list_pending_cards(thread_id=btid, include_inline=False),
                   repr((code_c, code_r, body_r)))
+
+            # 11. Multi-card sibling lifecycle: answering one card + agent reply
+            #     leaves siblings open; owner typing a message does not expire them;
+            #     agent moving on to a non-card reply expires remaining siblings with 409.
+            class _DummySession:
+                id = "sess-cards-sibling-1"
+                provider = "claude-code"
+                model = "claude-opus-5-5"
+                seq = 1
+                last_activity = 0.0
+
+            class _DummyReply:
+                model = None
+
+                def __init__(self, text: str):
+                    self._text = text
+                    self.did = []
+                    self.events = []
+                    self.launched = []
+
+                def spoken(self) -> str:
+                    return self._text
+
+                def before(self) -> list:
+                    return []
+
+            smeta = threads.create("ada", "Sibling cards test")
+            stid = smeta["id"]
+            sm = threads.append(
+                stid, "ada",
+                "Three choices for today.\n\n"
+                "```card First\n<button data-reply='One'>One</button>\n```\n\n"
+                "```card Second\n<button data-reply='Two'>Two</button>\n```\n\n"
+                "```card Third\n<button data-reply='Three'>Three</button>\n```\n",
+                kind="bulletin",
+            )
+            cards.register_message_cards(stid, sm, unattended=True)
+            # Answer card 0 -> agent replies to that card receipt.
+            w = _FakeWriter()
+            await server.thread_card_action(stid, f"{sm['id']}:0", "respond",
+                                            {"action": "reply", "text": "One"}, w)
+            c0_code, c0_body = w.parsed()
+            r0_id = c0_body["message"]["id"]
+            t0 = bmod.loam_thread_engine.Turn(stid, "ada", 0, r0_id)
+            t0.read_through = r0_id
+            a0 = server.threads.post_reply(t0, _DummySession(), _DummyReply("Got One."), "claude-code", None, "done", mentions=False)
+            threads.clear_cache()
+            _, smsgs_after_0, _ = threads.read(stid)
+            a0_disk = next(m for m in smsgs_after_0 if m["id"] == a0["id"])
+            c1_after_0 = cards.find_inline_card(stid, f"{sm['id']}:1")
+            c2_after_0 = cards.find_inline_card(stid, f"{sm['id']}:2")
+            waiting_after_0 = {c.get("card_id") for c in cards.list_pending_cards(thread_id=stid)}
+            check("answering card 0 and agent reply preserves card_reply_to and leaves siblings 1 & 2 open",
+                  c0_code == 200
+                  and a0_disk.get("card_reply_to") == sm["id"]
+                  and c1_after_0["moved_on"] is False
+                  and c2_after_0["moved_on"] is False
+                  and f"{sm['id']}:1" in waiting_after_0
+                  and f"{sm['id']}:2" in waiting_after_0,
+                  repr((a0_disk.get("card_reply_to"), c1_after_0["moved_on"], c2_after_0["moved_on"], waiting_after_0)))
+
+            # Answer card 1 after agent's reply -> succeeds with 200, and steered sibling keeps card 2 open.
+            w = _FakeWriter()
+            await server.thread_card_action(stid, f"{sm['id']}:1", "respond",
+                                            {"action": "reply", "text": "Two"}, w)
+            c1_code, c1_body = w.parsed()
+            r1_id = c1_body["message"]["id"]
+            t1 = bmod.loam_thread_engine.Turn(stid, "ada", 0, r0_id)
+            t1.steered_messages.append(r1_id)
+            t1.read_through = r1_id
+            a1 = server.threads.post_reply(t1, _DummySession(), _DummyReply("Got Two as well."), "claude-code", None, "done", mentions=False)
+            c2_after_1 = cards.find_inline_card(stid, f"{sm['id']}:2")
+            check("card 1 stays answerable after agent reply and second card reply keeps card 2 open",
+                  c1_code == 200
+                  and a1.get("card_reply_to") == sm["id"]
+                  and c2_after_1["moved_on"] is False,
+                  repr((c1_code, a1.get("card_reply_to"), c2_after_1["moved_on"])))
+
+            # Owner typing their own message in the thread does NOT expire card 2.
+            owner_note = server.threads.post_person(stid, "Let's switch topics after this.")
+            c2_after_owner = cards.find_inline_card(stid, f"{sm['id']}:2")
+            check("owner typing a regular message does not expire remaining sibling card",
+                  c2_after_owner["moved_on"] is False,
+                  repr(c2_after_owner["moved_on"]))
+
+            # Agent moving on by answering the owner's regular message DOES expire card 2 with 409.
+            t_move = bmod.loam_thread_engine.Turn(stid, "ada", 0, owner_note["id"])
+            t_move.read_through = owner_note["id"]
+            a_move = server.threads.post_reply(t_move, _DummySession(), _DummyReply("Sure, moving on to the new topic."), "claude-code", None, "done", mentions=False)
+            c2_moved = cards.find_inline_card(stid, f"{sm['id']}:2")
+            w = _FakeWriter()
+            await server.thread_card_action(stid, f"{sm['id']}:2", "respond",
+                                            {"action": "reply", "text": "Three"}, w)
+            c2_code, _ = w.parsed()
+            check("agent's non-card reply moves on, clears waiting, and rejects card 2 with 409",
+                  not a_move.get("card_reply_to")
+                  and c2_moved["moved_on"] is True
+                  and c2_code == 409
+                  and f"{sm['id']}:2" not in {c.get("card_id") for c in cards.list_pending_cards(thread_id=stid)},
+                  repr((a_move.get("card_reply_to"), c2_moved["moved_on"], c2_code)))
+
+            # Steered regular owner message inside a card-answer turn also counts as moving on.
+            t_mixed = bmod.loam_thread_engine.Turn(stid, "ada", 0, r1_id)
+            t_mixed.steered_messages.append(owner_note["id"])
+            t_mixed.read_through = owner_note["id"]
+            check("card turn that also steered a regular owner message does not get card_reply_to",
+                  server.threads._card_reply_to(t_mixed) is None,
+                  repr(server.threads._card_reply_to(t_mixed)))
         finally:
             ok_srv.close()
             bad_srv.close()

@@ -128,8 +128,11 @@ after its run has ended. Secrets saved via `saveKey` go straight to
 **Settings › Connections › API keys** (`0600`, supporting both known/plugin
 providers with checks and ad-hoc custom saved keys) and never enter the thread
 record, prompts, transcripts, or logs. Answering folds the card away, a later
-message from the same agent retires earlier unanswered cards, and the composer
-is never blocked. Unattended cards (from wakes, crons, or when no one is
+message from the same agent that is not answering a card from that same
+message retires earlier unanswered cards (so sibling cards in one message stay
+open through the agent's replies to them, and the owner typing in the thread
+does not expire them either), and the composer is never blocked. Unattended
+cards (from wakes, crons, or when no one is
 watching the thread) and plugin-raised pending cards (`/v1/cards`) also wait in
 **Settings › Notifications** with one push notification; answering in either
 place clears both over SSE (`card.updated`). See `loam-inline-cards`.

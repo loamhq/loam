@@ -227,6 +227,8 @@ class Turn:
         # Inputs steered into this turn while it ran (their input ids),
         # settled with its own when it ends; and how it ended, for that.
         self.carried: list[str] = []
+        self.steered_messages: list[str] = []
+        self.steered_results: bool = False
         self.sent = False
         self.posted = False
         self.completed = False
@@ -1576,6 +1578,9 @@ class ThreadEngine:
             if heard:
                 live.read_through = heard[-1]
                 turn.setdefault("steered", []).extend(heard)
+                live.steered_messages.extend(heard)
+            if results:
+                live.steered_results = True
             if steered_auto_title:
                 live.auto_title = True
             # On disk the steered inputs are the turn in flight's now, settled
@@ -2254,6 +2259,11 @@ class ThreadEngine:
                 accepted = seq is not None
             if accepted:
                 turn.carried.extend(steer["inputs"])
+                turn.steered_messages.extend(steer.get("messages") or [])
+                if any(entries.get(i, {}).get("kind") == "result"
+                       or str(entries.get(i, {}).get("reason") or "").startswith("job:")
+                       for i in (steer.get("inputs") or [])):
+                    turn.steered_results = True
                 if steer.get("auto_title"):
                     turn.auto_title = True
             else:
@@ -2549,6 +2559,7 @@ class ThreadEngine:
                     if restore and restore["messages"]:
                         turn.read_through = restore["messages"][-1]
                         self.turns[turn.key].setdefault("steered", []).extend(restore["messages"])
+                        turn.steered_messages.extend(restore["messages"])
                     continue
                 if kind == "rate_limit_event":
                     info = event.get("rate_limit_info") or event.get("rate_limit")
@@ -3274,6 +3285,48 @@ class ThreadEngine:
         self.handoffs.arm(turn.key, due)
         return due
 
+    def _card_reply_to(self, turn: Turn, steered: list[str] | None = None) -> str | None:
+        """Return the agent's own message id when ``turn`` is answering one or
+        more inline cards from that message (and not a non-card owner message
+        or job result), so sibling cards in that message stay open."""
+        if turn.note or getattr(turn, "steered_results", False):
+            return None
+        trigger_id = _turn_message_id(turn.reason)
+        if not trigger_id:
+            return None
+        try:
+            _, msgs, _ = threads.read(turn.thread_id)
+        except threads.ThreadError:
+            return None
+        import loam_cards  # noqa: PLC0415
+        by_id = {m.get("id"): m for m in msgs if m.get("id")}
+        trigger = by_id.get(trigger_id)
+        if not trigger or not threads.is_owner(trigger.get("author")):
+            return None
+        source_id = loam_cards.card_source_message_id(trigger)
+        if not source_id:
+            return None
+        source = by_id.get(source_id)
+        if not source or source.get("author") != turn.persona:
+            return None
+        steered_ids = set(steered or ()) | set(getattr(turn, "steered_messages", ()) or ())
+        trig_num = threads._num(trigger_id)
+        through_num = threads._num(turn.read_through) if turn.read_through else 0
+        for m in msgs:
+            mid = m.get("id")
+            if not mid or m.get("kind") == "system" or m.get("author") == turn.persona:
+                continue
+            in_window = through_num >= trig_num and trig_num < threads._num(mid) <= through_num
+            if mid in steered_ids:
+                if not threads.is_owner(m.get("author")):
+                    return None
+                if loam_cards.card_source_message_id(m) != source_id:
+                    return None
+            elif in_window and threads.is_owner(m.get("author")):
+                if loam_cards.card_source_message_id(m) != source_id:
+                    return None
+        return source_id
+
     def post_reply(self, turn: Turn, session, reply: "Reply", engine: str,
                    model: str | None, why: str, mentions: bool = True) -> dict:
         """One reply into the readable record, its full steps beside it, and
@@ -3292,6 +3345,9 @@ class ThreadEngine:
         active = self.turns.get(turn.key) or {}
         if active.get("steered"):
             extra["steered"] = active.pop("steered")
+        card_reply_to = self._card_reply_to(turn, extra.get("steered"))
+        if card_reply_to:
+            extra["card_reply_to"] = card_reply_to
         used = used_model(reply, session, model)
         if used:
             extra["model"] = used

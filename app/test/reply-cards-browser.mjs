@@ -121,7 +121,7 @@ async function startHarness(traps) {
     return msg
   }
 
-  function addAgentMessage(text) {
+  function addAgentMessage(text, extra = {}) {
     const msg = {
       id: `m${++state.seq}`,
       author: 'ada',
@@ -130,6 +130,20 @@ async function startHarness(traps) {
       text,
       engine: 'claude',
       model: 'claude-sonnet-4-6',
+      ...extra,
+    }
+    state.messages.push(msg)
+    broadcast(state.threadStreams, { type: 'message.done', thread: threadId, message: msg })
+    return msg
+  }
+
+  function addOwnerMessage(text) {
+    const msg = {
+      id: `m${++state.seq}`,
+      author: 'owner',
+      at: new Date().toISOString(),
+      kind: 'message',
+      text,
     }
     state.messages.push(msg)
     broadcast(state.threadStreams, { type: 'message.done', thread: threadId, message: msg })
@@ -311,6 +325,7 @@ async function startHarness(traps) {
     threadId,
     state,
     addAgentMessage,
+    addOwnerMessage,
     publishCard,
     async close() {
       for (const r of [...state.threadStreams, ...state.listStreams]) { try { r.end() } catch {} }
@@ -644,8 +659,85 @@ try {
   }
   console.log('PASS  6. live_theme_dark_light_sync_and_44px_touch_targets')
 
+  // 7. No blank boxes while loading + answering one card leaves siblings open
+  //    through the agent's card reply and owner messages until agent moves on.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  let holdFrame = true
+  const releaseFrames = []
+  const routeHandler = async (route) => {
+    if (holdFrame) {
+      await new Promise((resolve) => releaseFrames.push(resolve))
+    }
+    await route.continue().catch(() => {})
+  }
+  await page.route('**/card-frame.html*', routeHandler)
+  const trioMsg = harness.addAgentMessage([
+    'Three sibling cards to answer one at a time:',
+    '',
+    '```card First sibling',
+    '<div class="ask">First choice</div><div class="btns"><button class="btn primary" data-reply="Alpha">Alpha</button></div>',
+    '```',
+    '',
+    '```card Second sibling',
+    '<div class="ask">Second choice</div><div class="btns"><button class="btn primary" data-reply="Beta">Beta</button></div>',
+    '```',
+    '',
+    '```card Third sibling',
+    '<div class="ask">Third choice</div><div class="btns"><button class="btn primary" data-reply="Gamma">Gamma</button></div>',
+    '```',
+  ].join('\n'))
+
+  const s0 = `[data-card-id="${trioMsg.id}:0"]`
+  const s1 = `[data-card-id="${trioMsg.id}:1"]`
+  const s2 = `[data-card-id="${trioMsg.id}:2"]`
+  await page.waitForSelector(s0, { state: 'attached', timeout: 8000 })
+  await page.waitForSelector(s2, { state: 'attached', timeout: 8000 })
+  const loadingState = await page.evaluate(([a, b, c]) => [a, b, c].map((sel) => {
+    const el = document.querySelector(sel)
+    const r = el?.getBoundingClientRect()
+    return { loading: el?.classList.contains('loading'), h: Math.round(r?.height ?? -1), opacity: el ? getComputedStyle(el).opacity : null }
+  }), [s0, s1, s2])
+  for (const row of loadingState) {
+    assert.equal(row.loading, true, `Expected loading class while frame loads: ${JSON.stringify(row)}`)
+    assert.equal(row.h, 0, `Loading card must not draw a fixed-height blank box: ${JSON.stringify(row)}`)
+    assert.equal(row.opacity, '0', `Loading card must stay invisible until sized: ${JSON.stringify(row)}`)
+  }
+
+  holdFrame = false
+  while (releaseFrames.length) releaseFrames.shift()()
+  await cardInnerFrame(page, s0)
+  await cardInnerFrame(page, s1)
+  await cardInnerFrame(page, s2)
+  await page.unroute('**/card-frame.html*', routeHandler)
+  await waitUntil(async () => !(await page.locator(s0).evaluate((el) => el.classList.contains('loading'))), 'trio card 0 revealed')
+  await waitUntil(async () => !(await page.locator(s2).evaluate((el) => el.classList.contains('loading'))), 'trio card 2 revealed')
+
+  // Answer card 0, then agent replies to card 0 (`card_reply_to: trioMsg.id`) -> cards 1 & 2 stay open!
+  await page.locator(s0).scrollIntoViewIfNeeded()
+  await clickInCard(page, s0, 'button[data-reply="Alpha"]')
+  await waitUntil(async () => (await page.locator(s0).getAttribute('data-card-state')) === 'answered', 'trio card 0 answered')
+  harness.addAgentMessage('Got Alpha — the other two cards are still waiting.', { card_reply_to: trioMsg.id })
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator(s1).getAttribute('data-card-state'), 'open', 'Sibling card 1 must stay open after card reply')
+  assert.equal(await page.locator(s2).getAttribute('data-card-state'), 'open', 'Sibling card 2 must stay open after card reply')
+
+  // Answer card 1 -> succeeds! Then owner types a message -> card 2 STILL stays open!
+  await page.locator(s1).scrollIntoViewIfNeeded()
+  await clickInCard(page, s1, 'button[data-reply="Beta"]')
+  await waitUntil(async () => (await page.locator(s1).getAttribute('data-card-state')) === 'answered', 'trio card 1 answered')
+  harness.addAgentMessage('Got Beta too.', { card_reply_to: trioMsg.id })
+  harness.addOwnerMessage('Actually let us talk about something else.')
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator(s2).getAttribute('data-card-state'), 'open', 'Owner typing must not expire sibling card 2')
+
+  // Agent moves on (no card_reply_to) -> card 2 marks stale!
+  harness.addAgentMessage('Sure, moving on to the new topic.')
+  await waitUntil(async () => (await page.locator(s2).getAttribute('data-card-state')) === 'stale', 'sibling card 2 expires when agent moves on')
+  console.log('PASS  7. siblings_stay_open_across_card_replies_and_no_blank_loading_frames')
+
   await ctx.close()
-  console.log('\nALL 6 CHROMIUM CARD CHECKS PASSED')
+  console.log('\nALL 7 CHROMIUM CARD CHECKS PASSED')
 } finally {
   await browser.close()
   await harness.close()
