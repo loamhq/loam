@@ -71,14 +71,19 @@ try {
     assert.deepEqual(live, [['Team room', 'Pinned three', 'Newest pinned', 'Pinned two'], ['Team room', 'An ordinary thread']], `${width}: after live activity`)
     await page.screenshot({ path: path.join(out, `standing-first-live-${width}.png`) })
     const plain = page.locator('[data-pin-row="plain"]')
+    assert.equal(await page.locator('.tt-row-pin').count(), 0, `${width}: no hover pin button on thread rows`)
     for (const pinned of [true, false]) {
       const action = pinned ? 'Pin thread' : 'Unpin thread'
       if (width === 390) {
         await plain.locator('.tt-row').dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 20, clientY: 20 })
         await page.getByRole('menuitem', { name: action, exact: true }).click()
+      } else if (pinned) {
+        await plain.locator('.tt-row').click({ button: 'right' })
+        await page.getByRole('menuitem', { name: action, exact: true }).click()
       } else {
-        await plain.locator('.tt-row-pin').focus()
-        await plain.locator('.tt-row-pin').press('Enter')
+        await plain.locator('.tt-row').focus()
+        await plain.locator('.tt-row').press('Shift+F10')
+        await page.getByRole('menuitem', { name: action, exact: true }).click()
       }
       await page.waitForFunction(want => {
         const group = document.querySelector('[data-pin-row="plain"]')?.closest('.tt-section')
