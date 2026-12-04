@@ -445,6 +445,17 @@ def runtime_findings(project, models: list | None = None) -> list[str]:
                        f"in the models `agy models` lists; a job on the built-in "
                        f"model would be refused at launch.")
         return out
+    if value == "opencode":
+        import loam_opencode as opencode  # noqa: PLC0415
+        out = []
+        if not Path(opencode.OPENCODE).exists():
+            out.append(f"{opencode.OPENCODE} is missing; no OpenCode job can start.")
+        pinned = (os.environ.get("LOAM_OPENCODE_ENGINEER_MODEL") or "").strip()
+        listed = opencode.read_models() if models is None else models
+        if pinned and listed and not any(m.get("id") == pinned for m in listed):
+            out.append(f"`{pinned}` (LOAM_OPENCODE_ENGINEER_MODEL) is not in "
+                       f"OpenCode's listed models.")
+        return out
     if value != "codex":
         return []
     import loam_codex  # noqa: PLC0415

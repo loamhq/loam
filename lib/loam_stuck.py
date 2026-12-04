@@ -45,6 +45,21 @@ def codex_busy(event: dict) -> str | None:
     return str(item.get("command") or "a command")
 
 
+def opencode_busy(event: dict) -> str | None:
+    """What OpenCode's last SSE event says is running, or None."""
+    if event.get("type") != "message.part.updated":
+        return None
+    props = event.get("properties") if isinstance(event.get("properties"), dict) else {}
+    part = props.get("part") if isinstance(props.get("part"), dict) else {}
+    if part.get("type") != "tool":
+        return None
+    state = part.get("state") if isinstance(part.get("state"), dict) else {}
+    if state.get("status") not in ("pending", "running"):
+        return None
+    inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+    return str(inp.get("command") or part.get("tool") or "a tool")
+
+
 def read_stops(job_dir: Path) -> list[dict]:
     try:
         lines = (job_dir / RECORD).read_text(encoding="utf-8").splitlines()

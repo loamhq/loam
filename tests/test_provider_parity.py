@@ -182,6 +182,12 @@ def lanes_cases() -> None:
     check("lanes: wakes and crons run on every provider, nothing not honoured",
           all(got[p] == (p, []) for p in ("claude-code", "codex", "antigravity", "opencode")),
           got)
+    import loam_engineer as eng  # noqa: PLC0415
+    check("lanes: engineers and reviewer support all four providers",
+          loam_profile.ENGINEER_PROVIDERS == ("claude-code", "codex", "antigravity", "opencode")
+          and loam_profile.REVIEWER_PROVIDERS == loam_profile.ENGINEER_PROVIDERS
+          and eng.RUNTIMES == ("claude", "codex", "antigravity", "opencode"),
+          (loam_profile.ENGINEER_PROVIDERS, loam_profile.REVIEWER_PROVIDERS, eng.RUNTIMES))
     wake = (AGENTS / "bin" / "wake").read_text()
     check("lanes: bin/wake takes the lane's provider for the lock and the log line",
           '"engine": LANE_PROVIDER' in wake and 'setdefault("provider", LANE_PROVIDER)' in wake)

@@ -487,7 +487,7 @@ async def main():
               "Claude Code and its built-in model by default",
               status == 200 and body["engineers"][0]["project"] == "Loam"
               and rows["Loam"]["providers"] == rows["webapp"]["providers"]
-              == ["claude-code", "codex", "antigravity"]
+              == ["claude-code", "codex", "antigravity", "opencode"]
               and rows["Loam"]["effective"]["provider"] == "claude-code"
               and rows["Loam"]["effective"]["source"] == "automatic"
               and rows["Loam"]["effective"]["model"] == eng.ENGINEER_MODEL, body)
@@ -652,16 +652,58 @@ async def main():
 
         # A reviewer model must appear in the selected provider's catalog.
         import loam_antigravity as agy_mod  # noqa: PLC0415
+        import loam_opencode as oc_mod  # noqa: PLC0415
         import time as _time  # noqa: PLC0415
         saved_login = agy_mod._login_cache
+        saved_oc_login = oc_mod._login_cache
         agy_mod._login_cache = (_time.monotonic() + 3600, agy_mod._login_key(), {"models": [
             {"id": "gemini-4-hydrogen-high"}, {"id": "claude-opus-5-5-high"}]})
-        connected.update(("codex", "antigravity"))
+        oc_models = [
+            {"id": "opencode-go/model-var", "name": "Model Var", "efforts": ["low", "high"], "default": True},
+            {"id": "fireworks-ai/accounts/fireworks/models/model-plain", "name": "Model Plain", "efforts": []},
+        ]
+        oc_mod._login_cache = (_time.monotonic() + 3600, oc_mod._login_key(), {
+            "connected": True, "reason": None,
+            "opencode_providers": ["opencode-go", "fireworks-ai"],
+            "models": oc_models, "default_model": "opencode-go/model-var",
+        })
+        connected.update(("codex", "antigravity", "opencode"))
         try:
             status, body = await http(port, "GET", "/v1/system/reviewer")
-            check("the reviewer supports all three providers and keeps Claude Code",
-                  status == 200 and body["providers"] == ["claude-code", "codex", "antigravity"]
+            check("the reviewer supports all four providers and keeps Claude Code",
+                  status == 200 and body["providers"] == ["claude-code", "codex", "antigravity", "opencode"]
                   and body["effective"]["provider"] == "claude-code", body)
+            status, body = await http(port, "PATCH", "/v1/engineers/Loam",
+                                      {"provider": "opencode"})
+            row_oc = next((r for r in body.get("engineers", []) if r["project"] == "Loam"), {})
+            check("Loam engineer on OpenCode: picks connected backend default model",
+                  status == 200 and row_oc.get("effective", {}).get("provider") == "opencode"
+                  and row_oc.get("effective", {}).get("model") == "opencode-go/model-var"
+                  and eng.platform_project().runtime == "opencode", row_oc)
+            status, body = await http(port, "PATCH", "/v1/engineers/Loam",
+                                      {"effort": "high",
+                                       "tiers": {"quick": "fireworks-ai/accounts/fireworks/models/model-plain"}})
+            check("OpenCode engineer accepts valid variant and tier model",
+                  status == 200 and eng.tier_models(eng.platform_project())["quick"]
+                  == "fireworks-ai/accounts/fireworks/models/model-plain", body)
+            status, body = await http(port, "PATCH", "/v1/engineers/Loam",
+                                      {"model": "fireworks-ai/accounts/fireworks/models/model-plain"})
+            check("switching OpenCode engineer to model without variants clears stale effort",
+                  status == 200 and eng.engineer_choice(eng.platform_project())["effort"] is None, body)
+            await http(port, "PATCH", "/v1/engineers/Loam", {"provider": None})
+            status, body = await http(port, "PATCH", "/v1/system/reviewer",
+                                      {"provider": "opencode"})
+            check("reviewer on OpenCode: picks connected backend default model",
+                  status == 200 and body["provider"] == "opencode"
+                  and body["effective"] == {"provider": "opencode",
+                                            "model": "opencode-go/model-var",
+                                            "effort": None}, body)
+            status, body = await http(port, "PATCH", "/v1/system/reviewer",
+                                      {"effort": "high"})
+            status2, body2 = await http(port, "PATCH", "/v1/system/reviewer",
+                                        {"model": "fireworks-ai/accounts/fireworks/models/model-plain"})
+            check("reviewer on OpenCode clears incompatible effort on model change",
+                  status == 200 and status2 == 200 and body2["effective"]["effort"] is None, (body, body2))
             status, body = await http(port, "PATCH", "/v1/system/reviewer",
                                       {"provider": "antigravity"})
             check("provider antigravity: gemini-4-hydrogen-high, no effort, the "
@@ -690,8 +732,9 @@ async def main():
                   and profile.reviewer_stored() == {"provider": "claude-code"}
                   and profile.reviewer_choice("fable") == ("fable", None), out)
         finally:
-            connected.difference_update(("codex", "antigravity"))
+            connected.difference_update(("codex", "antigravity", "opencode"))
             agy_mod._login_cache = saved_login
+            oc_mod._login_cache = saved_oc_login
             profile.update_reviewer({"provider": None}, server.profile_check)
         status, body = await http(port, "PATCH", "/v1/system/reviewer",
                                   {"schedule": "daily at 04:20 PT"})

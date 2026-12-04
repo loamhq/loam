@@ -165,9 +165,10 @@ def main() -> int:
         # --- refusals: every one is a line in the failure log
         refusals_reach_the_failure_log(rv, tmp, check)
 
-        # Run on Antigravity
+        # Run on Antigravity, Codex, and OpenCode
         on_antigravity(rv, tmp, check)
         on_codex(rv, tmp, check)
+        on_opencode(rv, tmp, check)
 
         print(f"\n{'ALL PASSED' if not failures else f'{failures} FAILED'}")
         return 1 if failures else 0
@@ -428,6 +429,79 @@ def on_codex(rv, tmp: Path, check) -> None:
               and record["codex_usage"]["output_tokens"] == 21
               and Path(record["delivered"]).read_text().endswith("One scoped note\n"),
               "Codex records its usage and delivers its note through the usual inbox")
+
+
+def on_opencode(rv, tmp: Path, check) -> None:
+    def launch(**kwargs):
+        servers = kwargs["mcp_servers"]
+        check(kwargs["disable_builtin_tools"] is True
+              and kwargs["allow_approvals"] is False
+              and kwargs["ephemeral"] is True
+              and kwargs["agent"] == "loam-reviewer"
+              and kwargs["model"] == "fireworks-ai/accounts/fireworks/models/test-model"
+              and Path(kwargs["cwd"]) == kwargs["job_dir"] / "opencode"
+              and Path(kwargs["instructions_file"]).is_file()
+              and "restricted agent `loam-reviewer`" in Path(kwargs["instructions_file"]).read_text(),
+              "OpenCode starts the restricted reviewer agent with built-in tools disabled and approvals rejected")
+        files_env = servers["files"]["env"]
+        check({"files", "history"} <= set(servers)
+              and files_env["LOAM_REVIEWER_MEMORY"] == str(rv.MEMORY.resolve())
+              and files_env["LOAM_REVIEWER_OUTBOX"] == str((kwargs["job_dir"] / "outbox").resolve())
+              and files_env["LOAM_FILES_EXCLUDE"] == str(rv.VAULT / "15_CONVERSATIONS"),
+              "OpenCode reviewer receives scoped files (memory/outbox, excluding 15_CONVERSATIONS) and history MCP")
+        overlay = rv.opencode_job.reviewer_overlay(kwargs["instructions_file"], servers, kwargs["agent"])
+        check(overlay["permission"]["*"] == "deny"
+              and overlay["permission"]["files_*"] == "allow"
+              and overlay["permission"]["history_*"] == "allow"
+              and overlay["agent"]["loam-reviewer"]["permission"] == overlay["permission"],
+              "OpenCode reviewer overlay denies all tools by default and allows only MCP prefixes")
+        outbox = kwargs["job_dir"] / "outbox" / "alpha"
+        outbox.mkdir(parents=True, exist_ok=True)
+        (outbox / "opencode-finding.md").write_text("# OpenCode finding\n\nOne scoped note\n")
+        (rv.MEMORY / "alpha.md").write_text("reviewed by opencode\n")
+        result = rv.opencode_job.Run(model=kwargs["model"])
+        result.session_id = "ses_review_fixture"
+        result.turns = 1
+        result.read_event({"type": "message.part.updated", "properties": {
+            "part": {"id": "p1", "sessionID": "ses_review_fixture", "type": "step-finish",
+                     "tokens": {"input": 120, "output": 30, "reasoning": 5, "cache": {"read": 40}},
+                     "cost": 0.0012}}})
+        result.seen_idle = True
+        result.finalize()
+        return 0, result, False
+
+    with patch.multiple(rv, PROVIDER="opencode",
+                        MODEL="fireworks-ai/accounts/fireworks/models/test-model",
+                        EFFORT=None, RUNS=tmp / "opencode-runs"), \
+            patch.object(rv.opencode_job, "run", launch):
+        check(rv.run("alpha") == 0, "OpenCode finishes a review through the shared launcher")
+        record = json.loads(next(rv.RUNS.glob("*/run.json")).read_text())
+        check(record["provider"] == "opencode" and record["outcome"] == "completed"
+              and record["session_id"] == "ses_review_fixture"
+              and record["api_turns"] == 1
+              and record["total_cost_usd"] == 0.0012
+              and record["opencode_usage"]["input_tokens"] == 120
+              and record["opencode_usage"]["output_tokens"] == 35
+              and record["opencode_usage"]["reasoning_tokens"] == 5
+              and Path(record["delivered"]).read_text().endswith("One scoped note\n"),
+              "OpenCode records tokens, cost, session, and delivers its note through the usual inbox")
+
+    def launch_refused(**kwargs):
+        result = rv.opencode_job.Run(model=kwargs["model"])
+        result.set_error("401 Invalid API key", status_code=401)
+        result.finalize()
+        return 1, result, False
+
+    with patch.multiple(rv, PROVIDER="opencode",
+                        MODEL="fireworks-ai/accounts/fireworks/models/test-model",
+                        EFFORT=None, RUNS=tmp / "opencode-refused-runs"), \
+            patch.object(rv.opencode_job, "run", launch_refused):
+        check(rv.run("alpha") == 4, "refused OpenCode key fails the review with exit 4")
+        record = json.loads(next(rv.RUNS.glob("*/run.json")).read_text())
+        check(record.get("stage") == "account_refused"
+              and record["outcome"].startswith("account_refused (opencode:")
+              and "Settings › Connections" in record["outcome"],
+              "refused OpenCode key records account_refused with actionable guidance")
 
 
 if __name__ == "__main__":

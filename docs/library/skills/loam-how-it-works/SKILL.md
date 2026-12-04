@@ -230,7 +230,8 @@ Gemini or OpenCode — or the first connected provider when set to automatic.
 When an engineer job briefed from a wake or cron finishes, Loam resumes the
 asking session on any of those four providers (falling back to a fresh run
 carrying the brief when the session cannot be resumed).
-The nightly reviewer and engineer jobs can use Claude, ChatGPT or Gemini.
+The nightly reviewer and engineer jobs can also use any of the four connected
+providers — Claude, ChatGPT, Gemini or OpenCode.
 
 **Notifications.** The owner manages enabled devices and the account-wide level in Settings › Notifications: **Everything** (default — automatic push notifications on every finished agent reply or post in a thread, plus explicit agent `notify` calls), **Up to my agents** (no automatic reply notifications; explicit agent `notify` calls only), or **Off**. Every agent can call `mcp__engineer__notify` (or `bin/notify`) to send a push notification linking to a thread or vault file; notifications targeting a thread the owner currently has open and visible on a device are suppressed on that device.
 
@@ -411,11 +412,12 @@ as if the branch had failed.
 
 When a shell command takes time, its engineer gets control back in the same
 job without the command being killed, and can check its output, keep waiting,
-or stop it through the returned handle. Antigravity and Claude Code detach a
-still-running foreground command after about ten minutes through
+or stop it through the returned handle. Antigravity, Claude Code and OpenCode
+detach a still-running foreground command after about ten minutes through
 `engineer-bash` and keep its full output in job scratch (Antigravity also
 streams output under a background task ID during those ten minutes, then hands
-back the detached handle so waiting never stalls). Codex uses resumable
+back the detached handle so waiting never stalls; OpenCode raises its bash tool
+timeout past that ten-minute handoff). Codex uses resumable
 `unified_exec` sessions that return a terminal handle within seconds, with its
 blocking clock-sleep tool turned off; a Codex engineer can tee a verbose build
 into scratch to keep its full log. No timer kills an engineer’s command. A
