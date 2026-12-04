@@ -27,6 +27,7 @@ const segment = value => encodeURIComponent(value)
 export function pluginData(request) {
   return { request,
     agentSettings: { get: (plugin, agent) => request('GET', `/plugins/${segment(plugin)}/agents${agent ? `/${segment(agent)}` : ''}`), patch: (plugin, agent, values) => request('PATCH', `/plugins/${segment(plugin)}/agents/${segment(agent)}`, { values }) },
+    state: { get: plugin => request('GET', `/plugins/${segment(plugin)}/data`), put: (plugin, value, options) => request('PUT', `/plugins/${segment(plugin)}/data`, options && Object.hasOwn(options, 'base_revision') ? { value, base_revision: options.base_revision } : { value }) },
     threads: { list: () => request('GET', '/threads?archived=1'), get: id => request('GET', `/threads/${segment(id)}`), create: body => request('POST', '/threads', body), patch: (id, body) => request('PATCH', `/threads/${segment(id)}`, body) },
     messages: { parts: messageSegments, list: (id, query = '') => request('GET', `/threads/${segment(id)}/messages${query ? `?${query}` : ''}`), send: (id, body) => request('POST', `/threads/${segment(id)}/messages`, body) },
     files: { read: (root, path) => request('GET', `/files/read?${new URLSearchParams({ root, path })}`), write: body => request('PUT', '/files/text', body), list: (root, path = '') => request('GET', `/files/list?${new URLSearchParams({ root, path })}`) },

@@ -342,12 +342,13 @@ export function createApp({
       return await relayJson(res, method, target, ['POST', 'PUT'].includes(method) ? await readBody(req) : undefined, { signal: AbortSignal.timeout(30000) })
     }
     const pluginSettings = /^\/plugins\/[^/]+\/settings$/.test(rest)
+    const pluginState = /^\/plugins\/[^/]+\/data$/.test(rest)
     const pluginSecret = /^\/plugins\/[^/]+\/secrets(?:\/[^/]+)?$/.test(rest)
     const secretCheck = /^\/plugins\/[^/]+\/secrets\/[^/]+\/check$/.test(rest)
-    if (pluginSettings || pluginSecret || secretCheck) {
+    if (pluginSettings || pluginState || pluginSecret || secretCheck) {
       if (rest.split('/').some(part => /[/\\\x00]/.test(dec(part)))) return sendJson(res, 400, { error: 'Invalid plugin setting path.' })
-      const allowed = pluginSettings ? ['GET', 'PATCH'] : secretCheck ? ['POST'] : rest.endsWith('/secrets') ? ['GET'] : ['PUT', 'DELETE']
-      if (!allowed.includes(method)) return sendJson(res, 405, { error: 'This operation is not available for plugin settings.' })
+      const allowed = pluginSettings ? ['GET', 'PATCH'] : pluginState ? ['GET', 'PUT'] : secretCheck ? ['POST'] : rest.endsWith('/secrets') ? ['GET'] : ['PUT', 'DELETE']
+      if (!allowed.includes(method)) return sendJson(res, 405, { error: pluginState ? 'Use GET or PUT for plugin data.' : 'This operation is not available for plugin settings.' })
       const target = '/v1' + rest.split('/').map(part => encodeURIComponent(dec(part))).join('/')
       return await relayJson(res, method, target + by, ['POST', 'PATCH', 'PUT'].includes(method) ? await readBody(req) : undefined)
     }

@@ -3903,6 +3903,21 @@ class Server:
                 else:
                     raise BrokerError(405, "GET or PATCH a plugin's settings")
                 writer.write(response(200, body, nocache))
+            elif tail[1:] == ["data"]:
+                # Small per-owner synced JSON state (`_data/<id>/state.json`).
+                pid = tail[0]
+                if method == "GET":
+                    body = await asyncio.to_thread(loam_plugins.plugin_state, pid)
+                elif method == "PUT":
+                    if not isinstance(payload, dict) or "value" not in payload:
+                        raise BrokerError(400, "the body is {\"value\": {...}}")
+                    body = await asyncio.to_thread(
+                        loam_plugins.set_plugin_state, pid, payload["value"],
+                        base_revision=payload.get("base_revision"),
+                        has_base="base_revision" in payload)
+                else:
+                    raise BrokerError(405, "use GET or PUT for plugin data")
+                writer.write(response(200, body, nocache))
             elif tail[1:2] == ["agents"] and len(tail) in (2, 3):
                 # Expose the plugin's per-agent values on the agent profile.
                 pid = tail[0]

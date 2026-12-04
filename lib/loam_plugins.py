@@ -57,8 +57,8 @@ MEMORY = ("none", "read", "write")
 # warning, not refused: a place may be newer than this host.
 PLACES = (
     "rail.section", "rail.action", "app.overlay", "settings.section",
-    "thread.list.decoration", "thread.list.action",
-    "thread.header.action", "thread.kind", "message.renderer",
+    "thread.list.decoration", "thread.list.action", "thread.list.group",
+    "thread.menu.item", "thread.header.action", "thread.kind", "message.renderer",
     "message.footer.action", "composer.tool", "files.viewer", "files.action", "files.root",
     "files.share",
     "activity.kind", "apps.source", "apps.icon", "thread.list.line", "command",
@@ -109,6 +109,11 @@ OPTIONS_MAX, CHOICES_MIN, CHOICES_MAX, OPTION_ID_MAX, LABEL_MAX = 8, 2, 8, 48, 8
 # text value at most 200 characters.
 AGENT_SETTINGS_MAX, AGENT_CHOICES_MAX, AGENT_TEXT_MAX = 16, 100, 200
 AGENTS_FILE = "agents.json"
+# Small per-owner synced JSON state for page plugins (2026-12-04; stored in
+# Yours' `_data/<id>/state.json` outside the plugin folder, so updates preserve
+# it and autocommit keeps its history).
+STATE_FILE = "state.json"
+STATE_MAX_BYTES = 65536
 # Which options the core page draws, and the choices it knows for each, are
 # loam-ui's table (`coreOptions` in public/theme-css.js), read from that file
 # each time (`core_options`), never copied here: a copy went stale on
@@ -2949,3 +2954,77 @@ def profile_rows(agent: str) -> list[dict]:
                     "places": row.get("places") or [], "fields": fields,
                     "values": _filled(fields, stored if isinstance(stored, dict) else {})})
     return out
+
+
+def state_path(pid: str) -> Path:
+    return yours_root() / DATA_DIR / pid / STATE_FILE
+
+
+def _read_state(pid: str) -> tuple[dict, str | None]:
+    path = state_path(pid)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, None
+    except OSError as exc:
+        raise PluginError(f"{pid}'s data cannot be read ({exc})", 500) from None
+    try:
+        envelope = json.loads(raw)
+    except ValueError as exc:
+        raise PluginError(f"{pid}'s data cannot be read ({exc})", 500) from None
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("value"), dict):
+        raise PluginError(f"{pid}'s data has an invalid shape", 500)
+    rev = envelope.get("revision")
+    if not isinstance(rev, str) or not rev:
+        canonical = json.dumps(envelope["value"], sort_keys=True, ensure_ascii=False,
+                               separators=(",", ":")).encode("utf-8")
+        rev = hashlib.sha256(canonical).hexdigest()[:16]
+    return envelope["value"], rev
+
+
+def plugin_state(pid: str) -> dict:
+    """``GET /v1/plugins/<id>/data``: small per-owner JSON object stored in
+    ``_data/<id>/state.json``. Returns an empty object with ``revision: null``
+    until the first PUT."""
+    _in_force(pid)
+    value, revision = _read_state(pid)
+    return {"plugin": pid, "value": value, "revision": revision}
+
+
+def set_plugin_state(pid: str, value, *, base_revision=None,
+                     has_base: bool = False) -> dict:
+    """``PUT /v1/plugins/<id>/data`` ``{"value": {...}, "base_revision"?: ...}``:
+    replaces the plugin's per-owner JSON object atomically (max 64 KiB UTF-8).
+    When ``base_revision`` is supplied and differs from the stored revision
+    (``null`` before the first write), raises 409 with the current ``value``
+    and ``revision``."""
+    if not isinstance(value, dict):
+        raise PluginError("`value` must be a JSON object.", 400)
+    if has_base and base_revision is not None and not isinstance(base_revision, str):
+        raise PluginError("`base_revision` must be a string or null.", 400)
+    try:
+        canonical = json.dumps(value, sort_keys=True, ensure_ascii=False,
+                               allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise PluginError(f"`value` is not valid JSON ({exc}).", 400) from None
+    if len(canonical) > STATE_MAX_BYTES:
+        raise PluginError(
+            f"{pid}'s data is at most {STATE_MAX_BYTES // 1024} KiB.", 413)
+    with locked():
+        _in_force(pid)
+        current_value, current_rev = _read_state(pid)
+        if has_base and base_revision != current_rev:
+            raise PluginError(
+                "Plugin data changed on another device.", 409,
+                detail={"plugin": pid, "value": current_value,
+                        "revision": current_rev})
+        next_rev = hashlib.sha256(canonical).hexdigest()[:16]
+        target = state_path(pid)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps({"version": 1, "revision": next_rev,
+                                   "value": value}, indent=2,
+                                  ensure_ascii=False, allow_nan=False) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, target)
+    return {"plugin": pid, "value": value, "revision": next_rev}

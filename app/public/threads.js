@@ -247,7 +247,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function showArchived(value, { focus = true } = {}) {
     const next = Boolean(value)
     if (Boolean(st.archived) === next) return
-    st.archived = next; st.listMenu = false; archiveLimit = archivePage
+    st.archived = next; clearMenus(); archiveLimit = archivePage
     st.resetListScroll = true; if (focus) st.focusList = true
     redraw()
   }
@@ -405,6 +405,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   function close({ navigate = true } = {}) {
     st.personaMenu = null
+    if (st.pluginSurface && st.pluginSurface.scope !== 'list') st.pluginSurface = null
     if (st.open) st.open.branch = null
     gesture.reset()
     const pane = dom.querySelector?.('.tt-stream')
@@ -997,13 +998,201 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     finally { o.moreBusy = false; redraw() }
   }
   const pinRequests = new Set()
-  let press, ignoreRowClick
+  const escapeAttr = (value) => typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(String(value)) : String(value).replace(/["\\]/g, '\\$&')
+  const isMenuShortcut = (event) => event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')
+  const ownerActive = (owner) => owner === '@core' || registry.owners.includes(owner)
+  const resolveGlyph = (glyph, size = 18) => !glyph ? null
+    : typeof glyph === 'function' ? glyph(size)
+    : typeof glyph === 'string' ? (icon[glyph]?.(size) ?? null)
+    : glyph.nodeType ? glyph : null
+  let press, ignoreRowClick, pluginSurfaceSerial = 0
   function endRowPress() { clearTimeout(press?.timer); press = null }
+  function clearMenus({ keepSurface = false } = {}) {
+    st.rowMenu = null; st.groupMenu = null; st.listMenu = false; st.personaMenu = null
+    if (st.open) st.open.headerMenu = false
+    if (!keepSurface) st.pluginSurface = null
+  }
+  function closePluginSurface() {
+    if (!st.pluginSurface) return
+    st.pluginSurface = null; redraw()
+  }
+  function backPluginSurface() {
+    const current = st.pluginSurface
+    if (!current) return
+    st.pluginSurface = current.stack.length > 1 ? { ...current, stack: current.stack.slice(0, -1) } : null
+    redraw()
+  }
+  function openPluginSurface(owner, scope, defaultAnchor, spec, { push = false } = {}) {
+    if (!spec || typeof spec.render !== 'function' || !ownerActive(owner)) return
+    const frame = { id: spec.key ?? `surface:${++pluginSurfaceSerial}`, spec, anchor: spec.anchor ?? defaultAnchor ?? null }
+    clearMenus({ keepSurface: true })
+    const prev = push && st.pluginSurface?.owner === owner && st.pluginSurface?.scope === scope ? st.pluginSurface.stack : []
+    st.pluginSurface = { owner, scope, stack: [...prev, frame] }
+    redraw()
+  }
+  function renderPluginSurface(scope) {
+    const current = st.pluginSurface
+    if (!current || current.scope !== scope || !current.stack.length) return null
+    if (!ownerActive(current.owner)) { st.pluginSurface = null; return null }
+    const { spec, anchor, id } = current.stack.at(-1)
+    const body = registry.invoke({ owner: current.owner, render: spec.render }, 'render', {
+      close: closePluginSurface, back: backPluginSurface,
+      openSurface: (nextSpec) => openPluginSurface(current.owner, scope, anchor, nextSpec, { push: true }),
+      anchor, wide: st.wide, panel: sidePanel ? 'side' : 'main',
+    })
+    if (!ownerActive(current.owner) || !body) { st.pluginSurface = null; return null }
+    const node = body.nodeType === 1 ? body : h('div', { class: 'popover tt-plugin-surface' }, body)
+    if (node.__key == null) node.__key = `plugin-surface:${current.owner}:${id}`
+    return menuSurface(node, {
+      title: spec.title ?? '', heading: spec.heading ?? true, width: spec.width ?? 340,
+      anchor, fallbackPlacement: spec.fallbackPlacement ?? 'center',
+      initialFocus: spec.initialFocus ?? null, centered: Boolean(spec.centered),
+      anchored: Boolean(spec.anchored), close: closePluginSurface, back: backPluginSurface,
+    })
+  }
+  function animateMoved(selector, before, { focusSelector = null } = {}) {
+    if (typeof requestAnimationFrame !== 'function') return false
+    let animated = false
+    requestAnimationFrame(() => {
+      const el = dom.querySelector?.(selector)
+      if (focusSelector) el?.querySelector?.(focusSelector)?.focus?.({ preventScroll: true })
+      if (el && before && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        const after = el.getBoundingClientRect?.()
+        if (after && Math.abs(before.top - after.top) > 0.5) {
+          animated = true
+          const offset = Math.max(-32, Math.min(32, before.top - after.top))
+          el.animate?.([{ transform: `translateY(${offset}px)`, opacity: .7 }, { transform: 'none', opacity: 1 }], { duration: 170, easing: 'ease-out' })
+        }
+      }
+    })
+    return () => animated
+  }
+  async function patchThread(t, body) {
+    if (st.open?.thread.id === t.id) return await patch(body)
+    try {
+      const row = readThreadSummary(await transport('PATCH', path(t.id), body))
+      if (row.id !== t.id) throw new Error('The runtime answered for a different thread.')
+      listingRequest++; updateRow(row); redraw()
+      return true
+    } catch (error) { st.error = error.message; redraw(); return false }
+  }
+  function buildMenuRows(owner, rawItems, { scope, anchor, close, baseCtx, asDetails = false, beforeRun = null, detailsAnchorPrefix = null }) {
+    const items = (Array.isArray(rawItems) ? rawItems : [rawItems]).flat().filter(Boolean)
+    const out = []
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]
+      if (item?.nodeType) { out.push(item); continue }
+      if (!item || typeof item.label !== 'string' || !item.label) continue
+      const key = `plugin:${owner}:${item.id ?? i}`
+      const detailsAttr = asDetails && detailsAnchorPrefix ? `${detailsAnchorPrefix}:${owner}:${item.id ?? i}` : null
+      const itemAnchor = detailsAttr ? `[data-thread-action="${escapeAttr(detailsAttr)}"]` : anchor
+      const glyph = resolveGlyph(item.icon, 18)
+      const lead = asDetails && glyph ? h('span', { class: 'icon-tile' }, glyph) : glyph
+      const classes = ['setrow']
+      if (item.danger) classes.push('tt-danger')
+      if (item.chevron) classes.push('tt-menu-drill')
+      if (item.className) classes.push(item.className)
+      out.push(settingsRow({
+        key, title: item.label, sub: item.sub ?? null, lead, right: item.right ?? null,
+        onclick: () => {
+          if (item.disabled || typeof item.run !== 'function') return
+          const after = beforeRun?.()
+          let opened = false
+          const openSurface = (spec) => { opened = true; openPluginSurface(owner, scope, itemAnchor, spec) }
+          const result = registry.invoke({ owner, run: item.run }, 'run', { ...baseCtx, anchor: itemAnchor, close, openSurface })
+          if (!ownerActive(owner)) { st.pluginSurface = null; close(); return }
+          if (!opened) close()
+          const ran = after?.()
+          if (result && typeof result.then === 'function') result.then(() => { if (!ran?.()) after?.() }, () => {})
+        },
+        props: {
+          type: 'button', class: classes.join(' '), disabled: Boolean(item.disabled),
+          ...(asDetails ? {} : { role: 'menuitem' }),
+          ...(detailsAttr ? { 'data-thread-action': detailsAttr } : {}),
+        },
+      }))
+    }
+    return out
+  }
+  const groupSummary = (group) => group
+    ? { id: group.id, owner: group.owner, title: group.title, pinned: group.pinned, expanded: group.expanded, threadIds: group.threads.map(x => x.id) }
+    : null
+  function threadMenuItems(t, source, { scope, anchor, close, group = null, asDetails = false, disabled = false }) {
+    const baseCtx = {
+      thread: t, source, panel: sidePanel ? 'side' : 'main', wide: st.wide,
+      archived: Boolean(t.archived), anchor, group: groupSummary(group), close,
+      patch: (body) => patchThread(t, body),
+    }
+    const entries = registry.entries('thread.menu.item', baseCtx).filter(entry => !entry.component)
+    const rows = []
+    for (const entry of entries) {
+      if (!ownerActive(entry.owner)) continue
+      const raw = registry.invoke(entry, 'render', { ...baseCtx, openSurface: (spec) => openPluginSurface(entry.owner, scope, anchor, spec) })
+      if (!ownerActive(entry.owner) || !raw) continue
+      const mapped = buildMenuRows(entry.owner, raw, {
+        scope, anchor, close, baseCtx, asDetails,
+        detailsAnchorPrefix: asDetails ? elementId(`details:${t.id}`) : null,
+      })
+      if (disabled) for (const node of mapped) if (node.nodeName?.toUpperCase() === 'BUTTON') node.setAttribute('disabled', '')
+      rows.push(...mapped)
+    }
+    return rows
+  }
+  function resolveGroups(sourceThreads) {
+    const live = sourceThreads.filter(t => !t.archived)
+    const ctx = { threads: live, wide: st.wide, archived: Boolean(st.archived), query: st.query, state: st }
+    const entries = registry.entries('thread.list.group', ctx).filter(entry => !entry.component)
+    if (!entries.length) return { groups: [], byThreadId: new Map(), loose: sourceThreads }
+    const byId = new Map(live.map(t => [t.id, t]))
+    const claimed = new Set(), groups = [], byThreadId = new Map()
+    let failed = false
+    for (const entry of entries) {
+      if (!ownerActive(entry.owner)) { failed = true; continue }
+      const raw = registry.invoke(entry, 'render', ctx)
+      if (!ownerActive(entry.owner)) { failed = true; continue }
+      if (!Array.isArray(raw)) continue
+      const seenIds = new Set()
+      for (const spec of raw) {
+        if (!spec || typeof spec.id !== 'string' || !spec.id || seenIds.has(spec.id) || !Array.isArray(spec.threadIds)) continue
+        seenIds.add(spec.id)
+        const kids = [], local = new Set()
+        for (const tid of spec.threadIds) {
+          if (typeof tid !== 'string' || claimed.has(tid) || local.has(tid)) continue
+          const item = byId.get(tid)
+          if (!item) continue
+          local.add(tid); kids.push(item)
+        }
+        if (!kids.length) continue
+        if (!spec.preserveOrder) kids.sort((a, b) => compareThreads(a, b, { pinned: false }))
+        const key = `${entry.owner}:${spec.id}`
+        const sortAt = typeof spec.sortAt === 'string' && spec.sortAt ? spec.sortAt : String(kids[0].last?.at ?? kids[0].created ?? '')
+        const group = {
+          owner: entry.owner, id: spec.id, key,
+          title: typeof spec.title === 'string' && spec.title ? spec.title : spec.id,
+          menuTitle: typeof spec.menuTitle === 'string' && spec.menuTitle ? spec.menuTitle : null,
+          pinned: Boolean(spec.pinned), pinFirst: Boolean(spec.pinFirst),
+          pinChildren: spec.pinChildren !== false, expanded: Boolean(spec.expanded),
+          sortAt, threads: kids, spec,
+        }
+        for (const kid of kids) { claimed.add(kid.id); byThreadId.set(kid.id, group) }
+        groups.push(group)
+      }
+    }
+    if (failed) return resolveGroups(sourceThreads)
+    return { groups, byThreadId, loose: sourceThreads.filter(t => !claimed.has(t.id)) }
+  }
+  function groupForThread(t) {
+    if (!t || t.archived) return null
+    const pool = st.threads.some(row => row.id === t.id) ? st.threads : [...st.threads, t]
+    return resolveGroups(pool).byThreadId.get(t.id) ?? null
+  }
+  const canPinThread = (t, group = null) => threadCanUnpin(t) && (!group || group.pinChildren !== false)
   async function pinRow(t) {
     if (!threadCanUnpin(t) || pinRequests.has(t.id)) return
-    const selector = `[data-pin-row="${CSS.escape(t.id)}"]`
-    const before = dom.querySelector(selector)?.getBoundingClientRect()
-    const focusPin = dom.activeElement?.classList?.contains('tt-row-pin')
+    const selector = `[data-thread-row="${escapeAttr(t.id)}"]`
+    const before = dom.querySelector?.(selector)?.getBoundingClientRect?.()
+    const restoreFocus = Boolean(dom.activeElement?.closest?.(selector))
     pinRequests.add(t.id); st.rowMenu = null; redraw()
     try {
       if (st.open?.thread.id === t.id) await patch({ pinned: !t.pinned })
@@ -1012,18 +1201,11 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         if (row.id !== t.id || row.pinned === t.pinned) throw new Error('The pin could not be changed.')
         listingRequest++; updateRow(row)
       }
-      requestAnimationFrame(() => {
-        const el = dom.querySelector(selector)
-        if (focusPin) el?.querySelector('.tt-row-pin')?.focus({ preventScroll: true })
-        if (el && before && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          const offset = Math.max(-32, Math.min(32, before.top - el.getBoundingClientRect().top))
-          el.animate([{ transform: `translateY(${offset}px)`, opacity: .7 }, { transform: 'none', opacity: 1 }], { duration: 170, easing: 'ease-out' })
-        }
-      })
+      animateMoved(selector, before, { focusSelector: restoreFocus ? '.tt-row' : null })
     } catch (error) { st.error = error.message }
     finally { pinRequests.delete(t.id); redraw() }
   }
-  function threadRow(t, { unread = true } = {}) {
+  function threadRow(t, { unread = true, inGroup = null, nested = false } = {}) {
     if (!unread) t = { ...t, unread: 0 }
     const options = activityOptions(t), activity = threadActivity(t, options)
     const subtitle = threadSubtitle(t, name, options)
@@ -1031,15 +1213,26 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const quiet = subtitle === 'Quiet'
     const current = st.wide && st.open?.thread.id === t.id
     const selected = current || (!st.wide && st.returning === t.id)
-    const canPin = threadCanUnpin(t)
+    const canPin = canPinThread(t, inGroup)
     const pinLabel = t.pinned ? 'Unpin thread' : 'Pin thread'
-    const actions = () => { endRowPress(); st.rowMenu = t.id; redraw() }
+    const anchor = `[data-thread-row="${escapeAttr(t.id)}"] .tt-row`
+    const closeRowMenu = () => { if (st.rowMenu === t.id) { st.rowMenu = null; redraw() } }
+    const hasMenu = () => canPin || threadMenuItems(t, 'row', { scope: 'list', anchor, close: closeRowMenu, group: inGroup }).length > 0
+    const mayHaveMenu = canPin || registry.entries('thread.menu.item', {
+      thread: t, source: 'row', panel: sidePanel ? 'side' : 'main', wide: st.wide, archived: Boolean(t.archived), group: groupSummary(inGroup),
+    }).some(entry => !entry.component)
+    const actions = () => {
+      if (!hasMenu()) return false
+      endRowPress(); clearMenus(); st.rowMenu = t.id; redraw()
+      return true
+    }
     const row = h('button', { class: `srow tt-row${quiet ? ' tt-quiet' : ''}${selected ? ' on' : ''}`, 'data-activity': live, key: t.id, title: t.title || 'New thread', 'aria-current': current ? 'page' : null, 'aria-description': subtitle,
-      oncontextmenu: e => { if (canPin) { e.preventDefault(); actions() } },
+      oncontextmenu: e => { if (actions()) e.preventDefault() },
+      onkeydown: e => { if (isMenuShortcut(e) && actions()) { e.preventDefault(); e.stopPropagation() } },
       onpointerdown: e => {
         endRowPress(); ignoreRowClick = null
-        if (e.pointerType !== 'touch' || !canPin) return
-        press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { ignoreRowClick = t.id; actions() }, 500) }
+        if (e.pointerType !== 'touch' || !mayHaveMenu) return
+        press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { if (actions()) ignoreRowClick = t.id }, 500) }
       },
       onpointermove: e => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) endRowPress() },
       onpointerup: endRowPress, onpointercancel: endRowPress,
@@ -1048,7 +1241,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         if (event.altKey && side()?.available()) side().openSide({ kind: 'thread', id: t.id })
         else open(t.id)
       } },
-      rowTop({ face: h('div', { class: 'avatar-wrap' }, threadFace(t, 52)), title: t.title || 'New thread', subtitle: quiet ? null : subtitle,
+      rowTop({ face: h('div', { class: 'avatar-wrap' }, threadFace(t, nested ? 40 : 52)), title: t.title || 'New thread', subtitle: quiet ? null : subtitle,
         meta: [h('span', { class: 'srow-time' },
           (t.last?.at ?? t.created) ? h('time', { datetime: t.last?.at ?? t.created, title: formatDateTime(t.last?.at ?? t.created), text: when(t.last?.at ?? t.created) }) : null),
           h('span', { class: 'tt-row-notification' }, unread && t.unread ? h('span', { class: 'tt-unread', role: 'img', 'aria-label': 'Unread' }) : null)] }),
@@ -1059,12 +1252,109 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       side()?.visible() && side().st.side?.kind === 'thread' && side().st.side.id === t.id ? h('span', { class: 'row-side-mark', title: 'Open in side panel', 'aria-label': 'Open in side panel' }, icon.panelRight(13)) : null,
       registry.draw('thread.list.decoration', { thread: t, open: () => open(t.id) }),
       t.default ? h('span', { class: 'sr-only', text: `Default: ${name(t.default)}` }) : null)
-    if (!canPin) return row
-    return h('div', { key: t.id, class: 'tt-row-wrap', 'data-pin-row': t.id }, row,
-      round(pinLabel, icon.pin(16), () => pinRow(t), { class: 'iconbtn tt-row-pin', disabled: pinRequests.has(t.id), 'aria-label': `${pinLabel}: ${t.title}` }),
-      st.rowMenu === t.id ? menuSurface(h('div', { class: 'popover', role: 'menu' },
-        settingsRow({ title: pinLabel, lead: icon.pin(18), onclick: () => pinRow(t), props: { role: 'menuitem' } })),
-      { title: t.title, anchor: `[data-pin-row="${CSS.escape(t.id)}"] .tt-row`, close: () => { st.rowMenu = null; redraw() } }) : null)
+    if (!mayHaveMenu) return row
+    let menu = null
+    if (st.rowMenu === t.id) {
+      const pluginRows = threadMenuItems(t, 'row', { scope: 'list', anchor, close: closeRowMenu, group: inGroup })
+      const menuRows = [
+        canPin ? settingsRow({ key: 'core:pin', title: pinLabel, lead: icon.pin(18), onclick: () => pinRow(t), props: { type: 'button', role: 'menuitem', disabled: pinRequests.has(t.id) } }) : null,
+        ...pluginRows,
+      ].filter(Boolean)
+      if (menuRows.length) {
+        menu = menuSurface(h('div', { class: 'popover tt-row-menu', role: 'menu' }, ...menuRows),
+          { title: t.title || 'New thread', anchor, fallbackPlacement: 'center', close: closeRowMenu })
+      } else st.rowMenu = null
+    }
+    return h('div', { key: t.id, class: 'tt-row-wrap', 'data-thread-row': t.id, 'data-pin-row': canPin ? t.id : null }, row, menu)
+  }
+  function groupRow(group) {
+    const { owner, key, expanded, threads: kids, spec } = group
+    const groupSelector = `[data-group-row="${escapeAttr(key)}"]`
+    const anchor = `${groupSelector} .tt-group-row`
+    const kidsId = elementId(`tt-group-kids-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`)
+    const closeGroupMenu = () => { if (st.groupMenu === key) { st.groupMenu = null; redraw() } }
+    const canToggle = typeof spec.toggle === 'function'
+    const runToggle = () => { if (canToggle) registry.invoke({ owner, toggle: spec.toggle }, 'toggle') }
+    const hasMenu = typeof spec.menu === 'function'
+    const openGroupMenu = () => {
+      if (!hasMenu) return false
+      endRowPress(); clearMenus(); st.groupMenu = key; redraw()
+      return true
+    }
+    const hasCurrent = st.wide && kids.some(k => st.open?.thread.id === k.id)
+    const hasReturning = !st.wide && kids.some(k => st.returning === k.id)
+    const timeStamp = typeof spec.time === 'string' && spec.time ? spec.time : null
+    const subtitle = spec.subtitle ?? null
+    const quiet = subtitle === null || subtitle === ''
+    const ariaDescription = typeof spec.ariaDescription === 'string' ? spec.ariaDescription
+      : typeof subtitle === 'string' && subtitle ? subtitle : `${kids.length} ${kids.length === 1 ? 'thread' : 'threads'}`
+    const titleNode = spec.titleView != null
+      ? h('div', { class: 'srow-title' }, ...(Array.isArray(spec.titleView) ? spec.titleView : [spec.titleView]))
+      : h('div', { class: 'srow-title', text: group.title })
+    const subtitleNode = quiet ? null
+      : h('div', { class: 'srow-line' }, subtitle?.nodeType ? h('span', { class: 'srow-name' }, subtitle) : h('span', { class: 'srow-name', text: String(subtitle) }))
+    const customRow = typeof spec.renderRow === 'function'
+      ? registry.invoke({ owner, renderRow: spec.renderRow }, 'renderRow', { group: groupSummary(group), threads: kids, expanded, openMenu: openGroupMenu, toggle: runToggle })
+      : null
+    if (!ownerActive(owner)) return kids.map(t => threadRow(t))
+    const pressKey = `group:${key}`
+    const row = customRow?.nodeType === 1 ? customRow : h('button', {
+      type: 'button',
+      class: `srow tt-row tt-group-row${expanded ? ' open' : ''}${quiet ? ' tt-quiet' : ''}${!expanded && hasReturning ? ' on' : ''}${!expanded && hasCurrent ? ' tt-group-has-current' : ''}${typeof spec.className === 'string' && spec.className ? ` ${spec.className}` : ''}`,
+      title: group.title,
+      'aria-expanded': String(expanded),
+      'aria-controls': kidsId,
+      'aria-description': ariaDescription,
+      oncontextmenu: e => { if (openGroupMenu()) e.preventDefault() },
+      onkeydown: e => {
+        if (isMenuShortcut(e) && openGroupMenu()) { e.preventDefault(); e.stopPropagation(); return }
+        if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && canToggle) {
+          if (e.key === 'ArrowRight' && !expanded) { e.preventDefault(); runToggle() }
+          else if (e.key === 'ArrowLeft' && expanded) { e.preventDefault(); runToggle() }
+        }
+      },
+      onpointerdown: e => {
+        endRowPress(); ignoreRowClick = null
+        if (e.pointerType !== 'touch' || !hasMenu) return
+        press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { if (openGroupMenu()) ignoreRowClick = pressKey }, 500) }
+      },
+      onpointermove: e => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) endRowPress() },
+      onpointerup: endRowPress, onpointercancel: endRowPress,
+      onclick: () => {
+        if (ignoreRowClick === pressKey || st.groupMenu === key) { ignoreRowClick = null; return }
+        runToggle()
+      },
+    }, h('div', { class: 'srow-top' },
+      h('div', { class: 'avatar-wrap' }, spec.face?.nodeType ? spec.face : h('span', { class: 'thread-tile tt-group-tile' }, icon.folder(22))),
+      h('div', { class: 'srow-who' }, titleNode, subtitleNode),
+      h('div', { class: 'srow-meta' },
+        h('span', { class: 'srow-time' }, timeStamp ? h('time', { datetime: timeStamp, title: formatDateTime(timeStamp), text: when(timeStamp) }) : null),
+        h('span', { class: 'tt-row-notification' }, spec.unread ? h('span', { class: 'tt-unread', role: 'img', 'aria-label': 'Unread' }) : null))))
+    let menu = null
+    if (st.groupMenu === key && hasMenu && ownerActive(owner)) {
+      const baseCtx = { group: groupSummary(group), threads: kids, anchor, wide: st.wide, close: closeGroupMenu }
+      const raw = registry.invoke({ owner, menu: spec.menu }, 'menu', {
+        ...baseCtx, openSurface: (nextSpec) => openPluginSurface(owner, 'list', anchor, nextSpec),
+      })
+      if (ownerActive(owner) && raw) {
+        const menuRows = buildMenuRows(owner, raw, {
+          scope: 'list', anchor, close: closeGroupMenu, baseCtx,
+          beforeRun: () => {
+            const before = dom.querySelector?.(groupSelector)?.getBoundingClientRect?.()
+            const restoreFocus = Boolean(dom.activeElement?.closest?.(groupSelector))
+            return () => animateMoved(groupSelector, before, { focusSelector: restoreFocus ? '.tt-group-row' : null })
+          },
+        })
+        if (menuRows.length) {
+          menu = menuSurface(h('div', { class: 'popover tt-group-menu', role: 'menu' }, ...menuRows),
+            { title: group.menuTitle ?? group.title, anchor, fallbackPlacement: 'center', close: closeGroupMenu })
+        } else st.groupMenu = null
+      } else st.groupMenu = null
+    }
+    return h('div', { key: `group:${key}`, class: `tt-group${expanded ? ' open' : ''}`, 'data-group-row': key },
+      h('div', { class: 'tt-row-wrap tt-group-wrap' }, row, menu),
+      h('div', { class: `tt-group-kids${expanded ? ' open' : ''}`, id: kidsId, key: `kids:${key}`, inert: !expanded ? true : null, 'aria-hidden': !expanded ? 'true' : null },
+        h('div', { class: 'tt-group-kids-inner' }, ...kids.map(t => threadRow(t, { inGroup: group, nested: true })))))
   }
   function rememberReading(o) {
     if (o.atEnd !== false) return
@@ -1225,6 +1515,32 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const rows = [...st.threads].sort((a, b) => compareThreads(a, b, { pinned: !st.archived })).filter((t) => Boolean(t.archived) === Boolean(st.archived)).filter((t) => `${t.title} ${strip(t.last?.text ?? '')}`.toLowerCase().includes(st.query.toLowerCase()))
     if (archiveQuery !== st.query) { archiveQuery = st.query; archiveLimit = archivePage; st.resetListScroll = true }
     const visible = st.archived ? rows.slice(0, archiveLimit) : rows
+    const searching = Boolean(st.query.trim())
+    const grouped = !st.archived && !searching ? resolveGroups(visible) : null
+    const searchGroups = !st.archived && searching ? resolveGroups(st.threads).byThreadId : null
+    const compareListItems = (a, b, { pinned = false } = {}) => {
+      if (pinned) {
+        const byLead = Number(Boolean(b.pinFirst)) - Number(Boolean(a.pinFirst))
+        if (byLead) return byLead
+      }
+      return String(b.sortAt ?? '').localeCompare(String(a.sortAt ?? ''))
+    }
+    let pinnedNodes = null, recentNodes = null
+    if (grouped?.groups.length) {
+      const items = [
+        ...grouped.loose.map(t => ({ kind: 'thread', thread: t, pinned: Boolean(t.pinned), pinFirst: Boolean(t.pin_first), sortAt: String(t.last?.at ?? t.created ?? '') })),
+        ...grouped.groups.map(g => ({ kind: 'group', group: g, pinned: g.pinned, pinFirst: g.pinFirst, sortAt: g.sortAt })),
+      ]
+      const pinnedItems = items.filter(i => i.pinned).sort((a, b) => compareListItems(a, b, { pinned: true }))
+      const recentItems = items.filter(i => !i.pinned).sort((a, b) => compareListItems(a, b))
+      const drawItem = i => i.kind === 'group' ? groupRow(i.group) : threadRow(i.thread)
+      if (pinnedItems.length) pinnedNodes = [h('h2', { class: 'group-kicker kicker tt-section-heading', text: 'Pinned' }), h('div', { class: 'tt-section', key: 'pinned' }, ...pinnedItems.map(drawItem))]
+      if (recentItems.length) recentNodes = [h('h2', { class: 'group-kicker kicker tt-section-heading', text: 'Recent' }), h('div', { class: 'tt-section', key: 'recent' }, ...recentItems.map(drawItem))]
+    } else {
+      const drawThread = (t) => threadRow(t, searchGroups ? { inGroup: searchGroups.get(t.id) ?? null } : undefined)
+      if (!st.archived && visible.some((t) => t.pinned)) pinnedNodes = [h('h2', { class: 'group-kicker kicker tt-section-heading', text: 'Pinned' }), h('div', { class: 'tt-section', key: 'pinned' }, ...visible.filter((t) => t.pinned).map(drawThread))]
+      if (visible.some((t) => st.archived || !t.pinned)) recentNodes = [h('h2', { class: 'group-kicker kicker tt-section-heading', text: st.archived ? 'Archived threads' : 'Recent' }), h('div', { class: 'tt-section', key: 'recent' }, ...visible.filter((t) => st.archived || !t.pinned).map(drawThread))]
+    }
     return h('section', { class: `${st.wide ? 'listcol' : 'screen home'} tt-list${st.wide && collapsed() ? ' away' : ''}`, inert: st.wide && collapsed() ? true : null, 'aria-hidden': st.wide && collapsed() ? 'true' : null, 'aria-label': 'Threads' },
       listHeading({ wide: st.wide, title: st.archived ? 'Archived' : 'Chats',
         leading: st.archived ? historyButton('Back to Chats', 'list') ?? round('Back to Chats', icon.chevronLeft(18), () => { if (!archiveAddress(false)) showArchived(false) }) : null,
@@ -1232,26 +1548,25 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         !st.archived ? round('New thread', icon.pencil(18), () => create(), { class: `iconbtn${listIsMain() && !st.open && !st.personaMenu ? ' secondary' : ''}`, disabled: st.creating }) : null,
         round('Search threads', icon.search(18), () => { st.searchOpen = !st.searchOpen; st.focusSearch = st.searchOpen; redraw() }, { 'aria-expanded': String(Boolean(st.searchOpen)) }),
         ...(!st.archived ? registry.draw('thread.list.action', { wide: st.wide, archived: false, state: st }) : []),
-        !st.archived ? round('Thread list actions', icon.dots(18), () => { st.personaMenu = null; st.listMenu = !st.listMenu; redraw() }, { 'aria-haspopup': 'menu', 'aria-expanded': String(Boolean(st.listMenu)) }) : null,
+        !st.archived ? round('Thread list actions', icon.dots(18), () => { const next = !st.listMenu; clearMenus(); st.listMenu = next; redraw() }, { 'aria-haspopup': 'menu', 'aria-expanded': String(Boolean(st.listMenu)) }) : null,
         st.wide && !st.archived ? round('Hide sidebar for a focused view', icon.panelLeft(18), () => collapse(true)) : null] }),
 
       st.listMenu ? menuSurface(h('div', { class: 'tt-list-menu popover', key: 'thread-list-menu', role: 'menu' }, settingsRow({ title: st.personasHidden ? 'Show agents' : 'Hide agents', lead: icon.users(18), onclick: () => { st.personasHidden = !st.personasHidden; st.listMenu = false; redraw() } }), settingsRow({ title: 'New thread', lead: icon.pencil(18), onclick: () => { st.listMenu = false; create() } }),
         settingsRow({ title: 'Archived threads', lead: icon.folder(18), right: h('span', { class: 'muted', text: String(st.threads.filter(t => t.archived).length) }), onclick: () => { if (!archiveAddress(true)) showArchived(true) } })), { title: 'Thread list actions', anchor: '[aria-label="Thread list actions"]', close: () => { st.listMenu = false; redraw() } }) : null,
+      renderPluginSurface('list'),
       st.fixture ? h('div', { class: 'tt-fixture' }, 'Design preview · sample threads', button('Exit', exitPreview, { class: 'quietlink tt-preview-exit' })) : null,
       !st.wide ? registry.draw('app.overlay', { slot: 'player' }) : null,
       h('div', { class: 'scroll', key: 'thread-list-scroll' },
         st.archived ? null : listLine(),
         !st.archived && !st.personasHidden ? personaGrid({ agents: catalog(), loading: fixtureAgents === null && runtimeAgents === null && !agentsReady(), wide: st.wide, look, disabled: st.creating,
-          onclick: (a) => { st.listMenu = false; st.personaMenu = st.personaMenu === a.id ? null : a.id; redraw() }, label: (a) => `${a.name} menu`,
+          onclick: (a) => { const next = st.personaMenu === a.id ? null : a.id; clearMenus(); st.personaMenu = next; redraw() }, label: (a) => `${a.name} menu`,
           buttonProps: (a) => ({ type: 'button', 'data-agent-menu': a.id, 'aria-haspopup': 'dialog', 'aria-expanded': String(st.personaMenu === a.id), 'aria-controls': st.personaMenu === a.id ? 'thread-persona-menu' : null }),
           props: { class: 'strip tt-personas' } }) : null,
         !st.archived ? personaMenu() : null,
 
         st.searchOpen ? h('div', { class: 'search tt-search' }, icon.search(16), h('input', { type: 'search', placeholder: 'Find a thread', 'aria-label': 'Find a thread', value: st.query, oninput: (e) => { st.query = e.target.value; redraw() } }), round('Close search', icon.close(12), () => { st.searchOpen = false; st.query = ''; redraw() })) : null,
         st.error ? h('div', { class: 'banner', role: 'alert', text: st.error }) : null,
-        h('div', { class: 'tt-rows', key: 'thread-rows' }, selection.view(),
-          !st.archived && visible.some((t) => t.pinned) ? [h('h2', { class: 'group-kicker kicker tt-section-heading', text: 'Pinned' }), h('div', { class: 'tt-section', key: 'pinned' }, ...visible.filter((t) => t.pinned).map(threadRow))] : null,
-          visible.some((t) => st.archived || !t.pinned) ? [h('h2', { class: 'group-kicker kicker tt-section-heading', text: st.archived ? 'Archived threads' : 'Recent' }), h('div', { class: 'tt-section', key: 'recent' }, ...visible.filter((t) => st.archived || !t.pinned).map(threadRow))] : null),
+        h('div', { class: 'tt-rows', key: 'thread-rows' }, selection.view(), pinnedNodes, recentNodes),
         // With no threads at all, the wide layout's pane already says so; the
         // list column does not say it twice.
         !rows.length && !(st.wide && !st.query && !st.archived && !st.loading) ? (st.loading ? emptyConversation({ title: 'Opening chats…', body: null })
@@ -1912,7 +2227,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function details() {
     const o = st.open, busy = o.patching || o.creating || o.createFailed
     const renameLocked = threadLocked(o.thread, 'rename'), iconLocked = threadLocked(o.thread, 'icon')
+    const threadGroup = groupForThread(o.thread)
+    const hideGroupedPin = Boolean(threadGroup && threadGroup.pinChildren === false)
     const canPin = threadCanUnpin(o.thread), archiveLocked = threadLocked(o.thread, 'archive'), deleteLocked = threadLocked(o.thread, 'delete')
+    const detailItems = threadMenuItems(o.thread, 'details', { scope: 'details', anchor: null, close: closePluginSurface, group: threadGroup, asDetails: true, disabled: busy })
     const back = () => { chooseView(null); o.focusTitle = true }
     const history = historyButton()
     const lead = history ?? (st.wide ? null : button([icon.chevronLeft(18), 'Chat'], back, { class: 'backbtn' }))
@@ -1942,10 +2260,12 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           !Object.hasOwn(m, 'model') ? h('p', { class: 'tt-configuration-note', text: 'Model settings need a runtime update.' }) : null)),
           h('h4', { class: 'kicker', text: 'Bring someone in' }), h('div', { class: 'tt-add-members' }, ...catalog().filter((a) => !o.thread.members.some((m) => m.persona === a.id)).map((a) => button([icon.plus(12), ` ${a.name}`], () => patch({ add: [a.id] }), { class: 'pillbtn', 'aria-label': `Add ${a.name}`, disabled: busy })))),
         h('section', { class: 'tt-details-section tt-details-actions', id: elementId('tt-manage') },
-          settingsRow({ title: o.thread.pinned ? 'Unpin thread' : 'Pin thread', lead: h('span', { class: 'icon-tile' }, icon.pin(18)), onclick: () => patch({ pinned: !o.thread.pinned }), props: { disabled: busy || !canPin } }),
+          !hideGroupedPin ? settingsRow({ title: o.thread.pinned ? 'Unpin thread' : 'Pin thread', lead: h('span', { class: 'icon-tile' }, icon.pin(18)), onclick: () => patch({ pinned: !o.thread.pinned }), props: { disabled: busy || !canPin } }) : null,
+          ...detailItems,
           !archiveLocked ? settingsRow({ title: o.thread.archived ? 'Unarchive thread' : 'Archive thread', lead: h('span', { class: 'icon-tile' }, icon.folder(18)), onclick: () => patch({ archived: !o.thread.archived }), props: { disabled: busy } }) : null,
           !deleteLocked ? settingsRow({ title: 'Delete thread', lead: h('span', { class: 'icon-tile' }, icon.close(14)), onclick: () => { o.confirmDelete = true; o.focusDelete = true; redraw() }, props: { class: 'setrow tt-danger', disabled: busy } }) : null,
           o.confirmDelete && o.confirmDelete !== 'header' ? h('div', { class: 'tt-delete-confirm', role: 'group', 'aria-label': 'Confirm delete' }, h('p', { text: 'Delete this thread and its conversation? This cannot be undone.' }), button('Keep thread', () => { o.confirmDelete = false; redraw() }), button('Delete permanently', deleteThread, { class: 'pillbtn tt-danger', disabled: busy })) : null),
+        renderPluginSurface('details'),
         o.error ? h('p', { class: 'banner', role: 'alert', text: failureSentence(o.error) }) : null)))
   }
   function emptyThread() {
@@ -1984,7 +2304,11 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const o = st.open
     if (!o) return emptyThread()
     if (st.manage) return details()
-    const renameLocked = threadLocked(o.thread, 'rename'), canPin = threadCanUnpin(o.thread)
+    const renameLocked = threadLocked(o.thread, 'rename')
+    const threadGroup = groupForThread(o.thread)
+    const canPin = canPinThread(o.thread, threadGroup)
+    const headerMenuAnchor = st.wide ? `[data-panel="${sidePanel ? 'side' : 'main'}"] [aria-label="Thread actions"]` : '[aria-label="Thread actions"]'
+    const closeHeaderMenu = () => { if (o.headerMenu) { o.headerMenu = false; redraw() } }
     const archiveLocked = threadLocked(o.thread, 'archive'), deleteLocked = threadLocked(o.thread, 'delete')
     o.branches = st.threads.filter((row) => row.branched_from?.reply && row.branched_from.thread === o.thread.id)
     syncTasks(o)
@@ -2004,7 +2328,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       titleProps: { class: `${st.wide ? 'chattitle' : 'headtitle'} tt-title` },
       props: { class: `${st.wide ? 'chat-head' : 'thread-head'} tt-head` },
       actions: [...(sidePanel ? side().controls().slice(0, 2) : [headerActionsSlot(o, controls), taskIndicator()]),
-        round('Thread actions', icon.dots(20), () => { o.headerMenu = !o.headerMenu; redraw() }, { class: 'iconbtn ghost', 'aria-expanded': String(Boolean(o.headerMenu)) }),
+        round('Thread actions', icon.dots(20), () => { const next = !o.headerMenu; clearMenus(); o.headerMenu = next; redraw() }, { class: 'iconbtn ghost', 'aria-expanded': String(Boolean(o.headerMenu)) }),
         sidePanel ? side().controls().at(-1) : null] })
     const chosenModel = defaultMember?.engine && composerModel(defaultMember, o.messages, providerCatalog())
     compose.field().__paintMention = decorateMention
@@ -2052,8 +2376,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         sidePanel ? settingsRow({ title: 'Tasks', lead: icon.code(18), onclick: closeMenu(() => { o.tasksOpen = true; o.focusTasks = true }) }) : null,
         settingsRow({ title: 'Thread details', lead: icon.users(18), onclick: closeMenu(showDetails) }),
         canPin ? settingsRow({ title: o.thread.pinned ? 'Unpin thread' : 'Pin thread', lead: icon.pin(18), onclick: closeMenu(() => patch({ pinned: !o.thread.pinned })) }) : null,
+        ...(!o.creating && !o.createFailed ? threadMenuItems(o.thread, 'header', { scope: 'header', anchor: headerMenuAnchor, close: closeHeaderMenu, group: threadGroup }) : []),
         !archiveLocked ? settingsRow({ title: o.thread.archived ? 'Unarchive thread' : 'Archive thread', lead: icon.folder(18), onclick: closeMenu(() => patch({ archived: !o.thread.archived })) }) : null,
-        !deleteLocked ? settingsRow({ title: 'Delete thread', lead: icon.close(14), onclick: closeMenu(() => { o.confirmDelete = 'header'; o.focusDelete = true }) }) : null), { title: 'Thread actions', anchor: '[aria-label="Thread actions"]', close: () => { o.headerMenu = false; redraw() } }) : null,
+        !deleteLocked ? settingsRow({ title: 'Delete thread', lead: icon.close(14), onclick: closeMenu(() => { o.confirmDelete = 'header'; o.focusDelete = true }) }) : null), { title: 'Thread actions', anchor: headerMenuAnchor, fallbackPlacement: 'center', close: closeHeaderMenu }) : null,
+      renderPluginSurface('header'),
       o.confirmDelete === 'header' ? menuSurface(h('div', { key: 'header-confirm', class: 'popover tt-delete-confirm tt-header-confirm', role: 'dialog', 'aria-label': 'Confirm delete', onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); o.confirmDelete = false; o.focusActions = true; redraw() } } },
         h('p', { text: 'Delete this thread and its conversation? This cannot be undone.' }),
         button('Keep thread', () => { o.confirmDelete = false; o.focusActions = true; redraw() }),
@@ -2304,7 +2630,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const context = { slot: 'below', thread: state.thread, state }
     return registry.entries('thread.header.action', context).some(entry => registry.invoke(entry, 'dirty', context))
   }
-  function pause() { generation++; gesture.reset(); selection.disconnect(); clearReturn(); clearListeningTimers(st.open); clearTaskTimers(st.open); clearTimeout(st.open?.replyHighlightTimer); clearTimeout(st.open?.copyMessageTimer); if (st.open) st.open.copiedMessage = null; authors.disconnect(); st.open?.prose?.stop(); st.open?.replySteps?.watch(null); clearTimeout(awaitTimer); awaitTimer = null; stopStream(); stopList() }
+  function pause() { endRowPress(); clearMenus(); generation++; gesture.reset(); selection.disconnect(); clearReturn(); clearListeningTimers(st.open); clearTaskTimers(st.open); clearTimeout(st.open?.replyHighlightTimer); clearTimeout(st.open?.copyMessageTimer); if (st.open) st.open.copiedMessage = null; authors.disconnect(); st.open?.prose?.stop(); st.open?.replySteps?.watch(null); clearTimeout(awaitTimer); awaitTimer = null; stopStream(); stopList() }
   const uploadPreview = (file, name) => transport('POST', `${path(st.open.thread.id)}/attachments`, { name, size: file.size, type: file.type })
   return { uploadPreview, st, load, agentDrafts, loadAgentDrafts, refreshAgents() { runtimeAgents = null; redraw() }, preview, open, close, create, list, showArchived, row: threadRow, activityRows, activityFace: t => threadFace(t, 36), activityInfo: t => {
     const state = threadSubtitle({ ...t, unread: 0 }, name, activityOptions(t))

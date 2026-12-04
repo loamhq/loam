@@ -10,8 +10,13 @@ export function threadSelection({ dom = document } = {}) {
   const rule = h('div', { class: 'tt-selection', 'aria-hidden': 'true' })
   let list = null, observer = null, columnNode = null, target = null, stroke = null, motion = null
   function stop() { stroke?.cancel(); stroke = null }
+  function isInert(node) {
+    for (let cur = node; cur; cur = cur.parentNode) if (cur.hasAttribute?.('inert')) return true
+    return false
+  }
   function position() {
-    const row = list?.querySelector('.tt-row.on')
+    const candidates = list?.querySelectorAll ? [...list.querySelectorAll('.tt-row.on')] : [list?.querySelector('.tt-row.on')].filter(Boolean)
+    const row = candidates.find(el => !isInert(el)) ?? null
     const text = row?.querySelector('.srow-who')
     if (text !== columnNode) {
       if (columnNode) observer?.unobserve(columnNode)
