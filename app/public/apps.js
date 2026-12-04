@@ -8,12 +8,49 @@ import { menuSurface } from './menu-surface.js'
 import { historyBackButton } from './panel-history.js'
 import { AGENT_COLOURS } from './avatar-colours.js'
 
+export function pluginAppRoot(value) {
+  if (typeof value !== 'string' || /[\\\s\u0000-\u001f\u007f]/.test(value)) return null
+  const m = /^\/x\/([a-z0-9][a-z0-9_-]*)(?:\/([^?#]*))?(?:[?#].*)?$/i.exec(value)
+  if (!m) return null
+  const rest = m[2] ?? ''
+  if (rest && rest.split('/').some(seg => seg === '.' || seg === '..')) return null
+  return `/x/${m[1]}/`
+}
+
 export function appURL(value) {
-  if (typeof value === 'string' && /^\/x\/[a-z0-9][a-z0-9_-]*\/(?:[?#].*)?$/i.test(value) && !/[\\\s]/.test(value)) return value
+  if (typeof value === 'string' && !/[\\\s\u0000-\u001f\u007f]/.test(value)) {
+    const m = /^\/x\/([a-z0-9][a-z0-9_-]*)(?:(\/[^?#]*))?([?#].*)?$/i.exec(value)
+    if (m) {
+      const sub = m[2] ?? '/'
+      if (sub.split('/').some(seg => seg === '.' || seg === '..')) return null
+      return `/x/${m[1]}${sub}${m[3] ?? ''}`
+    }
+  }
   try {
     const url = new URL(value)
     return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : null
   } catch { return null }
+}
+
+export function findAppByURL(apps, url) {
+  const normalized = appURL(url)
+  if (!normalized || !Array.isArray(apps)) return null
+  const exact = apps.find(app => app.url === normalized)
+  if (exact) return exact
+  const root = pluginAppRoot(normalized)
+  if (!root) return null
+  return apps.find(app => app.kind === 'plugin' && app.url === root) ?? null
+}
+
+export function sameAppURL(app, url) {
+  const normalized = appURL(url)
+  if (!app || !normalized) return false
+  if (app.url === normalized) return true
+  return app.kind === 'plugin' && pluginAppRoot(normalized) === app.url
+}
+
+export function missingAppMessage(url) {
+  return pluginAppRoot(url) ? 'This app isn’t installed on this Loam.' : 'That app is no longer available.'
 }
 
 export function appAddress(value) {
@@ -82,16 +119,16 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
       const apps = readApps(await api('GET', '/apps'))
       if (ticket !== request) return
       st.apps = apps; st.loaded = true
-      if (st.details) st.details = apps.find(app => app.url === st.details.url) ?? null
+      if (st.details) st.details = findAppByURL(apps, st.details.url) ?? null
       loadMedia()
-      if (!list && st.selected) st.selected = apps.find(app => app.url === st.selected.url) ?? null
+      if (!list && st.selected) st.selected = findAppByURL(apps, st.selected.url) ?? null
     } catch (error) {
       if (ticket === request) st.error = [404, 405].includes(error.status) ? 'Apps are not available from this host yet.' : error.message
     } finally { if (ticket === request) { st.loading = false; redraw() } }
   }
-  function open(app, node, { routed = false } = {}) {
+  function open(app, node, { routed = false, recordOpen = !routed } = {}) {
     if (appUnavailable(app) && !wide() && !routed) return
-    if (!routed && !appUnavailable(app)) Promise.resolve(api('POST', '/apps/open', { url: app.url })).catch(() => {})
+    if (recordOpen && !appUnavailable(app)) Promise.resolve(api('POST', '/apps/open', { url: app.url })).catch(() => {})
     const embeddedPlugin = app.kind === 'plugin' && canFrame(app) && navigate
     if ((!wide() && !routed && !embeddedPlugin) || !canFrame(app)) return openBrowser(appURL(app.url))
     if (navigate && !routed) return navigate({ kind: 'app', app })
@@ -145,27 +182,27 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     const ticket = ++refreshRequest
     await load()
     if (ticket !== refreshRequest || st.error) return
-    const found = st.apps.find(item => item.url === target)
+    const found = findAppByURL(st.apps, target)
     if (found && canFrame(found)) {
-      if ((!st.selected || st.selected.url === target) && isCurrent()) {
+      if ((!st.selected || sameAppURL(st.selected, target)) && isCurrent()) {
         st.selected = found
         redraw()
       }
     } else if (found) {
       if (!st.selected && isCurrent()) { st.error = 'This app opens in a browser.'; redraw() }
     } else if (!st.selected && isCurrent()) {
-      st.error = 'That app is no longer available.'; redraw()
+      st.error = missingAppMessage(target); redraw()
     }
   }
   function resetCopy() {
     st.copyError = ''; st.copied = false
     return ++copyRequest
   }
-  async function copyLink(app = st.details ?? st.selected) {
+  async function copyLink(app = st.details ?? st.selected, address = app?.url) {
     const ticket = resetCopy()
     let copied = false
     try {
-      const url = appURL(app.url)
+      const url = appURL(address) ?? appURL(app?.url)
       copied = await copy(url.startsWith('/') ? new URL(url, globalThis.location.origin).href : url)
     } catch { /* Report a failed clipboard write in the menu. */ }
     if (ticket !== copyRequest) return
@@ -240,9 +277,10 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
   }
   const accessLabel = app => ({ private: 'Private', public: 'Public', shared: 'Shared' }[app.access] || app.access)
   function showDetails(app) { st.details = app; resetCopy(); redraw() }
-  function actionItems(app, className, onBrowse = null) {
-    return [!appUnavailable(app) ? h('a', { class: className, href: appURL(app.url), target: '_blank', rel: 'noopener noreferrer', onclick: onBrowse }, icon.external(16), 'Open in browser') : null,
-      h('button', { class: className, type: 'button', onclick: () => copyLink(app) }, icon.copy(16), 'Copy link')]
+  function actionItems(app, className, onBrowse = null, address = app.url) {
+    const href = appURL(address) ?? appURL(app.url)
+    return [!appUnavailable(app) ? h('a', { class: className, href, target: '_blank', rel: 'noopener noreferrer', onclick: onBrowse }, icon.external(16), 'Open in browser') : null,
+      h('button', { class: className, type: 'button', onclick: () => copyLink(app, href) }, icon.copy(16), 'Copy link')]
   }
   function copyStatus() {
     return h('p', { class: 'apps-copy-status', role: 'status', text: st.copyError || (st.copied ? 'Copied' : '') })
@@ -250,14 +288,14 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
   function row(app) {
     const unavailable = appUnavailable(app), expiry = expiresSoon(app)
     const selected = wide() && isCurrent() && st.selected?.url === app.url
-    const inSide = side()?.visible() && side().st.side?.kind === 'app' && (side().st.side.app?.url ?? side().st.side.url) === app.url
+    const inSide = side()?.visible() && side().st.side?.kind === 'app' && sameAppURL(app, side().st.side.url ?? side().st.side.app?.url)
     return h('div', { class: 'apps-entry', key: app.url },
       h('button', { class: `apps-row${selected ? ' on' : ''}${inSide ? ' in-side' : ''}`, 'aria-current': selected ? 'page' : null,
         'aria-label': `Open ${app.name}${(!wide() && app.kind !== 'plugin') || !canFrame(app) ? ' in browser' : ''}`, title: app.name,
         oncontextmenu: event => { event.preventDefault(); cancelPress(); suppressedURL = app.url; suppressedUntil = Date.now() + 1200; showDetails(app) },
         onpointerdown: event => startPress(app, event), onpointerup: cancelPress, onpointercancel: cancelPress, onpointerleave: cancelPress,
         onpointermove: event => { if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) cancelPress() },
-        onclick: event => { if (suppressedURL === app.url && event.detail !== 0 && Date.now() < suppressedUntil) { event.preventDefault(); return }; event.altKey && side()?.available() && canFrame(app) ? side().openSide({ kind: 'app', app }) : open(app, event.currentTarget) } },
+        onclick: event => { if (suppressedURL === app.url && event.detail !== 0 && Date.now() < suppressedUntil) { event.preventDefault(); return }; event.altKey && side()?.available() && canFrame(app) ? side().openSide({ kind: 'app', app, recordOpen: true }) : open(app, event.currentTarget) } },
         appPicture(app),
         h('span', { class: 'apps-words' }, h('strong', { class: 'apps-name', text: app.name }),
           unavailable ? h('span', { class: 'apps-state', text: unavailable }) : null,
@@ -269,7 +307,7 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
         inSide ? h('span', { class: 'row-side-mark', title: 'Open in side panel', 'aria-label': 'Open in side panel' }, icon.panelRight(13)) : null,
         !canFrame(app) ? h('span', { class: 'apps-external', title: 'Opens in browser' }, icon.external(14)) : null),
       h('div', { class: 'apps-row-actions' },
-        wide() && side()?.available() && canFrame(app) ? h('button', { class: 'row-side-action iconbtn', title: 'Open to the side', 'aria-label': `Open ${app.name} to the side`, onclick: () => side().openSide({ kind: 'app', app }) }, icon.panelRight(16)) : null,
+        wide() && side()?.available() && canFrame(app) ? h('button', { class: 'row-side-action iconbtn', title: 'Open to the side', 'aria-label': `Open ${app.name} to the side`, onclick: () => side().openSide({ kind: 'app', app, recordOpen: true }) }, icon.panelRight(16)) : null,
         h('button', { class: 'apps-details-button iconbtn', 'data-app-details': app.url, 'aria-label': `Details for ${app.name}`, 'aria-haspopup': 'dialog', 'aria-expanded': String(st.details?.url === app.url), onclick: () => showDetails(app) }, icon.dots(16))))
   }
   function detailsView() {
@@ -286,6 +324,7 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
       { title: app.name, width: 360, anchor: `[data-app-details=${JSON.stringify(app.url)}]`, close: () => { st.details = null; redraw() } })
   }
   function frameView(app, url) {
+    const targetURL = appURL(url) ?? appURL(app?.url)
     const name = app?.name?.trim() || url, unavailable = app && appUnavailable(app)
     const menuOpen = st.actionsFor === url
     const anchor = `app-actions-${panel}`
@@ -299,13 +338,14 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
           'aria-haspopup': 'dialog', 'aria-expanded': String(menuOpen), onclick: () => {
             st.actionsFor = menuOpen ? null : url; resetCopy(); redraw()
           } }, icon.dots(18))),
-      app && !unavailable ? h('iframe', { id: `app-embed-${panel}`, class: 'apps-embed', key: `${app.url}:${st.reload}`, src: appURL(app.url), title: name, referrerpolicy: 'strict-origin-when-cross-origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads' })
+      app && !unavailable ? h('iframe', { id: `app-embed-${panel}`, class: 'apps-embed', key: `${targetURL}:${st.reload}`, src: targetURL, title: name, referrerpolicy: 'strict-origin-when-cross-origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads' })
         : h('div', { class: 'apps-empty', role: 'status' },
           h('p', { text: unavailable ? `${name} · ${unavailable}` : st.error || 'Opening app…' }),
-          unavailable ? h('p', { class: 'note', text: 'Manage this plugin in Settings › Plugins.' }) : null),
+          unavailable ? h('p', { class: 'note', text: 'Manage this plugin in Settings › Plugins.' })
+            : !app && st.error && pluginAppRoot(url) ? h('p', { class: 'note', text: 'Check Apps or Settings › Plugins to see what is installed.' }) : null),
       menuOpen ? menuSurface(h('div', { class: 'popover apps-actions-menu' },
         refreshItem,
-        ...(app ? actionItems(app, 'setrow', closeMenu) : []),
+        ...(app ? actionItems(app, 'setrow', closeMenu, targetURL) : []),
         panelControls ? h('div', { class: 'popdiv' }) : null,
         ...(panelControls?.(closeMenu) ?? []), copyStatus()),
       { title: 'App actions', width: 280, anchor: `#${anchor}`, close: closeMenu }) : null)
@@ -315,7 +355,7 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     const app = empty ? null : st.selected
     if (!list && (url || app && (wide() || embedded))) {
       const address = url ?? app.url
-      return frameView(app?.url === address ? app : null, address)
+      return frameView(sameAppURL(app, address) ? app : null, address)
     }
     const none = st.loaded && !st.apps.length && !st.error
     const noApps = () => emptyState({ object: 'window', title: 'No apps yet', body: firstUseActive() ? 'The apps you build and install live here.' : 'An agent can build an app for you.',

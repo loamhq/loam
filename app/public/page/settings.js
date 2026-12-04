@@ -23,6 +23,7 @@ import { createApiKeys } from '../api-keys.js'
 import { SIZE_MIN, SIZE_MAX, SIZE_STEP, SIZE_DEFAULT, stepSize } from '../scale.js'
 import { installation, INSTALLATION_DEFAULTS } from '../installation.js'
 import { MAKERS_SITE, MAKERS_EMAIL, makersSiteName } from '../makers.js'
+import { copyText } from '../clipboard.js'
 
 // The Loam's own domain when configured (never the placeholder default).
 export function accountDomain(install = installation()) {
@@ -66,9 +67,39 @@ const failedThemeImages = new Set()
 const settingsEvents = host.registry?.scope?.({ id: '@core' })?.events
 const updates = createUpdate({ api: (...args) => host.api(...args), changed: () => host.schedule() })
 const passkey = createPasskey({ changed: () => host.schedule() })
+const makersCopy = { copied: false, failed: false, timer: null, ticket: 0 }
+function resetMakersCopy() {
+  clearTimeout(makersCopy.timer)
+  makersCopy.timer = null
+  makersCopy.copied = false
+  makersCopy.failed = false
+  makersCopy.ticket += 1
+}
+async function copyMakersEmail() {
+  const ticket = ++makersCopy.ticket
+  clearTimeout(makersCopy.timer)
+  makersCopy.timer = null
+  makersCopy.copied = false
+  makersCopy.failed = false
+  let ok = false
+  try { ok = await copyText(MAKERS_EMAIL) } catch { ok = false }
+  if (ticket !== makersCopy.ticket) return
+  makersCopy.copied = ok
+  makersCopy.failed = !ok
+  host.schedule()
+  if (ok) {
+    makersCopy.timer = setTimeout(() => {
+      if (ticket !== makersCopy.ticket) return
+      makersCopy.copied = false
+      makersCopy.timer = null
+      host.schedule()
+    }, 2000)
+    makersCopy.timer.unref?.()
+  }
+}
 settingsEvents?.on('settings.opened', ({ opening, page }) => { if (opening || page === 'about') updates.check() })
-settingsEvents?.on('sheet.changing', ({ sheet }) => { if (sheet?.kind !== 'settings' || sheet.page !== 'account') passkey.stop() })
-settingsEvents?.on('page.leaving', () => { updates.stop(); passkey.stop() })
+settingsEvents?.on('sheet.changing', ({ sheet }) => { if (sheet?.kind !== 'settings' || sheet.page !== 'account') { passkey.stop(); resetMakersCopy() } })
+settingsEvents?.on('page.leaving', () => { updates.stop(); passkey.stop(); resetMakersCopy() })
 
 // API keys by provider, entered once (2026-11-18): the third group of
 // Connections, and one provider's page under it. Its list and its pages are
@@ -217,7 +248,14 @@ function settingsAccount({ back = true, sheet = null } = {}) {
                 h('p', { class: 'account-row-sub' },
                   'Write directly to ',
                   h('a', { class: 'quietlink account-mailto', href: `mailto:${MAKERS_EMAIL}`, text: MAKERS_EMAIL }),
-                  '.'))))))),
+                  '.')),
+              h('button', {
+                class: 'pillbtn account-action account-copy-btn',
+                type: 'button',
+                'aria-label': makersCopy.copied ? `Copied ${MAKERS_EMAIL}` : `Copy ${MAKERS_EMAIL}`,
+                onclick: copyMakersEmail,
+              }, makersCopy.copied ? icon.check(15) : icon.copy(15), makersCopy.copied ? 'Copied' : 'Copy')),
+            makersCopy.failed ? h('p', { class: 'reason', role: 'status', text: 'Couldn’t copy the address. Tap it to email or select it.' }) : null)))),
   ]
 }
 

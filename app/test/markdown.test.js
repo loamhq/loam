@@ -525,3 +525,66 @@ test('parse cache keeps linking.from, vaultUrls, images, soft breaks, vault mode
     globalThis.innerWidth = prevWidth
   }
 })
+
+test('safeHref accepts plugin app paths (/x/<id>/…) and in-app settings/market/activity routes without falling through to fileRef', () => {
+  for (const href of [
+    '/x/property-preview/',
+    '/x/property-preview',
+    '/x/property-preview/listings/42?city=lisbon#results',
+    '/x/property-preview?sort=price#top',
+    '/settings',
+    '/settings/plugins',
+    '/settings/plugins/read-aloud',
+    '/settings/connections',
+    '/activity',
+    '/market',
+    '/market/pocket-sync',
+    '/?modal=settings',
+    '/?modal=settings&section=plugins&provider=read-aloud',
+    '/?modal=market&listing=pocket-sync',
+    '/?modal=activity',
+    '/?screen=activity',
+    '/?chats=archived',
+  ]) {
+    assert.equal(safeHref(href), href, `expected safeHref to accept ${href}`)
+  }
+  for (const rejected of [
+    '/x/',
+    '/x/property-preview/../secret',
+    '/x/property-preview/./index.html',
+    '/settings/..',
+    '/market/../etc',
+    '/files/vault/Notes/plan.md',
+    '/home/user/notes.md',
+    '/',
+    '/?unrelated=1',
+    '//example.com/x/app/',
+  ]) {
+    assert.equal(safeHref(rejected), null, `expected safeHref to reject ${rejected}`)
+  }
+
+  const fileCalls = []
+  const onLink = (ref) => fileCalls.push(ref)
+  const nodes = markdown(
+    'Try [Property Search](/x/property-preview/listings/42?city=lisbon#top), check [Plugins](/settings/plugins) or [Connections](/?modal=settings&section=connections), and read [the plan](/files/vault/Notes/plan.md).',
+    { onLink },
+  )
+  const anchors = []
+  const walk = (n) => {
+    if (n.nodeType !== 1) return
+    if (n.tag === 'a') anchors.push(n)
+    for (const c of n.childNodes) walk(c)
+  }
+  for (const n of nodes) walk(n)
+  assert.equal(anchors.length, 4)
+  assert.equal(anchors[0].getAttribute('href'), '/x/property-preview/listings/42?city=lisbon#top')
+  assert.equal(anchors[0].getAttribute('class'), null)
+  assert.equal(anchors[0].getAttribute('target'), null)
+  assert.equal(anchors[1].getAttribute('href'), '/settings/plugins')
+  assert.equal(anchors[1].getAttribute('class'), null)
+  assert.equal(anchors[2].getAttribute('href'), '/?modal=settings&section=connections')
+  assert.equal(anchors[2].getAttribute('class'), null)
+  assert.equal(anchors[3].getAttribute('class'), 'filelink')
+  anchors[3].fire('click')
+  assert.deepEqual(fileCalls, ['/files/vault/Notes/plan.md'])
+})

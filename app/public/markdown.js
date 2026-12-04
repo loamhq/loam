@@ -1038,14 +1038,29 @@ function linkNode(src, open, close, end, label, image) {
 // nothing else does — not `javascript:`, not `data:`, and not a destination
 // with no scheme at all, which is every relative path an agent writes about
 // its own files and which this page could not follow anyway.
+function isInternalAppHref(cleaned) {
+  if (!cleaned.startsWith('/') || cleaned.startsWith('//') || /[\\\s]/.test(cleaned)) return false
+  if (/^\/(?:threads\/[^/?#]+|apps|panel|activity)\/?(?:[?#].*)?$/.test(cleaned)) return true
+  if (/^\/(?:settings|market)(?:\/[^/?#]+){0,2}\/?(?:[?#].*)?$/.test(cleaned)) {
+    const path = cleaned.split(/[?#]/, 1)[0]
+    return !path.split('/').some((seg) => seg === '.' || seg === '..')
+  }
+  if (/^\/x\/[a-z0-9][a-z0-9_-]*(?:\/[^?#]*)?(?:[?#].*)?$/i.test(cleaned)) {
+    const path = cleaned.split(/[?#]/, 1)[0]
+    return !path.split('/').some((seg) => seg === '.' || seg === '..')
+  }
+  if (/^\/\?(?:.*&)?(?:modal|screen|chats)=/.test(cleaned)) return true
+  return false
+}
+
 export function safeHref(raw) {
   if (typeof raw !== 'string') return null
   let url = raw.trim()
   if (url.startsWith('<') && url.endsWith('>')) url = url.slice(1, -1).trim()
   // A control character inside the scheme is how `java&#9;script:` gets past a
   // check that only looks at the front of the string, so they come out first.
-  const cleaned = url.replace(/[ - ]/g, '')
-  if (/^\/(?:threads\/[^/?#\\]+|apps|panel)\/?(?:[?#].*)?$/.test(cleaned)) return cleaned
+  const cleaned = url.replace(/[\u0000-\u0020\u007f]/g, '')
+  if (isInternalAppHref(cleaned)) return cleaned
   const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(cleaned)
   if (!scheme) return null
   const name = scheme[1].toLowerCase()

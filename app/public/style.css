@@ -3005,6 +3005,7 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .account-row-extra { display:flex; flex-direction:column; align-items:flex-start; gap:10px; min-width:0; }
 .account-row-extra > .passkey-list, .account-row-extra > .passkey-flow { width:100%; }
 .account-action { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 15px; font-size:13.5px; font-weight:600; text-decoration:none; flex:none; white-space:nowrap; }
+.account-copy-btn { gap:6px; }
 .account-mailto { font-weight:600; }
 .account-foot { font-size:12.5px; line-height:1.45; color:var(--paper-ink-3); margin:4px 4px 0; }
 /* Settings › About Loam: the server, as label and value. */

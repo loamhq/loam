@@ -218,7 +218,7 @@ export function createApp({
         // A Files address — `/files/<root>/<path>` — is the page, which reads
         // the rest of it. Loaded directly, refreshed or come back to, it lands
         // on the same folder or file.
-        if (GITHUB_RETURNS.has(pathname) || ['/apps', '/panel'].includes(pathname) || pathname === '/files' || pathname.startsWith('/files/') || /^\/(?:threads|sessions)\/[^/]+\/?$/.test(pathname)) {
+        if (GITHUB_RETURNS.has(pathname) || ['/apps', '/panel', '/activity', '/settings', '/market'].includes(pathname) || pathname === '/files' || pathname.startsWith('/files/') || pathname.startsWith('/settings/') || pathname.startsWith('/market/') || /^\/(?:threads|sessions)\/[^/]+\/?$/.test(pathname)) {
           await serveStatic(req, res, '/')
           note.static = true
           return
@@ -612,12 +612,14 @@ export function createApp({
       if (catalog.status !== 200) { res.writeHead(catalog.status, { 'content-type': catalog.contentType, 'cache-control': 'no-store' }); return res.end(catalog.body) }
       const apps = (JSON.parse(catalog.body).apps ?? []).filter(app => typeof app?.url === 'string')
       const origin = `http://127.0.0.1:${server.address().port}`
-      if (rest === '/apps/media') return sendJson(res, 200, { apps: await Promise.all(apps.map(app => appMedia.resolve(app, { origin }))) })
+      const pluginOrigin = config.pluginGatewayUrl || 'http://127.0.0.1:8933'
+      const originFor = app => app.kind === 'plugin' && app.url.startsWith('/x/') ? pluginOrigin : origin
+      if (rest === '/apps/media') return sendJson(res, 200, { apps: await Promise.all(apps.map(app => appMedia.resolve(app, { origin: originFor(app) }))) })
       const app = apps.find(app => app.url === href)
       if (!app) return sendJson(res, 404, { error: 'That app is no longer available.' })
       // Older open tabs receive only a verified same-origin icon, never paths
       // to probe on the site. The current launcher uses the batch media route.
-      if (rest === '/apps/icon') { const media = await appMedia.resolve(app, { origin }); return sendJson(res, 200, { icons: media.icon ? [media.icon] : [] }) }
+      if (rest === '/apps/icon') { const media = await appMedia.resolve(app, { origin: originFor(app) }); return sendJson(res, 200, { icons: media.icon ? [media.icon] : [] }) }
       const image = await appMedia.image(app, url.searchParams.get('kind'))
       const placeholder = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100"><rect width="160" height="100" rx="12" fill="#d9d5cf"/></svg>')
       const body = image?.body ?? placeholder

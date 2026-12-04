@@ -3,7 +3,7 @@ import { mount as mountComposer } from './composer.js'
 import { mount as mountTranscript } from './transcript.js'
 import { mount as mountSheets } from './sheets.js'
 import { mount as mountConversation } from './conversation.js'
-import { createApps, canFrame, buildAppThread } from '../apps.js'
+import { createApps, canFrame, buildAppThread, appURL, findAppByURL, missingAppMessage } from '../apps.js'
 import { createAttachments, carriesFiles, filesFrom } from '../attach.js'
 import { createProfiles, mountProfile } from '../agent-profile.js'
 import { createSchedules } from '../schedules.js'
@@ -102,7 +102,7 @@ export function mountSidePanel(base, activityOptions) {
   function item() {
     const at = state.mainItem
     if (at?.kind === 'file' && host.files.st.file) return { ...at, mode: host.files.st.file.mode }
-    if (at?.kind === 'app' && own.apps.st.selected) return { kind: 'app', app: own.apps.st.selected }
+    if (at?.kind === 'app' && own.apps.st.selected) return { kind: 'app', app: own.apps.st.selected, url: at.url }
     return at?.kind === 'thread' ? { ...at, view: own.threads.currentView() } : at
   }
   function clear() {
@@ -130,15 +130,15 @@ export function mountSidePanel(base, activityOptions) {
     }
     state.screen = item.kind === 'app' ? 'apps' : 'item'
     if (item.kind !== 'app') { base.schedule(); return }
-    if (item.app && item.app.kind !== 'plugin') return own.apps.open(item.app, null, { routed: true })
-    const url = item.url ?? item.app?.url
+    if (item.app && item.app.kind !== 'plugin') return own.apps.open(item.app, null, { routed: true, recordOpen: Boolean(item.recordOpen) })
+    const url = appURL(item.url ?? item.app?.url)
     own.apps.load().then(() => {
       if (request !== ticket) return
       if (own.apps.st.error) return
-      const app = own.apps.st.apps.find(app => app.url === url)
-      if (app && canFrame(app)) own.apps.open(app, null, { routed: true })
+      const app = findAppByURL(own.apps.st.apps, url)
+      if (app && canFrame(app)) own.apps.open(app, null, { routed: true, recordOpen: Boolean(item.recordOpen) })
       else if (app) { own.apps.st.error = 'This app opens in a browser.'; base.schedule() }
-      else { own.apps.st.error = 'That app is no longer available.'; base.schedule() }
+      else { own.apps.st.error = missingAppMessage(url); base.schedule() }
     })
   }
   function guard(retry) {

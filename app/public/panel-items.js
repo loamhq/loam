@@ -1,5 +1,5 @@
 import { h } from './ui.js'
-import { appURL } from './apps.js'
+import { appURL, pluginAppRoot } from './apps.js'
 import { filesHref, parseFilesPath } from './files.js'
 import { threadHref, threadFromPath } from './thread-opening.js'
 
@@ -9,7 +9,10 @@ export function itemDescriptor(item) {
   if (item?.kind === 'thread' && typeof item.id === 'string' && item.id) return { kind: 'thread', id: item.id }
   // A file of a plugin's own root (`@<id>`, files.root) opens in a panel too.
   if (item?.kind === 'file' && (['vault', 'spaces'].includes(item.root) || /^@[a-z0-9][a-z0-9._-]*$/.test(item.root ?? '')) && typeof item.path === 'string' && item.path && !item.path.split('/').some(s => s === '..' || s === '.')) return { kind: 'file', root: item.root, path: item.path }
-  if (item?.kind === 'app' && appURL(item.app?.url ?? item.url)) return { kind: 'app', url: item.app?.url ?? item.url }
+  if (item?.kind === 'app') {
+    const url = appURL(item.url ?? item.app?.url)
+    if (url) return { kind: 'app', url }
+  }
   if (typeof item?.kind === 'string' && !['thread', 'file', 'app'].includes(item.kind) && /^[a-z][a-z0-9:._-]*$/i.test(item.kind) && typeof item.id === 'string' && item.id) return { kind: item.kind, id: item.id }
   return null
 }
@@ -24,11 +27,14 @@ export function itemHref(item) {
   return `/panel?kind=${encodeURIComponent(at.kind)}&id=${encodeURIComponent(at.id)}`
 }
 export function itemFromURL(value) {
+  const raw = typeof value === 'string' ? value.trim() : value?.href ?? ''
+  const rawPath = raw ? raw.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '').split(/[?#]/, 1)[0] : ''
   const url = new URL(value, 'http://placeholder'), id = threadFromPath(url.pathname)
   if (id) return { kind: 'thread', id }
   const file = parseFilesPath(url.pathname)
   if (file?.root && file.path) return { kind: 'file', ...file }
   if (url.pathname === '/apps') return itemDescriptor({ kind: 'app', url: url.searchParams.get('url') })
+  if (!rawPath.split('/').some(seg => seg === '.' || seg === '..') && pluginAppRoot(url.pathname)) return itemDescriptor({ kind: 'app', url: url.pathname + url.search + url.hash })
   if (url.pathname === '/panel') return itemDescriptor({ kind: url.searchParams.get('kind'), id: url.searchParams.get('id') })
   return null
 }
@@ -42,7 +48,7 @@ export function placeHref(place) {
 
 export function placeFromURL(url) {
   if (parseFilesPath(url.pathname)) return 'files'
-  if (url.pathname === '/apps') return 'apps'
+  if (url.pathname === '/apps' || pluginAppRoot(url.pathname)) return 'apps'
   const screen = url.searchParams.get('screen')
   return screen?.startsWith('plugin:') ? screen.slice(7) : 'chats'
 }

@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
 import { h, morph } from '../public/ui.js'
-import { createApps, appURL, canFrame, readApps, appLetter } from '../public/apps.js'
+import { createApps, appURL, pluginAppRoot, findAppByURL, sameAppURL, missingAppMessage, canFrame, readApps, appLetter } from '../public/apps.js'
 import { fakeBroker, appAgainst, closing, TOKEN } from './harness.js'
 
 export const catalog = { sources: ['yours'], apps: [
@@ -295,8 +295,62 @@ test('Refresh retries loading when the app viewer is in an error, loading, or un
   assert.equal(find(view, 'apps-embed')?.getAttribute('src'), url)
 })
 
+test('plugin app URLs preserve sub-paths, queries and hashes, normalize bare ids, and explain uninstalled apps plainly', async () => {
+  assert.equal(appURL('/x/property-preview'), '/x/property-preview/')
+  assert.equal(appURL('/x/property-preview?city=porto#top'), '/x/property-preview/?city=porto#top')
+  assert.equal(appURL('/x/property-preview/listings/42?city=lisbon#results'), '/x/property-preview/listings/42?city=lisbon#results')
+  assert.equal(appURL('/x/property-preview/../other'), null)
+  assert.equal(appURL('/x/property-preview/./a'), null)
+  assert.equal(appURL('/x/'), null)
+  assert.equal(pluginAppRoot('/x/property-preview/listings/42?city=lisbon#results'), '/x/property-preview/')
+  assert.equal(pluginAppRoot('/x/property-preview'), '/x/property-preview/')
+  assert.equal(pluginAppRoot('https://garden.example.com/'), null)
+
+  const plugin = { name: 'Property Search', kind: 'plugin', source: 'yours', on: true, state: 'asleep', url: '/x/property-preview/', frame: true }
+  assert.equal(findAppByURL([plugin], '/x/property-preview/listings/42?city=lisbon#results'), plugin)
+  assert.equal(findAppByURL([plugin], '/x/property-preview'), plugin)
+  assert.equal(findAppByURL([plugin], '/x/not-installed/'), null)
+  assert.equal(sameAppURL(plugin, '/x/property-preview/listings/42?city=lisbon#results'), true)
+  assert.equal(sameAppURL(plugin, '/x/other/'), false)
+  assert.equal(missingAppMessage('/x/not-installed/'), 'This app isn’t installed on this Loam.')
+  assert.equal(missingAppMessage('https://garden.example.com/'), 'That app is no longer available.')
+
+  installDom()
+  const calls = []
+  const apps = createApps({
+    api: async (method, path, body) => {
+      calls.push([method, path, body])
+      if (path === '/apps/media') return { apps: [] }
+      return { sources: ['yours'], apps: [plugin] }
+    },
+    redraw() {}, wide: () => true, avatar: () => h('span'), agentName: id => id, newThread() {}, copy: async () => true,
+  })
+  await apps.load()
+  // Routed link open with recordOpen: true sends POST /apps/open with the catalog's canonical root URL.
+  apps.open(plugin, null, { routed: true, recordOpen: true })
+  assert.deepEqual(calls.at(-1), ['POST', '/apps/open', { url: '/x/property-preview/' }])
+  // Viewing a sub-route renders the exact sub-route in the iframe and in App actions.
+  const deepUrl = '/x/property-preview/listings/42?city=lisbon#results'
+  const view = apps.view({ embedded: true, url: deepUrl })
+  assert.equal(find(view, 'apps-embed')?.getAttribute('src'), deepUrl)
+  assert.equal(text(find(view, 'apps-frame-name')), 'Property Search')
+  // Uninstalled plugin URL shows plain message instead of Files error.
+  apps.st.selected = null
+  apps.st.error = missingAppMessage('/x/missing-app/')
+  const missingView = apps.view({ embedded: true, url: '/x/missing-app/' })
+  assert.equal(find(missingView, 'apps-embed'), null)
+  assert.match(text(missingView), /This app isn’t installed on this Loam\./)
+  assert.match(text(missingView), /Settings › Plugins/)
+})
+
 test('App actions Refresh reloads same-origin, cross-origin, waking, and side-panel apps cleanly in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
   const { stdout } = await promisify(execFile)(process.execPath, ['test/app-refresh-browser.mjs'], { timeout: 80000 })
+  assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
+  t.diagnostic(stdout.trim())
+})
+
+test('chat links to /x/<plugin-id>/…, uninstalled ids, and in-app settings open cleanly at 390 and 1440 in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
+  const { stdout } = await promisify(execFile)(process.execPath, ['test/chat-app-links-browser.mjs'], { timeout: 80000 })
   assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
   t.diagnostic(stdout.trim())
 })
