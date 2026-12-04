@@ -38,7 +38,7 @@ def snapshot(folder, pid):
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=p._staging()) as tmp:
             copy = Path(tmp) / pid
-            shutil.copytree(folder, copy, symlinks=True)
+            shutil.copytree(folder, copy, symlinks=True, ignore=p.ignore_managed_venvs(folder))
             if digest(copy) != key:
                 refuse("The plugin changed while Loam was saving it.")
             os.replace(copy, target)
@@ -83,10 +83,20 @@ def market_pin(pid, source, entry):
             and source["ref_kind"] == "tag" and pin["ref"] == source["ref"])
 
 
+def _same_release(folder, release):
+    files = p.fingerprint(folder)
+    if not files:
+        return False
+    if files == release.get("files"):
+        return True
+    tree = release.get("tree_files")
+    return bool(tree and p.tree_fingerprint(folder) == tree)
+
+
 def matches(data, pid, release, entry=None, *, verified_tag=False):
     """A released tree has the same manifest id, verified contents and upstream."""
     if (release["source"].get("kind") != "link" or pid != release["id"] or not release.get("files")
-            or p.fingerprint(target(pid)) != release["files"]):
+            or not _same_release(target(pid), release)):
         return False
     base = original(data, pid)
     src = release["source"]
@@ -127,13 +137,14 @@ def adopt(data, pid, release, *, entry=None, by=None, confirmed=False, verified_
             {"touches": {}, "overrides": []}, {})
     if not confirmed and p.added(prior, declaration):
         declaration = prior
-    if snapshot(target(pid), pid) != release["files"]:
+    local_files = snapshot(target(pid), pid)
+    if not _same_release(version_folder(pid, local_files), release):
         refuse("Your copy changed while Loam was recognising this release.")
     if confirmed:
         line["confirmed"] = confirmed
     elif source != previous.get("source"):
         line.pop("confirmed", None)
-    line.update(source=source, version=release["version"], files=release["files"],
+    line.update(source=source, version=release["version"], files=local_files,
                 declaration=declaration, auto_update=previous.get("auto_update", True))
     line.setdefault("installed_at", p._now())
     line.setdefault("installed_by", by or "loam")
@@ -334,7 +345,7 @@ def prepare(data, pid, record):
     draft.parent.mkdir()
     try:
         local = work / "local" / pid
-        shutil.copytree(folder, local, symlinks=True)
+        shutil.copytree(folder, local, symlinks=True, ignore=p.ignore_managed_venvs(folder))
         if digest(local) != files:
             refuse("Your copy changed. Prepare the update again.")
         changes = {k: [] for k in ("personal", "upstream", "overlap", "choices")}
@@ -402,7 +413,7 @@ def finish(data, pid, record, confirm):
     recovery = p.yours_root() / "_history" / pid / uuid.uuid4().hex
     recovery.mkdir(parents=True)
     previous = recovery / pid
-    shutil.copytree(folder, previous, symlinks=True)
+    shutil.copytree(folder, previous, symlinks=True, ignore=p.ignore_managed_venvs(folder))
     if digest(previous) != reviewed["files"]:
         refuse("The draft changed during approval.")
     (recovery / "before.json").write_text(json.dumps({
@@ -424,6 +435,9 @@ def finish(data, pid, record, confirm):
     except BaseException:
         exchange(live, previous)
         raise
+    p.carry_managed_venvs(previous, live)
+    for rel in p.managed_venv_paths(previous):
+        shutil.rmtree(previous.joinpath(*rel.split("/")), ignore_errors=True)
     plugin = p.one(pid)["plugin"]
     p._servers_follow(pid, restart=True)
     if plugin.get("contributes") or reviewed.get("prior_contributes"):
@@ -448,7 +462,9 @@ def action(pid, fields):
                 if preview.get("id") != origin_id or preview.get("installable") is False:
                     refuse("This version belongs to another plugin.")
                 candidate = {"id": origin_id, "version": preview["version"],
-                             "files": preview["files"], "declaration": preview["declaration"],
+                             "files": preview["files"],
+                             **({"tree_files": preview["tree_files"]} if preview.get("tree_files") else {}),
+                             "declaration": preview["declaration"],
                              "source": {**preview["source"], "via": fields.get("via", "link")}}
                 return offer(pid, base, candidate, skip=op == "skip")
             candidate = record.get("offer")

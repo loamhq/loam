@@ -3834,4 +3834,24 @@ listener for immediate notification in an open page.
   while hiding the box until `onFirstSize` reveals and fades it in (and
   `prepareReconnect()` re-arms `.loading` if a cached widget is re-attached
   after navigating away).
+- **Managed Python venvs and `0022`/`0002` umask in plugin fingerprinting and adoption.**
+  Recipe-backed Python virtual environments declared in `PLUGIN.md` (`server.run`,
+  `contributes.schedule.kind[].run`, `contributes.agent.tool[].run`, real non-symlink
+  directories with `pyvenv.cfg` beside `uv.lock` + `pyproject.toml`, `pyproject.toml`,
+  or `requirements.txt`) are enumerated by `loam_plugin_env.managed_venv_dirs()` and
+  excluded from `loam_plugins.fingerprint()`, `loam_plugin_review.snapshot()`, review
+  drafts, `_history/` recovery backups, and `loam market share` staging so `.venv/`
+  neither exceeds `HASH_MAX` (64 MiB) nor marks Market installs `edited` / pauses
+  `auto_update`. Release tarballs are still verified with `include_managed=True`. On
+  folder swaps (`install()` and `review.finish()`), `carry_managed_venvs()` moves an
+  existing `.venv` across only when its recipe digest is unchanged (otherwise it is
+  discarded for `loam_plugin_env.ensure_ready()`, now also invoked by `bin/plugin-run`
+  for venv schedule commands). `loam_plugin_servers.environment()` sets
+  `PYTHONPYCACHEPREFIX` so server bytecode never lands in plugin folders.
+  `loam_plugins.tree_fingerprint()` (`git:<sha256>`) normalizes only standard
+  `0022`/`0002` checkout group-write bits (`0755`/`0775`, `0644`/`0664`) during
+  `review.matches()` / `adopt()` / `market_tag()` (`REVIEW_FORMAT = 6`), while
+  saving the local folder's exact `v2:` fingerprint in `installed.json` so
+  post-install edit checks remain strict and existing `v2:` records stay unchanged.
+
 

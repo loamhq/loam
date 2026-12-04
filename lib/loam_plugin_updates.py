@@ -20,7 +20,7 @@ import loam_plugin_servers
 import loam_plugins as plugins
 
 DAY = 86400
-REVIEW_FORMAT = 5
+REVIEW_FORMAT = 6
 _lock = threading.Lock()
 
 
@@ -53,6 +53,7 @@ def market_tag(pid, line, entry):
     files = plugins.fingerprint(folder)
     if not files or not built and files != line.get("files"):
         return None
+    tree_files = plugins.tree_fingerprint(folder)
     found = plugins.read_folder(folder, pid)
     manifest = found["manifest"]
     version = manifest["version"]
@@ -83,9 +84,11 @@ def market_tag(pid, line, entry):
             if candidate.resolve() != candidate or not candidate.is_dir():
                 continue
             shutil.rmtree(repo / ".git")
-            if plugins.fingerprint(candidate) == files:
+            if plugins.fingerprint(candidate) == files or (
+                    tree_files and plugins.tree_fingerprint(candidate) == tree_files):
                 tagged["url"] = plugins.pinned_link({**tagged, "ref_kind": "commit"})
                 return {"id": pid, "version": version, "source": tagged, "files": files,
+                        **({"tree_files": tree_files} if tree_files else {}),
                         "declaration": plugins.declaration(manifest, found["has"])}
     return None
 
@@ -137,6 +140,7 @@ def inspect(pid, line, entry, market_state):
                 or source["repo"].lower() != candidate["repo"].lower())
     result["candidate"] = {"id": pid, "version": preview["version"],
                            "source": {**candidate, "via": via}, "files": preview["files"],
+                           **({"tree_files": preview["tree_files"]} if preview.get("tree_files") else {}),
                            "declaration": preview["declaration"]}
     if not built and (not version_key(line.get("version"))
                       or version_key(preview["version"]) <= version_key(line["version"])):

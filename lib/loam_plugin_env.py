@@ -31,6 +31,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -191,6 +192,95 @@ def _find_python_recipe(folder: Path, venv_dir: Path) -> dict | None:
         if reqs.is_file():
             return {"kind": "requirements", "base": base, "files": [reqs]}
     return None
+
+
+def _no_symlink_in_rel(root: Path, rel_parts: tuple[str, ...]) -> bool:
+    """True when root and every relative path component beneath it are not symlinks."""
+    cur = root
+    if cur.is_symlink():
+        return False
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return False
+    return True
+
+
+def _recipe_digest(root: Path, recipe: dict) -> str | None:
+    """Content digest of a declarative Python dependency recipe inside root."""
+    h = hashlib.sha256()
+    h.update(recipe["kind"].encode() + b"\0")
+    norm_root = os.path.normpath(str(root))
+    try:
+        for path in sorted(recipe["files"], key=lambda p: os.fspath(p)):
+            rel = Path(os.path.relpath(os.path.normpath(str(path)), norm_root))
+            if not rel.parts or ".." in rel.parts or rel.parts == (".",):
+                return None
+            if not _no_symlink_in_rel(root, rel.parts):
+                return None
+            h.update(rel.as_posix().encode() + b"\0")
+            h.update(hashlib.sha256(path.read_bytes()).digest())
+    except (OSError, ValueError):
+        return None
+    return h.hexdigest()
+
+
+def declared_venv_dirs(folder: str | Path, commands: Iterable[str]) -> dict[str, str]:
+    """Map relative POSIX venv paths declared by commands (and backed by a recipe)
+    to the SHA-256 digest of their declarative dependency recipe files."""
+    root = Path(folder)
+    if not root.is_dir() or root.is_symlink():
+        return {}
+    try:
+        resolved = root.resolve()
+    except OSError:
+        return {}
+    norm_resolved = os.path.normpath(str(resolved))
+    out: dict[str, str] = {}
+    for cmd in commands:
+        if not isinstance(cmd, str) or "/" not in cmd:
+            continue
+        parsed = _parse_run(resolved, cmd)
+        if parsed["kind"] != "python-venv":
+            continue
+        venv_dir: Path = parsed["venv_dir"]
+        if not _is_inside(venv_dir, resolved):
+            continue
+        try:
+            rel = Path(os.path.relpath(os.path.normpath(str(venv_dir)), norm_resolved))
+        except ValueError:
+            continue
+        if not rel.parts or ".." in rel.parts or "." in rel.parts:
+            continue
+        rel_key = rel.as_posix()
+        if rel_key in out:
+            continue
+        recipe = _find_python_recipe(resolved, venv_dir)
+        if not recipe:
+            continue
+        sig = _recipe_digest(resolved, recipe)
+        if sig:
+            out[rel_key] = sig
+    return out
+
+
+def managed_venv_dirs(folder: str | Path, commands: Iterable[str]) -> frozenset[str]:
+    """Relative POSIX paths of existing, non-symlink, recipe-backed Python venv
+    directories inside folder (verified to contain a real pyvenv.cfg)."""
+    root = Path(folder)
+    declared = declared_venv_dirs(root, commands)
+    if not declared:
+        return frozenset()
+    found: set[str] = set()
+    for rel in declared:
+        parts = tuple(rel.split("/"))
+        if not _no_symlink_in_rel(root, parts):
+            continue
+        candidate = root.joinpath(*parts)
+        cfg = candidate / "pyvenv.cfg"
+        if candidate.is_dir() and cfg.is_file() and not cfg.is_symlink():
+            found.add(rel)
+    return frozenset(found)
 
 
 def _can_run_recipe(recipe: dict | None) -> tuple[bool, str | None]:

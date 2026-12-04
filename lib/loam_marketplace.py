@@ -1434,7 +1434,8 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
                 raise ShareError(f"Could not read the existing tag {tag}. Retry sharing.")
         target = repo / pid
         shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(folder, target, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        shutil.copytree(folder, target,
+                        ignore=loam_plugins.ignore_managed_venvs(folder, extra=(".git", "__pycache__")))
         ident = ["-c", "user.name=" + (manifest.get("author") or "Loam"),
                  "-c", "user.email=loam@users.noreply.github.com"]
         if _share_git(["add", "-A", "--", pid], repo, env).returncode:

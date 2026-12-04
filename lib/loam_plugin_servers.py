@@ -531,6 +531,7 @@ def environment(pid: str, want: dict, port: int) -> dict[str, str]:
         "LOAM_VAULT_DATA_DIR": str(lc.VAULT / vault_data(pid)),
         "PATH": lc.UNIT_PATH,
         "PYTHONUNBUFFERED": "1",
+        "PYTHONPYCACHEPREFIX": str(lc.PYCACHE),
     }
 
 

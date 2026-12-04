@@ -1587,23 +1587,136 @@ def load_list(strict: bool = True) -> dict:
         return current
 
 
-def fingerprint(folder: Path) -> str | None:
-    """A hash of a folder's paths, modes and contents, so the
-    list can say a plugin installed from a link has been edited since."""
+def _run_commands(folder: Path) -> list[str]:
+    """Read declared run commands from PLUGIN.md without failing on broken manifests."""
+    path = folder / "PLUGIN.md"
+    if not path.is_file() or path.is_symlink():
+        return []
+    try:
+        data, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ManifestError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    cmds: list[str] = []
+    srv = data.get("server")
+    if isinstance(srv, dict) and isinstance(srv.get("run"), str) and srv["run"].strip():
+        cmds.append(srv["run"])
+    contrib = data.get("contributes")
+    if isinstance(contrib, dict):
+        for section in ("schedule.kind", "agent.tool"):
+            items = contrib.get(section)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) and isinstance(item.get("run"), str) and item["run"].strip():
+                        cmds.append(item["run"])
+    return cmds
+
+
+def managed_venv_paths(folder: Path) -> frozenset[str]:
+    """Relative POSIX paths of recipe-backed Python virtual environments
+    declared by the plugin's own manifest inside folder."""
+    cmds = _run_commands(folder)
+    if not any("/" in c for c in cmds):
+        return frozenset()
+    import loam_plugin_env as plugin_env  # noqa: PLC0415
+    return plugin_env.managed_venv_dirs(folder, cmds)
+
+
+def ignore_managed_venvs(folder: Path, *, extra: tuple[str, ...] = ()):
+    """A shutil.copytree ignore callable excluding managed Python venvs
+    (and any exact directory/file names listed in extra)."""
+    managed = managed_venv_paths(folder)
+    extra_set = set(extra)
+    if not managed and not extra_set:
+        return None
+    root_str = os.fspath(folder)
+
+    def _ignore(src: str, names: list[str]) -> set[str]:
+        rel_src = os.path.relpath(src, root_str)
+        prefix = "" if rel_src == "." else rel_src.replace(os.sep, "/") + "/"
+        return {name for name in names if name in extra_set or (prefix + name) in managed}
+
+    return _ignore
+
+
+def carry_managed_venvs(old_folder: Path, new_folder: Path) -> list[str]:
+    """Move unchanged recipe-backed Python venvs across an updated folder swap.
+    Leaves any venv whose lock/recipe changed so loam_plugin_env rebuilds it."""
+    old_cmds = _run_commands(old_folder)
+    new_cmds = _run_commands(new_folder)
+    if not any("/" in c for c in old_cmds) or not any("/" in c for c in new_cmds):
+        return []
+    import loam_plugin_env as plugin_env  # noqa: PLC0415
+    present = plugin_env.managed_venv_dirs(old_folder, old_cmds)
+    if not present:
+        return []
+    old_recipes = plugin_env.declared_venv_dirs(old_folder, old_cmds)
+    new_recipes = plugin_env.declared_venv_dirs(new_folder, new_cmds)
+    moved: list[str] = []
+    for rel in sorted(present):
+        if not old_recipes.get(rel) or old_recipes.get(rel) != new_recipes.get(rel):
+            continue
+        parts = tuple(rel.split("/"))
+        src = old_folder.joinpath(*parts)
+        dst = new_folder.joinpath(*parts)
+        if os.path.lexists(dst) or not dst.parent.is_dir():
+            continue
+        if not plugin_env._no_symlink_in_rel(new_folder, parts[:-1]):
+            continue
+        try:
+            os.replace(src, dst)
+            moved.append(rel)
+        except OSError:
+            pass
+    return moved
+
+
+def _git_mode(mode: int) -> int | None:
+    """Normalize standard 0022/0002 checkout modes to Git's type and exec bit."""
+    perm = stat.S_IMODE(mode)
+    if stat.S_ISLNK(mode):
+        return stat.S_IFLNK | 0o777
+    if stat.S_ISDIR(mode):
+        return (stat.S_IFDIR | 0o755) if perm in (0o755, 0o775) else None
+    if stat.S_ISREG(mode):
+        if perm in (0o644, 0o664):
+            return stat.S_IFREG | 0o644
+        if perm in (0o755, 0o775):
+            return stat.S_IFREG | 0o755
+    return None
+
+
+def _walk_fingerprint(folder: Path, *, include_managed: bool = False,
+                      normalize_umask: bool = False) -> str | None:
     if not folder.is_dir() or folder.is_symlink():
         return None
+    managed = frozenset() if include_managed else managed_venv_paths(folder)
     h, total = hashlib.sha256(), 0
 
     def failed(exc):
         raise exc
 
     try:
-        h.update(str(folder.stat().st_mode).encode() + b"\0")
+        root_mode = folder.stat().st_mode
+        if normalize_umask:
+            root_mode = _git_mode(root_mode)
+            if root_mode is None:
+                return None
+        h.update(str(root_mode).encode() + b"\0")
         for parent, dirs, files in os.walk(folder, onerror=failed):
-            dirs.sort()
+            if managed:
+                rel_parent = Path(parent).relative_to(folder).as_posix()
+                prefix = "" if rel_parent == "." else rel_parent + "/"
+                dirs[:] = sorted(d for d in dirs if (prefix + d) not in managed)
+            else:
+                dirs.sort()
             for name in sorted(dirs + files):
                 path = Path(parent) / name
                 mode = path.lstat().st_mode
+                hashed_mode = _git_mode(mode) if normalize_umask else mode
+                if hashed_mode is None:
+                    return None
                 if stat.S_ISLNK(mode):
                     content = os.fsencode(os.readlink(path))
                 elif stat.S_ISDIR(mode):
@@ -1616,10 +1729,24 @@ def fingerprint(folder: Path) -> str | None:
                 if total > HASH_MAX:
                     return None
                 h.update(os.fsencode(path.relative_to(folder)) + b"\0")
-                h.update(str(mode).encode() + b"\0" + hashlib.sha256(content).digest())
+                h.update(str(hashed_mode).encode() + b"\0" + hashlib.sha256(content).digest())
     except OSError:
         return None
-    return "v2:" + h.hexdigest()
+    return ("git:" if normalize_umask else "v2:") + h.hexdigest()
+
+
+def fingerprint(folder: Path, *, include_managed: bool = False) -> str | None:
+    """A hash of a folder's paths, modes and contents, so the
+    list can say a plugin installed from a link has been edited since.
+    Recipe-backed Python venvs declared in PLUGIN.md are excluded unless
+    ``include_managed`` is true."""
+    return _walk_fingerprint(folder, include_managed=include_managed, normalize_umask=False)
+
+
+def tree_fingerprint(folder: Path, *, include_managed: bool = False) -> str | None:
+    """Release-matching digest tolerant only of standard 0022 vs 0002 umask
+    differences (0755/0775 dirs and exec files, 0644/0664 plain files)."""
+    return _walk_fingerprint(folder, include_managed=include_managed, normalize_umask=True)
 
 
 def _appearance_in_use() -> dict[str, list[str]]:
@@ -2558,7 +2685,9 @@ def _install_input(got):
                            else "manifest", "repo": source["repo"]}) from None
     shutil.rmtree(folder / ".git", ignore_errors=True)
     return {"source": source, "found": found, "pictures": pictures_of(folder, found["manifest"]),
-            "note": got.get("note"), "fingerprint": fingerprint(folder)}
+            "note": got.get("note"), "fingerprint": fingerprint(folder),
+            "raw_fingerprint": fingerprint(folder, include_managed=True),
+            "tree_fingerprint": tree_fingerprint(folder)}
 
 
 def install(body: dict, by: str | None = None, *, automatic: dict | None = None) -> dict:
@@ -2622,10 +2751,12 @@ def install(body: dict, by: str | None = None, *, automatic: dict | None = None)
                 # Installs always target the original, beneath the custom copy.
                 replaces.update(source=previous.get("source"), version=previous.get("version"))
             files = prepared["fingerprint"]
+            tree_files = prepared.get("tree_fingerprint")
             via = body.get("via") if body.get("via") in ("market", "link") else None
             release_source = {**source, **({"via": via} if via else {})}
             import loam_plugin_review as review
             release = {"id": pid, "version": manifest["version"], "files": files,
+                       **({"tree_files": tree_files} if tree_files else {}),
                        "source": release_source, "declaration": decl}
             matching = bool(mine and not mine["broken"] and review.matches(listed, pid, release))
             if matching:
@@ -2637,7 +2768,9 @@ def install(body: dict, by: str | None = None, *, automatic: dict | None = None)
                 "version": manifest["version"], "author": manifest["author"],
                 "api": manifest["api"], "kind": manifest["kind"],
                 "places": manifest["places"], "source": source,
-                "declaration": decl, "files": files, "added": added(prior, decl),
+                "declaration": decl, "files": files,
+                **({"tree_files": tree_files} if tree_files else {}),
+                "added": added(prior, decl),
                 "replaces": replaces,
                 "shadows": ({"layer": "shipped", "version": shipped.get("version")}
                             if shipped else None),
@@ -2693,13 +2826,18 @@ def install(body: dict, by: str | None = None, *, automatic: dict | None = None)
                         or source["commit"] != automatic["commit"] or not prior
                         or preview["added"] or not pref["auto_update"] or not pref["digest"]):
                     raise PluginError("The install or its update preference changed. Review the update.", 409)
+            raw_files = prepared.get("raw_fingerprint")
             if asset:
-                verified = loam_market_asset.verified(asset, work, files, fingerprint)
+                verified = loam_market_asset.verified(
+                    asset, work, raw_files,
+                    lambda path: fingerprint(path, include_managed=True))
                 if verified is not None:
                     folder = verified
             if folder is None:
                 folder = fetch(src, work)["folder"]
             shutil.rmtree(folder / ".git", ignore_errors=True)
+            if raw_files is not None and fingerprint(folder, include_managed=True) != raw_files:
+                raise PluginError("The release files changed. Check the release again.", 409)
             if fingerprint(folder) != files:
                 raise PluginError("The release files changed. Check the release again.", 409)
             if files:
@@ -2754,6 +2892,8 @@ def install(body: dict, by: str | None = None, *, automatic: dict | None = None)
                 else:
                     os.replace(target, folder)
                 raise
+            if replaced:
+                carry_managed_venvs(folder, target)
         server = _servers_follow(pid, restart=True)
         out = one(pid)
         if (mine or {}).get("contributes") or (out.get("plugin") or {}).get("contributes"):

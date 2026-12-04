@@ -38,6 +38,13 @@ def main(argv: list[str]) -> int:
                     d.mkdir(parents=True, exist_ok=True)
                 contributions.private_dir(pid).mkdir(parents=True, exist_ok=True,
                                                      mode=0o700)
+                import loam_plugin_env as plugin_env  # noqa: PLC0415
+                if plugin_env._parse_run(Path(p["folder"]), entry["run"])["kind"] == "python-venv":
+                    env_res = plugin_env.ensure_ready(pid, p["folder"], entry["run"])
+                    if not env_res["ok"]:
+                        print(f"plugin-run: {pid} {name}: {env_res['reason']}",
+                              file=sys.stderr, flush=True)
+                        return 1
                 os.chdir(p["folder"])
                 os.execve("/bin/sh", ["/bin/sh", "-c", entry["run"]],
                           {**os.environ, **contributions._env(p)})

@@ -94,9 +94,12 @@ needs more, declare `server: { memory_max: 2G }` in `PLUGIN.md` (whole-number
 the server in `$LOAM_PLUGIN_MEMORY_MAX`). If a Python server
 runs from a local virtual environment (for example `server: { run: .venv/bin/python server/main.py }`),
 keep `pyproject.toml` and `uv.lock` (or `requirements.txt`) in the plugin folder
-and keep `.venv/` out of git: Loam automatically rebuilds `.venv` on reconcile
-or wake if it is missing or built for a different Python version (after a server
-move, OS upgrade, or restore), and reports unrepairable environments in `loam status`
+and keep `.venv/` out of git: Loam automatically rebuilds `.venv` on reconcile,
+scheduled run, or wake if it is missing or built for a different Python version
+(after a server move, OS upgrade, or restore), excludes recipe-backed `.venv`
+directories from update edit checks and version snapshots, carries `.venv`
+across updates when its lock/recipe files are unchanged (and rebuilds it when
+they change), and reports unrepairable environments in `loam status`
 and the health check. A plugin that calls a paid service names its provider in
 `keys:` (`- provider: openai`, with a `why`) instead of asking for a key of
 its own: the owner enters each key once in Settings › Connections › API keys, and Loam

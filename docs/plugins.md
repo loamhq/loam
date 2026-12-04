@@ -1031,11 +1031,22 @@ Market and link installs default to automatic updates. About and
 installed folder or placing a same-id copy in `<plugins>/_copies/<id>/`
 pauses updates. The copy takes precedence. All install routes recheck local files at the
 swap, including mode, type and content. Loam adopts a same-ID copy in place
-when it exactly matches its Market or linked release. Nightly discovery
+when it matches its Market or linked release (allowing only equivalent `0022`/`0002`
+checkout group-write umasks — `0755`/`0775` for directories and executable files,
+`0644`/`0664` for plain files — while keeping exact mode checks on post-install
+edits and rejecting executable-bit, private, world-writable, or special-bit changes).
+Nightly discovery
 also compares built and link-installed copies with earlier tags in the
 listed repository and folder. An exact match connects the installed version
 to the Market, preserves its switch and update preference, and lets the
-usual installer apply or offer the reviewed update. Personal edits go to the
+usual installer apply or offer the reviewed update. Recipe-backed Python
+virtual environments declared in `PLUGIN.md` (`server.run`, `schedule.kind[].run`,
+or `agent.tool[].run`, real directories containing `pyvenv.cfg` beside `uv.lock`
++ `pyproject.toml`, `pyproject.toml`, or `requirements.txt`) are excluded from
+fingerprints, `_versions/` snapshots, review drafts, `_history/` copies, and
+`loam market share` staging (while release tarballs are still verified with no
+exclusions), and are moved across updates when their recipe files are unchanged
+or rebuilt when they change. Personal edits go to the
 agent when an update is available. Removing the copy restores the original. A different-id
 plugin directly in the owner's plugins folder can run alongside the original.
 

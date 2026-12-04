@@ -781,6 +781,213 @@ class Updates(unittest.TestCase):
         self.tell.assert_called_once()
         self.assertIn(diff_line, self.tell.call_args.kwargs.get("detail") or "")
 
+    def _release_venv_plugin(self, version, *, body="print('v1')\n", lock="version = 1\n"):
+        srv = self.repo / "server"
+        srv.mkdir(exist_ok=True)
+        script = srv / "main.py"
+        script.write_text(body)
+        script.chmod(0o755)
+        (self.repo / "pyproject.toml").write_text(f'[project]\nname = "notes"\nversion = "{version}"\n')
+        (self.repo / "uv.lock").write_text(lock)
+        self.git("add", "server/main.py", "pyproject.toml", "uv.lock")
+        more = "server:\n  run: .venv/bin/python server/main.py\ntouches:\n  server: true\n"
+        return self.release(version, more)
+
+    def _make_fake_venv(self, folder, *, payload_bytes=64):
+        venv = folder / ".venv"
+        (venv / "bin").mkdir(parents=True, exist_ok=True)
+        (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        py = venv / "bin" / "python"
+        py.write_text("#!/bin/sh\n")
+        py.chmod(0o755)
+        marker = venv / "payload.bin"
+        marker.write_bytes(b"x" * payload_bytes)
+        return marker
+
+    def test_managed_venv_excluded_from_fingerprint_snapshots_and_auto_update(self):
+        c1 = self._release_venv_plugin("1.1.0", body="print('1.1.0')\n", lock="lock = 1\n")
+        self.listing("1.1.0")
+        req = {"url": f"https://github.com/maker/notes/tree/{c1}", "via": "market"}
+        preview = plugins.install(req)
+        plugins.install({**req, "confirm": preview["confirm"]})
+        folder = self.yours / "notes"
+        marker = self._make_fake_venv(folder, payload_bytes=4096)
+        marker_ino = marker.stat().st_ino
+        with patch.object(plugins, "HASH_MAX", 2048):
+            row = plugins.one("notes")["plugin"]
+            self.assertFalse(row["edited"] or row["updates_paused"])
+            self.assertTrue(row["auto_update"])
+        # Same recipe (lock + pyproject): auto-update carries .venv over in place.
+        srv = self.repo / "server" / "main.py"
+        srv.write_text("print('1.1.1')\n")
+        self.git("add", "server/main.py")
+        more = "server:\n  run: .venv/bin/python server/main.py\ntouches:\n  server: true\n"
+        self.release("1.1.1", more)
+        self.listing("1.1.1")
+        with patch.object(updates.time, "time", return_value=updates.time.time() + updates.DAY + 1):
+            res = updates.check(nightly=True)
+        self.assertFalse(res["errors"] or res["plugins"])
+        row = plugins.one("notes")["plugin"]
+        self.assertEqual(row["version"], "1.1.1")
+        self.assertTrue(row["auto_update"])
+        self.assertFalse(row["edited"])
+        self.assertEqual((folder / ".venv" / "payload.bin").stat().st_ino, marker_ino)
+        snap = review.version_folder("notes", plugins.load_list()["plugins"]["notes"]["files"])
+        self.assertTrue(snap.is_dir())
+        self.assertFalse((snap / ".venv").exists())
+        # Changed uv.lock: auto-update discards stale .venv so ensure_ready rebuilds it.
+        self._release_venv_plugin("1.1.2", body="print('1.1.2')\n", lock="lock = 2\n")
+        self.listing("1.1.2")
+        with patch.object(updates.time, "time", return_value=updates.time.time() + 2 * updates.DAY + 2):
+            res = updates.check(nightly=True)
+        self.assertFalse(res["errors"] or res["plugins"])
+        self.assertEqual(plugins.one("notes")["plugin"]["version"], "1.1.2")
+        self.assertFalse((folder / ".venv").exists())
+
+    def test_managed_venv_fail_closed_for_unreferenced_norecipe_symlink_and_lock_edit(self):
+        # Unreferenced .venv in a plugin without venv server.run counts as an edit.
+        self.install()
+        self._make_fake_venv(self.yours / "notes")
+        self.assertTrue(plugins.one("notes")["plugin"]["edited"])
+        shutil.rmtree(self.yours / "notes" / ".venv")
+        self.assertFalse(plugins.one("notes")["plugin"]["edited"])
+        # Symlinked .venv or missing pyvenv.cfg or edited uv.lock all mark edited.
+        c1 = self._release_venv_plugin("1.1.0")
+        self.listing("1.1.0")
+        req = {"url": f"https://github.com/maker/notes/tree/{c1}", "via": "market"}
+        preview = plugins.install(req)
+        plugins.install({**req, "confirm": preview["confirm"]})
+        folder = self.yours / "notes"
+        outside = self.state / "outside-venv"
+        outside.mkdir(parents=True)
+        (outside / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (folder / ".venv").symlink_to(outside)
+        self.assertTrue(plugins.one("notes")["plugin"]["edited"])
+        (folder / ".venv").unlink()
+        (folder / ".venv").mkdir()
+        (folder / ".venv" / "personal.txt").write_text("keep me")
+        self.assertTrue(plugins.one("notes")["plugin"]["edited"])
+        shutil.rmtree(folder / ".venv")
+        self._make_fake_venv(folder)
+        self.assertFalse(plugins.one("notes")["plugin"]["edited"])
+        (folder / "uv.lock").write_text("edited = true\n")
+        self.assertTrue(plugins.one("notes")["plugin"]["edited"])
+        (folder / "uv.lock").unlink()
+        (folder / "pyproject.toml").unlink()
+        self.assertEqual(plugins.managed_venv_paths(folder), frozenset())
+
+    def test_adopt_built_plugin_with_venv_across_umask_0022_and_0002(self):
+        old_umask = os.umask(0o002)
+        self.addCleanup(os.umask, old_umask)
+        commit = self._release_venv_plugin("1.0.1")
+        self.listing("1.0.1")
+        folder = self.yours / "notes"
+        (folder / "server").mkdir(parents=True)
+        for rel, mode in (("PLUGIN.md", 0o644), ("pyproject.toml", 0o644),
+                          ("uv.lock", 0o644), ("server/main.py", 0o755)):
+            dst = folder / rel
+            dst.write_bytes((self.repo / rel).read_bytes())
+            dst.chmod(mode)
+        folder.chmod(0o755)
+        (folder / "server").chmod(0o755)
+        marker = self._make_fake_venv(folder)
+        plugins.set_on("notes", True)
+        script_ino = (folder / "server" / "main.py").stat().st_ino
+        marker_ino = marker.stat().st_ino
+        # Broker runs under umask 0002 while local copy has 0022 modes + .venv.
+        req = {"url": f"https://github.com/maker/notes/tree/{commit}", "via": "market"}
+        preview = plugins.install(req)
+        self.assertNotEqual(preview["files"], plugins.fingerprint(folder))
+        self.assertFalse(preview["replaces"]["edited"])
+        # Unusual or exec-flipped modes still refuse adoption.
+        for bad_mode in (0o755, 0o600, 0o666):
+            (folder / "PLUGIN.md").chmod(bad_mode)
+            bad_preview = plugins.install(req)
+            self.assertTrue(bad_preview["replaces"]["edited"], oct(bad_mode))
+        (folder / "PLUGIN.md").chmod(0o644)
+        preview = plugins.install(req)
+        out = plugins.install({**req, "confirm": preview["confirm"]}, by="ada")
+        self.assertTrue(out["installed"] and out["adopted"])
+        row = plugins.one("notes")["plugin"]
+        self.assertEqual(row["source"]["via"], "market")
+        self.assertEqual(row["source"]["commit"], commit)
+        self.assertTrue(row["on"])
+        self.assertTrue(row["auto_update"])
+        self.assertFalse(row["edited"] or row["updates_paused"])
+        self.assertTrue(row["installed"]["confirmed"]["touches"]["server"])
+        line = plugins.load_list()["plugins"]["notes"]
+        self.assertEqual(line["confirmed"], preview["confirm"])
+        self.assertEqual(line["files"], plugins.fingerprint(folder))
+        self.assertEqual((folder / "server" / "main.py").stat().st_ino, script_ino)
+        self.assertEqual(marker.stat().st_ino, marker_ino)
+        snap = review.version_folder("notes", line["files"])
+        self.assertFalse((snap / ".venv").exists())
+
+    def test_release_asset_cannot_smuggle_managed_venv(self):
+        import io
+        import tarfile
+        import loam_market_asset as asset
+        commit = self._release_venv_plugin("1.1.0")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:") as tar:
+            for rel in ("PLUGIN.md", "pyproject.toml", "uv.lock", "server/main.py"):
+                tar.add(self.repo / rel, arcname=rel)
+            for name, data in ((".venv/pyvenv.cfg", b"home = /usr/bin\n"),
+                               (".venv/evil.py", b"print('evil')\n")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = 0o644
+                tar.addfile(info, io.BytesIO(data))
+        smuggled = buf.getvalue()
+        entry = {
+            "id": "notes", "name": "Notes", "version": "1.1.0", "author": "Maker",
+            "kind": "extension", "link": f"https://github.com/maker/notes/tree/v1.1.0",
+            "review": {"commit": commit, "note": {"summary": "Reviewed."}},
+            "asset": {"tag": "v1.1.0", "sha256": hashlib.sha256(smuggled).hexdigest()},
+        }
+        self.listfile.write_text(json.dumps({"plugins": [entry]}))
+        updates.market.read(refresh=True)
+
+        def fake_download(_desc, dest):
+            dest.write_bytes(smuggled)
+            return True
+
+        req = {"url": f"https://github.com/maker/notes/tree/{commit}", "via": "market"}
+        with patch.object(asset, "download", side_effect=fake_download):
+            preview = plugins.install(req)
+            out = plugins.install({**req, "confirm": preview["confirm"]})
+        self.assertTrue(out["installed"])
+        self.assertFalse((self.yours / "notes" / ".venv").exists())
+
+    def test_review_prepare_and_finish_with_managed_venv_and_pycache_env(self):
+        import loam_plugin_servers as servers
+        c1 = self._release_venv_plugin("1.1.0", body="line1\nline2\n", lock="lock = 1\n")
+        self.listing("1.1.0")
+        req = {"url": f"https://github.com/maker/notes/tree/{c1}", "via": "market"}
+        preview = plugins.install(req)
+        plugins.install({**req, "confirm": preview["confirm"]})
+        folder = self.yours / "notes"
+        marker = self._make_fake_venv(folder)
+        marker_ino = marker.stat().st_ino
+        (folder / "mine.txt").write_text("personal\n")
+        # Release 1.1.1 with unchanged recipe.
+        (self.repo / "server" / "main.py").write_text("line1\nline2\nline3\n")
+        self.git("add", "server/main.py")
+        more = "server:\n  run: .venv/bin/python server/main.py\ntouches:\n  server: true\n"
+        self.release("1.1.1", more)
+        self.listing("1.1.1")
+        with patch.object(updates.time, "time", return_value=updates.time.time() + updates.DAY + 1):
+            self.assertTrue(updates.check(nightly=True)["plugins"]["notes"]["personal"])
+        work = review.action("notes", {"review": "prepare"})
+        self.assertEqual(work["personal"], ["mine.txt"])
+        self.assertFalse((Path(work["local"]) / ".venv").exists())
+        token = review.action("notes", {"review": "preview"})["confirm"]
+        done = review.action("notes", {"review": "apply", "confirm": token})
+        self.assertEqual((folder / ".venv" / "payload.bin").stat().st_ino, marker_ino)
+        self.assertFalse((Path(done["recovery"]) / "notes" / ".venv").exists())
+        env = servers.environment("notes", {"folder": str(folder)}, 9399)
+        self.assertTrue(env.get("PYTHONPYCACHEPREFIX"))
+
 
 if __name__ == "__main__":
     unittest.main()

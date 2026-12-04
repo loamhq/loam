@@ -364,8 +364,10 @@ that asks for more access waits for the owner’s yes. An agent changes the
 same switch for an unedited install with `bin/settings set plugin.auto_update` and uses
 `plugin.install` to preview and confirm a specific update on the owner’s word.
 Nightly discovery connects a built or link-installed copy to the Market when
-its files exactly match a release tag in the listed repository and plugin
-folder, including an older release. It keeps the switch and update preference,
+its files match a release tag in the listed repository and plugin
+folder, including an older release (ignoring standard `0022`/`0002` checkout
+group-write umask differences and recipe-backed Python virtual environments).
+It keeps the switch and update preference,
 then applies or offers the Market update under the usual access checks.
 Loam sends personal edits to the agent when an update is available.
 Loam tells the chosen attention agent about a newer original. The agent
@@ -484,7 +486,13 @@ wake automatically on the first request that needs them:
   reconciliation and wake verify that the environment matches this server's
   Python and rebuild it automatically from `uv.lock`/`pyproject.toml`
   (`uv sync --frozen`) or `requirements.txt` if it is missing or was built for
-  another Python version, without changing tracked plugin files. Health
+  another Python version, without changing tracked plugin files (scheduled
+  commands using a local venv run the same check before executing). A
+  recipe-backed `.venv` does not mark a plugin edited or pause automatic
+  updates, stays out of version snapshots, and carries across updates when its
+  dependency files are unchanged (otherwise Loam discards and rebuilds it).
+  Plugin servers also receive `PYTHONPYCACHEPREFIX` so bytecode stays outside
+  the plugin folder. Health
   checks (`loam status` and `loam-check`), Settings › Plugins, Apps and updates
   leave healthy sleeping servers asleep, while `loam status` and `loam-check`
   report any enabled plugin server that has failed or whose environment cannot
