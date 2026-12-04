@@ -259,7 +259,7 @@ async def exercise(case, root, baseline=False):
         reviewer_expected = {"several": "codex", "explicit": "claude-code"}.get(case, expected)
         review = await route("GET", "/system/reviewer")
         assert profile.reviewer_provider() == review["effective"]["provider"] == reviewer_expected
-        assert review["providers"] == list(PROVIDERS)
+        assert review["providers"] == list(profile.REVIEWER_PROVIDERS)
         if case == "several":
             assert review["automatic"] == {"provider": "codex", "reason": "different",
                                            "fallback": False}

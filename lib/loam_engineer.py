@@ -64,7 +64,7 @@ MAX_TURNS = (int(os.environ["LOAM_ENGINEER_MAX_TURNS"])
 
 # Stored runtimes pin project engineers. Unset projects prefer Codex among
 # connected providers. The platform engineer uses the conversation order.
-RUNTIMES = ("claude", "codex", "antigravity")
+RUNTIMES = ("claude", "codex", "antigravity", "opencode")
 DEFAULT_RUNTIME = "codex"
 
 # The model and effort a Codex engineer runs on: the ONE home, as
@@ -694,8 +694,18 @@ class Project:
 HOST_SETTINGS = lc.STATE / "broker" / "settings.json"
 # The page's provider ids for the CLIs a job runs on.
 PROVIDER_OF = {"claude": "claude-code", "codex": "codex",
-               "antigravity": "antigravity"}
+               "antigravity": "antigravity", "opencode": "opencode"}
 RUNTIME_OF = {v: k for k, v in PROVIDER_OF.items()}
+
+
+def opencode_engineer_model() -> str | None:
+    """Default model for an OpenCode engineer, read dynamically from the
+    connected backend's listed models (never hardcoded)."""
+    explicit = os.environ.get("LOAM_OPENCODE_ENGINEER_MODEL")
+    if explicit and explicit.strip():
+        return explicit.strip()
+    import loam_opencode as opencode  # noqa: PLC0415
+    return opencode.default_model()
 
 
 def builtin_choice(runtime: str | None) -> tuple[str | None, str | None]:
@@ -706,6 +716,8 @@ def builtin_choice(runtime: str | None) -> tuple[str | None, str | None]:
         return CODEX_ENGINEER_MODEL, CODEX_ENGINEER_EFFORT
     if runtime == "antigravity":
         return AGY_ENGINEER_MODEL, None
+    if runtime == "opencode":
+        return opencode_engineer_model(), None
     return ENGINEER_MODEL, None
 
 

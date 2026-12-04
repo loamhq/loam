@@ -37,6 +37,7 @@ import loam_agy_files as agy_files  # noqa: E402
 import loam_agy_job as agy_job  # noqa: E402
 import loam_codex_job as codex_job  # noqa: E402
 import loam_engineer as eng  # noqa: E402
+import loam_opencode_job as opencode_job  # noqa: E402
 import loam_ci  # noqa: E402
 import loam_github  # noqa: E402
 import loam_limits  # noqa: E402
@@ -644,10 +645,14 @@ def resolve_continuation(project: eng.Project, continue_job: str) -> tuple[str |
     found = (codex_job.rollout(session_id) if codex
              else agy_job.conversation_file(session_id)
              if parent_runtime == "antigravity"
+             else (opencode_job.session_db()
+                   if opencode_job.session_exists(session_id) else None)
+             if parent_runtime == "opencode"
              else loam_session.session_file(session_id))
     if found is None:
         where = (codex_job.loam_codex.CODEX_HOME / "sessions" if codex
                  else agy_job.CONVERSATIONS if parent_runtime == "antigravity"
+                 else opencode_job.session_db() if parent_runtime == "opencode"
                  else loam_session.SESSIONS_DIR)
         return None, (
             f"Refused before starting: job {continue_job}'s session "
@@ -1508,7 +1513,7 @@ def model_text(choice: dict, continue_job: str | None = None) -> str:
     elif choice.get("from") == "tier":
         text = f"tier `{choice['tier']}` → `{choice['model']}` (the tier's setting)"
     else:
-        text = (f"tier `{choice['tier']}` → `{choice['model']}` (no {choice['tier']} "
+        text = (f"tier `{choice['tier']}` → `{choice['model'] or 'none'}` (no {choice['tier']} "
                 f"model set: the engineer's model)")
     retry = choice.get("retry")
     if retry:
@@ -1575,6 +1580,80 @@ def run_antigravity(project: eng.Project, runtime: str, choice: dict, argv_for,
     return returncode, agy_run, timed_out, argv, job_model, job_effort
 
 
+def run_opencode(project: eng.Project, runtime: str, choice: dict,
+                 command_for_port, instructions_file: Path,
+                 mcp_servers: dict[str, dict] | None, workdir: str,
+                 meta: dict, p: dict[str, Path], resume_from: str | None,
+                 prompt: str):
+    """Run one OpenCode session behind the job's wall. On a retryable quota or
+    credit error (not an invalid/refused key), retry once on the tier below."""
+    job_model, job_effort = opencode_job.resolve_model(
+        choice["model"], choice["effort"])
+
+    def on_thread(sid: str) -> None:
+        p["session"].write_text(sid + "\n", encoding="utf-8")
+
+    scratch = eng.scratch_dir(p["dir"].name)
+    returncode, oc_run, timed_out = opencode_job.run(
+        cwd=workdir,
+        timeout=ceiling_seconds(meta),
+        job_dir=p["dir"],
+        stderr=p["stderr"],
+        prompt=prompt,
+        instructions_file=instructions_file,
+        mcp_servers=mcp_servers,
+        model=job_model,
+        effort=job_effort,
+        resume_from=resume_from,
+        on_thread=on_thread,
+        command_for_port=command_for_port,
+        cancel_marker=p["cancelled"],
+        command_scratch=scratch,
+    )
+    if (oc_run.quota and not oc_run.auth_error and not timed_out
+            and not p["cancelled"].is_file()):
+        down, why = quota_fallback(project, runtime, {**choice, "model": job_model})
+        if down is None:
+            choice["no_retry"] = why
+        else:
+            down_model, down_effort = opencode_job.resolve_model(
+                down["model"], down["effort"])
+            if down_model == job_model:
+                choice["no_retry"] = (
+                    f"the {down['tier']} tier runs on the same model "
+                    f"(`{down_model}`)")
+            else:
+                choice["retry"] = {
+                    "from_model": job_model, "tier": down["tier"],
+                    "model": down_model, "error": oc_run.failed,
+                }
+                shutil_copy(p["stderr"], p["dir"] / "session-stderr.quota.log")
+                p["session"].unlink(missing_ok=True)
+                job_model, job_effort = down_model, down_effort
+                write_engine(p, runtime, [], down["tier"],
+                             model=job_model, effort=job_effort)
+                returncode, oc_run, timed_out = opencode_job.run(
+                    cwd=workdir,
+                    timeout=ceiling_seconds(meta),
+                    job_dir=p["dir"],
+                    stderr=p["stderr"],
+                    prompt=prompt + QUOTA_RETRY_NOTE.format(
+                        model=choice["retry"]["from_model"]),
+                    instructions_file=instructions_file,
+                    mcp_servers=mcp_servers,
+                    model=job_model,
+                    effort=job_effort,
+                    resume_from=resume_from,
+                    on_thread=on_thread,
+                    command_for_port=command_for_port,
+                    cancel_marker=p["cancelled"],
+                    command_scratch=scratch,
+                )
+    if oc_run.model:
+        job_model = oc_run.model
+    return returncode, oc_run, timed_out, job_model, job_effort
+
+
 def job_engine(p: dict[str, Path]) -> dict:
     """Read the saved engine and model. Older jobs record only the engine."""
     try:
@@ -1603,8 +1682,12 @@ def launched_model(argv: list[str]) -> tuple[str | None, str | None]:
 
 
 def write_engine(p: dict[str, Path], runtime: str, argv: list[str],
-                 tier: str | None = None) -> None:
-    model, effort = launched_model(argv)
+                 tier: str | None = None, *,
+                 model: str | None = None,
+                 effort: str | None = None) -> None:
+    parsed_model, parsed_effort = launched_model(argv)
+    model = model if model is not None else parsed_model
+    effort = effort if effort is not None else parsed_effort
     record = {"engine": loam_waiters.engine_id(runtime) or runtime,
               "model": model, "at": eng.iso(eng.now_utc())}
     if effort:
@@ -2662,11 +2745,14 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     codex = runtime == "codex"
     # Capture the provider's event stream and save its chosen session ID.
     antigravity = runtime == "antigravity"
+    on_opencode = runtime == "opencode"
     p["runtime"].write_text(runtime + "\n", encoding="utf-8")
-    # A Codex thread's id is Codex's to choose, so the stall is read off the
-    # event stream the launcher writes, not a transcript found by id.
+    # A Codex/Antigravity/OpenCode session's id is the CLI's to choose, so the
+    # stall is read off the event stream the launcher writes, not a transcript
+    # found by id.
     stream = (p["dir"] / codex_job.STREAM if codex and not probe
               else p["dir"] / agy_job.STREAM if antigravity and not probe
+              else p["dir"] / opencode_job.STREAM if on_opencode and not probe
               else None)
 
     stop = threading.Event()
@@ -2693,6 +2779,10 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                  "(inspect or stop with manage_task). At about ten minutes a still-running "
                  "command detaches and returns an engineer-bash command-* handle whose full "
                  "output stays in job scratch; use that handle's status, wait, stop, or kill.")
+    if on_opencode:
+        note += (" At about ten minutes a foreground bash call detaches and returns an "
+                 "engineer-bash command-* handle (status, wait, stop, or kill) with full "
+                 "output in job scratch.")
     if runtime == "claude":
         note += (" At about ten minutes a foreground Bash call detaches and returns an "
                  "engineer-bash command-* handle (status, wait, stop, or kill) with full "
@@ -2789,6 +2879,9 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                        if (tree / name).exists()
                        and not wt.tracked(tree, name)])
     agy_argv = None
+    oc_command_for_port = None
+    oc_instructions_file = None
+    oc_mcp_servers = None
     if antigravity:
         instructions = agy_job.instructions(workdir, platform=project.platform)
         if plugin_words:
@@ -2813,6 +2906,27 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                             *([paths(project, continue_job)["dir"]] if resume_from else [])])
             return wt.walled(project, record, p["dir"], line, protect=protect)
         argv = agy_argv(job_model, job_effort)
+    elif on_opencode:
+        instructions = opencode_job.instructions(workdir, platform=project.platform)
+        if plugin_words:
+            instructions = f"{instructions.rstrip()}\n\n{plugin_words}\n"
+        oc_instructions_file = p["dir"] / opencode_job.INSTRUCTIONS
+        oc_instructions_file.write_text(instructions, encoding="utf-8")
+        os.chmod(oc_instructions_file, 0o600)
+        oc_mcp_servers = contributions.lane_servers("engineer")
+        # OpenCode has no write sandbox of its own, so the mount-namespace wall
+        # holds untracked harness files read-only (as for Antigravity).
+        if not project.platform:
+            protect = [tree / name for name in opencode_job.HARNESS
+                       if (tree / name).exists() and not wt.tracked(tree, name)]
+        job_model, job_effort = opencode_job.resolve_model(job_model, job_effort)
+        if choice.get("model") is None and job_model:
+            choice["model"] = job_model
+
+        def oc_command_for_port(port: int) -> list[str]:
+            return wt.walled(project, record, p["dir"],
+                             opencode_job.serve_argv(port), protect=protect)
+        argv = []
     else:
         # `protect` only when a platform job on another CLI has some: every
         # other job's wall is raised by the call it always was.
@@ -2821,7 +2935,11 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     os.environ.update(wt.wall_env())
     # Record the engine and model actually passed to the provider.
     if not probe:
-        write_engine(p, runtime, argv, choice.get("tier"))
+        if on_opencode:
+            write_engine(p, runtime, argv, choice.get("tier"),
+                         model=job_model, effort=job_effort)
+        else:
+            write_engine(p, runtime, argv, choice.get("tier"))
 
     # Give every child process the job's temporary directory and remove it at session end.
     try:
@@ -2834,6 +2952,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     timed_out = False
     codex_run = None
     agy_run = None
+    oc_run = None
     import loam_recent  # noqa: PLC0415
     vault_snap = loam_recent.snapshot_vault(vault) if not probe else {}
     snap_started = time.time()
@@ -2872,6 +2991,17 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                 envelope = {"session_id": agy_run.conversation_id,
                             "result": agy_run.failed,
                             "num_turns": agy_run.num_turns}
+            elif on_opencode:
+                # The OpenCode session id, written as soon as created or forked.
+                p["session"].unlink(missing_ok=True)
+                returncode, oc_run, timed_out, job_model, job_effort = \
+                    run_opencode(project, runtime, choice, oc_command_for_port,
+                                 oc_instructions_file, oc_mcp_servers,
+                                 str(workdir), meta, p, resume_from, prompt)
+                envelope = {"session_id": oc_run.session_id,
+                            "result": oc_run.failed or oc_run.reply,
+                            "num_turns": oc_run.turns,
+                            "total_cost_usd": oc_run.cost_usd}
             else:
                 p["session"].write_text(session_id + "\n", encoding="utf-8")
                 returncode, envelope, timed_out = run_session(
@@ -2920,7 +3050,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     # preferred only so a future CLI that ignores the flag cannot make the
     # record and the transcript disagree. Either way it is on disk, because
     # the next job may resume it and a timed-out run printed no envelope.
-    ran_as = envelope.get("session_id") or (None if codex or antigravity else session_id)
+    ran_as = envelope.get("session_id") or (None if codex or antigravity or on_opencode else session_id)
     if probe or not ran_as:
         ran_as = None
     elif ran_as != session_id:
@@ -2945,11 +3075,14 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     # job's round trips as its own, against a cap that counts only this run's.
     api_turns = (codex_run.round_trips if codex_run
                  else agy_run.round_trips if agy_run
-                 else None if codex or antigravity
+                 else oc_run.round_trips if oc_run
+                 else None if codex or antigravity or on_opencode
                  else loam_session.round_trips(ran_as, resume_from))
     if timed_out:
         outcome = f"cut off at the {meta['max_minutes']}-minute ceiling its brief set"
-    elif (codex_run.capped if codex_run else agy_run.capped if agy_run
+    elif (codex_run.capped if codex_run
+          else agy_run.capped if agy_run
+          else oc_run.capped if oc_run
           else loam_session.turn_cap_hit(envelope)):
         outcome = f"cut off at the {eng.MAX_TURNS}-round-trip cap, mid-run"
     elif ceiling.get("oom_kill") and returncode != 0:
@@ -2976,6 +3109,11 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         outcome = (f"exited {returncode} (antigravity: "
                    f"{'out of quota: ' if agy_run.quota else ''}"
                    f"{agy_run.failed or 'no error in its result'})")
+    elif oc_run and (returncode != 0 or oc_run.failed):
+        if oc_run.account_refused:
+            outcome = f"account_refused (opencode: {oc_run.refusal_text or oc_run.failed})"
+        else:
+            outcome = f"exited {returncode} (opencode: {oc_run.failed or 'no error event'})"
     elif returncode != 0 or (subtype and subtype != "success"):
         outcome = f"exited {returncode} (subtype={subtype})"
     else:
@@ -3074,6 +3212,15 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                  f" turns in the conversation; Antigravity `"
                  f"{agy_run.model or job_engine(p).get('model') or eng.AGY_ENGINEER_MODEL}`"
                  f" (its level is in the id)")
+    if oc_run:
+        oc_model = oc_run.model or job_engine(p).get("model") or job_model or "none"
+        oc_effort = oc_run.effort or job_engine(p).get("effort")
+        effort_note = f", variant {oc_effort}" if oc_effort else ""
+        sub_note = f", {oc_run.subagents} subagent{'s' if oc_run.subagents != 1 else ''}" if oc_run.subagents else ""
+        turns = (f"{api_turns} API round trips{of_cap} ({oc_run.steps} model "
+                 f"step{'s' if oc_run.steps != 1 else ''}, {oc_run.tool_calls} "
+                 f"tool call{'s' if oc_run.tool_calls != 1 else ''}{sub_note}); "
+                 f"OpenCode `{oc_model}`{effort_note}")
 
     final_oom = oom_kills()
     record_job_oom(project, job_id, lane, p, final_oom, returncode, runtime)
@@ -3089,6 +3236,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         "turns": turns,
         "cost": (codex_job.usage_text(codex_run, ran_as) if codex_run else
                  agy_job.usage_text(agy_run) if agy_run else
+                 opencode_job.usage_text(oc_run) if oc_run else
                  f"${envelope['total_cost_usd']:.2f}"
                  if envelope.get("total_cost_usd") is not None else "—"),
         "runtime": runtime,
@@ -3099,6 +3247,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         "codex_usage": codex_run.usage if codex_run else None,
         "codex_meters": codex_job.meters(ran_as) if codex_run else None,
         "agy_usage": agy_run.usage if agy_run else None,
+        "opencode_usage": oc_run.usage if oc_run else None,
         "heartbeat": last_beat(p) or "none",
         # The transcript's last line and, if no line had landed for
         # STALL_MINUTES when the run ended, when the silence began. Both are
@@ -3179,8 +3328,13 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             pass
 
     ok = outcome == "completed" and p["receipt"].is_file() and cancelled is None
+    is_account_refused = (cancelled is None and oc_run is not None
+                          and oc_run.account_refused and not ok)
     write_result(p, {
-        "ok": ok, "stage": "cancelled" if cancelled is not None else "done",
+        "ok": ok,
+        "stage": ("cancelled" if cancelled is not None
+                  else "account_refused" if is_account_refused
+                  else "done"),
         "outcome": outcome,
         **({"ran_since": facts["started"], "ran_for": facts["duration"],
             "commits": branch_commits(record)} if cancelled is not None else {}),
@@ -3191,6 +3345,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     if not probe:
         eng.log_line({
             "ts": facts["started"], "finished": facts["finished"], "ok": ok,
+            **({"stage": "account_refused"} if is_account_refused else {}),
             "job_id": job_id, "project": project.name, "briefed_by": meta["briefed_by"],
             "outcome": outcome, "num_turns": num_turns, "api_turns": api_turns,
             "max_turns": eng.MAX_TURNS,
@@ -3200,6 +3355,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             "quota_retry": facts["quota_retry"],
             "codex_meters": facts["codex_meters"],
             "agy_usage": facts.get("agy_usage"),
+            "opencode_usage": facts.get("opencode_usage"),
             "receipt": str(target), "max_minutes": meta["max_minutes"],
             "returncode": returncode,
             "session_id": ran_as, "continue_job": continue_job or None,

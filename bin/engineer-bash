@@ -38,6 +38,9 @@ def clean_env(base=None):
             if val:
                 parts = [p for p in val.split(os.pathsep) if os.path.normpath(p) != target]
                 env[key] = os.pathsep.join(parts)
+        shell_val = env.get("SHELL")
+        if shell_val and os.path.normpath(os.path.dirname(shell_val)) == target:
+            env["SHELL"] = env.get("LOAM_COMMAND_SHELL", "/bin/bash")
     return env
 
 

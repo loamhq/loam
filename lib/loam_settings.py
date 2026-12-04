@@ -448,8 +448,8 @@ ENTRIES: list[Entry] = [
                   else (a.get("effective") or {}).get(field)))
       for field, label, values in (
           ("provider", "An engineer's provider",
-           "claude-code, codex or antigravity; null to follow the default "
-           "(or the project's record; for Loam, its built-in Claude Code)"),
+           "claude-code, codex, antigravity or opencode; null to follow the default "
+           "(or the project's record; for Loam, automatic selection from connected providers)"),
           ("model", "An engineer's model",
            "a model its provider lists, or null for the built-in "
            "(Antigravity's: gemini-4-hydrogen-high; its ids carry the level)"),
@@ -520,7 +520,7 @@ ENTRIES: list[Entry] = [
            f'words, like "daily at 04:20 {lc.ZONE_TOKEN}" (the schedules\' grammar); null for '
            '04:20'),
           ("provider", "The reviewer's provider",
-           "claude-code, codex or antigravity, or null to choose the connected "
+           "claude-code, codex, antigravity or opencode, or null to choose the connected "
            "provider used by the fewest active agents"),
           ("model", "The reviewer's model",
            "a model its provider lists, or null for its default"),

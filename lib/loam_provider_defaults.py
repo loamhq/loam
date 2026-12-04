@@ -49,7 +49,7 @@ def compatible_defaults(provider: str | None, model: str | None,
         listed = antigravity.read_models()
         return (model if any(row.get("id") == model for row in listed) else None), None
     if provider == "opencode":
-        listed = opencode.read_models()
+        listed = opencode.read_models() or (opencode.login_state().get("models") or [])
         entry = next((row for row in listed if row.get("id") == model), None)
         if not entry:
             return None, None

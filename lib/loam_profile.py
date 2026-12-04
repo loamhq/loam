@@ -49,16 +49,16 @@ REVIEWER_TIMER = "loam-plugin-reviewer--nightly.timer"
 LEGACY_REVIEWER_TIMER = "loam-reviewer.timer"
 REVIEWER_DEFAULT_SCHEDULE = f"daily at 04:20 {lc.ZONE_TOKEN}"   # plugins/reviewer/PLUGIN.md
 REVIEWER_DROPIN = "schedule.conf"
-# The engineers' providers: the CLIs a job runs on (lib/loam_engineer.py).
-# Antigravity since 2026-11-15 (lib/loam_agy_job.py), offered and chosen by
-# nobody until the owner's trial says so.
-ENGINEER_PROVIDERS = ("claude-code", "codex", "antigravity")
+# The engineers' providers: the CLIs a job runs on (lib/loam_engineer.py) —
+# Claude Code, Codex (lib/loam_codex_job.py), Antigravity (lib/loam_agy_job.py),
+# and OpenCode (lib/loam_opencode_job.py).
+ENGINEER_PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 # The providers a persona's wake and cron run on (bin/wake): Claude Code,
 # Codex (lib/loam_codex_wake.py), Antigravity (lib/loam_antigravity_wake.py),
 # and OpenCode (lib/loam_opencode_wake.py) — all four providers.
 LANE_PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
-# The reviewer supports the same CLIs as project engineering. Antigravity
-# carries its thinking level in the model ID, with no separate effort.
+# The reviewer supports the same CLIs as engineering (all four providers).
+# Antigravity carries its thinking level in the model ID, with no separate effort.
 REVIEWER_PROVIDERS = ENGINEER_PROVIDERS
 REVIEWER_AGY_MODEL = os.environ.get("LOAM_AGY_REVIEWER_MODEL", "gemini-4-hydrogen-high")
 
@@ -233,6 +233,19 @@ def reviewer_choice(model: str, pinned: bool = False,
         if stored.get("provider") == provider or os.environ.get("LOAM_REVIEWER_PROVIDER") == provider:
             return REVIEWER_AGY_MODEL, None
         return providers.compatible_defaults(provider, REVIEWER_AGY_MODEL, None)
+    if provider == "opencode":
+        import loam_opencode as opencode  # noqa: PLC0415
+        if pinned or choice["model"]:
+            chosen = model if pinned else choice["model"]
+        else:
+            chosen = (os.environ.get("LOAM_OPENCODE_REVIEWER_MODEL") or "").strip() or opencode.default_model()
+        eff = choice["effort"]
+        if eff and chosen:
+            listed = opencode.read_models() or (opencode.login_state().get("models") or [])
+            entry = next((m for m in listed if m.get("id") == chosen), None)
+            if entry is not None and eff not in (entry.get("efforts") or ()):
+                eff = None
+        return chosen, eff
     return (model if pinned else choice["model"] or model), choice["effort"]
 
 
@@ -792,6 +805,15 @@ def update_engineer(name: str, patch: dict, check) -> dict:
                     "`model` to the id with the level you want")
             else:
                 row[field] = check(row["provider"], field, patch[field])
+                if field == "model" and row["provider"] == "opencode" and "effort" not in patch and row.get("effort"):
+                    import loam_opencode  # noqa: PLC0415
+                    if row["effort"] not in loam_opencode.efforts_for(row["model"]):
+                        row.pop("effort", None)
+        if "model" in patch and patch["model"] is None and row.get("provider") == "opencode" and "effort" not in patch and row.get("effort"):
+            import loam_opencode  # noqa: PLC0415
+            default_oc = eng.opencode_engineer_model()
+            if default_oc and row["effort"] not in loam_opencode.efforts_for(default_oc):
+                row.pop("effort", None)
         if "tiers" in patch:
             tiers = dict(row["tiers"]) if isinstance(row.get("tiers"), dict) else {}
             for tier, value in patch["tiers"].items():
@@ -994,6 +1016,13 @@ def update_reviewer(patch: dict, check) -> dict:
                     "set `model` to the id with the level you want")
             clean[field] = (None if patch[field] is None
                             else check(provider, field, patch[field]))
+            if field == "model" and provider == "opencode" and "effort" not in patch:
+                prev_effort = stored.get("effort") if stored_provider == "opencode" else None
+                if prev_effort:
+                    import loam_opencode  # noqa: PLC0415
+                    target_model = clean["model"] or (os.environ.get("LOAM_OPENCODE_REVIEWER_MODEL") or "").strip() or loam_opencode.default_model()
+                    if target_model and prev_effort not in loam_opencode.efforts_for(target_model):
+                        clean["effort"] = None
 
     def change(current):
         row = dict(current) if isinstance(current, dict) else {}

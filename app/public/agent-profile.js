@@ -274,7 +274,8 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       effective.provider ? select('Model', fallback ? null : own.model, choices, value => c.patch({ model: value, ...(!effortFits(provider, value, own.effort) ? { effort: null } : {}) }), { disabled: fallback }) : null,
       kind === 'engineer' && effective.provider ? ['quick', 'standard', 'hard'].map(tier => {
         const setting = effective.tiers?.[tier], value = setting?.from === 'tier' ? setting.model : null
-        const options = [{ id: '', name: `Default${setting?.from === 'model' && setting.model ? ` · ${models.find(m => m.id === setting.model)?.name || setting.model}` : ''}` }, ...models]
+        const fallbackModel = setting?.model || activeModel
+        const options = [{ id: '', name: `Default${setting?.from === 'model' && fallbackModel ? ` · ${models.find(m => m.id === fallbackModel)?.name || fallbackModel}` : ''}` }, ...models]
         if (value && !models.some(m => m.id === value)) options.push({ id: value, name: value, disabled: true })
         return select(tier[0].toUpperCase() + tier.slice(1), value, options, model => c.patch({ tiers: { [tier]: model } }), {
           hint: { quick: 'Small mechanical jobs', standard: 'Most work', hard: 'Design-heavy and subtle work' }[tier], hintId: `engineer-tier-${tier}-hint`,
