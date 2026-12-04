@@ -132,13 +132,14 @@ export function mountSidePanel(base, activityOptions) {
     if (item.kind !== 'app') { base.schedule(); return }
     if (item.app && item.app.kind !== 'plugin') return own.apps.open(item.app, null, { routed: true, recordOpen: Boolean(item.recordOpen) })
     const url = appURL(item.url ?? item.app?.url)
+    own.apps.st.selected = null; own.apps.st.frameError = ''
     own.apps.load().then(() => {
       if (request !== ticket) return
       if (own.apps.st.error) return
       const app = findAppByURL(own.apps.st.apps, url)
       if (app && canFrame(app)) own.apps.open(app, null, { routed: true, recordOpen: Boolean(item.recordOpen) })
-      else if (app) { own.apps.st.error = 'This app opens in a browser.'; base.schedule() }
-      else { own.apps.st.error = missingAppMessage(url); base.schedule() }
+      else if (app) { own.apps.st.frameError = 'This app opens in a browser.'; base.schedule() }
+      else { own.apps.st.frameError = missingAppMessage(url); base.schedule() }
     })
   }
   function guard(retry) {

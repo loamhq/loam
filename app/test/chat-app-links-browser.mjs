@@ -207,6 +207,7 @@ try {
         if (wide) await missingLink.click()
         else await missingLink.tap()
         await appPane.getByText('This app isn’t installed on this Loam.', { exact: true }).waitFor()
+        assert.equal(await appPane.locator('.apps-frame-name').innerText(), 'App not found')
         assert.equal(await appPane.locator('iframe.apps-embed').count(), 0)
         assert.equal(await page.getByText(/outside Files/i).count(), 0)
         assert.equal(resolveCalls.length, 0, 'uninstalled plugin link must never hit /api/files/resolve')
@@ -234,6 +235,17 @@ try {
         await page.waitForFunction(() => new URL(location.href).searchParams.get('section') === 'connections')
         await page.keyboard.press('Escape')
         await page.locator('.sheet.settings').waitFor({ state: 'hidden' })
+
+        // 6. Direct navigation to /apps?url=%2Fx%2Fnot-installed-app%2F shows "App not found" in the pane header and keeps the sidebar Apps list clean.
+        await page.goto(`${app.url}/apps?url=${encodeURIComponent(missingPlugin)}`)
+        await page.locator('.apps-empty').getByText('This app isn’t installed on this Loam.', { exact: true }).waitFor()
+        assert.equal(await page.locator('.apps-frame-name').innerText(), 'App not found')
+        if (wide) {
+          assert.equal(await page.locator('.apps-list .apps-notice').count(), 0, 'Apps list must not show a false error banner')
+          await page.locator('.apps-list').getByText('Property Search', { exact: true }).waitFor()
+        }
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${width} ${mode} overflow on direct missing app`)
+        await shot('missing-app')
 
         assert.equal(resolveCalls.length, 0)
         assert.deepEqual(errors, [])

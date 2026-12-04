@@ -334,13 +334,18 @@ test('plugin app URLs preserve sub-paths, queries and hashes, normalize bare ids
   const view = apps.view({ embedded: true, url: deepUrl })
   assert.equal(find(view, 'apps-embed')?.getAttribute('src'), deepUrl)
   assert.equal(text(find(view, 'apps-frame-name')), 'Property Search')
-  // Uninstalled plugin URL shows plain message instead of Files error.
+  // Uninstalled plugin URL shows plain message and plain header in the pane, without polluting the Apps list.
   apps.st.selected = null
-  apps.st.error = missingAppMessage('/x/missing-app/')
+  apps.st.frameError = missingAppMessage('/x/missing-app/')
   const missingView = apps.view({ embedded: true, url: '/x/missing-app/' })
   assert.equal(find(missingView, 'apps-embed'), null)
+  assert.equal(text(find(missingView, 'apps-frame-name')), 'App not found')
   assert.match(text(missingView), /This app isn’t installed on this Loam\./)
   assert.match(text(missingView), /Settings › Plugins/)
+  const listView = apps.view({ list: true })
+  assert.equal(find(listView, 'apps-notice'), null)
+  assert.doesNotMatch(text(listView), /Try again/)
+  assert.match(text(listView), /Property Search/)
 })
 
 test('App actions Refresh reloads same-origin, cross-origin, waking, and side-panel apps cleanly in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {

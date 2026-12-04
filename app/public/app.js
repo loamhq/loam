@@ -1252,13 +1252,13 @@ const mainPanel = {
     if (item.kind === 'catalog') apps.load()
     if (item.kind !== 'app') { schedule(); return }
     const url = appURL(item.url ?? item.app?.url)
-    apps.st.selected = null
+    apps.st.selected = null; apps.st.frameError = ''
     if (item.app && item.app.kind !== 'plugin') { apps.open(item.app, null, { routed: true, recordOpen: Boolean(item.recordOpen) }); return }
     apps.load().then(() => {
       if (state.mainItem?.kind !== 'app' || importRequest !== ticket || apps.st.error) return
       const app = findAppByURL(apps.st.apps, url)
       if (app && canFrame(app)) apps.open(app, null, { routed: true, recordOpen: Boolean(item.recordOpen) })
-      else { apps.st.error = app ? 'This app opens in a browser.' : missingAppMessage(url); schedule() }
+      else { apps.st.frameError = app ? 'This app opens in a browser.' : missingAppMessage(url); schedule() }
     })
   },
 }
