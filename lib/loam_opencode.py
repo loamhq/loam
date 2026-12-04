@@ -84,7 +84,7 @@ BACKENDS: tuple[dict, ...] = (
         "key_provider": "fireworks",
         "key_field": "FIREWORKS_API_KEY",
         "where": "https://app.fireworks.ai/settings/users/api-keys",
-        "description": "Pay-per-token open models using your shared Fireworks API key.",
+        "description": "Pay-per-token open models, using your own Fireworks AI key.",
     },
     {
         "id": "opencode-go",

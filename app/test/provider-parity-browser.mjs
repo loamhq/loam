@@ -43,7 +43,7 @@ function makeOpencodeProvider(connected = false, account = null) {
         key_provider: 'fireworks',
         key_field: 'FIREWORKS_API_KEY',
         where: 'https://app.fireworks.ai/settings/users/api-keys',
-        description: 'Pay-per-token open models using your shared Fireworks API key.',
+        description: 'Pay-per-token open models, using your own Fireworks AI key.',
         connected: connected && account !== 'OpenCode Go',
       },
       {
@@ -182,6 +182,9 @@ try {
         const ocCard = page.locator('section.provider-sign-in[aria-label="OpenCode connection"]')
         await ocCard.getByRole('button', { name: 'Connect' }).click()
         await ocCard.locator('.welcome-keyflow').waitFor()
+        const descText = await ocCard.locator('.welcome-backend-desc').innerText()
+        assert.equal(descText, 'Pay-per-token open models, using your own Fireworks AI key.')
+        assert.doesNotMatch(descText, /\bshared\b/i)
         await ocCard.scrollIntoViewIfNeeded()
         await page.screenshot({ path: `${out}/welcome-opencode-form-${width}-${mode}.png`, fullPage: true })
         console.log(`${width} ${mode}: welcome-opencode-form`)

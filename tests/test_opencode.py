@@ -503,6 +503,9 @@ async def test_broker_routes():
     fw_backend = next(b for b in oc_row["backends"] if b["id"] == "fireworks")
     check("OpenCode Fireworks backend declares key_field for onboarding",
           fw_backend.get("key_field"), "FIREWORKS_API_KEY")
+    check("OpenCode Fireworks backend description is plain (no 'shared' jargon)",
+          fw_backend.get("description"),
+          "Pay-per-token open models, using your own Fireworks AI key.")
 
     # Disconnect refused with 409 while an OpenCode session is busy.
     b.sessions["busy-oc"] = FakeBusyOpenCode()
