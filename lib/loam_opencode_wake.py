@@ -29,6 +29,7 @@ import queue
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -39,6 +40,7 @@ from pathlib import Path
 
 import loam_codex as codex
 import loam_opencode as opencode
+import loam_waiters as lw
 
 WAKE_NOTE = (
     "This run is launched through Loam's wake launcher on OpenCode "
@@ -75,6 +77,10 @@ class OpenCodeWakeError(Exception):
     def __init__(self, message: str, refused: bool = False):
         super().__init__(message)
         self.refused = refused
+
+
+class OpenCodeResumeError(OpenCodeWakeError):
+    """OpenCode could not find or resume the recorded session; caller may fall back."""
 
 
 def _account_words(text: str | None) -> bool:
@@ -368,7 +374,8 @@ def _error_text(payload: object) -> str:
 
 
 def open_server(workspace: Path, *, supplement: str | None = None,
-                probe: bool = False, env: dict | None = None) -> OpenCodeServer:
+                probe: bool = False, env: dict | None = None,
+                session_file: Path | None = None) -> OpenCodeServer:
     """Launch an ``opencode serve`` in ``workspace`` with refreshed instructions
     and skills."""
     try:
@@ -381,6 +388,8 @@ def open_server(workspace: Path, *, supplement: str | None = None,
         loam_skills.quiet_refresh(workspace)
 
     temp_files: list[Path] = []
+    if session_file is not None:
+        temp_files.append(session_file)
     extra_cfg: dict = {}
     if supplement:
         fd, tmp = tempfile.mkstemp(prefix="loam-oc-wake-", suffix=".md")
@@ -398,6 +407,8 @@ def open_server(workspace: Path, *, supplement: str | None = None,
         extra_cfg["permission"] = "allow"
 
     run_env = env_for_lane(env, extra_config=extra_cfg)
+    if session_file is not None:
+        run_env[lw.SESSION_FILE_ENV] = str(session_file)
     try:
         return OpenCodeServer(workspace, run_env, temp_files=temp_files)
     except Exception:
@@ -690,19 +701,64 @@ def ask(workspace: Path, model: str | None, prompt: str,
     return out.reply
 
 
+def session_exists(session_id: str | None, workspace: Path | None = None) -> tuple[bool, str]:
+    """Whether ``session_id`` exists in OpenCode's local SQLite store for ``workspace``."""
+    if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id:
+        return False, "its OpenCode session id is invalid"
+    db = opencode.DATA_HOME / "opencode" / "opencode.db"
+    if not db.is_file():
+        return False, "its OpenCode session database is gone"
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        row = con.execute("SELECT directory FROM session WHERE id = ?", (session_id,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return False, "its OpenCode session database could not be read"
+    finally:
+        if con is not None:
+            con.close()
+    if row is None:
+        return False, "its OpenCode session is gone"
+    directory = str(row[0]).strip() if isinstance(row[0], str) and row[0].strip() else None
+    if workspace is not None and directory:
+        try:
+            if Path(directory).resolve() != workspace.resolve():
+                return False, "its OpenCode session belongs to another workspace"
+        except OSError:
+            pass
+    return True, ""
+
+
 def run(workspace: Path, lane_label: str, lane_path: Path | None,
         lane_text: str | None, prompt: str, *,
         model: str | None, effort: str | None, timeout: float | None = None,
-        env: dict | None = None) -> Outcome:
-    """Run a wake, cron, or delivery turn on OpenCode."""
+        env: dict | None = None, resume_id: str | None = None) -> Outcome:
+    """Run a wake, cron, or delivery turn on OpenCode (fresh or resumed)."""
     deadline = time.monotonic() + timeout if timeout else None
     supplement = wake_supplement(lane_label, lane_path, lane_text)
-    server = open_server(workspace, supplement=supplement, probe=False, env=env)
+    fd, tmp_name = tempfile.mkstemp(prefix="loam-oc-session-")
+    os.close(fd)
+    session_file = Path(tmp_name)
+    if resume_id:
+        lw.write_session_file(session_file, resume_id)
+    server = open_server(workspace, supplement=supplement, probe=False,
+                         env=env, session_file=session_file)
     try:
-        created = server.request("POST", "/session", body={})
-        sid = created.get("id") if isinstance(created, dict) else None
-        if not sid:
-            raise OpenCodeWakeError("opencode did not return a session ID")
+        if resume_id:
+            try:
+                status, payload = server.http("GET", f"/session/{resume_id}", timeout=10.0)
+            except OSError as exc:
+                raise OpenCodeResumeError(f"could not look up session {resume_id}: {exc}") from exc
+            if status != 200:
+                msg = _error_text(payload) or f"HTTP {status}"
+                raise OpenCodeResumeError(f"session {resume_id} not available ({msg})")
+            sid = resume_id
+        else:
+            created = server.request("POST", "/session", body={})
+            sid = created.get("id") if isinstance(created, dict) else None
+            if not sid:
+                raise OpenCodeWakeError("opencode did not return a session ID")
+        lw.write_session_file(session_file, sid)
         out = Outcome(thread_id=sid, model=model)
         return drive(server, sid, prompt, model=model, effort=effort,
                      outcome=out, deadline=deadline)
@@ -730,5 +786,6 @@ def login_refusal() -> str | None:
 def env_for_lane(base: dict | None = None,
                  extra_config: dict | None = None) -> dict:
     out = opencode.env(base, extra_config=extra_config)
-    out.pop("LOAM_SESSION_ID", None)
+    out.pop(lw.SESSION_ENV, None)
+    out.pop(lw.SESSION_FILE_ENV, None)
     return out

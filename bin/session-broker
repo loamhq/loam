@@ -4130,6 +4130,7 @@ class Server:
                    "about": cfg.PROVIDER_ABOUT.get(provider),
                    "connected": False,
                    "reason": cfg.NOT_WIRED,
+                   "capabilities": cfg.provider_capabilities(provider),
                    "models": [], "efforts": []}
             if provider == "codex":
                 row.update(self.codex_row())

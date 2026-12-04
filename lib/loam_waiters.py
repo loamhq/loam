@@ -20,6 +20,7 @@ LOG = lc.LOGS / "engineer-deliveries.jsonl"
 THREADS_STATE = Path(os.environ.get("LOAM_THREADS_STATE") or lc.STATE / "threads")
 PROC = Path("/proc")
 SESSION_ENV = "LOAM_SESSION_ID"
+SESSION_FILE_ENV = "LOAM_SESSION_FILE"
 JOB_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4,16}$")
 
 # The one vocabulary of "what kind of run is this", shared by the session
@@ -99,18 +100,49 @@ def _claude_session(argv: list[str]) -> str | None:
     return None
 
 
+def _session_from_file(path_str: str | None) -> str | None:
+    if not path_str:
+        return None
+    try:
+        text = Path(path_str).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    return text.splitlines()[0].strip() or None
+
+
+def write_session_file(path: Path, session_id: str | None) -> None:
+    """Atomically record the active provider session/thread/conversation id so
+    child MCP servers (e.g. engineer brief) can read it via ``LOAM_SESSION_FILE``."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.write_text(sid + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
 def calling_session(env: dict | None = None, pid: int | None = None,
                     proc: Path = PROC, depth: int = 12) -> str | None:
-    """The broker session this process was started from, or None."""
+    """The broker or wake session this process was started from, or None."""
     env = os.environ if env is None else env
-    if env.get(SESSION_ENV):
-        return env[SESSION_ENV]
+    found = env.get(SESSION_ENV) or _session_from_file(env.get(SESSION_FILE_ENV))
+    if found:
+        return found
     pid = os.getpid() if pid is None else pid
     for _ in range(depth):
         pid = _ppid(pid, proc)
         if not pid or pid <= 1:
             return None
-        found = _environ(pid, proc).get(SESSION_ENV) or _claude_session(_argv(pid, proc))
+        anc = _environ(pid, proc)
+        found = (anc.get(SESSION_ENV)
+                 or _session_from_file(anc.get(SESSION_FILE_ENV))
+                 or _claude_session(_argv(pid, proc)))
         if found:
             return found
     return None

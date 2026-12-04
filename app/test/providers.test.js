@@ -9,7 +9,7 @@ import { formatTime, formatDate } from '../public/time.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { connectedCount, providerRows, providerDetail, windowLabel, windowView, quotaRing, usageFromRateLimit, mergeUsage, loginView, defaultsOf, effortsOf, effortFits, startChoices, modelWindowOf, PROVIDER_NAMES, providerDisplayName } from '../public/providers.js'
+import { connectedCount, providerRows, providerDetail, windowLabel, windowView, quotaRing, usageFromRateLimit, mergeUsage, loginView, defaultsOf, effortsOf, effortFits, startChoices, modelWindowOf, PROVIDER_NAMES, providerDisplayName, canWatchVideo, videoWatchers, videoAttachmentHint } from '../public/providers.js'
 
 const NOW = Date.parse('2026-09-18T12:00:00Z')
 
@@ -467,4 +467,70 @@ test('provider display names and detail about lines come from one table with hos
   assert.match(providerDetail({ id: 'antigravity', name: 'Gemini', connected: false }).about, /Antigravity/)
   assert.equal(providerDetail({ id: 'codex', name: 'ChatGPT', about: 'Custom line.', connected: false }).about, 'Custom line.')
   assert.equal(providerDetail({ id: 'unknown', name: 'Unknown', connected: false }).about, null)
+})
+
+test('video attachment capability and composer hint decide by capability, not provider list', () => {
+  const providers = [
+    { id: 'claude-code', name: 'Claude', capabilities: { video: false } },
+    { id: 'codex', name: 'ChatGPT', capabilities: { video: false } },
+    { id: 'antigravity', name: 'Gemini', capabilities: { video: true } },
+    { id: 'opencode', name: 'OpenCode', capabilities: { video: false } },
+  ]
+  const agents = {
+    iris: { name: 'Iris', engine: 'opencode' },
+    sprout: { name: 'Sprout', engine: 'claude-code' },
+    scout: { name: 'Scout', engine: 'codex' },
+    river: { name: 'River', engine: 'antigravity' },
+  }
+  const hint = (recipients, provs = providers) => videoAttachmentHint({
+    recipients,
+    engineOf: (id) => agents[id]?.engine,
+    nameOf: (id) => agents[id]?.name || id,
+    providers: provs,
+  })
+  assert.equal(canWatchVideo('opencode', providers), false)
+  assert.equal(canWatchVideo('antigravity', providers), true)
+  assert.equal(hint(['iris']), 'Iris cannot watch this video. The file stays in Files.')
+  assert.equal(hint(['sprout']), 'Sprout cannot watch this video. The file stays in Files.')
+  assert.equal(hint(['scout']), 'Scout cannot watch this video. The file stays in Files.')
+  assert.equal(hint(['river']), 'Ready to watch with Gemini')
+  assert.equal(hint(['river', 'iris']), 'Iris cannot watch this video. The file stays in Files.')
+  assert.equal(hint([]), 'Gemini can watch. Other agents receive the file.')
+
+  // Capability-driven: a new provider advertising capabilities.video = true can watch,
+  // and one without capabilities.video cannot, with no provider-name hardcoding.
+  const futureProviders = [
+    ...providers,
+    { id: 'future-vision', name: 'FutureVision', capabilities: { video: true } },
+    { id: 'future-text', name: 'FutureText', capabilities: { video: false } },
+  ]
+  assert.deepEqual(videoWatchers(futureProviders).map((p) => p.id), ['antigravity', 'future-vision'])
+  assert.equal(videoAttachmentHint({
+    recipients: ['v1'],
+    engineOf: () => 'future-vision',
+    nameOf: () => 'Nova',
+    providers: futureProviders,
+  }), 'Ready to watch with FutureVision')
+  assert.equal(videoAttachmentHint({
+    recipients: ['t1'],
+    engineOf: () => 'future-text',
+    nameOf: () => 'Echo',
+    providers: futureProviders,
+  }), 'Echo cannot watch this video. The file stays in Files.')
+  assert.equal(videoAttachmentHint({
+    recipients: [],
+    engineOf: () => null,
+    nameOf: (id) => id,
+    providers: futureProviders,
+  }), 'Gemini or FutureVision can watch. Other agents receive the file.')
+
+  // Legacy broker rows without `capabilities` still report OpenCode as unable.
+  const legacyProviders = [
+    { id: 'claude-code', name: 'Claude' },
+    { id: 'codex', name: 'ChatGPT' },
+    { id: 'antigravity', name: 'Gemini' },
+    { id: 'opencode', name: 'OpenCode' },
+  ]
+  assert.equal(hint(['iris'], legacyProviders), 'Iris cannot watch this video. The file stays in Files.')
+  assert.equal(hint(['river'], legacyProviders), 'Ready to watch with Gemini')
 })

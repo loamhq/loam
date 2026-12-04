@@ -40,9 +40,12 @@ Pure stdlib, synchronous: bin/wake is a oneshot, one process per run.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import re
+import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
@@ -50,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loam_codex as codex
+import loam_waiters as lw
 
 # The line the runtime adds at the top of a wake's instructions: the
 # conversation's, saying which launcher this is and that nobody is there.
@@ -84,6 +88,10 @@ class CodexWakeError(Exception):
     def __init__(self, message: str, refused: bool = False):
         super().__init__(message)
         self.refused = refused
+
+
+class CodexResumeError(CodexWakeError):
+    """``thread/resume`` refused the recorded thread; caller may fall back to a fresh run."""
 
 
 def lane_block(lane_label: str, lane_path: Path, lane_text: str) -> str:
@@ -357,6 +365,20 @@ def start_thread(server: AppServer, workspace: Path, instructions_text: str,
     return server.request("thread/start", params)
 
 
+def resume_thread(server: AppServer, thread_id: str, workspace: Path,
+                  instructions_text: str, model: str | None) -> dict:
+    params: dict = {
+        "threadId": thread_id,
+        "cwd": str(workspace),
+        "excludeTurns": True,
+        "baseInstructions": instructions_text,
+        "developerInstructions": codex.SUBAGENT_ASK,
+    }
+    if model:
+        params["model"] = model
+    return server.request("thread/resume", params)
+
+
 def drive(server: AppServer, thread_id: str, prompt: str, *,
           model: str | None = None, effort: str | None = None,
           outcome: Outcome | None = None, deadline: float | None = None,
@@ -526,13 +548,67 @@ def claude_usage(usage: dict) -> dict:
 
 
 def rollout(thread_id: str | None) -> Path | None:
-    if not thread_id:
+    if not thread_id or "/" in thread_id or "\\" in thread_id or ".." in thread_id:
         return None
     try:
         return next((codex.CODEX_HOME / "sessions").glob(
             f"*/*/*/rollout-*-{thread_id}.jsonl"), None)
     except OSError:
         return None
+
+
+def _rollout_cwd(path: Path) -> str | None:
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            first = fh.readline()
+        data = json.loads(first) if first.strip() else {}
+        payload = data.get("payload") if isinstance(data, dict) else None
+        cwd = payload.get("cwd") if isinstance(payload, dict) else None
+        return str(cwd).strip() if isinstance(cwd, str) and cwd.strip() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _state_db_thread_cwd(thread_id: str) -> tuple[bool, str | None]:
+    """Check Codex's local ``state_*.sqlite`` thread index when no rollout file matched."""
+    try:
+        dbs = sorted(codex.CODEX_HOME.glob("state_*.sqlite"), reverse=True)
+    except OSError:
+        return False, None
+    for db in dbs:
+        con = None
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            row = con.execute("SELECT cwd FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if row is not None:
+                cwd = str(row[0]).strip() if isinstance(row[0], str) and row[0].strip() else None
+                return True, cwd
+        except (OSError, sqlite3.Error):
+            continue
+        finally:
+            if con is not None:
+                con.close()
+    return False, None
+
+
+def thread_exists(thread_id: str | None, workspace: Path | None = None) -> tuple[bool, str]:
+    """Whether ``thread_id`` exists in Codex's local store for ``workspace``."""
+    if not thread_id or "/" in thread_id or "\\" in thread_id or ".." in thread_id:
+        return False, "its ChatGPT thread id is invalid"
+    path = rollout(thread_id)
+    found = path is not None
+    cwd = _rollout_cwd(path) if path is not None else None
+    if not found:
+        found, cwd = _state_db_thread_cwd(thread_id)
+    if not found:
+        return False, "its ChatGPT thread file is gone"
+    if workspace is not None and cwd:
+        try:
+            if Path(cwd).resolve() != workspace.resolve():
+                return False, "its ChatGPT thread belongs to another workspace"
+        except OSError:
+            pass
+    return True, ""
 
 
 def ask(workspace: Path, instructions_text: str, model: str | None,
@@ -566,19 +642,42 @@ def ask(workspace: Path, instructions_text: str, model: str | None,
 
 def run(workspace: Path, instructions_text: str, prompt: str, *,
         model: str | None, effort: str | None, timeout: float | None = None,
-        env: dict | None = None) -> Outcome:
-    """The lane: a thread started for it, the prompt, and everything after."""
+        env: dict | None = None, resume_id: str | None = None) -> Outcome:
+    """The lane: a thread started (or resumed) for it, the prompt, and everything after."""
     deadline = time.monotonic() + timeout if timeout else None
-    server = open_server(workspace, env)
+    fd, tmp_name = tempfile.mkstemp(prefix="loam-codex-session-")
+    os.close(fd)
+    session_file = Path(tmp_name)
+    run_env = dict(env) if env is not None else env_for_lane()
+    run_env[lw.SESSION_FILE_ENV] = str(session_file)
+    if resume_id:
+        lw.write_session_file(session_file, resume_id)
+    server = None
     try:
-        started = start_thread(server, workspace, instructions_text, model)
-        thread = started.get("thread") or {}
-        out = Outcome(thread_id=thread.get("id"),
-                      model=started.get("model") or model)
+        server = open_server(workspace, run_env)
+        if resume_id:
+            try:
+                opened = resume_thread(server, resume_id, workspace, instructions_text, model)
+            except CodexWakeError as exc:
+                if exc.refused:
+                    raise
+                raise CodexResumeError(str(exc)) from exc
+            thread = opened.get("thread") or {}
+            tid = thread.get("id") or resume_id
+        else:
+            opened = start_thread(server, workspace, instructions_text, model)
+            thread = opened.get("thread") or {}
+            tid = thread.get("id")
+        if tid:
+            lw.write_session_file(session_file, tid)
+        out = Outcome(thread_id=tid,
+                      model=opened.get("model") or model)
         return drive(server, out.thread_id, prompt, model=model, effort=effort,
                      outcome=out, deadline=deadline)
     finally:
-        server.close()
+        if server is not None:
+            server.close()
+        session_file.unlink(missing_ok=True)
 
 
 def account_refusal(out: Outcome) -> str | None:
@@ -605,6 +704,7 @@ def env_for_lane(base: dict | None = None) -> dict:
     key, the broker's ``CODEX_HOME``) with no broker session in it, so
     nothing it starts mistakes the lane for a conversation."""
     out = codex.env(base)
-    out.pop("LOAM_SESSION_ID", None)
+    out.pop(lw.SESSION_ENV, None)
+    out.pop(lw.SESSION_FILE_ENV, None)
     return out
 

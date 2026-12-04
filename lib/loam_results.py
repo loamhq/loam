@@ -224,20 +224,41 @@ def project_slug(project: Path) -> str:
 
 
 def resumable(record: dict, project: Path, provider: str) -> tuple[str | None, str]:
-    """(session id to resume, or None; why not). Only a Claude Code
-    session that bin/wake started in this workspace, whose file is still
-    there; never a conversation, which the broker may hold."""
+    """(session id to resume, or None; why not). Any provider session that
+    bin/wake started in this workspace whose local state is intact and
+    unpoisoned; never a conversation, which the broker may hold."""
     session = record.get("caller_session")
-    if provider != "claude-code":
-        import loam_broker as brk  # noqa: PLC0415
-        name = brk.PROVIDER_NAMES.get(provider, provider)
-        return None, f"this persona's runs are on {name}, and its session id was not recorded"
     if record.get("caller") == "conversation" or record.get("headless"):
         return None, "it was a conversation's, which the session host holds"
+    if provider == "claude-code":
+        if not session:
+            return None, "the asking run recorded no session"
+        import loam_session  # noqa: PLC0415
+        found = loam_session.session_file(str(session))
+        if found is None or found.parent.name != project_slug(project):
+            return None, "its session file is gone"
+        return str(session), ""
+    import loam_broker as brk  # noqa: PLC0415
+    name = brk.PROVIDER_NAMES.get(provider, provider)
     if not session:
-        return None, "the asking run recorded no session"
-    import loam_session  # noqa: PLC0415
-    found = loam_session.session_file(str(session))
-    if found is None or found.parent.name != project_slug(project):
-        return None, "its session file is gone"
-    return str(session), ""
+        return None, f"the asking {name} run recorded no session"
+    sid = str(session)
+    if provider == "codex":
+        import loam_codex_wake as cw  # noqa: PLC0415
+        ok, why = cw.thread_exists(sid, project)
+        return (sid, "") if ok else (None, why)
+    if provider == "antigravity":
+        if "/" in sid or "\\" in sid or ".." in sid:
+            return None, f"its {name} conversation id is invalid"
+        import loam_agy_files  # noqa: PLC0415
+        db = loam_agy_files.root() / "conversations" / f"{sid}.db"
+        if not db.is_file():
+            return None, f"its {name} conversation file is gone"
+        if loam_agy_files.has_terminal_error(sid):
+            return None, f"its {name} conversation had a terminal error and cannot be resumed"
+        return sid, ""
+    if provider == "opencode":
+        import loam_opencode_wake as ow  # noqa: PLC0415
+        ok, why = ow.session_exists(sid, project)
+        return (sid, "") if ok else (None, why)
+    return None, f"this persona's runs are on {name}, whose sessions cannot be resumed"

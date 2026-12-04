@@ -4,7 +4,7 @@ import { richField } from "../compose.js"
 import { h, icon, kept } from "../ui.js"
 import { removeAttachment, bytes, uploading, stored, heldFiles, isVideoName } from "../attach.js"
 import { formatBytes, formatRate, formatEta } from "../uploads.js"
-import { loginView, providerDisplayName } from "../providers.js"
+import { loginView, videoAttachmentHint } from "../providers.js"
 import { menuSurface } from "../menu-surface.js"
 
 // Mounted once. Cross-module state and operations are explicit host services.
@@ -404,11 +404,12 @@ function chipSub(item) {
     const agents = host.threads.catalog()
     const engine = id => thread.members.find(m => m.persona === id)?.engine ?? agents.find(a => a.id === id)?.engine
     const recipients = thread ? listeningRecipients(thread, draft.value || ' ', true, agents) : []
-    const unable = recipients.filter(id => ['codex', 'claude-code'].includes(engine(id)))
-    if (unable.length) return `${unable.map(id => agents.find(a => a.id === id)?.name || id).join(', ')} cannot watch this video. The file stays in Files.`
-    const watchProvider = providerDisplayName('antigravity', host.state.providers)
-    return recipients.length && recipients.every(id => engine(id) === 'antigravity')
-      ? `Ready to watch with ${watchProvider}` : `${watchProvider} can watch. Other agents receive the file.`
+    return videoAttachmentHint({
+      recipients,
+      engineOf: engine,
+      nameOf: id => agents.find(a => a.id === id)?.name || id,
+      providers: host.state.providers,
+    })
   }
   if (item.path) return bytes(item.size)
   if (item.progress >= 1) return 'Saving…'

@@ -35,19 +35,20 @@ can ask an agent to carry the name into current documents
 (`loam-agent-name-and-face`). Saved messages, including the first chat's
 greeting, keep the words they were written with.
 
-**Providers.** Connect an account in Settings › Connections (**Claude**,
-**ChatGPT**, **Gemini**, or **OpenCode**; each provider’s detail page names the
-underlying tool Loam uses — Claude Code, Codex, Antigravity, or OpenCode). A
-provider is ready when its CLI is installed and its sign-in (or model source) is
-usable. One connected provider is enough for the first hello and any agent that
-uses automatic selection. With several, conversations prefer Claude, then
-ChatGPT, then Gemini, and fall back to OpenCode when it is the sole connected
-provider. OpenCode connects through either Loam's shared **Fireworks AI** key
-(entered once under Settings › Connections › API keys — standard `fw_...` or
-Fire Pass `fpk_...` keys — and also shareable with plugins that declare
-`fireworks`) or an **OpenCode Go** API key entered on the OpenCode page, or both
-at once, reading its live models from the connected source(s) and showing
-thinking levels only for models that support them. An explicit choice in
+**Providers.** Connect an account or key from the first-run Welcome screen or
+Settings › Connections (**Claude**, **ChatGPT**, **Gemini**, or **OpenCode**;
+each provider’s detail page names the underlying tool Loam uses — Claude Code,
+Codex, Antigravity, or OpenCode). A provider is ready when its CLI is installed
+and its sign-in (or model source) is usable. One connected provider is enough
+for the first hello and any agent that uses automatic selection. With several,
+conversations prefer Claude, then ChatGPT, then Gemini, and fall back to
+OpenCode when it is the sole connected provider. OpenCode connects through
+either Loam's shared **Fireworks AI** key (entered on Welcome or under
+Settings › Connections › API keys — standard `fw_...` or Fire Pass `fpk_...`
+keys — and also shareable with plugins that declare `fireworks`) or an
+**OpenCode Go** API key (entered on Welcome or the OpenCode page), or both at
+once, reading its live models from the connected source(s) and showing thinking
+levels only for models that support them. An explicit choice in
 Settings › Agents or a thread's Providers & models stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
 Changing a member's model applies to its next turn. Claude's acknowledgement
@@ -87,7 +88,7 @@ while it waits. A retry keeps the same message ID so a lost confirmation
 doesn't create a second copy.
 Hello starts pinned and can be unpinned.
 
-Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Gemini uses a smaller viewing copy for large videos while Claude and ChatGPT receive the original file path.
+Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Gemini uses a smaller viewing copy for large videos while providers without video viewing (Claude, ChatGPT and OpenCode) receive the original file path.
 
 When an agent adds a local image to a thread with `![caption](path)` — from
 the vault, a workspace, `/tmp`, or the browser tool's shared output folder
@@ -203,6 +204,9 @@ the owner can open and edit any of them in the app. A run starts when the
 box has memory for it; nothing caps how long it runs. Wakes, crons and background
 deliveries run on whichever provider the agent is set to — Claude, ChatGPT,
 Gemini or OpenCode — or the first connected provider when set to automatic.
+When an engineer job briefed from a wake or cron finishes, Loam resumes the
+asking session on any of those four providers (falling back to a fresh run
+carrying the brief when the session cannot be resumed).
 The nightly reviewer and engineer jobs can use Claude, ChatGPT or Gemini.
 
 **Notifications.** The owner manages enabled devices and the account-wide level in Settings › Notifications: **Everything** (default — automatic push notifications on every finished agent reply or post in a thread, plus explicit agent `notify` calls), **Up to my agents** (no automatic reply notifications; explicit agent `notify` calls only), or **Off**. Every agent can call `mcp__engineer__notify` (or `bin/notify`) to send a push notification linking to a thread or vault file; notifications targeting a thread the owner currently has open and visible on a device are suppressed on that device.

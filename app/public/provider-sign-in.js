@@ -1,6 +1,6 @@
 // One card and one flow for every provider. Routes and flow kinds belong to
 // the catalog; this module knows no provider IDs or CLI instructions.
-import { h, kept } from './ui.js'
+import { h, icon, kept } from './ui.js'
 import { providerMark } from './marks.js'
 import { providerGlyph } from './sessions.js'
 import { loginView } from './providers.js'
@@ -21,6 +21,9 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
   let active = null
   const field = h('input', { id: 'login-code', placeholder: 'Code or landing-page address',
     'aria-label': 'Paste the code you were given', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' })
+  const keyField = h('input', { id: 'provider-api-key', type: 'password',
+    placeholder: 'Paste your API key', 'aria-label': 'API key',
+    autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' })
   const current = (run) => active === run
   const request = (method, route, body) => {
     const path = signInRoute(route)
@@ -37,6 +40,7 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
   }
   async function start(provider) {
     if (active?.busy) return
+    if (active?.mode === 'backends') keyField.value = ''
     const descriptor = provider.sign_in
     const run = { provider: provider.id, descriptor, busy: true, flow: null, error: '' }
     active = run
@@ -72,7 +76,7 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
   }
   async function check({ quiet = false } = {}) {
     const run = active
-    if (!run || run.busy || run.polling || run.flow?.state !== 'pending') return
+    if (!run || run.mode === 'backends' || run.busy || run.polling || run.flow?.state !== 'pending') return
     const revision = run.revision
     run.polling = true
     try {
@@ -85,7 +89,7 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
   async function submit(event) {
     event?.preventDefault()
     const run = active
-    if (!run || run.busy || run.flow?.accepts_code !== true) return
+    if (!run || run.mode === 'backends' || run.busy || run.flow?.accepts_code !== true) return
     const code = field.value.trim()
     if (!code) { run.error = 'Paste the code you were given.'; changed(); return }
     run.busy = true
@@ -107,12 +111,63 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
       changed()
     }
   }
+  function openBackend(provider, backendId = null) {
+    if (active?.busy) return
+    if (active && active.mode !== 'backends') cancel()
+    const backends = Array.isArray(provider?.backends) ? provider.backends.filter(Boolean) : []
+    const chosen = backends.find(b => b.id === backendId)?.id
+      || backends.find(b => !b.connected)?.id
+      || backends[0]?.id || ''
+    keyField.value = ''
+    active = { provider: provider.id, mode: 'backends', backendId: chosen, busy: false, error: '' }
+    changed()
+  }
+  function selectBackend(backendId) {
+    if (active?.mode !== 'backends' || active.busy) return
+    active.backendId = backendId
+    active.error = ''
+    keyField.value = ''
+    changed()
+  }
+  async function submitBackend(provider, backend, event) {
+    event?.preventDefault()
+    const run = active
+    if (!run || run.mode !== 'backends' || run.busy || !backend) return
+    const secret = keyField.value.trim()
+    keyField.value = ''
+    if (!secret) { run.error = 'Paste your API key first.'; changed(); return }
+    run.busy = true
+    run.error = ''
+    changed()
+    try {
+      if (backend.kind === 'shared-key') {
+        const keyProvider = backend.key_provider || backend.id
+        const keyFieldName = backend.key_field || 'FIREWORKS_API_KEY'
+        await api('PUT', `/keys/${encodeURIComponent(keyProvider)}`, { values: { [keyFieldName]: secret } })
+      } else {
+        const answer = await api('PUT', `/providers/${encodeURIComponent(provider.id)}/backends/${encodeURIComponent(backend.id)}`, { key: secret })
+        if (current(run) && answer?.provider?.login) {
+          update(provider.id, { ...answer.provider.login, connected: answer.provider.connected ?? true }, true)
+        }
+      }
+      if (!current(run)) { refresh(); return }
+      active = null
+      await refresh()
+      changed()
+    } catch (error) {
+      if (!current(run)) return
+      run.busy = false
+      run.error = error.body?.error || error.message
+      changed()
+    }
+  }
   function cancel() {
     const run = active
     active = null
     field.value = ''
+    keyField.value = ''
     run?.tab?.close()
-    if (run && !run.signingOut && (run.busy || run.flow?.state === 'pending')) request('DELETE', run.descriptor.cancel).catch(() => {})
+    if (run && run.mode !== 'backends' && !run.signingOut && (run.busy || run.flow?.state === 'pending')) request('DELETE', run.descriptor.cancel).catch(() => {})
     changed()
   }
   async function signOut(provider) {
@@ -140,10 +195,63 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
       if (await copy(value) && current(run)) { run.copied = value; changed() }
     } })
   }
+  function backendCard(provider, { heading = true } = {}) {
+    const backends = Array.isArray(provider?.backends) ? provider.backends.filter(Boolean) : []
+    if (!backends.length) return null
+    const run = active?.provider === provider.id && active.mode === 'backends' ? active : null
+    const selected = backends.find(b => b.id === run?.backendId) || backends.find(b => !b.connected) || backends[0]
+    const signedIn = Boolean(provider.connected)
+    const names = backends.map(b => b.name).filter(Boolean)
+    const keyHint = names.length > 1
+      ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)} key`
+      : names[0] ? `${names[0]} API key` : 'API key'
+    const statusText = signedIn
+      ? provider.login?.account ? `Connected · ${provider.login.account}` : 'Connected'
+      : keyHint
+    const whereUrl = webURL(selected?.where)
+    if (run && selected) {
+      keyField.setAttribute('placeholder', `Paste your ${selected.name} API key`)
+      keyField.setAttribute('aria-label', `${selected.name} API key`)
+      keyField.disabled = Boolean(run.busy)
+    }
+    return h('section', { class: 'card provider-sign-in', key: `sign-in:${provider.id}`, 'aria-label': `${provider.name} connection` },
+      heading ? h('div', { class: 'sign-in-heading' },
+        h('span', { class: `icon-tile glyph ${provider.id}` }, providerMark(provider.id, 24, providerGlyph(provider.id))),
+        h('div', { class: 'setrow-title', text: provider.name })) : null,
+      h('div', { class: 'signline', 'aria-live': 'polite', text: statusText }),
+      run ? h('form', { class: 'loginflow welcome-keyflow', onsubmit: e => submitBackend(provider, selected, e) },
+        backends.length > 1 ? h('div', { class: 'welcome-backend-tabs', role: 'group', 'aria-label': 'Model source' },
+          backends.map(b => h('button', {
+            class: `welcome-backend-tab${b.id === selected.id ? ' active' : ''}`,
+            type: 'button',
+            'aria-pressed': String(b.id === selected.id),
+            disabled: Boolean(run.busy),
+            text: b.name,
+            onclick: () => selectBackend(b.id),
+          }))) : null,
+        selected?.description ? h('p', { class: 'note welcome-backend-desc', text: selected.description }) : null,
+        h('div', { class: 'field flat' },
+          h('div', { class: 'welcome-key-head' },
+            h('label', { for: 'provider-api-key', text: `${selected.name} API key` }),
+            whereUrl ? h('a', { class: 'quietlink welcome-key-where', href: whereUrl, target: '_blank', rel: 'noopener noreferrer' }, 'Get a key', icon.external(12)) : null),
+          kept(keyField)),
+        h('div', { class: 'loginbtns' },
+          h('button', { class: 'primary', type: 'submit', disabled: Boolean(run.busy), text: run.busy ? 'Checking…' : 'Connect' }),
+          h('button', { class: 'cancel content-mark', type: 'button', disabled: Boolean(run.busy), text: 'Cancel', onclick: cancel })))
+        : h('div', { class: 'loginbtns' }, signedIn
+          ? h('span', { class: 'welcome-connected', text: '✓ Connected' })
+          : h('button', { class: 'primary', type: 'button', text: 'Connect', onclick: () => openBackend(provider) })),
+      run?.error ? h('div', { class: 'reason', role: 'alert', text: run.error }) : null)
+  }
   function card(provider, { heading = true, onboarding = false } = {}) {
     const descriptor = provider?.sign_in
-    if (!descriptor) return null
-    const run = active?.provider === provider.id ? active : null
+    if (!descriptor) {
+      if (onboarding && Array.isArray(provider?.backends) && provider.backends.length > 0) {
+        return backendCard(provider, { heading })
+      }
+      return null
+    }
+    const run = active?.provider === provider.id && active.mode !== 'backends' ? active : null
     const flow = run?.flow
     const pending = flow?.state === 'pending'
     const error = run?.error || (flow?.state === 'failed' ? flow.message || 'The sign-in failed. Try again.' : '')

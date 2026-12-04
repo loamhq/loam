@@ -410,6 +410,52 @@ def test_wake_e2e_stub(root: Path) -> None:
               and "Gemini" in (res_line.get("not_resumed") or ""),
               (rc_res, res_line))
 
+        # 6b. --results delivery resumed on Antigravity (passes --conversation)
+        log_file.unlink()
+        conv_db = fake_home / ".gemini" / "antigravity-cli" / "conversations" / "wake-conv-456.db"
+        conv_db.parent.mkdir(parents=True, exist_ok=True)
+        conv_db.unlink(missing_ok=True)
+        import sqlite3  # noqa: PLC0415
+        con = sqlite3.connect(str(conv_db))
+        con.execute("CREATE TABLE steps (step_index INTEGER, step_type INTEGER, step_payload BLOB)")
+        con.commit()
+        con.close()
+        job_dir2 = root / "jobs" / "20261204-000002-aabbccde"
+        job_dir2.mkdir(parents=True)
+        (job_dir2 / "brief.md").write_text("---\ntitle: Resume thing\n---\nResume the thing.\n", encoding="utf-8")
+        (job_dir2 / "result.json").write_text(
+            json.dumps({"finished": "2026-12-04T16:05:00Z", "outcome": "completed", "landed": True}),
+            encoding="utf-8",
+        )
+        loam_waiters.write({
+            "job": "20261204-000002-aabbccde",
+            "persona": "gemwake",
+            "caller": "cron",
+            "caller_lane": "cron:morning",
+            "caller_session": "wake-conv-456",
+            "job_dir": str(job_dir2),
+            "since": "2026-12-04T16:00:00Z",
+        })
+        orig_agy_cli_home = os.environ.get("LOAM_AGY_CLI_HOME")
+        os.environ["LOAM_AGY_CLI_HOME"] = str(fake_home / ".gemini" / "antigravity-cli")
+        try:
+            sys.argv = ["wake", str(ws), "--results"]
+            rc_res2 = wake.main()
+        finally:
+            if orig_agy_cli_home is None:
+                os.environ.pop("LOAM_AGY_CLI_HOME", None)
+            else:
+                os.environ["LOAM_AGY_CLI_HOME"] = orig_agy_cli_home
+        res_calls2 = [json.loads(ln) for ln in log_file.read_text().splitlines()]
+        res_line2 = json.loads((root / "logs" / "wake-gemwake.jsonl").read_text().splitlines()[-1])
+        check("--results delivery resumed: passes --conversation wake-conv-456 and logs resumed=True",
+              rc_res2 == 0 and len(res_calls2) == 1
+              and "--conversation" in res_calls2[0]["args"]
+              and res_calls2[0]["args"][res_calls2[0]["args"].index("--conversation") + 1] == "wake-conv-456"
+              and res_line2["ok"] is True and res_line2["resumed"] is True
+              and res_line2["antigravity_conversation"] == "wake-conv-456",
+              (rc_res2, res_calls2, res_line2))
+
         # 7. Tool-using identity probe is refused by aw.ask()
         log_file.unlink()
         mode_file.write_text(json.dumps({"probe": "tool_use", "run": "ok"}))

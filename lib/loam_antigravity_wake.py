@@ -41,6 +41,7 @@ import loam_agy_job as agy_job
 import loam_antigravity as agy
 import loam_broker as cfg
 import loam_codex as codex
+import loam_waiters as lw
 
 WAKE_NOTE = (
     "This run is launched through Loam's wake launcher on Antigravity "
@@ -202,7 +203,8 @@ class Outcome:
         return self.tool_calls + self.turns
 
 
-def parse_stream(lines, *, model: str | None = None) -> tuple[Outcome, bool]:
+def parse_stream(lines, *, model: str | None = None,
+                 on_session=None) -> tuple[Outcome, bool]:
     """Consume ``agy --output-format stream-json`` lines into ``(Outcome, seen_result)``."""
     out = Outcome(model=model)
     usage = {
@@ -215,6 +217,14 @@ def parse_stream(lines, *, model: str | None = None) -> tuple[Outcome, bool]:
     seen_result = False
     seen_subagents: set[str] = set()
     root_text: dict[object, str] = {}
+    reported_session: str | None = None
+
+    def note_session(cid: str | None) -> None:
+        nonlocal reported_session
+        if cid and cid != reported_session:
+            reported_session = cid
+            if on_session is not None:
+                on_session(cid)
 
     for line in lines:
         try:
@@ -226,6 +236,7 @@ def parse_stream(lines, *, model: str | None = None) -> tuple[Outcome, bool]:
         kind = event.get("event")
         if kind == "init":
             out.conversation_id = event.get("conversation_id") or out.conversation_id
+            note_session(out.conversation_id)
             init = event.get("init") if isinstance(event.get("init"), dict) else {}
             out.model = init.get("model") or out.model
             out.events.append("init")
@@ -233,6 +244,7 @@ def parse_stream(lines, *, model: str | None = None) -> tuple[Outcome, bool]:
             step = event.get("step_update")
             step = step if isinstance(step, dict) else event
             out.conversation_id = out.conversation_id or step.get("conversation_id")
+            note_session(out.conversation_id)
             stype = step.get("step_type")
             state = step.get("state")
             sub = step.get("subagent_info")
@@ -267,6 +279,7 @@ def parse_stream(lines, *, model: str | None = None) -> tuple[Outcome, bool]:
             seen_result = True
             res = event.get("result") if isinstance(event.get("result"), dict) else {}
             out.conversation_id = res.get("conversation_id") or out.conversation_id
+            note_session(out.conversation_id)
             out.num_turns = res.get("num_turns")
             if not stepped and isinstance(res.get("usage"), dict):
                 for key in usage:
@@ -308,7 +321,8 @@ def _end_group(proc: subprocess.Popen) -> None:
 
 def _exec_agy(cmd: list[str], cwd: Path, *, env: dict,
               model: str | None = None,
-              timeout: float | None = None) -> Outcome:
+              timeout: float | None = None,
+              on_session=None) -> Outcome:
     """Spawn ``agy``, stream NDJSON events, enforce optional wall-clock timeout,
     and return ``Outcome``."""
     try:
@@ -353,7 +367,7 @@ def _exec_agy(cmd: list[str], cwd: Path, *, env: dict,
 
     try:
         assert proc.stdout is not None
-        out, seen_result = parse_stream(proc.stdout, model=model)
+        out, seen_result = parse_stream(proc.stdout, model=model, on_session=on_session)
         returncode = proc.wait()
     finally:
         done.set()
@@ -441,7 +455,8 @@ def ask(workspace: Path, model: str | None, prompt: str,
 def run(workspace: Path, lane_label: str, lane_path: Path | None,
         lane_text: str | None, prompt: str, *,
         model: str | None, effort: str | None, timeout: float | None = None,
-        env: dict | None = None, vault: Path | None = None) -> Outcome:
+        env: dict | None = None, vault: Path | None = None,
+        resume_id: str | None = None) -> Outcome:
     """Run a reflection wake, cron, or unattended delivery on Antigravity."""
     if not (workspace / agy.MCP_FILE).is_file():
         raise AntigravityWakeError(
@@ -455,6 +470,10 @@ def run(workspace: Path, lane_label: str, lane_path: Path | None,
     run_env = env_for_lane(env)
     extra_dir = Path(tempfile.mkdtemp(prefix="loam-agy-wake-"))
     try:
+        session_file = extra_dir / "session_id"
+        run_env[lw.SESSION_FILE_ENV] = str(session_file)
+        if resume_id:
+            lw.write_session_file(session_file, resume_id)
         supplement = wake_supplement(lane_label, lane_path, lane_text)
         _write_supplement_rules(extra_dir, supplement)
         extra_dirs = list(agy.skill_dirs(workspace, vault))
@@ -464,8 +483,11 @@ def run(workspace: Path, lane_label: str, lane_path: Path | None,
                 extra_dirs.append(large_resolved)
         extra_dirs.append(extra_dir)
         prompt_text = _prompt_arg(extra_dir, prompt)
-        cmd = agy.argv(prompt_text, None, model, effort, extra_dirs=extra_dirs)
-        return _exec_agy(cmd, workspace, env=run_env, model=model, timeout=timeout)
+        cmd = agy.argv(prompt_text, resume_id, model, effort, extra_dirs=extra_dirs)
+        return _exec_agy(
+            cmd, workspace, env=run_env, model=model, timeout=timeout,
+            on_session=lambda cid: lw.write_session_file(session_file, cid),
+        )
     finally:
         shutil.rmtree(extra_dir, ignore_errors=True)
 
@@ -496,6 +518,7 @@ def env_for_lane(base: dict | None = None) -> dict:
     Claude OAuth token, and broker session id so the owner's login bills and
     nothing mistakes the lane for a conversation."""
     out = agy.env(base)
-    out.pop("LOAM_SESSION_ID", None)
+    out.pop(lw.SESSION_ENV, None)
+    out.pop(lw.SESSION_FILE_ENV, None)
     out.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     return out

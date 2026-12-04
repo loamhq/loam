@@ -347,6 +347,12 @@ PROVIDER_NAMES = {
     "antigravity": "Gemini",
     "opencode": "OpenCode",
 }
+VIDEO_CAPABLE_PROVIDERS = frozenset({"antigravity"})
+
+
+def provider_capabilities(provider: str) -> dict:
+    """Capabilities the provider's session runtime supports directly."""
+    return {"video": provider in VIDEO_CAPABLE_PROVIDERS}
 # One plain line per provider, shown only inside that provider's detail page in
 # Settings › Connections so an owner learns which underlying tool Loam uses
 # without meeting tool names in lists or onboarding.

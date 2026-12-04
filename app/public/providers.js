@@ -52,6 +52,45 @@ export function providerDisplayName(id, providers = []) {
   return PROVIDER_NAMES[id] ?? id
 }
 
+// Whether a provider can watch attached videos directly. Reads the host's
+// advertised `capabilities.video` when present, falling back only when talking
+// to an older broker that has not advertised provider capabilities yet.
+export function canWatchVideo(providerId, providers = []) {
+  if (typeof providerId !== 'string' || providerId === '') return false
+  const row = Array.isArray(providers) ? providers.find((p) => p && p.id === providerId) : null
+  if (typeof row?.capabilities?.video === 'boolean') return row.capabilities.video
+  return providerId === 'antigravity'
+}
+
+export function videoWatchers(providers = []) {
+  const list = Array.isArray(providers) ? providers.filter(Boolean) : []
+  const advertised = list.filter((p) => typeof p.capabilities?.video === 'boolean')
+  if (advertised.length) return advertised.filter((p) => p.capabilities.video)
+  const fallback = list.filter((p) => p.id === 'antigravity')
+  return fallback.length ? fallback : [{ id: 'antigravity', name: providerDisplayName('antigravity', list) }]
+}
+
+export function videoAttachmentHint({ recipients = [], engineOf, nameOf, providers = [] }) {
+  const canWatch = (id) => canWatchVideo(engineOf(id), providers)
+  const unable = recipients.filter((id) => Boolean(engineOf(id)) && !canWatch(id))
+  if (unable.length) {
+    return `${unable.map((id) => nameOf(id) || id).join(', ')} cannot watch this video. The file stays in Files.`
+  }
+  const watchers = videoWatchers(providers)
+  const watcherNames = watchers.map((p) => p.name || providerDisplayName(p.id, providers)).filter(Boolean)
+  const watchLabel = watcherNames.length > 1
+    ? `${watcherNames.slice(0, -1).join(', ')} or ${watcherNames.at(-1)}`
+    : watcherNames[0] || ''
+  if (recipients.length && recipients.every(canWatch)) {
+    const matched = [...new Set(recipients.map((id) => providerDisplayName(engineOf(id), providers)).filter(Boolean))]
+    const readyWith = matched.length > 1
+      ? `${matched.slice(0, -1).join(', ')} and ${matched.at(-1)}`
+      : matched[0] || watchLabel
+    return `Ready to watch with ${readyWith}`
+  }
+  return watchLabel ? `${watchLabel} can watch. Other agents receive the file.` : 'The file stays in Files.'
+}
+
 // The scalars that sit beside the windows in a `usage` object. Anything else
 // whose value looks like a window is one.
 // Codex's reading carries two more beside its windows, `credits` and

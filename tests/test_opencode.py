@@ -495,6 +495,14 @@ async def test_broker_routes():
     check("GET /v1/providers shows OpenCode connected with Fireworks & OpenCode Go models",
           (oc_row["connected"], {m["source"] for m in oc_row["models"]}),
           (True, {"Fireworks", "OpenCode Go"}))
+    caps = {p["id"]: p.get("capabilities") for p in provs["providers"]}
+    check("GET /v1/providers advertises video capability per provider",
+          caps,
+          {"claude-code": {"video": False}, "codex": {"video": False},
+           "antigravity": {"video": True}, "opencode": {"video": False}})
+    fw_backend = next(b for b in oc_row["backends"] if b["id"] == "fireworks")
+    check("OpenCode Fireworks backend declares key_field for onboarding",
+          fw_backend.get("key_field"), "FIREWORKS_API_KEY")
 
     # Disconnect refused with 409 while an OpenCode session is busy.
     b.sessions["busy-oc"] = FakeBusyOpenCode()

@@ -11,6 +11,15 @@
 .welcome-continue .primary { min-height: 48px; }
 .welcome-continue .note { margin: 10px 0 0; }
 .welcome .loginflow .note { line-height: 1.5; }
+.welcome-keyflow { gap: 12px; }
+.welcome-backend-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.welcome-backend-tab { min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--paper-rule); background: var(--paper-raised); color: var(--paper-ink); font: 600 14px/1 var(--font-ui, system-ui, sans-serif); cursor: pointer; }
+.welcome-backend-tab.active { background: var(--latte-coffee); border-color: var(--latte-coffee); color: var(--latte-espresso-ink); }
+.welcome-backend-tab:disabled { opacity: .6; cursor: default; }
+.welcome-backend-desc { margin: 0; }
+.welcome-key-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.welcome-key-where { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; text-decoration: none; color: var(--paper-ink-2); }
+.welcome-key-where:hover { color: var(--paper-ink); }
 .update-control, .passkey-flow { display: grid; gap: 16px; }
 .passkey-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
 .passkey-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--paper-raised); border: 1px solid var(--paper-rule); min-width: 0; }

@@ -298,10 +298,221 @@ try:
           "t-x" in fresh and "thread gone" in fresh, fresh)
     session, why = lr.resumable(moved, ws, "claude-code")
     check("...never resuming a session the session host may hold", session is None, why)
-    check("non-Claude personas' results are never resumed and name their actual provider",
-          lr.resumable({**rec, "caller": "cron"}, ws, "codex") == (None, "this persona's runs are on ChatGPT, and its session id was not recorded")
-          and lr.resumable({**rec, "caller": "cron"}, ws, "antigravity") == (None, "this persona's runs are on Gemini, and its session id was not recorded")
-          and lr.resumable({**rec, "caller": "cron"}, ws, "opencode") == (None, "this persona's runs are on OpenCode, and its session id was not recorded"))
+
+    # -- 7: ChatGPT, Gemini, and OpenCode session resumption & fallbacks ------
+    import sqlite3  # noqa: PLC0415
+    import loam_agy_files  # noqa: PLC0415
+    import loam_antigravity_wake as aw  # noqa: PLC0415
+    import loam_codex as codex_mod  # noqa: PLC0415
+    import loam_codex_wake as cw  # noqa: PLC0415
+    import loam_opencode as oc_mod  # noqa: PLC0415
+    import loam_opencode_wake as ow  # noqa: PLC0415
+    import loam_profile  # noqa: PLC0415
+
+    # Clean unsettled fixture records before section 7 delivery tests.
+    w.settle("20261119-140000-00001111")
+    w.settle("20261119-140000-00002222")
+
+    # LOAM_SESSION_FILE lookup (direct env + /proc ancestor walk)
+    sf = TMP / "active-session-id"
+    w.write_session_file(sf, "ses_file_test_1")
+    check("calling_session reads LOAM_SESSION_FILE directly",
+          w.calling_session({w.SESSION_FILE_ENV: str(sf)}) == "ses_file_test_1",
+          w.calling_session({w.SESSION_FILE_ENV: str(sf)}))
+    fake_proc = TMP / "fake-proc"
+    (fake_proc / "100").mkdir(parents=True)
+    (fake_proc / "100" / "stat").write_text("100 (python3) S 1 1 1 0 0\n")
+    (fake_proc / "100" / "environ").write_bytes(
+        f"{w.SESSION_FILE_ENV}={sf}\0".encode("utf-8"))
+    (fake_proc / "100" / "cmdline").write_bytes(b"codex\0app-server\0")
+    (fake_proc / "200").mkdir(parents=True)
+    (fake_proc / "200" / "stat").write_text("200 (mcp) S 100 100 100 0 0\n")
+    (fake_proc / "200" / "environ").write_bytes(b"PATH=/usr/bin\0")
+    (fake_proc / "200" / "cmdline").write_bytes(b"python3\0engineer_server.py\0")
+    check("calling_session finds LOAM_SESSION_FILE on ancestor process",
+          w.calling_session({}, 200, fake_proc) == "ses_file_test_1",
+          w.calling_session({}, 200, fake_proc))
+
+    # Isolated provider stores
+    orig_codex_home = codex_mod.CODEX_HOME
+    orig_oc_data = oc_mod.DATA_HOME
+    orig_agy_env = os.environ.get("LOAM_AGY_CLI_HOME")
+    codex_mod.CODEX_HOME = TMP / "codex-home"
+    oc_mod.DATA_HOME = TMP / "oc-data"
+    os.environ["LOAM_AGY_CLI_HOME"] = str(TMP / "agy-cli")
+    try:
+        # Missing session id -> names provider
+        for prov, label in (("codex", "ChatGPT"), ("antigravity", "Gemini"), ("opencode", "OpenCode")):
+            s, reason = lr.resumable({"caller": "cron"}, ws, prov)
+            check(f"{label}: missing caller_session is not resumable and names {label}",
+                  s is None and label in reason, (s, reason))
+            s2, reason2 = lr.resumable({"caller": "cron", "caller_session": "missing-id"}, ws, prov)
+            check(f"{label}: missing session file/row is not resumable and names {label}",
+                  s2 is None and label in reason2, (s2, reason2))
+            s3, _ = lr.resumable({"caller": "conversation", "caller_session": "missing-id"}, ws, prov)
+            check(f"{label}: conversation caller is never resumed", s3 is None, s3)
+
+        # Seed valid Codex rollout + wrong-workspace rollout
+        roll_dir = codex_mod.CODEX_HOME / "sessions" / "2026" / "12" / "04"
+        roll_dir.mkdir(parents=True)
+        (roll_dir / "rollout-2026-12-04T09-00-00-thr-good.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": "thr-good", "cwd": str(ws)}}) + "\n")
+        (roll_dir / "rollout-2026-12-04T09-00-00-thr-other.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": "thr-other", "cwd": str(TMP / "other-ws")}}) + "\n")
+        check("ChatGPT: intact rollout in same workspace is resumable",
+              lr.resumable({"caller": "cron", "caller_session": "thr-good"}, ws, "codex") == ("thr-good", ""),
+              lr.resumable({"caller": "cron", "caller_session": "thr-good"}, ws, "codex"))
+        s_other, r_other = lr.resumable({"caller": "cron", "caller_session": "thr-other"}, ws, "codex")
+        check("ChatGPT: rollout for another workspace is not resumable and names ChatGPT",
+              s_other is None and "ChatGPT" in r_other, (s_other, r_other))
+
+        # Seed clean Gemini DB and poisoned Gemini DB
+        agy_convs = loam_agy_files.root() / "conversations"
+        agy_convs.mkdir(parents=True)
+        for cid, poisoned in (("conv-good", False), ("conv-poison", True)):
+            con = sqlite3.connect(str(agy_convs / f"{cid}.db"))
+            con.execute("CREATE TABLE steps (step_index INTEGER, step_type INTEGER, step_payload BLOB)")
+            if poisoned:
+                con.execute("INSERT INTO steps VALUES (1, ?, ?)",
+                            (loam_agy_files.ERROR_STEP_TYPE, loam_agy_files._TERMINAL_ERROR_MARKER))
+            con.commit()
+            con.close()
+        check("Gemini: clean conversation DB is resumable",
+              lr.resumable({"caller": "wake", "caller_session": "conv-good"}, ws, "antigravity") == ("conv-good", ""),
+              lr.resumable({"caller": "wake", "caller_session": "conv-good"}, ws, "antigravity"))
+        s_pois, r_pois = lr.resumable({"caller": "wake", "caller_session": "conv-poison"}, ws, "antigravity")
+        check("Gemini: poisoned conversation DB is not resumable and names Gemini",
+              s_pois is None and "Gemini" in r_pois, (s_pois, r_pois))
+
+        # Seed OpenCode sqlite DB (valid + wrong workspace)
+        oc_db_dir = oc_mod.DATA_HOME / "opencode"
+        oc_db_dir.mkdir(parents=True)
+        con = sqlite3.connect(str(oc_db_dir / "opencode.db"))
+        con.execute("CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT NOT NULL)")
+        con.execute("INSERT INTO session VALUES ('ses_good', ?)", (str(ws),))
+        con.execute("INSERT INTO session VALUES ('ses_other', ?)", (str(TMP / "other-ws"),))
+        con.commit()
+        con.close()
+        check("OpenCode: intact session in same workspace is resumable",
+              lr.resumable({"caller": "cron", "caller_session": "ses_good"}, ws, "opencode") == ("ses_good", ""),
+              lr.resumable({"caller": "cron", "caller_session": "ses_good"}, ws, "opencode"))
+        s_oco, r_oco = lr.resumable({"caller": "cron", "caller_session": "ses_other"}, ws, "opencode")
+        check("OpenCode: session for another workspace is not resumable and names OpenCode",
+              s_oco is None and "OpenCode" in r_oco, (s_oco, r_oco))
+
+        # --- Delivery end-to-end (resumed + runtime-refusal fallback) for all 3 ---
+        # A. ChatGPT (Codex)
+        codex_calls: list[tuple[str | None, str]] = []
+
+        def fake_codex_run(workspace, instructions_text, prompt_text, *,
+                           model, effort, timeout=None, env=None, resume_id=None):
+            codex_calls.append((resume_id, prompt_text))
+            if resume_id == "thr-refuse":
+                raise cw.CodexResumeError("thread not found on server")
+            return cw.Outcome(ok=True, reply="codex ok", thread_id=resume_id or "thr-fresh")
+
+        (roll_dir / "rollout-2026-12-04T09-00-00-thr-refuse.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": "thr-refuse", "cwd": str(ws)}}) + "\n")
+        job("20261204-100000-0000a001", "2026-12-04T18:00:00Z",
+            {"caller": "cron", "caller_lane": "cron:watch", "caller_session": "thr-good"})
+        job("20261204-100000-0000a002", "2026-12-04T18:01:00Z",
+            {"caller": "cron", "caller_lane": "cron:watch", "caller_session": "thr-refuse"})
+        with patch.object(loam_profile, "lane_choice", return_value={
+            "provider": "codex", "model": "gpt-6-luna", "effort": "high", "note": ""}), \
+             patch.object(cw, "run", side_effect=fake_codex_run), \
+             patch.object(cw, "instructions", return_value="inst"):
+            rc = wake.results_main(ws)
+        check("ChatGPT delivery: first resumed with thr-good, second fell back to fresh naming ChatGPT",
+              rc == 0 and len(codex_calls) == 3
+              and codex_calls[0][0] == "thr-good" and "resumed your session" in codex_calls[0][1]
+              and codex_calls[1][0] == "thr-refuse"
+              and codex_calls[2][0] is None and "ChatGPT" in codex_calls[2][1],
+              (rc, [(c[0], c[1][:120]) for c in codex_calls]))
+        r_cx = rows()[-2:]
+        check("...ChatGPT wake log records resumed=True then resumed=False with ChatGPT reason",
+              r_cx[0]["resumed"] is True and r_cx[0].get("codex_thread") == "thr-good"
+              and r_cx[1]["resumed"] is False and "ChatGPT" in (r_cx[1].get("not_resumed") or ""),
+              r_cx)
+
+        # B. Gemini (Antigravity)
+        agy_calls: list[tuple[str | None, str]] = []
+
+        def fake_agy_run(workspace, lane_label, lane_path, lane_text, prompt_text, *,
+                         model, effort, timeout=None, env=None, vault=None, resume_id=None):
+            agy_calls.append((resume_id, prompt_text))
+            if resume_id == "conv-gone-late":
+                return aw.Outcome(ok=False, error="NOT_FOUND: Requested entity was not found",
+                                  conversation_id=resume_id)
+            return aw.Outcome(ok=True, reply="gemini ok", conversation_id=resume_id or "conv-fresh")
+
+        con = sqlite3.connect(str(agy_convs / "conv-gone-late.db"))
+        con.execute("CREATE TABLE steps (step_index INTEGER, step_type INTEGER, step_payload BLOB)")
+        con.commit()
+        con.close()
+        job("20261204-100000-0000b001", "2026-12-04T18:02:00Z",
+            {"caller": "wake", "caller_lane": "reflection", "caller_session": "conv-good"})
+        job("20261204-100000-0000b002", "2026-12-04T18:03:00Z",
+            {"caller": "wake", "caller_lane": "reflection", "caller_session": "conv-poison"})
+        job("20261204-100000-0000b003", "2026-12-04T18:04:00Z",
+            {"caller": "wake", "caller_lane": "reflection", "caller_session": "conv-gone-late"})
+        with patch.object(loam_profile, "lane_choice", return_value={
+            "provider": "antigravity", "model": "gemini-4-carbon-low", "effort": None, "note": ""}), \
+             patch.object(aw, "run", side_effect=fake_agy_run):
+            rc = wake.results_main(ws)
+        check("Gemini delivery: clean resumed, poisoned fell back directly, NOT_FOUND retried fresh",
+              rc == 0 and len(agy_calls) == 4
+              and agy_calls[0][0] == "conv-good" and "resumed your session" in agy_calls[0][1]
+              and agy_calls[1][0] is None and "Gemini" in agy_calls[1][1]
+              and agy_calls[2][0] == "conv-gone-late"
+              and agy_calls[3][0] is None and "Gemini" in agy_calls[3][1],
+              (rc, [(c[0], c[1][:140]) for c in agy_calls]))
+        r_ag = rows()[-3:]
+        check("...Gemini wake log records resumed=True, then two fresh fallbacks naming Gemini",
+              r_ag[0]["resumed"] is True and r_ag[0].get("antigravity_conversation") == "conv-good"
+              and r_ag[1]["resumed"] is False and "Gemini" in (r_ag[1].get("not_resumed") or "")
+              and r_ag[2]["resumed"] is False and "Gemini" in (r_ag[2].get("not_resumed") or ""),
+              r_ag)
+
+        # C. OpenCode
+        oc_calls: list[tuple[str | None, str]] = []
+
+        def fake_oc_run(workspace, lane_label, lane_path, lane_text, prompt_text, *,
+                        model, effort, timeout=None, env=None, resume_id=None):
+            oc_calls.append((resume_id, prompt_text))
+            if resume_id == "ses_refuse":
+                raise ow.OpenCodeResumeError("session ses_refuse not available (HTTP 404)")
+            return ow.Outcome(ok=True, reply="opencode ok", thread_id=resume_id or "ses_fresh")
+
+        con = sqlite3.connect(str(oc_db_dir / "opencode.db"))
+        con.execute("INSERT INTO session VALUES ('ses_refuse', ?)", (str(ws),))
+        con.commit()
+        con.close()
+        job("20261204-100000-0000c001", "2026-12-04T18:05:00Z",
+            {"caller": "cron", "caller_lane": "cron:watch", "caller_session": "ses_good"})
+        job("20261204-100000-0000c002", "2026-12-04T18:06:00Z",
+            {"caller": "cron", "caller_lane": "cron:watch", "caller_session": "ses_refuse"})
+        with patch.object(loam_profile, "lane_choice", return_value={
+            "provider": "opencode", "model": "fireworks-ai/test", "effort": None, "note": ""}), \
+             patch.object(ow, "run", side_effect=fake_oc_run):
+            rc = wake.results_main(ws)
+        check("OpenCode delivery: first resumed with ses_good, second fell back to fresh naming OpenCode",
+              rc == 0 and len(oc_calls) == 3
+              and oc_calls[0][0] == "ses_good" and "resumed your session" in oc_calls[0][1]
+              and oc_calls[1][0] == "ses_refuse"
+              and oc_calls[2][0] is None and "OpenCode" in oc_calls[2][1],
+              (rc, [(c[0], c[1][:140]) for c in oc_calls]))
+        r_oc = rows()[-2:]
+        check("...OpenCode wake log records resumed=True then resumed=False with OpenCode reason",
+              r_oc[0]["resumed"] is True and r_oc[0].get("opencode_session") == "ses_good"
+              and r_oc[1]["resumed"] is False and "OpenCode" in (r_oc[1].get("not_resumed") or ""),
+              r_oc)
+    finally:
+        codex_mod.CODEX_HOME = orig_codex_home
+        oc_mod.DATA_HOME = orig_oc_data
+        if orig_agy_env is None:
+            os.environ.pop("LOAM_AGY_CLI_HOME", None)
+        else:
+            os.environ["LOAM_AGY_CLI_HOME"] = orig_agy_env
     argv = wake.claude_argv(AGENT, "reflection", "p", None, session_id="abc")
     check("every Claude wake names its own session id",
           argv[argv.index("--session-id") + 1] == "abc" and "--resume" not in argv, argv)
