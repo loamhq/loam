@@ -289,6 +289,15 @@ check("...the broker's URL and its token's file, never the token",
       env.get("LOAM_BROKER_URL", "").startswith("http://")
       and env.get("LOAM_BROKER_TOKEN_FILE", "").endswith("/token")
       and not any("TOKEN=" in a and "FILE" not in a for a in argv), env)
+check("...and LOAM_PLUGIN_SERVICES_URL points to the loopback gateway endpoint",
+      env.get("LOAM_PLUGIN_SERVICES_URL") == f"http://127.0.0.1:{S.GATEWAY_PORT}/v1/plugin-services",
+      env.get("LOAM_PLUGIN_SERVICES_URL"))
+import loam_contributions as C  # noqa: E402
+check("plugin process _env() also receives LOAM_PLUGIN_SERVICES_URL",
+      C._env({"id": "notes", "folder": YOURS / "notes",
+              "settings": YOURS / "_settings" / "notes",
+              "data": YOURS / "_data" / "notes"}).get("LOAM_PLUGIN_SERVICES_URL")
+      == f"http://127.0.0.1:{S.GATEWAY_PORT}/v1/plugin-services")
 svc = row("notes")["service"]
 check("the row's service: running, wanted, front port, address and pid",
       (svc["state"], svc["wanted"], svc["port"], svc["url"], svc["pid"])
@@ -508,6 +517,7 @@ c.close()
 for path, status, says in (("/x/echo", 308, "/x/echo/"),
                            ("/x/ghost/", 404, "no plugin 'ghost'"),
                            ("/elsewhere", 404, "/x/<id>/"),
+                           ("/x/../v1/plugin-services", 404, "/x/<id>/"),
                            ("/x/down/", 502, "not answering")):
     c = http.client.HTTPConnection("127.0.0.1", gport, timeout=8)
     c.request("GET", path)
@@ -517,6 +527,115 @@ for path, status, says in (("/x/echo", 308, "/x/echo/"),
     check(f"{path}: {status}", r.status == status and says in (text + (loc or "")),
           (r.status, text.strip(), loc))
     c.close()
+
+# Token-free loopback service discovery on the plugin gateway (2026-12-04)
+plugin("svc-alpha", "extension",
+       "contributes:\n  plugin.service:\n    - interface: demo.alpha\n      version: 2\n      mount: /svc\n",
+       {"server/main.py": "print('a')\n"})
+plugin("svc-beta", "extension",
+       "contributes:\n  plugin.service:\n    - interface: demo.beta\n      version: 1\n      mount: /beta\n",
+       {"server/main.py": "print('b')\n"})
+P.set_on("svc-alpha", True)
+P.set_on("svc-beta", True)
+(TMP / "state" / "ports.json").write_text(json.dumps({"ports": {
+    "echo": ups[0].server_port, "other": ups[1].server_port, "down": dead,
+    "svc-alpha": 9181, "svc-beta": 9182}}))
+
+# Legacy gateway.json without a "services" key must refresh on demand.
+S.write_gateway_state({}, None)
+future_t = time.time() + 10
+os.utime(S.gateway_state_path(), (future_t, future_t))
+
+c = http.client.HTTPConnection("127.0.0.1", gport, timeout=8)
+c.request("GET", "/v1/plugin-services")
+r = c.getresponse()
+all_svcs = json.loads(r.read())
+check("gateway GET /v1/plugin-services works without bearer token and matches services_for()",
+      r.status == 200 and all_svcs == {"services": C.services_for()}
+      and len(all_svcs["services"]) == 2
+      and r.getheader("Access-Control-Allow-Origin") is None
+      and r.getheader("Cache-Control") == "no-store",
+      (r.status, all_svcs))
+c.close()
+
+c = http.client.HTTPConnection("127.0.0.1", gport, timeout=8)
+c.request("GET", "/v1/plugin-services?interface=demo%2Ealpha")
+r = c.getresponse()
+one_svc = json.loads(r.read())
+check("gateway GET /v1/plugin-services?interface=... filters and decodes exact match",
+      r.status == 200 and one_svc == {"services": [{
+          "plugin": "svc-alpha", "interface": "demo.alpha", "version": 2,
+          "mount": "/svc", "url": "http://127.0.0.1:9181/svc",
+      }]},
+      (r.status, one_svc))
+c.close()
+
+c = http.client.HTTPConnection("127.0.0.1", gport, timeout=8)
+c.request("GET", "/v1/plugin-services?interface=demo.missing")
+r = c.getresponse()
+empty_svc = json.loads(r.read())
+check("gateway GET /v1/plugin-services?interface=demo.missing returns empty list",
+      r.status == 200 and empty_svc == {"services": []}, (r.status, empty_svc))
+c.close()
+
+# Turning a plugin off removes it immediately from gateway discovery.
+P.set_on("svc-beta", False)
+c = http.client.HTTPConnection("127.0.0.1", gport, timeout=8)
+c.request("GET", "/v1/plugin-services")
+r = c.getresponse()
+after_off = json.loads(r.read())
+check("turning a plugin off drops it from gateway /v1/plugin-services",
+      r.status == 200 and [s["plugin"] for s in after_off["services"]] == ["svc-alpha"],
+      (r.status, after_off))
+c.close()
+
+# Method & header guards (GET only; reject non-loopback Host, Origin, cross-site Sec-Fetch-Site).
+c = http.client.HTTPConnection("127.0.0.1", gport, timeout=8)
+c.request("POST", "/v1/plugin-services", body=b"{}")
+r = c.getresponse()
+r.read()
+check("gateway POST /v1/plugin-services refused with 405 and Allow: GET",
+      r.status == 405 and r.getheader("Allow") == "GET", (r.status, r.getheader("Allow")))
+c.close()
+
+for label, hdrs in (
+    ("non-loopback Host", {"Host": "rebind.example:8933"}),
+    ("browser Origin", {"Host": f"127.0.0.1:{gport}", "Origin": "https://other.example"}),
+    ("cross-site Sec-Fetch-Site", {"Host": f"127.0.0.1:{gport}", "Sec-Fetch-Site": "cross-site"}),
+):
+    c = http.client.HTTPConnection("127.0.0.1", gport, timeout=8)
+    c.putrequest("GET", "/v1/plugin-services", skip_host=True)
+    for k, v in hdrs.items():
+        c.putheader(k, v)
+    c.endheaders()
+    r = c.getresponse()
+    r.read()
+    check(f"gateway /v1/plugin-services rejects {label} with 403", r.status == 403, r.status)
+    c.close()
+
+# Share door never exposes /v1/plugin-services.
+dport = free_port()
+def serve_door():
+    async def main():
+        dserver = await asyncio.start_server(gw.door, "127.0.0.1", dport, limit=gw.HEAD_MAX)
+        async with dserver:
+            await dserver.serve_forever()
+    asyncio.run(main())
+
+threading.Thread(target=serve_door, daemon=True).start()
+for _ in range(50):
+    try:
+        socket.create_connection(("127.0.0.1", dport), 0.2).close()
+        break
+    except OSError:
+        time.sleep(0.05)
+
+c = http.client.HTTPConnection("127.0.0.1", dport, timeout=8)
+c.request("GET", "/v1/plugin-services")
+r = c.getresponse()
+r.read()
+check("share door port returns 404 on /v1/plugin-services", r.status == 404, r.status)
+c.close()
 
 for s in ups:
     s.shutdown()

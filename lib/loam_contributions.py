@@ -677,9 +677,11 @@ def services_for(interface: str | None = None, *, plugins: list[dict] | None = N
     """Enabled plugins declaring ``contributes.plugin.service`` (optionally
     filtered by ``interface``), with each running plugin's loopback URL.
 
-    Used by ``GET /v1/plugins/services`` so plugins discover and call each
-    other over documented HTTP interfaces without importing each other's code
-    or hardcoding ports or plugin ids."""
+    Served at ``GET /v1/plugin-services`` on both the broker (token-gated, for
+    built-in plugins) and the loopback plugin gateway (token-free, advertised to
+    plugins as ``LOAM_PLUGIN_SERVICES_URL``) so plugins discover and call each
+    other over documented HTTP interfaces without importing each other's code,
+    hardcoding ports or plugin ids, or reading the broker's token."""
     if ports is None:
         import loam_plugin_servers as servers  # noqa: PLC0415
         ports = servers.read_ports()
@@ -747,6 +749,7 @@ def _env(plugin: dict, secrets: list[str] | None = None) -> dict[str, str]:
     """What a plugin's processes are told. `LOAM_LIB` is Loam's own lib/, for
     a plugin that chooses to import it: no promise is made about anything in
     it (docs/plugins.md), and a marketplace plugin should not."""
+    import loam_plugin_servers  # noqa: PLC0415
     env = {"LOAM_PLUGIN_ID": plugin["id"], "LOAM_PLUGIN_DIR": str(plugin["folder"]),
            # The settings file a server plugin is given, and the folder it is
            # in, which holds `values.json` (settings.entry) beside it.
@@ -755,6 +758,7 @@ def _env(plugin: dict, secrets: list[str] | None = None) -> dict[str, str]:
            "LOAM_PLUGIN_DATA": str(plugin["data"]),
            "LOAM_PLUGIN_PRIVATE": str(private_dir(plugin["id"])),
            "LOAM_PLUGIN_FACTS": str(lc.ROOT / "bin" / "plugin-facts"),
+           "LOAM_PLUGIN_SERVICES_URL": loam_plugin_servers.services_url(),
            "LOAM_LIB": str(lc.ROOT / "lib"),
            "PYTHONPYCACHEPREFIX": str(lc.PYCACHE)}
     if secrets:

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """The address of every server plugin: /x/<id>/ (2026-11-13), the share door
-/s/<token> (2026-11-16), and on-demand wake/sleep supervision (2026-11-23).
+/s/<token> (2026-11-16), on-demand wake/sleep supervision (2026-11-23), and
+token-free loopback `plugin.service` discovery at GET /v1/plugin-services
+(2026-12-04, outside Caddy's /x/* proxy and never routed on the share door).
 
 Caddy sends `/x/*` on the app's host (loam-ui, and its staging copy) here,
 behind the same login as the page (lib/loam_deploy.py, PLUGIN_GATEWAY).
@@ -34,60 +36,77 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import loam_plugin_servers as servers  # noqa: E402
 
 _PLUGIN_SERVERS_BIN = Path(__file__).resolve().parent / "plugin-servers"
-_state_cache: dict = {"mtime": None, "doc": None}
+_state_cache: dict = {"mtime_ns": None, "doc": None}
+_state_lock = threading.Lock()
 
 
 def _load_gateway_state(*, force_refresh: bool = False) -> dict:
     """Read gateway.json; only invoke bin/plugin-servers in a short-lived
     subprocess when missing or stale so PyYAML never enters this daemon's heap."""
-    path = servers.gateway_state_path()
-    stale = force_refresh or servers.gateway_state_stale()
-    if not stale:
+    with _state_lock:
+        path = servers.gateway_state_path()
+        stale = force_refresh or servers.gateway_state_stale()
+        if not stale:
+            try:
+                mt = path.stat().st_mtime_ns
+                if _state_cache["mtime_ns"] == mt and isinstance(_state_cache["doc"], dict):
+                    return _state_cache["doc"]
+            except OSError:
+                stale = True
+        if stale:
+            try:
+                done = subprocess.run(
+                    [sys.executable, str(_PLUGIN_SERVERS_BIN), "gateway-state"],
+                    capture_output=True, text=True, timeout=30,
+                )
+                if done.returncode == 0 and done.stdout.strip():
+                    doc = json.loads(done.stdout)
+                    if isinstance(doc, dict):
+                        try:
+                            _state_cache["mtime_ns"] = path.stat().st_mtime_ns
+                        except OSError:
+                            _state_cache["mtime_ns"] = None
+                        _state_cache["doc"] = doc
+                        return doc
+            except Exception as exc:  # noqa: BLE001
+                print(f"plugin-gateway refresh state: {exc!r}", file=sys.stderr, flush=True)
+        doc = servers.read_gateway_state() or {"wanted": {}, "door_owner": None}
         try:
-            mt = path.stat().st_mtime
-            if _state_cache["mtime"] == mt and isinstance(_state_cache["doc"], dict):
-                return _state_cache["doc"]
+            _state_cache["mtime_ns"] = path.stat().st_mtime_ns
         except OSError:
-            stale = True
-    if stale:
-        try:
-            done = subprocess.run(
-                [sys.executable, str(_PLUGIN_SERVERS_BIN), "gateway-state"],
-                capture_output=True, text=True, timeout=30,
-            )
-            if done.returncode == 0 and done.stdout.strip():
-                doc = json.loads(done.stdout)
-                if isinstance(doc, dict):
-                    try:
-                        _state_cache["mtime"] = path.stat().st_mtime
-                    except OSError:
-                        _state_cache["mtime"] = None
-                    _state_cache["doc"] = doc
-                    return doc
-        except Exception as exc:  # noqa: BLE001
-            print(f"plugin-gateway refresh state: {exc!r}", file=sys.stderr, flush=True)
-    doc = servers.read_gateway_state() or {"wanted": {}, "door_owner": None}
-    try:
-        _state_cache["mtime"] = path.stat().st_mtime
-    except OSError:
-        _state_cache["mtime"] = None
-    _state_cache["doc"] = doc
-    return doc
+            _state_cache["mtime_ns"] = None
+        _state_cache["doc"] = doc
+        return doc
 
 
 def _wanted_from_state(*, force_refresh: bool = False) -> dict[str, dict]:
     doc = _load_gateway_state(force_refresh=force_refresh)
     wanted = doc.get("wanted")
     return dict(wanted) if isinstance(wanted, dict) else {}
+
+
+def _services_from_state(interface: str | None = None) -> list[dict]:
+    doc = _load_gateway_state()
+    svcs = doc.get("services")
+    if not isinstance(svcs, list):
+        doc = _load_gateway_state(force_refresh=True)
+        svcs = doc.get("services")
+    if not isinstance(svcs, list):
+        return []
+    if not interface:
+        return [dict(s) for s in svcs if isinstance(s, dict)]
+    return [dict(s) for s in svcs if isinstance(s, dict) and s.get("interface") == interface]
 
 DOOR_PATH = re.compile(r"^/s/([A-Za-z0-9_-]{32,64})(/[^?#]*)?(\?[^#]*)?$")
 DOOR_METHODS = {"GET", "HEAD", "POST", "PATCH", "DELETE"}
@@ -128,6 +147,37 @@ def answer(status: int, reason: str, text: str, extra: str = "") -> bytes:
     return (f"HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\n"
             f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n{extra}"
             f"Connection: close\r\n\r\n").encode() + body
+
+
+_LOOPBACK_HOST = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
+
+
+def json_answer(status: int, reason: str, payload: dict, extra: str = "") -> bytes:
+    body = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    return (f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
+            f"X-Content-Type-Options: nosniff\r\n{extra}"
+            f"Connection: close\r\n\r\n").encode("latin-1") + body
+
+
+def _service_request_allowed(lines: list[str]) -> bool:
+    """Reject DNS rebinding (non-loopback Host) and browser page fetches."""
+    hosts = 0
+    for line in lines:
+        if ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        low = name.strip().lower()
+        val = value.strip()
+        if low == "host":
+            hosts += 1
+            if hosts > 1 or not _LOOPBACK_HOST.match(val):
+                return False
+        elif low == "origin":
+            return False
+        elif low == "sec-fetch-site" and val.lower() not in ("", "none"):
+            return False
+    return True
 
 
 async def pipe(
@@ -541,6 +591,22 @@ async def handle(
             return
         if target == "/up":
             writer.write(answer(200, "OK", "ok"))
+            return
+        path_only, _, query_str = target.partition("?")
+        if path_only == servers.SERVICES_PATH:
+            if not _service_request_allowed(lines[1:]):
+                writer.write(json_answer(403, "Forbidden",
+                                         {"error": "loopback client request required"}))
+                return
+            if method != "GET":
+                writer.write(json_answer(405, "Method Not Allowed",
+                                         {"error": "use GET for plugin services"},
+                                         "Allow: GET\r\n"))
+                return
+            qs = parse_qs(query_str, keep_blank_values=True)
+            iface = qs["interface"][0] if qs.get("interface") else None
+            svcs = await asyncio.to_thread(_services_from_state, iface)
+            writer.write(json_answer(200, "OK", {"services": svcs}))
             return
         m = PATH.match(target)
         if not m:

@@ -1920,20 +1920,33 @@ def _servers_follow(pid: str, restart: bool = False) -> dict | None:
         want_all = wanted_servers()
         want = want_all.get(pid)
         srv = _servers()
+        owner = None
+        services = None
         try:
             import loam_contributions  # noqa: PLC0415
             owner = loam_contributions.door_owner()
+            services = loam_contributions.services_for()
         except Exception:  # noqa: BLE001
-            owner = None
+            pass
+        had_port = pid in srv.read_ports()
         try:
-            srv.write_gateway_state(want_all, owner)
+            srv.write_gateway_state(want_all, owner, services=services)
         except OSError:
             pass
         if want is None:
             return srv.stop(pid)
         if want.get("always_on"):
-            return srv.start(pid, want, fresh=restart)
-        return srv.prepare_on_demand(pid, want, reset=restart)
+            res = srv.start(pid, want, fresh=restart)
+        else:
+            res = srv.prepare_on_demand(pid, want, reset=restart)
+        if not had_port and pid in srv.read_ports():
+            try:
+                import loam_contributions  # noqa: PLC0415
+                srv.write_gateway_state(want_all, owner,
+                                        services=loam_contributions.services_for())
+            except Exception:  # noqa: BLE001
+                pass
+        return res
     except Exception as exc:  # noqa: BLE001 -- the switch is written; the unit is reported
         return {"error": f"its server could not be brought into line: {exc}"}
 

@@ -446,18 +446,39 @@ interpolated `redirect` template; when multiple plugins match, the worker
 stores the pending share in IndexedDB (`loam-share-v1`) and redirects to the
 chooser page (`/_share?id=…`) so the owner picks which plugin receives it.
 
-**`plugin.service`** *(new, 2026-11-22)* lets a server plugin advertise a
-versioned local HTTP interface to other enabled plugins without cross-imports
-or hard-coded plugin ids. Each entry declares `interface` (lowercase dotted
-name), `version` (positive integer), and `mount` (local route prefix on the
-plugin's server, e.g. `/collab` or `/remote`). While the declaring plugin is on
-and running, the broker lists it in `GET /v1/plugin-services` (with optional
-`?interface=<name>`), returning `{plugin, interface, version, mount, url}` where `url`
-is `http://127.0.0.1:<port><mount>`. A plugin server stops appearing the moment
-its switch turns off; callers degrade cleanly when no provider is present.
-Services are loopback-only — `plugin-gateway` does not route `/x/<id>/` browser
-traffic to internal-only routes unless the plugin explicitly accepts it. See
-`docs/sharing-and-comments.md` for `share.collab` v1 and `share.remote` v1.
+**`plugin.service`** *(new, 2026-11-22; token-free gateway discovery added
+2026-12-04)* lets a server plugin advertise a versioned local HTTP interface to
+other enabled plugins without cross-imports or hard-coded plugin ids. Each entry
+declares `interface` (lowercase dotted name), `version` (positive integer), and
+`mount` (local route prefix on the plugin's server, e.g. `/collab` or
+`/remote`). While the declaring plugin is on (including while asleep on demand,
+since `plugin-gateway` holds its front loopback port and wakes it on the first
+request), Loam lists it in `GET /v1/plugin-services` (with optional
+`?interface=<name>`), returning `{"services": [{plugin, interface, version,
+mount, url}]}` (plus optional `page` when declared) where `url` is
+`http://127.0.0.1:<port><mount>`. A plugin stops appearing the moment its switch
+turns off; callers degrade cleanly when no provider is present (or when
+`LOAM_PLUGIN_SERVICES_URL` is absent on an older Loam).
+
+**How a plugin discovers a service:** send an unauthenticated `GET` to the
+`LOAM_PLUGIN_SERVICES_URL` environment variable Loam hands every plugin process
+(`http://127.0.0.1:8933/v1/plugin-services` on `bin/plugin-gateway`), with
+optional `?interface=<name>`. Do **not** read `LOAM_BROKER_TOKEN_FILE` to query
+the broker — the Market reviewer refuses any plugin that reads the broker's
+token. The broker's own authenticated `GET /v1/plugin-services` stays available
+for built-in plugins (`sharing`, `comments`) and returns the same payload.
+**What the gateway route exposes (honest limit):** `bin/plugin-gateway` binds
+strictly to `127.0.0.1:8933`, outside Caddy's `/x/*` proxy and separate from the
+share door (`127.0.0.1:8936`), accepts only `GET` without browser `Origin` /
+cross-origin `Sec-Fetch-Site` headers or non-loopback `Host` headers, emits no
+CORS headers, and returns only enabled interface metadata and loopback URLs (no
+secrets or owner data). On the host itself every plugin runs as the same Unix
+user and service ports are unauthenticated loopback listeners, so a per-plugin
+discovery token would add no real OS boundary. Services are loopback-only —
+`plugin-gateway` does not route `/x/<id>/` browser traffic to internal-only
+routes unless the plugin explicitly accepts it (check and reject requests
+carrying `X-Forwarded-Prefix`). See `docs/sharing-and-comments.md` for
+`share.collab` v1 and `share.remote` v1.
 
 **Vault file lifecycle hooks for plugins** *(new, 2026-11-22)*. So plugins that
 attach metadata to vault files survive renames, moves, deletes, restores, and
@@ -609,6 +630,8 @@ drift check):
 | `LOAM_PLUGIN_DATA` | `_data/<id>/` in Yours: its data, in open formats, committed and backed up with Yours |
 | `LOAM_PLUGIN_PRIVATE` | its machine-local folder, `<state>/plugins/private/<id>/` (0700, since 2026-11-14): credentials, caches, binaries, operational state. Never in Yours, so never in a repository or its backup. A plugin's own secrets go in its `secrets.env` there |
 | `LOAM_PLUGIN_KEYS` | (2026-11-18) for a plugin that declares `keys:`: the file of its providers' keys, resolved ("Keys", above). A path, never a value |
+| `LOAM_PLUGIN_FACTS` | program printing the JSON of this plugin's declared `touches.facts` groups |
+| `LOAM_PLUGIN_SERVICES_URL` | (2026-12-04) token-free loopback `plugin.service` discovery endpoint on `bin/plugin-gateway` (`http://127.0.0.1:8933/v1/plugin-services`; supports optional `?interface=<name>`). Preferred for all plugins and required for Market plugins instead of reading `LOAM_BROKER_TOKEN_FILE` |
 | `LOAM_PLUGIN_SECRETS` | for a tool that declares `secrets: [NAME, ...]`: the names it may read from its `secrets.env`. Names, never values, so no rendered file carries a secret |
 | `LOAM_LIB` | Loam's own `lib/`, for a plugin that chooses to import it. **No promise is made about anything in it**: an update may change any of it, and a marketplace plugin should not use it |
 
@@ -1092,8 +1115,9 @@ passed in `PORT` / `LOAM_PLUGIN_PORT` when sleeping on demand — and:
 | `LOAM_PLUGIN_DATA` | `<Yours>/_data/<id>/`, its own files (made for it) |
 | `LOAM_PLUGIN_SETTINGS` | `<Yours>/_settings/<id>/<its settings file, or settings.md>` |
 | `LOAM_PLUGIN_MEMORY_MAX` | the unit's effective `MemoryMax` (`512M` default, or the manifest's `server.memory_max` up to `8G`) |
+| `LOAM_PLUGIN_SERVICES_URL` | (2026-12-04) token-free loopback `plugin.service` discovery URL (`http://127.0.0.1:8933/v1/plugin-services`, optional `?interface=<name>`); use this instead of querying the broker with `LOAM_BROKER_TOKEN_FILE` |
 | `LOAM_BROKER_URL` | the broker, as the app reaches it (`http://172.31.0.1:8932`) |
-| `LOAM_BROKER_TOKEN_FILE` | the file holding the broker's bearer token: a path, so the token is never a unit property `systemctl show` prints |
+| `LOAM_BROKER_TOKEN_FILE` | the file holding the broker's bearer token: a path, so the token is never a unit property `systemctl show` prints (built-in plugins only; Market plugins must not read it) |
 | `LOAM_API` | the plugin interface version |
 | `LOAM_VAULT_DATA` | `<system>/Loam/data/<id>`, the plugin's folder in the vault, relative to it (for the broker's Files routes); an update keeps it (docs/update.md). Not made until the plugin writes there. Since 2026-11-16 |
 | `LOAM_VAULT_DATA_DIR` | the same folder as a host path |

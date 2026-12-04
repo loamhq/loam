@@ -29,6 +29,12 @@ UNIT_PREFIX = "loam-plugin-"
 GATEWAY_UNIT = "loam-plugins-gateway.service"
 GATEWAY_PORT = 8933                 # bin/plugin-gateway, on 127.0.0.1
 DOOR_PORT = 8936                    # its share door, /s/*, without the login (2026-11-16)
+SERVICES_PATH = "/v1/plugin-services"  # token-free loopback plugin.service discovery (2026-12-04)
+
+
+def services_url(port: int = GATEWAY_PORT) -> str:
+    """Loopback plugin-gateway URL for token-free plugin.service discovery."""
+    return f"http://127.0.0.1:{port}{SERVICES_PATH}"
 # Files whose content determines what the running plugin-gateway executes or reads.
 GATEWAY_CODE_FILES = (
     "bin/plugin-gateway",
@@ -146,12 +152,18 @@ def read_gateway_running() -> dict | None:
         return None
 
 
-def write_gateway_state(want: dict[str, dict], door_owner: str | None) -> dict:
-    """Persist lightweight gateway routing/wake state so bin/plugin-gateway
+def write_gateway_state(
+    want: dict[str, dict],
+    door_owner: str | None,
+    services: list[dict] | None = None,
+) -> dict:
+    """Persist lightweight gateway routing/wake/discovery state so bin/plugin-gateway
     never needs to import PyYAML or loam_plugins into its resident heap."""
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
-    doc = {"wanted": want, "door_owner": door_owner}
+    doc: dict = {"wanted": want, "door_owner": door_owner}
+    if services is not None:
+        doc["services"] = list(services)
     tmp = gateway_state_path().with_suffix(".tmp")
     tmp.write_text(json.dumps(doc, indent=2, sort_keys=True, default=str) + "\n",
                    encoding="utf-8")
@@ -167,22 +179,30 @@ def read_gateway_state() -> dict | None:
         return None
 
 
+def _shipped_roots_for_stale() -> list[Path]:
+    env = os.environ.get("LOAM_PLUGIN_SHIPPED")
+    if env is not None:
+        return [Path(p) for p in env.split(":") if p]
+    return [lc.ROOT / "plugins"]
+
+
 def gateway_state_stale() -> bool:
     """True when gateway.json is absent or older than plugin switch/port/manifest files."""
     path = gateway_state_path()
     try:
-        gm = path.stat().st_mtime
+        gm = path.stat().st_mtime_ns
     except OSError:
         return True
     yours = _yours_root()
-    shipped = lc.ROOT / "plugins"
+    shipped_roots = _shipped_roots_for_stale()
     sources = [
-        ports_path(), yours, yours / "installed.json", shipped,
+        ports_path(), yours, yours / "installed.json", *shipped_roots,
         lc.ROOT / "bin" / "plugin-servers",
         lc.ROOT / "lib" / "loam_plugin_servers.py",
         lc.ROOT / "lib" / "loam_plugins.py",
+        lc.ROOT / "lib" / "loam_contributions.py",
     ]
-    for folder in (yours, shipped):
+    for folder in (yours, *shipped_roots):
         try:
             if folder.is_dir():
                 for child in folder.iterdir():
@@ -192,7 +212,7 @@ def gateway_state_stale() -> bool:
             pass
     for src in sources:
         try:
-            if src.stat().st_mtime > gm:
+            if src.stat().st_mtime_ns > gm:
                 return True
         except OSError:
             pass
@@ -328,7 +348,11 @@ def refresh_gateway_state() -> dict:
         owner = loam_contributions.door_owner()
     except Exception:
         owner = None
-    return write_gateway_state(want, owner)
+    try:
+        services = loam_contributions.services_for()
+    except Exception:
+        services = []
+    return write_gateway_state(want, owner, services=services)
 
 
 def notify_gateway() -> None:
@@ -490,6 +514,10 @@ def environment(pid: str, want: dict, port: int) -> dict[str, str]:
         # keys, resolved; absent when it declares none (lib/loam_keys.py).
         "LOAM_PLUGIN_KEYS": str(private / "keys.env"),
         "LOAM_PLUGIN_FACTS": str(lc.ROOT / "bin" / "plugin-facts"),
+        # Since 2026-12-04: token-free loopback plugin.service discovery on the
+        # plugin gateway (GET /v1/plugin-services[?interface=<name>]), so plugins
+        # never need to read LOAM_BROKER_TOKEN_FILE to find peer services.
+        "LOAM_PLUGIN_SERVICES_URL": services_url(),
         "LOAM_PLUGIN_MEMORY_MAX": memory_max_for(want),
         "LOAM_LIB": str(lc.ROOT / "lib"),
         "LOAM_BROKER_URL": f"http://{cfg.BIND_ADDR}:{cfg.PORT}",
@@ -944,8 +972,14 @@ def reconcile() -> dict:
     for pid in sorted(loaded - set(want)):
         stop(pid)
         stopped.append(pid)
+    services: list[dict] | None = None
     try:
-        write_gateway_state(want, door_owner)
+        import loam_contributions  # noqa: PLC0415
+        services = loam_contributions.services_for()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        write_gateway_state(want, door_owner, services=services)
     except OSError:
         pass
     notify_gateway()
