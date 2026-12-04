@@ -85,6 +85,7 @@ import { closeImageView } from './image-view.js'
 import { closeVisualView } from './reply-visuals.js'
 
 import { h, morph, kept, blob, icon, wave, loamMark, on as onNode } from './ui.js'
+import { configureErrorHandoff, createErrorTracker, askAgentButton, errorBanner, errorActions, errorThreadTitle, beginErrorRenderPass, endErrorRenderPass, recordFailedRequest, recordServerReachable } from './error-handoff.js'
 
 const lastClassicSession = rememberedSession()
 const store = createStore()
@@ -114,7 +115,10 @@ const state = {
   largeFileThresholdBytes: null,
   dragging: false,
   brokerState: '',
+  brokerDown: false,
   agentAvailability: null,
+  attentionPersona: null,
+  loamVersion: '',
   // The desktop layout: three columns at 1100px and above, the phone's screens
   // below it. `wide` is read from the window on every draw rather than stored,
   // so a window dragged across the threshold is one redraw and not a listener
@@ -208,13 +212,21 @@ function draw() {
 
 // ------------------------------------------------------------------- the api
 
-async function api(method, path, body, { signal } = {}) {
-  const res = await fetch(`/api${path}`, {
-    method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-  })
+async function api(method, path, body, { signal, quiet = false } = {}) {
+  let res
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    })
+  } catch (networkErr) {
+    if (!quiet && networkErr?.name !== 'AbortError' && !authExpired()) {
+      recordFailedRequest({ method, path: `/api${path}`, status: 0, message: networkErr?.message || 'Network error', networkError: true })
+    }
+    throw networkErr
+  }
   const text = await res.text()
   let parsed = null
   try {
@@ -225,10 +237,23 @@ async function api(method, path, body, { signal } = {}) {
   if (!res.ok) {
     // The broker's own words, whatever it refused for — a cap, a provider that
     // is not wired, a session it does not have. Never one of this app's.
-    const err = new Error(failureSentence(sentenceOf(parsed) ?? text ?? `${method} ${path} failed`, res.status))
+    const sentence = failureSentence(sentenceOf(parsed) ?? text ?? `${method} ${path} failed`, res.status)
+    const err = new Error(sentence)
     err.status = res.status
     err.body = parsed
+    err.method = method
+    err.path = `/api${path}`
+    if (!quiet) {
+      recordFailedRequest({ method, path: `/api${path}`, status: res.status, message: sentence })
+    }
     throw err
+  }
+  recordServerReachable()
+  if (path === '/system/persona' && parsed && Object.hasOwn(parsed, 'persona')) {
+    state.attentionPersona = parsed.persona || null
+  }
+  if ((path === '/update' || path === '/update/check') && parsed?.current?.version) {
+    state.loamVersion = parsed.current.version
   }
   if (!['GET', 'HEAD'].includes(method)) {
     pluginLoader?.refresh()
@@ -555,17 +580,36 @@ const schedules = createSchedules({ api, redraw: schedule, openFile: ({ root, pa
 
 
 async function loadHealth() {
-  const health = await api('GET', '/health').catch(() => null)
+  const health = await api('GET', '/health', undefined, { quiet: true }).catch(() => null)
   // Nothing of Listen or Brief is drawn unless the server says it can speak.
   if (sendKeys.value === null) sendKeys.refresh()
   registry.emit('health.changed', health)
   setAvatarColours(health?.avatar_colours)
-  if (!health?.configured) {
+  if (!health) {
+    state.brokerDown = true
+    errorTracker.resetReachability(false)
+  } else if (!health.configured) {
+    state.brokerDown = true
     state.brokerState = 'No broker is configured for this app (BROKER_URL is unset), so no session can be started.'
   } else if (!health.ok) {
+    state.brokerDown = true
     state.brokerState = `The broker is not answering${health.status ? ` (${health.status})` : ''}. The page is up; the sessions are not.`
+  } else {
+    state.brokerDown = false
+    state.brokerState = ''
+    recordServerReachable()
   }
   schedule()
+}
+
+async function loadAttentionPersona() {
+  try {
+    const info = await api('GET', '/system/persona', undefined, { quiet: true })
+    if (info && Object.hasOwn(info, 'persona')) {
+      state.attentionPersona = info.persona || null
+      schedule()
+    }
+  } catch { /* Older runtimes and minimal fixtures omit /system/persona; fallback picks starter/first agent. */ }
 }
 
 let availabilityReading = false
@@ -576,7 +620,7 @@ async function loadAgentAvailability(force = false) {
   nextAvailabilityRead = Date.now() + 15000
   let notice = null
   try {
-    const status = await api('GET', '/agent-availability')
+    const status = await api('GET', '/agent-availability', undefined, { quiet: true })
     if (status?.agents_can_run === false) notice = status
   } catch {
     // The thread's reconnect feedback already covers a host that can't answer.
@@ -1015,6 +1059,7 @@ async function continueWelcome() {
   schedule()
 }
 function render() {
+  beginErrorRenderPass()
   registry.emit('rendering', {})
   state.wide = isWide()
   appModalHistory.sync()
@@ -1054,10 +1099,12 @@ function render() {
   const notice = state.editor || state.sheet?.kind === 'settings' ? null : runNotice()
   if (!state.wide && state.sheet?.kind === 'activity') screen.setAttribute('inert', '')
   const deletion = deletedFileNotice
-  const deleted = deletion ? h('div', { class: 'listnotice fs-delete-toast', key: 'file-deleted' },
-    h('span', { class: 'listnotice-text', role: 'status', text: deletion.text }),
-    deletion.restoreId ? h('button', { class: 'listnotice-act', type: 'button', text: 'Undo', disabled: deletion.busy, onclick: () => undoFileDeletion(deletion) }) : null) : null
+  const deleted = deletion ? h('div', { class: `listnotice fs-delete-toast${deletion.isError ? ' has-error' : ''}`, key: 'file-deleted' },
+    h('span', { class: 'listnotice-text', role: deletion.isError ? 'alert' : 'status', 'data-error-handoff': deletion.isError ? 'own' : null, text: deletion.text }),
+    deletion.restoreId ? h('button', { class: 'listnotice-act', type: 'button', text: 'Undo', disabled: deletion.busy, onclick: () => undoFileDeletion(deletion) }) : null,
+    deletion.isError ? askAgentButton({ message: deletion.text, surface: 'files-restore-toast', page: 'Files', variant: 'toast', compact: true, inThread: false, onSent: () => { deletedFileNotice = null; clearTimeout(deletedFileNoticeTimer) } }) : null) : null
   morph(root, authExpired() || welcoming ? [screen] : [notice, screen, deleted, ...registry.draw('app.overlay', { slot: 'overlay', screen: state.screen, wide: state.wide })])
+  endErrorRenderPass()
   page.fitToolOutputs(); if (modern || state.wide && state.navigator === 'chats') threads.afterRender()
   if (panels.visible()) sidePanel.afterRender()
   page.restoreFilePlace(); if (panels.visible()) sidePanel.host.restoreFilePlace()
@@ -1301,7 +1348,7 @@ let deletedFileNotice = null, deletedFileNoticeTimer
 function showFileDeletionNotice(notice) {
   deletedFileNotice = notice
   clearTimeout(deletedFileNoticeTimer)
-  deletedFileNoticeTimer = setTimeout(() => { deletedFileNotice = null; schedule() }, 5000)
+  deletedFileNoticeTimer = setTimeout(() => { deletedFileNotice = null; schedule() }, notice?.isError ? 10000 : 5000)
   schedule()
 }
 
@@ -1317,7 +1364,7 @@ async function undoFileDeletion(notice) {
     for (const files of filesControllers()) files.refreshContainingFolder(resource)
     if (notice === deletedFileNotice) showFileDeletionNotice({ text: `Restored ${name}.` })
   } catch (error) {
-    if (notice === deletedFileNotice) showFileDeletionNotice({ ...notice, text: error.message, busy: false })
+    if (notice === deletedFileNotice) showFileDeletionNotice({ ...notice, text: error.message, isError: true, busy: false })
   }
 }
 
@@ -1545,11 +1592,108 @@ window.addEventListener('blur', () => {
 })
 const { herePath, files, filesUploadChooser, chooseUpload, fileField, fileNameField, fileFieldFor, goFiles, proceedThen, openFileRef, refNotice, picker, pickFromFiles, applyTool, embeds, embedFor, loadEmbed, fileDictation, filesScreen, filesHome, loadGithub, githubStep, keepGithub, setupGithub, connectOrg, installGithub, refreshGithub, disconnectGithub, githubReturn, providerSignIn, connectKeys, orgField, orgAppField, DRAFT_MAX_PX, MAC, draft, editorDraft, openEditor, closeEditor, sendFromEditor, fileChooser, imageChooser, growDraft, submitDraft, attachStrip, chipSub, loginNotice, activeThread, composer, expandGlyph, editorNodes, menuPage, menuRootOf, menuOpen, openPage, openMenu, togglePlus, closeMenus, composerMenu, menuRow, menuSheet, menuGroups, menuPopover, lineKeys, keyOf, MINE_MAX_PX, MINE_SLACK_PX, fitMine, COPIED_MS, copyWithCue, copyButton, stepItems, stepChildren, itemNode, foldCard, stepNode, askLine, openBlocks, longToolDetails, toggleOpen, toolNode, toolDetail, fitToolOutputs, answeredLine, openTurns, toggleTurn, turnModelName, turnFacts, turnLine, settingsBody, settingsSheet, settingsItems, settingsDialog, settingsPlugins, settingsAppearance, goSettings, settingsBack, settingsHead, tile, settingsRoot, filesFolderFields, settingsFiles, settingsAgents, settingsProviders, settingsProvider, usageCard, providersWarn, integrationsWarn, listWords, settingsIntegrations, githubOutcome, connectCard, githubCard, GH_PILLS, githubPills, githubConfirm, githubLinks, nav, profileScreen, profileBody, desk, rail, listColumn, setCollapsed, mainPane, profilePane, filesPane, openSheet, closeSheet, sheetTop, SHEET_SETTLE_MS, pickerNodes, filesSheetNodes, sheetNodes } = page
 
+function currentErrorPage(spec = {}) {
+  if (spec.page) return spec.page
+  if (state.sheet?.kind === 'settings') {
+    const label = SETTINGS_SECTIONS.find(s => s.id === state.sheet.page)?.label
+      ?? ({ providers: 'Connections', provider: 'Connections', 'api-keys': 'Connections › API keys', 'api-key': 'Connections › API keys', integrations: 'Connections', integration: 'Connections', update: 'About Loam', about: 'About Loam', plugins: 'Plugins', account: 'Account', agents: 'Agents', appearance: 'Appearance', notifications: 'Notifications', chats: 'Chats', files: 'Files' }[state.sheet.page])
+    return label ? `Settings › ${label}` : 'Settings'
+  }
+  if (state.sheet?.kind === 'market') return 'Market'
+  if (state.sheet?.kind === 'activity') return 'Activity'
+  if (state.sheet?.kind === 'picker') return 'Files picker'
+  if (spec.panel === 'side') {
+    const sideScreen = sidePanel?.host?.state?.screen
+    if (sideScreen === 'threads' && sidePanel?.threads?.st?.open) return 'Thread'
+    if (sideScreen === 'files') return 'Files'
+    if (sideScreen === 'apps') return 'Apps'
+    if (sideScreen === 'profile') return 'Agent profile'
+  }
+  if (state.screen === 'threads' && threads.st.open) return 'Thread'
+  if (state.screen === 'home' || state.screen === 'threads') return threads.st.archived ? 'Archived threads' : 'Chats'
+  if (state.screen === 'files') return 'Files'
+  if (state.screen === 'apps') return 'Apps'
+  if (state.screen === 'profile') return 'Agent profile'
+  if (state.screen.startsWith('plugin:')) return `Plugin (${state.screen.slice(7)})`
+  return 'Loam'
+}
+
+const errorTracker = createErrorTracker()
+configureErrorHandoff({
+  tracker: errorTracker,
+  redraw: schedule,
+  state(spec = {}) {
+    const panelName = spec.panel === 'side' ? 'side' : 'main'
+    const ctrl = panelName === 'side' ? sidePanel?.threads : threads
+    const open = ctrl?.st?.open ?? null
+    const deleted = open?.error === 'This thread was deleted.'
+    const threadUsable = Boolean(open?.thread?.id && !open.creating && !open.createFailed && !open.readFailed && !deleted)
+    const agentsList = state.agents.list.length ? state.agents.list : (threads.catalog?.() ?? [])
+    return {
+      online: typeof globalThis.navigator?.onLine === 'boolean' ? globalThis.navigator.onLine : true,
+      authExpired: authExpired(),
+      serverReachable: errorTracker.serverReachable,
+      brokerDown: state.brokerDown,
+      connectionDown: Boolean(open?.connectionDown),
+      onboarding: Boolean(onboarding.checking || onboarding.needed),
+      fixture: Boolean(threads.st.fixture),
+      agentsCanRun: state.agentAvailability?.agents_can_run !== false,
+      agents: agentsList,
+      providers: state.providers,
+      attentionPersona: state.attentionPersona,
+      version: state.loamVersion,
+      inThread: Boolean(!state.sheet && (panelName === 'side' ? sidePanel?.host?.state?.screen === 'threads' : state.screen === 'threads') && open),
+      thread: open?.thread ?? null,
+      threadUsable,
+      page: currentErrorPage(spec),
+      route: globalThis.location?.pathname ?? '/',
+    }
+  },
+  async send({ text, error_handoff, submission_id, target, panel }) {
+    for (const dlg of document.querySelectorAll?.('dialog[open]') ?? []) {
+      try { dlg.close() } catch {}
+    }
+    closeVisualView()
+    closeImageView()
+    if (target.inThread && target.threadId) {
+      const answer = await api('PUT', `/threads/${encodeURIComponent(target.threadId)}/messages`, {
+        text,
+        submission_id,
+        error_handoff,
+      })
+      const msg = answer?.message
+      const ctrl = panel === 'side' ? sidePanel?.threads : threads
+      if (msg) ctrl?.acceptExternalMessage?.(target.threadId, msg)
+      if (state.sheet?.kind === 'picker') page.closeSheet()
+      if (state.editor) page.closeEditor()
+      return answer
+    }
+    const created = await api('POST', '/threads', {
+      persona: target.agent.id,
+      title: errorThreadTitle(error_handoff?.page),
+    })
+    const threadId = created?.id ?? created?.thread?.id
+    if (!threadId) throw new Error('Could not open a thread for your agent.')
+    const answer = await api('PUT', `/threads/${encodeURIComponent(threadId)}/messages`, {
+      text,
+      submission_id,
+      error_handoff,
+    })
+    for (const f of filesControllers()) { if (f.st.sheet) f.st.sheet = null }
+    if (state.editor) page.closeEditor()
+    if (state.sheet) page.closeSheet()
+    await panels.openMain({ kind: 'thread', id: threadId })
+    if (answer?.message) threads.acceptExternalMessage?.(threadId, answer.message)
+    threads.load({ quiet: true }).catch(() => {})
+    return answer
+  },
+})
+
 registerPage({ ...coreScope, ui: { host: page } })
 let previousSection = null
 const pluginThemes = createPluginThemes({ theme, failed: (id, error) => { if (error) pluginLoader.failed(id, error); else pluginLoader.st.failures.delete(id) } })
 pluginLoader = createPluginLoader({ registry, themes: pluginThemes, request: api, changed: schedule,
-  ui: { ...sharedUI, ...chatUI, createSecretSettings, menuSurface, audioSessionType, markdown, host: page, token: name => globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() },
+  ui: { ...sharedUI, ...chatUI, askAgentButton, errorBanner, errorActions, createSecretSettings, menuSurface, audioSessionType, markdown, host: page, token: name => globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() },
   fallback: async () => (await (await fetch('/shipped-plugins.json')).json()).plugins,
   importer: url => import(url.startsWith('/plugins/') ? new URL('.' + url, import.meta.url).href : url),
 })
@@ -1689,8 +1833,13 @@ document.addEventListener('dragleave', (event) => {
 })
 
 window.addEventListener('pageshow', (event) => cameBack({ resync: event?.persisted !== false }))
-window.addEventListener('online', () => cameBack({ resync: true }))
+window.addEventListener('online', () => {
+  errorTracker.resetReachability(true)
+  loadHealth()
+  cameBack({ resync: true })
+})
 window.addEventListener('offline', () => {
+  errorTracker.resetReachability(false)
   threads.offline()
   sidePanel.threads.offline()
   schedule()
@@ -1727,13 +1876,15 @@ const pageHeartbeat = setInterval(() => {
 const loginHeartbeat = setInterval(() => page.providerSignIn.poll(), 1000)
 
 async function loadOwner() {
-  const value = await api('GET', '/owner')
+  const value = await api('GET', '/owner', undefined, { quiet: true })
   setOwner(value)
+  if (typeof value?.loam_version === 'string' && value.loam_version.trim()) state.loamVersion = value.loam_version.trim()
   syncFirstUse(value.used_controls, control => api('POST', '/owner/used-controls', { control }))
 }
 try { await loadOwner() } catch { /* Unknown owner stays unknown; focus retries the runtime. */ }
 window.addEventListener('focus', () => loadOwner().then(schedule).catch(() => {}))
 loadHealth()
+loadAttentionPersona()
 loadAgentAvailability()
 running.start()
 await prepareLanding()

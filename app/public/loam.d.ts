@@ -91,6 +91,9 @@ export interface UI {
   markdown(text: string, options?: any): any[]
   token(name: string): string | undefined
   menuSurface(body: HTMLElement, options?: Record<string, any>): HTMLElement
+  askAgentButton(spec: Record<string, any>): HTMLButtonElement | null
+  errorBanner(spec: Record<string, any>): HTMLElement
+  errorActions(existing: any[], spec: Record<string, any>): HTMLElement | null
   segmentedControl(options: Record<string, any>): HTMLElement
   audioSessionType(type: string): void
   createSecretSettings(options: { id: string; request(method: string, path: string, body?: unknown): Promise<any>; redraw?(): void }): { load(): Promise<void>; view(): HTMLElement }

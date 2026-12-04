@@ -22,6 +22,11 @@ import { variantFor } from './face-identity.js'
 // the listener itself: the node an event was bound to outlives every redraw,
 // and each redraw hands it the closure that now knows the current state.
 
+let alertHandoff = null
+export function setAlertHandoff(fn) {
+  alertHandoff = typeof fn === 'function' ? fn : null
+}
+
 export function h(tag, props = {}, ...children) {
   const node = document.createElement(tag)
   for (const [key, value] of Object.entries(props ?? {})) {
@@ -42,6 +47,7 @@ export function h(tag, props = {}, ...children) {
   }
   append(node, children)
   if (tag === 'button' || tag === 'a' || props?.role === 'button') labelFirstUse(node, props ?? {})
+  if (props?.role === 'alert' && alertHandoff) alertHandoff(node, props ?? {}, h)
   return node
 }
 

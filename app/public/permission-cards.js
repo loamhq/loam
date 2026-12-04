@@ -213,7 +213,7 @@ export function createPermissionCards({ schedule, answerPermission, answering = 
         h('div', { class: 'kicker', text: p.questions.length === 1 ? 'Needs your answer' : `${p.questions.length} questions` }),
         p.message ? h('div', { class: 'why', text: p.message }) : null,
         ...p.questions.map((q) => questionBlock(p, q, draft)),
-        draft.refused ? h('div', { class: 'qrefused', role: 'alert', text: draft.refused }) : null,
+        draft.refused ? h('div', { class: 'qrefused', role: 'alert', 'data-error-scope': 'thread', 'data-error-surface': 'thread-permission', text: draft.refused }) : null,
         h(
           'div',
           { class: 'buttons' },

@@ -827,7 +827,7 @@ def render_message(msg: dict, quoted: dict | None = None) -> str:
     # and runtime-authored presets through serialization.
     for key in ("persona", "engine", "model", "segments", "attachments", "late",
                 "link", "after", "steered", "preset", "journal_reply", "submission_id", "submission_hash",
-                "occasion", "first_tag", "unaddressed", "answer_for"):
+                "occasion", "first_tag", "unaddressed", "answer_for", "error_handoff"):
         if msg.get(key):
             meta[key] = msg[key]
     text = (msg.get("text") or "").strip()
@@ -2148,6 +2148,193 @@ def replied_block(m: dict, record: list[dict] | None,
             f"{who}'s words in reply:\n")
 
 
+_SECRET_QUERY_KEY_RE = re.compile(
+    r"(?:^|[_-])(?:token|code|key|secret|password|passwd|state|sig|signature|auth|cookie|session|credential|apikey)(?:$|[_-])",
+    re.IGNORECASE,
+)
+_CTRL_INLINE_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_CTRL_BLOCK_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_ISO_FRAC_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z$")
+
+
+def _clean_inline(value, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = " ".join(_CTRL_INLINE_RE.sub(" ", value).split()).strip()
+    return cleaned[:limit]
+
+
+def _clean_block(value, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = _CTRL_BLOCK_RE.sub("", value.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    return cleaned[:limit]
+
+
+def _normalize_iso(value) -> str:
+    text = _clean_inline(value, 64)
+    if not text:
+        return ""
+    match = _ISO_FRAC_RE.match(text)
+    if match:
+        return match.group(1) + "Z"
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return text
+
+
+def _redact_request_path(raw: str, limit: int = 400) -> str:
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit  # noqa: PLC0415
+    text = _clean_inline(raw, limit * 2)
+    if not text:
+        return ""
+    parts = urlsplit(text)
+    # Strip any origin/credentials if a full URL slipped in.
+    path_only = parts.path or "/"
+    query = ""
+    if parts.query:
+        redacted = []
+        for k, v in parse_qsl(parts.query, keep_blank_values=True):
+            redacted.append((k, "[redacted]" if _SECRET_QUERY_KEY_RE.search(k) else v[:200]))
+        query = urlencode(redacted, doseq=True)
+    return urlunsplit(("", "", path_only, query, ""))[:limit]
+
+
+def running_loam_version() -> str | None:
+    """Best-effort Loam release version from manifest.json."""
+    try:
+        value = json.loads((lc.ROOT / "manifest.json").read_text(encoding="utf-8")).get("version")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+    except (OSError, ValueError):
+        return None
+
+
+def normalize_error_handoff(raw, *, default_version: str | None = None) -> dict:
+    """Validate and bound a client-submitted app error handoff payload.
+
+    Carries only what the owner saw on screen, where they were, the triggering
+    action or failed request metadata (with secret query params redacted),
+    timestamps, Loam version, and session repeat count.
+    """
+    if not isinstance(raw, dict):
+        raise ThreadError(400, "`error_handoff` must be an object.")
+    message = _clean_block(raw.get("message"), 1500)
+    if not message:
+        raise ThreadError(400, "`error_handoff.message` is required.")
+    out: dict = {"message": message}
+    for key, limit in (("page", 300), ("surface", 80), ("route", 300), ("action", 240)):
+        val = _clean_inline(raw.get(key), limit)
+        if val:
+            out[key] = val
+    req = raw.get("request")
+    if isinstance(req, dict):
+        req_out: dict = {}
+        method = _clean_inline(req.get("method"), 16).upper()
+        if method:
+            req_out["method"] = method
+        req_path = _redact_request_path(req.get("path") or "", 400)
+        if req_path:
+            req_out["path"] = req_path
+        status = req.get("status")
+        if isinstance(status, int) and not isinstance(status, bool) and 0 <= status <= 599:
+            req_out["status"] = status
+        if req_out:
+            out["request"] = req_out
+    occurred_at = _normalize_iso(raw.get("occurred_at")) or now_iso()
+    out["occurred_at"] = occurred_at
+    first_seen_at = _normalize_iso(raw.get("first_seen_at"))
+    if first_seen_at:
+        out["first_seen_at"] = first_seen_at
+    version = _clean_inline(raw.get("version"), 64) or (
+        _clean_inline(default_version, 64) if default_version else ""
+    ) or (running_loam_version() or "")
+    if version:
+        out["version"] = version
+    count = raw.get("session_count")
+    if isinstance(count, int) and not isinstance(count, bool) and count >= 1:
+        out["session_count"] = min(count, 10000)
+    else:
+        out["session_count"] = 1
+    agent = _clean_inline(raw.get("agent"), 64).lower()
+    if agent:
+        import loam_agents  # noqa: PLC0415
+        out["agent"] = loam_agents.resolve_id(agent)
+    detail = _clean_block(raw.get("detail"), 1500)
+    if detail:
+        out["detail"] = detail
+    return out
+
+
+def error_handoff_block(handoff: dict) -> str:
+    """Format an app error handoff as plain context for the answering agent."""
+    agent_id = handoff.get("agent")
+    who = display(agent_id) if isinstance(agent_id, str) and agent_id else "your agent"
+    lines = [
+        "[App error handed over by the owner]",
+        f'The owner tapped "Ask {who} about this" on an error shown in the Loam app.',
+    ]
+    msg = str(handoff.get("message") or "").strip()
+    if "\n" in msg:
+        indented = "\n".join(f"  {ln}" for ln in msg.splitlines())
+        lines.append(f"- Shown to owner:\n{indented}")
+    elif msg:
+        lines.append(f"- Shown to owner: {msg}")
+    page_label = handoff.get("page") or ""
+    route = handoff.get("route") or ""
+    if page_label and route and route not in page_label:
+        lines.append(f"- Page: {page_label} ({route})")
+    elif page_label or route:
+        lines.append(f"- Page: {page_label or route}")
+    if handoff.get("surface"):
+        lines.append(f"- Surface: {handoff['surface']}")
+    if handoff.get("action"):
+        lines.append(f"- Action: {handoff['action']}")
+    req = handoff.get("request")
+    if isinstance(req, dict):
+        bits = [req.get("method"), req.get("path")]
+        req_text = " ".join(b for b in bits if b)
+        status = req.get("status")
+        if status is not None:
+            req_text = f"{req_text} (status {status})".strip()
+        if req_text:
+            lines.append(f"- Failed request: {req_text}")
+    occurred = handoff.get("occurred_at") or ""
+    if occurred:
+        stamp = local_stamp(occurred)
+        lines.append(f"- When: {stamp} ({occurred})" if stamp != occurred else f"- When: {occurred}")
+    lines.append(f"- Loam version: {handoff.get('version') or 'unknown'}")
+    count = handoff.get("session_count")
+    if isinstance(count, int) and count > 1:
+        first = handoff.get("first_seen_at") or ""
+        if first and first != occurred:
+            lines.append(
+                f"- In this session: repeated {count} times "
+                f"(first at {local_stamp(first)}, latest at {local_stamp(occurred)})"
+            )
+        else:
+            lines.append(f"- In this session: repeated {count} times")
+    else:
+        lines.append("- In this session: first time in this session")
+    detail = str(handoff.get("detail") or "").strip()
+    if detail:
+        if "\n" in detail:
+            indented = "\n".join(f"  {ln}" for ln in detail.splitlines())
+            lines.append(f"- Detail:\n{indented}")
+        else:
+            lines.append(f"- Detail: {detail}")
+    lines.append(
+        "Address the owner's actual concern first (whether anything was lost and "
+        "how to carry on), then use your judgment: explain, fix it here via the "
+        "engineer, prepare a scrubbed report for Loam's makers and ask before "
+        "sending (loam-filing-a-bug-or-feature), or both."
+    )
+    return "\n".join(lines)
+
+
 def transcript(msgs: list[dict], record: list[dict] | None = None,
                record_file: str | None = None) -> str:
     """Format the member's next prompt window with message IDs. Resolve reply targets
@@ -2167,6 +2354,9 @@ def transcript(msgs: list[dict], record: list[dict] | None = None,
         # The files a message carried are named by path, which is what a
         # persona can read.
         body = _said(m)
+        if isinstance(m.get("error_handoff"), dict):
+            handoff_text = error_handoff_block(m["error_handoff"])
+            body = f"{body}\n\n{handoff_text}" if body else handoff_text
         files = [f"- {attachment_path(a)}" for a in (m.get("attachments") or [])
                  if isinstance(a, dict) and a.get("path")]
         if files:

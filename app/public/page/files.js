@@ -8,6 +8,7 @@ import { authenticatedFetch as fetch } from "../auth.js"
 import { itemDescriptor, itemFromURL } from '../panel-items.js'
 import { modalFromURL } from '../app-modal-history.js'
 import { fileShortcuts, toggleFileShortcut } from '../store.js'
+import { recordErrorEvent } from '../error-handoff.js'
 
 // One channel per tab so same-tab panels sync directly while other tabs follow.
 const renameChannel = globalThis.window?.BroadcastChannel ? new BroadcastChannel('files-renamed') : null
@@ -434,7 +435,9 @@ async function openFileRef(ref, from = null, event = null, { panel = null } = {}
 }
 
 function refNotice(sentence) {
-  if (host.activeThread()) host.activeThread().error = sentence
+  const inThread = Boolean(host.activeThread())
+  recordErrorEvent({ message: sentence, surface: inThread ? 'thread-banner' : 'files-notice' })
+  if (inThread) host.activeThread().error = sentence
   files.st.notice = sentence
   host.schedule()
   return false

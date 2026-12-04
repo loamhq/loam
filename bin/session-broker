@@ -1324,6 +1324,9 @@ class Server:
             used = loam_starter.first_use()
             if used is not None:
                 owner["used_controls"] = used
+            version = threads_rec.running_loam_version()
+            if version:
+                owner["loam_version"] = version
             writer.write(response(200, owner))
             await writer.drain()
             return
@@ -2568,6 +2571,9 @@ class Server:
             attachments = payload.get("attachments") or []
             if not isinstance(attachments, list):
                 raise BrokerError(400, "`attachments` is a list of paths")
+            error_handoff = payload.get("error_handoff")
+            if error_handoff is not None and not isinstance(error_handoff, dict):
+                raise BrokerError(400, "`error_handoff` must be an object.")
             if method == "PUT":
                 key = payload.get("submission_id")
                 if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", key):
@@ -2576,7 +2582,8 @@ class Server:
                 if not isinstance(text, str):
                     raise BrokerError(400, "Message text must be a string.")
                 signature = engine.submission_hash(text, attachments, payload.get("reply_to"),
-                                                   payload.get("model"), payload.get("reply_thread"))
+                                                   payload.get("model"), payload.get("reply_thread"),
+                                                   error_handoff)
                 engine.finish_pending_submission(thread_id)
                 prior = engine.accepted_submission(threads_rec.read(thread_id)[1], key, signature)
                 if prior:
@@ -2598,7 +2605,8 @@ class Server:
             msg = engine.post_person(thread_id, payload.get("text") or "",
                                      attachments=carried, model=model,
                                      reply_to=reply_to, submission_id=key, signature=signature,
-                                     reply_thread=payload.get("reply_thread"))
+                                     reply_thread=payload.get("reply_thread"),
+                                     error_handoff=error_handoff)
             writer.write(response(200, {"accepted": True, "message": msg}))
             await writer.drain()
             return

@@ -60,7 +60,7 @@ function bodyStart(text) {
 
 export function createDocEditor(opts) {
   const {
-    api, face = defaultFace, embed = null, openLink = null, settings = null,
+    api, face = defaultFace, askAgent = null, embed = null, openLink = null, settings = null,
     fileMenu = null, onText = null, onState = null, projection = null,
   } = opts
   // The editor's working text is "editor space" (textdiff.js, posMap): a file
@@ -3002,13 +3002,15 @@ export function createDocEditor(opts) {
   function showToast(text, undo = null, bad = false, tick = false) {
     clearTimeout(toastTimer)
     st.lostToast = false
-    toast.className = `dc-toast on${bad ? ' bad' : ''}${undo ? '' : ' plain'}`
-    put(toast, 
+    const ask = bad && askAgent ? askAgent({ message: text, surface: 'plugin-comments-editor', page: 'Files', isPlugin: true, inThread: false, variant: 'toast', compact: true, onSent: () => toast.classList.remove('on') }) : null
+    toast.className = `dc-toast on${bad ? ' bad' : ''}${undo || ask ? '' : ' plain'}`
+    put(toast,
       tick ? h('span', { class: 'dc-tk' }, icon('check', 13)) : null,
       h('span', { text }),
       undo ? h('button', { type: 'button', onclick: () => { toast.classList.remove('on'); undo() } }, 'Undo') : null,
+      ask,
     )
-    toastTimer = setTimeout(() => toast.classList.remove('on'), bad ? 7000 : 5000)
+    toastTimer = setTimeout(() => toast.classList.remove('on'), bad ? 8000 : 5000)
   }
 
   // -- render ---------------------------------------------------------------------------------------------

@@ -12,6 +12,7 @@ export function createCommentsPanel({
   api,
   initial = null,
   face = null,
+  askAgent = null,
   onGone = null,
   onCount = null,
   readOnly = false,
@@ -49,9 +50,14 @@ export function createCommentsPanel({
         onclick: () => { toastEl.classList.remove('on'); undo() },
       }, 'Undo'))
     }
+    const ask = bad && askAgent ? askAgent({ message: text, surface: 'plugin-comments-toast', page: 'Files › Comments', isPlugin: true, inThread: false, variant: 'toast', compact: true, onSent: () => toastEl.classList.remove('on') }) : null
+    if (ask) {
+      toastEl.classList.remove('plain')
+      toastEl.append(ask)
+    }
     requestAnimationFrame(() => toastEl.classList.add('on'))
     clearTimeout(toastTimer)
-    toastTimer = setTimeout(() => toastEl.classList.remove('on'), undo ? 6000 : 3200)
+    toastTimer = setTimeout(() => toastEl.classList.remove('on'), undo || ask ? 7000 : 3200)
   }
 
   function avatar(author, size = 24) {
@@ -144,10 +150,13 @@ export function createCommentsPanel({
     if (st.loading) {
       put(bodyEl, h('div', { class: 'dc-panel-empty', text: 'Loading comments…' }))
     } else if (st.error) {
+      const ask = askAgent ? askAgent({ message: st.error, surface: 'plugin-comments', page: 'Files › Comments', isPlugin: true, inThread: false, variant: 'inline', compact: true }) : null
       put(bodyEl,
         h('div', { class: 'dc-panel-empty' },
           h('p', { text: st.error }),
-          h('button', { type: 'button', class: 'dc-sm', onclick: () => { st.loading = true; st.error = ''; draw(); load() } }, 'Try again')))
+          h('div', { class: 'error-actions error-actions-center' },
+            h('button', { type: 'button', class: 'dc-sm', onclick: () => { st.loading = true; st.error = ''; draw(); load() } }, 'Try again'),
+            ask)))
     } else if (st.showResolved) {
       if (!closed.length) {
         put(bodyEl, h('div', { class: 'dc-panel-empty', text: 'No resolved comments.' }))

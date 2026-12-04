@@ -3,6 +3,7 @@
 // Save to Files.
 import { h, kept, icon, dress } from './ui.js'
 import { installation } from './installation.js'
+import { askAgentButton } from './error-handoff.js'
 import {
   VISUAL_TOKENS,
   visualTitle,
@@ -309,6 +310,15 @@ export async function saveVisualToFiles({ html, title = '', api, hostEl = null, 
 export function visualFallbackNode(lang, html, note = 'Shown inline in threads') {
   const title = visualTitle(lang, html)
   const label = title ? `Visual · ${title}` : 'Visual'
+  const isFailure = /couldn[’']t be drawn|incomplete visual/i.test(String(note))
+  const ask = isFailure ? askAgentButton({
+    message: `${label}: ${note}`,
+    surface: 'thread-visual',
+    action: `Displaying inline visual "${title || 'Visual'}"`,
+    inThread: true,
+    variant: 'inline',
+    compact: true,
+  }) : null
   return h(
     'details',
     { class: 'md-visual-fallback' },
@@ -318,6 +328,7 @@ export function visualFallbackNode(lang, html, note = 'Shown inline in threads')
       h('span', { class: 'md-visual-fallback-title', text: label }),
       h('span', { class: 'md-visual-fallback-note', text: note }),
     ),
+    ask ? h('div', { class: 'md-visual-fallback-actions' }, ask) : null,
     h('pre', { class: 'md-visual-fallback-src' }, h('code', { text: String(html ?? '') })),
   )
 }
@@ -449,6 +460,8 @@ export function openVisualView({ html, lang = 'visual', title = '', api = null, 
           } catch (err) {
             saveError = err?.message || 'Could not save to Files.'
             saveStatus.textContent = saveError
+            const ask = askAgentButton({ message: saveError, surface: 'thread-visual-save', action: `Saving visual "${heading}" to Files`, inThread: true, variant: 'inline', compact: true })
+            if (ask) saveStatus.append(document.createTextNode(' '), ask)
             saveBtn.disabled = false
           } finally {
             saving = false
@@ -599,7 +612,10 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
             saveBtn.replaceChildren(icon.folder(13), h('span', { text: 'Open in Files' }))
             saveBtn.disabled = false
           } catch (err) {
-            saveNote.textContent = err?.message || 'Couldn’t save'
+            const msg = err?.message || 'Couldn’t save'
+            saveNote.textContent = msg
+            const ask = askAgentButton({ message: msg, surface: 'thread-visual-save', action: `Saving visual "${title || 'Visual'}" to Files`, inThread: true, variant: 'inline', compact: true })
+            if (ask) saveNote.append(document.createTextNode(' '), ask)
             saveBtn.disabled = false
           } finally {
             record.saving = false

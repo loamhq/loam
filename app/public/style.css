@@ -3661,3 +3661,90 @@ html.visual-view-open, html.visual-view-open body { overflow:hidden; }
    readers) draws no box: nobody can tab to it, so there is nothing to show. */
 :is(.sheet-title, [role="heading"], h1, h2, h3)[tabindex="-1"]:focus { outline:none; box-shadow:none; }
 /* Plugin installed from a shared link. */
+
+/* Shared one-tap error handoff ("Ask <Agent> about this") */
+.banner.has-actions { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.banner-text { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
+.banner .banner-actions > .pillbtn,
+.banner .fs-actions > .ask-agent-banner {
+  min-height: 36px; height: auto; padding: 6px 14px;
+  font-size: 13px; font-weight: 600; line-height: 1.25;
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  background: transparent; color: var(--text-inverse);
+  border: 1px solid color-mix(in srgb, var(--text-inverse) 58%, transparent);
+  box-shadow: none;
+}
+.banner .banner-actions > .pillbtn:first-child:not(.ask-agent-banner) {
+  background: color-mix(in srgb, var(--text-inverse) 13%, transparent);
+  border-color: color-mix(in srgb, var(--text-inverse) 72%, transparent);
+}
+.banner .banner-actions > .pillbtn:active,
+.banner .banner-actions > .pillbtn:focus-visible,
+.banner .fs-actions > .ask-agent-banner:active,
+.banner .fs-actions > .ask-agent-banner:focus-visible {
+  background: color-mix(in srgb, var(--text-inverse) 20%, transparent);
+  color: var(--text-inverse); border-color: var(--text-inverse);
+  outline: 2px solid var(--text-inverse); outline-offset: 2px;
+}
+@media (hover: hover) {
+  .banner .banner-actions > .pillbtn:hover,
+  .banner .fs-actions > .ask-agent-banner:hover {
+    background: color-mix(in srgb, var(--text-inverse) 18%, transparent);
+    color: var(--text-inverse); border-color: var(--text-inverse);
+  }
+}
+.banner .banner-actions > .pillbtn:disabled,
+.banner .fs-actions > .ask-agent-banner:disabled { opacity: .68; cursor: default; }
+
+.error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; max-width: 100%; }
+.error-actions-center { justify-content: center; }
+.apps-notice .error-actions,
+.activity-notice .error-actions { margin-top: 10px; }
+
+:root .pillbtn.ask-agent-pill:not(.primary):not(.secondary) {
+  min-height: 36px; height: auto; padding: 6px 14px;
+  font-size: 13px; font-weight: 500; line-height: 1.25;
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  background: transparent; color: var(--paper-ink-2);
+  border: 1px solid var(--paper-rule-strong); box-shadow: none;
+}
+:root .error-actions > .pillbtn:not(.ask-agent-pill):not(.primary):not(.secondary) ~ .pillbtn.ask-agent-pill {
+  padding: 6px 10px;
+  border-color: transparent;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px;
+  text-decoration-color: var(--paper-rule-strong);
+}
+@media (hover: hover) {
+  :root .pillbtn.ask-agent-pill:not(.primary):not(.secondary):hover {
+    background: var(--paper-hover-alpha); color: var(--paper-ink); border-color: var(--paper-rule-strong);
+  }
+  :root .error-actions > .pillbtn:not(.ask-agent-pill):not(.primary):not(.secondary) ~ .pillbtn.ask-agent-pill:hover {
+    border-color: transparent;
+    text-decoration-color: currentColor;
+  }
+}
+:root .pillbtn.ask-agent-pill:not(.primary):not(.secondary):is(:active, :focus-visible) {
+  background: var(--paper-pressed); color: var(--paper-ink); border-color: var(--paper-rule-strong);
+}
+
+.ask-agent-inline,
+.ask-agent-quiet {
+  display: inline-flex; align-items: center; padding: 1px 0;
+  font: inherit; font-weight: 600; color: inherit;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px;
+  background: transparent; border: 0; border-radius: 4px; cursor: pointer;
+  white-space: nowrap; vertical-align: baseline;
+}
+.ask-agent-quiet { margin-top: 6px; font-size: 13px; }
+.ask-agent-inline:focus-visible,
+.ask-agent-quiet:focus-visible { outline: 2px solid var(--signal-crema); outline-offset: 2px; }
+.ask-agent-btn:disabled { opacity: .62; cursor: default; }
+
+.listnotice.inline { flex-wrap: wrap; gap: 4px 10px; }
+.fs-delete-toast.has-error { flex-wrap: wrap; row-gap: 4px; }
+.update-problem .ask-agent-pill,
+.update-progress .ask-agent-pill { margin-top: 10px; }
+.md-visual-fallback-actions { padding: 6px 12px 0; font-size: 12.5px; color: var(--paper-ink-2); }
+.pane-nothing > .ask-agent-pill { margin-top: 10px; }
+.appearance-status.err { flex-wrap: wrap; gap: 4px 10px; }

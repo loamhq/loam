@@ -6,6 +6,7 @@ import { segmentedControl } from './chat-ui.js'
 import { foldJobChains, engineLabel, jobThread, jobContext } from './activity-record.js'
 import { modelLabel } from './providers.js'
 import { jobActivity } from './thread-experience.js'
+import { askAgentButton, errorActions } from './error-handoff.js'
 import { strip } from './markdown.js'
 import { scheduleChange, actorName } from './schedule-change.js'
 
@@ -282,7 +283,9 @@ export function createActivity({ registry = createCoreRegistry(), api, redraw, a
   function compactView(options) {
     const items = feedItems(options)
     return h('div', { class: 'profile-recent-list', 'aria-busy': String(st.loading) },
-      st.error ? h('div', { class: 'activity-notice', role: 'alert' }, h('p', { text: st.error }), h('button', { class: 'pillbtn', text: 'Try again', onclick: () => load() })) : null,
+      st.error ? h('div', { class: 'activity-notice', role: 'alert', 'data-error-handoff': 'own' },
+        h('p', { text: st.error }),
+        errorActions([h('button', { class: 'pillbtn', text: 'Try again', onclick: () => load() })], { message: st.error, surface: 'activity', page: 'Activity', inThread: false, variant: 'pill' })) : null,
       ...items.map(compactEntry),
       !items.length ? h('p', { class: 'note profile-empty', text: st.loading ? 'Loading activity…' : st.error ? 'Activity could not be loaded.' : 'No recent activity.' }) : null)
   }
@@ -321,7 +324,9 @@ export function createActivity({ registry = createCoreRegistry(), api, redraw, a
     const agentFilter = showFilters && !scoped ? choices('Agent', 'agent', [['', 'All agents'], ...agents().map(a => [a.id, a.name])]) : null
     return h(embedded ? 'div' : 'main', { class: `activity-page${embedded ? ' activity-embedded' : ''}`, key: 'activity', 'aria-label': 'Activity' },
       embedded ? null : h('header', { class: 'activity-head' }, h('h1', { class: 'display', text: 'Activity' })),
-      st.error ? h('div', { class: 'activity-notice', role: 'alert' }, h('p', { text: st.error }), h('button', { class: 'pillbtn content-mark', text: 'Try again', disabled: st.loading, onclick: () => load() })) : null,
+      st.error ? h('div', { class: 'activity-notice', role: 'alert', 'data-error-handoff': 'own' },
+        h('p', { text: st.error }),
+        errorActions([h('button', { class: 'pillbtn content-mark', text: 'Try again', disabled: st.loading, onclick: () => load() })], { message: st.error, surface: 'activity', page: 'Activity', inThread: false, variant: 'pill' })) : null,
       st.message ? h('p', { class: 'activity-notice', role: 'status', text: st.message }) : null,
       embedded ? null : resources(),
       embedded ? null : h('section', { class: 'activity-now', 'aria-labelledby': 'activity-now-title' },
@@ -339,7 +344,9 @@ export function createActivity({ registry = createCoreRegistry(), api, redraw, a
           st.now.landing.length ? h('div', {}, h('h3', { class: 'activity-subtitle', text: 'Landing' }), h('ol', { class: 'activity-landings' }, st.now.landing.map(job => jobRow(job)))) : null,
           st.now.queue.length ? h('div', {}, h('h3', { class: 'activity-subtitle', text: 'Queue' }), h('ol', { class: 'activity-queue', 'aria-label': 'Engineer queue' }, st.now.queue.map((job, i) => jobRow(job, true, i)))) : null,
           own.length ? h('section', { class: 'activity-independent' }, h('h3', { class: 'kicker activity-group-title', text: 'Independent runs' }), h('ol', { class: 'activity-slots' }, own.map(job => jobRow(job)))) : null,
-        ] : h('p', { class: 'activity-empty', text: st.jobsError || (st.loading ? 'Loading current work…' : 'Current jobs are unavailable.') })),
+        ] : st.jobsError
+          ? h('p', { class: 'activity-empty' }, st.jobsError, ' ', askAgentButton({ message: st.jobsError, surface: 'activity-jobs', page: 'Activity', inThread: false, variant: 'inline', compact: true }))
+          : h('p', { class: 'activity-empty', text: st.loading ? 'Loading current work…' : 'Current jobs are unavailable.' })),
       h('section', { class: 'activity-feed', 'aria-label': 'History', 'aria-busy': String(st.loading) },
         embedded && !agentFilter ? null : h('div', { class: 'activity-feed-head' },
           embedded ? null : h('h2', { id: 'activity-feed-title', tabindex: '-1', class: 'display', text: 'History' }),
@@ -374,7 +381,17 @@ export function createActivity({ registry = createCoreRegistry(), api, redraw, a
       item.stage ? h('p', { class: 'activity-meta', text: `Stage: ${item.stage}` }) : null,
       item.landing ? h('p', { class: 'activity-meta', text: `Landing: ${item.landing}` }) : null,
       item.kind === 'fire' && item.started && !item.finished ? h('p', { class: 'activity-meta', text: 'No finish time was supplied.' }) : null,
-      h('div', { class: 'activity-confirm-actions' }, h('button', { class: 'pillbtn', autofocus: true, text: 'Close', onclick: closeDetail })))])
+      h('div', { class: 'activity-confirm-actions' },
+        h('button', { class: 'pillbtn', autofocus: true, text: 'Close', onclick: closeDetail }),
+        words.reason || item.kind === 'refused' ? askAgentButton({
+          message: words.reason || words.summary,
+          detail: `${item.kind === 'job' ? words.summary : `${agentName(item.agent)} · ${words.summary}`}${item.stage ? ` · Stage: ${item.stage}` : ''}`,
+          surface: 'activity-detail',
+          page: 'Activity',
+          inThread: false,
+          variant: 'pill',
+          onSent: closeDetail,
+        }) : null))])
     return [kept(detailDialog)]
   }
 

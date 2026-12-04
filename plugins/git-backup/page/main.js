@@ -188,8 +188,11 @@ export function activate(loam) {
   function view() {
     if (!st.status && !st.loading && !st.error) refresh()
     else if (st.status && Date.now() - st.at > STALE_MS && !st.loading) refresh()
-    if (!st.status) return h('div', { class: 'gb' }, st.error ? h('p', { class: 'note warn', role: 'alert', text: st.error }) : h('p', { class: 'note', role: 'status', text: 'Reading your backup…' }),
-      st.error ? btn('Try again', () => { st.error = ''; refresh() }) : null)
+    if (!st.status) return h('div', { class: 'gb' },
+      st.error ? h('p', { class: 'note warn', role: 'alert', 'data-error-handoff': 'own', text: st.error }) : h('p', { class: 'note', role: 'status', text: 'Reading your backup…' }),
+      st.error ? (loam.ui.errorActions
+        ? loam.ui.errorActions([btn('Try again', () => { st.error = ''; refresh() })], { message: st.error, surface: 'plugin-git-backup', page: 'Settings › Plugins › Git backup', isPlugin: true, inThread: false, variant: 'pill' })
+        : btn('Try again', () => { st.error = ''; refresh() })) : null)
     const s = st.status
     return h('div', { class: 'gb' }, hero(s), st.error ? h('p', { class: 'note warn', role: 'alert', text: st.error }) : null,
       h('div', { class: 'gb-cards' }, ...s.trees.map(card)),

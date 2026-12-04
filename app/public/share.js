@@ -2,8 +2,74 @@
 // Reads pending multi-target shares written to IndexedDB by `sw.js`, lets the
 // user pick a plugin, relays the payload via same-origin POST, and redirects.
 
+import { pickDefaultAgent, buildErrorHandoff, newSubmissionId, isUnreachableError } from './error-handoff.js'
+
 const SHARE_DB_NAME = 'loam-share-v1'
 const SHARE_DB_STORE = 'pending'
+
+let cachedAgentInfo = null
+async function loadShareAgent() {
+  if (typeof navigator?.onLine === 'boolean' && !navigator.onLine) return null
+  if (cachedAgentInfo) return cachedAgentInfo
+  try {
+    const [agentsRes, personaRes, ownerRes] = await Promise.all([
+      fetch('/api/agents', { credentials: 'same-origin', cache: 'no-store' }),
+      fetch('/api/system/persona', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
+      fetch('/api/owner', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
+    ])
+    if (!agentsRes.ok) return null
+    const agentsBody = await agentsRes.json().catch(() => null)
+    const personaBody = personaRes?.ok ? await personaRes.json().catch(() => null) : null
+    const ownerBody = ownerRes?.ok ? await ownerRes.json().catch(() => null) : null
+    const agent = pickDefaultAgent(agentsBody?.agents ?? [], personaBody?.persona ?? null)
+    if (!agent) return null
+    cachedAgentInfo = { agent, version: ownerBody?.loam_version || '' }
+    return cachedAgentInfo
+  } catch {
+    return null
+  }
+}
+
+function attachShareAskButton(container, { message, surface = 'share', action = 'Sharing to Loam' }) {
+  if (!container || !message || isUnreachableError({ message })) return
+  loadShareAgent().then(info => {
+    if (!info || !container.isConnected) return
+    const btn = el('button', {
+      type: 'button',
+      class: 'share-link-secondary share-ask-btn',
+      text: `Ask ${info.agent.name} about this`,
+      onclick: async () => {
+        btn.disabled = true
+        btn.textContent = `Asking ${info.agent.name}…`
+        try {
+          const createdRes = await fetch('/api/threads', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ persona: info.agent.id, title: 'Error in Share' }),
+          })
+          if (!createdRes.ok) throw new Error('Could not open thread')
+          const created = await createdRes.json()
+          const tid = created?.id ?? created?.thread?.id
+          if (!tid) throw new Error('Missing thread id')
+          const payload = buildErrorHandoff({ message, surface, action, page: 'Share', route: location.pathname }, { agent: info.agent, version: info.version })
+          const msgRes = await fetch(`/api/threads/${encodeURIComponent(tid)}/messages`, {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ...payload, submission_id: newSubmissionId() }),
+          })
+          if (!msgRes.ok) throw new Error('Could not send error')
+          location.assign(`/threads/${encodeURIComponent(tid)}`)
+        } catch {
+          btn.disabled = false
+          btn.textContent = `Ask ${info.agent.name} about this`
+        }
+      },
+    })
+    container.append(btn)
+  })
+}
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag)
@@ -158,17 +224,19 @@ function cardHeader(title, subtitle) {
   )
 }
 
-function renderStatus(root, { title, subtitle, message, primaryHref = '/', primaryLabel = 'Open Loam', secondaryHref = null, secondaryLabel = null }) {
+function renderStatus(root, { title, subtitle, message, primaryHref = '/', primaryLabel = 'Open Loam', secondaryHref = null, secondaryLabel = null, isError = false, surface = 'share' }) {
+  const actions = el('div', { class: 'share-actions' },
+    secondaryHref ? el('a', { class: 'share-link-secondary', href: secondaryHref, text: secondaryLabel }) : null,
+    el('a', { class: 'share-link-primary', href: primaryHref, text: primaryLabel }),
+  )
   root.replaceChildren(
     el('section', { class: 'share-card' },
       cardHeader(title, subtitle),
       el('p', { class: 'share-status-body', text: message }),
-      el('div', { class: 'share-actions' },
-        secondaryHref ? el('a', { class: 'share-link-secondary', href: secondaryHref, text: secondaryLabel }) : null,
-        el('a', { class: 'share-link-primary', href: primaryHref, text: primaryLabel }),
-      ),
+      actions,
     ),
   )
+  if (isError) attachShareAskButton(actions, { message: `${title}. ${message}`, surface })
 }
 
 function renderChooser(root, record) {
@@ -243,7 +311,11 @@ function renderChooser(root, record) {
         payloadNodes.length > 0 ? el('div', { class: 'share-payload' }, ...payloadNodes) : null,
         el('p', { class: 'share-section-label', text: 'Send to' }),
         el('div', { class: 'share-targets', role: 'list' }, ...targetButtons),
-        errorMsg ? el('p', { class: 'share-error', role: 'alert', text: errorMsg }) : null,
+        errorMsg ? (() => {
+          const p = el('p', { class: 'share-error', role: 'alert', text: errorMsg })
+          attachShareAskButton(p, { message: errorMsg, surface: 'share-chooser' })
+          return p
+        })() : null,
         el('div', { class: 'share-actions' },
           el('a', {
             class: 'share-link-secondary',
@@ -274,6 +346,8 @@ async function boot() {
           title: 'Share expired',
           subtitle: 'Nothing waiting to send',
           message: 'That shared item is no longer available. Share it again from the source app.',
+          isError: true,
+          surface: 'share-expired',
         })
       }
       return renderChooser(root, record)
@@ -282,6 +356,8 @@ async function boot() {
         title: 'Could not open share',
         subtitle: 'Storage unavailable',
         message: 'Loam could not read the shared file from browser storage. Try sharing it again.',
+        isError: true,
+        surface: 'share-storage',
       })
     }
   }
@@ -299,6 +375,8 @@ async function boot() {
       primaryLabel: 'Open Apps',
       secondaryHref: '/',
       secondaryLabel: 'Back to Loam',
+      isError: true,
+      surface: 'share-no-target',
     })
   }
 
@@ -325,6 +403,18 @@ async function boot() {
       title: target ? `Could not send to ${target}` : 'Share failed',
       subtitle: 'Upload error',
       message: err,
+      isError: true,
+      surface: 'share-upload',
+    })
+  }
+
+  if (status === 'unavailable') {
+    return renderStatus(root, {
+      title: 'Share unavailable',
+      subtitle: 'Could not check share targets',
+      message: 'Loam could not reach its share targets just now. Try sharing again in a moment.',
+      isError: true,
+      surface: 'share-unavailable',
     })
   }
 
@@ -333,6 +423,8 @@ async function boot() {
       title: 'Nothing was shared',
       subtitle: 'Empty share payload',
       message: 'No file or link arrived with that share request.',
+      isError: true,
+      surface: 'share-empty',
     })
   }
 

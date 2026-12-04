@@ -1080,39 +1080,60 @@ class ThreadEngine:
                     attachments: list[dict] | None = None,
                     model: str | None = None,
                     reply_to: str | None = None, submission_id: str | None = None,
-                    signature: str | None = None, reply_thread: str | None = None) -> dict:
+                    signature: str | None = None, reply_thread: str | None = None,
+                    error_handoff: dict | None = None) -> dict:
         """Store the message and attachments before scheduling its recipients. Mentions
         take precedence over the default member. A thread with neither retains the
         message for future turns. A per-message model overrides the member choice."""
+        raw_handoff = error_handoff
+        handoff = (threads.normalize_error_handoff(error_handoff)
+                   if error_handoff is not None else None)
         text = (text or "").strip()
         attachments = attachments or []
-        if not text and (reply_thread is not None or not attachments):
+        if not text and handoff is None and (reply_thread is not None or not attachments):
             raise threads.ThreadError(400, "a `text` is required")
         self.finish_pending_submission(thread_id)
         meta, msgs, _ = threads.read(thread_id)
-        named = threads.mentions(text)
+        awake = threads.roster()
+        named = threads.mentions(text) if handoff is None else []
         recipients = named or ([meta["default"]] if meta.get("default") else [])
-        fanout = threads.mentions_all(text)
+        fanout = threads.mentions_all(text) if handoff is None else False
         if fanout:
             pool = dict.fromkeys([*named, *meta["members"], meta.get("default")])
             recipients = [p for p in pool if p and not threads.is_owner(p)]
+        if handoff is not None:
+            requested_agent = handoff.get("agent")
+            if requested_agent and requested_agent in awake:
+                recipients = [requested_agent]
+            elif not recipients or recipients[0] not in awake:
+                import loam_attention as attention_mod  # noqa: PLC0415
+                fallback = attention_mod.persona()
+                recipients = [fallback] if fallback and fallback in awake else (awake[:1] if awake else [])
+            if recipients and not handoff.get("agent"):
+                handoff["agent"] = recipients[0]
+            if not text:
+                label = threads.display(recipients[0]) if recipients else "your agent"
+                text = f"You asked {label} about an error"
         owner_before = sum(1 for m in msgs if threads.is_owner(m.get("author")))
         auto_title_for = None
         if owner_before == 1 and recipients and threads.can_auto_title(thread_id, meta):
             default = meta.get("default")
             auto_title_for = default if default in recipients else recipients[0]
+        join_members = named if handoff is None else [p for p in recipients if p in awake]
         request = {"thread": thread_id, "text": text, "model": model, "reply_to": reply_to,
-                   "attachments": attachments, "submission_id": submission_id, "named": named,
+                   "attachments": attachments, "submission_id": submission_id, "named": join_members,
                    "recipients": recipients, "fanout": fanout,
                    "first": owner_before == 0,
+                   **({"error_handoff": handoff} if handoff is not None else {}),
                    **({"auto_title_for": auto_title_for} if auto_title_for else {})}
-        if not meta.get("default") and named and not any(m.get("first_tag") for m in msgs):
+        if handoff is None and not meta.get("default") and named and not any(m.get("first_tag") for m in msgs):
             request["first_tag"] = named[0]
         if not recipients and not fanout:
             request["unaddressed"] = True
         if submission_id:
             request["submission_hash"] = signature or self.submission_hash(
-                text, [f["path"] for f in attachments], reply_to, model, reply_thread)
+                text, [f["path"] for f in attachments], reply_to, model, reply_thread,
+                raw_handoff)
             prior = self.accepted_submission(msgs, submission_id, request["submission_hash"])
             if prior:
                 return prior
@@ -1143,11 +1164,15 @@ class ThreadEngine:
             self._finish_submission(json.loads(pending.read_text()))
 
     @staticmethod
-    def submission_hash(text, paths, reply_to, model, reply_thread=None):
+    def submission_hash(text, paths, reply_to, model, reply_thread=None,
+                        error_handoff=None):
         fields = [text.strip(), paths, reply_to or None, model]
-        if reply_thread is not None:
+        if reply_thread is not None or error_handoff is not None:
             fields.append(reply_thread)
-        data = json.dumps(fields, separators=(",", ":"), ensure_ascii=False)
+        if error_handoff is not None:
+            fields.append(error_handoff)
+        data = json.dumps(fields, separators=(",", ":"), ensure_ascii=False,
+                          sort_keys=(error_handoff is not None))
         return hashlib.sha256(data.encode()).hexdigest()
 
     @staticmethod
@@ -1242,6 +1267,8 @@ class ThreadEngine:
             extra["reply_to"] = request["reply_to"]
         if request.get("reply_source"):
             extra["reply_source"] = request["reply_source"]
+        if request.get("error_handoff"):
+            extra["error_handoff"] = request["error_handoff"]
         if key:
             extra.update(submission_id=key, submission_hash=request["submission_hash"])
         msg = threads.append(thread_id, threads.OWNER, text, **extra)

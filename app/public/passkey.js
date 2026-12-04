@@ -3,6 +3,7 @@ import { authenticatedFetch } from './auth.js'
 import { copyText } from './clipboard.js'
 import { formatDate } from './time.js'
 import { installation } from './installation.js'
+import { askAgentButton } from './error-handoff.js'
 
 // The login portal is `auth.` in front of the install's domain
 // (deploy/login/README.md): its `/settings` lists, adds and removes passkeys
@@ -112,7 +113,7 @@ export function createPasskey({ changed, request = authenticatedFetch, later = s
         valid ? [h('div', { class: 'passkey-code', text: st.code }), h('p', { class: 'note', text: age < 60 ? `${age} seconds ago` : `${Math.floor(age / 60)} minutes ago` }),
           h('button', { class: 'pillbtn account-action', type: 'button', text: st.copied ? 'Copied' : 'Copy code', onclick: async () => { const value = st.code; if (await copyText(value) && value === st.code) { st.copied = true; changed() } } })] : null),
       h('button', { class: 'pillbtn account-action passkey-done', type: 'button', text: 'Done', onclick: () => { stop(); loadPasskeys(); changed() } })) : null
-    const err = st.error ? h('p', { class: 'reason', role: 'status', text: st.error }) : null
+    const err = st.error ? h('p', { class: 'reason', role: 'status' }, st.error, ' ', askAgentButton({ message: st.error, surface: 'settings-passkey', page: 'Settings › Account', inThread: false, variant: 'inline', compact: true })) : null
     return h('div', { class: 'account-row passkey-row' },
       h('div', { class: 'account-row-main' },
         h('div', { class: 'account-row-who' },

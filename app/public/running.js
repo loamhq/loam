@@ -4,6 +4,7 @@ import { avatar } from './chat-ui.js'
 import { agentLook, createAgents } from './sessions.js'
 import { createLink } from './link.js'
 import { modelLabel } from './providers.js'
+import { errorBanner } from './error-handoff.js'
 import { jobThread } from './activity-record.js'
 import { authExpired, failureSentence } from './auth.js'
 import { liveSession, readLiveSession, readBox, sessionLine } from './running-record.js'
@@ -152,7 +153,13 @@ export function createRunning({ api, redraw, agents, openPanel, openConversation
     const sessions = rows()
     return h('div', { class: 'run-inline' },
       st.phase === 'retrying' ? h('p', { class: 'run-stale', role: 'status', text: 'Reconnecting…' }) : st.phase === 'stopped' ? h('p', { class: 'run-stale', role: 'status' }, 'Live updates paused. ', h('button', { class: 'quietlink', onclick: reconnect, text: 'Reconnect' })) : null,
-      st.error || st.actionError ? h('div', { class: 'banner', role: 'alert' }, st.actionError || st.error, h('button', { class: 'quietlink', onclick: () => { st.actionError = ''; reconnect() }, text: 'Try again' })) : null,
+      st.error || st.actionError ? errorBanner({
+        message: st.actionError || st.error,
+        surface: 'running-now',
+        page: 'Activity › Running now',
+        inThread: false,
+        actions: [h('button', { class: 'pillbtn', onclick: () => { st.actionError = ''; reconnect() }, text: 'Try again' })],
+      }) : null,
       !st.ready && !st.error ? h('p', { class: 'muted', role: 'status', text: 'Checking what’s running…' }) : null,
       st.ready && jobsKnown && !sessions.length && !jobs.length ? h('p', { class: 'activity-empty', text: 'Nothing running' }) : null,
       sessions.length ? h('section', { class: 'run-group' },

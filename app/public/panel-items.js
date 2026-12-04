@@ -1,4 +1,5 @@
 import { h } from './ui.js'
+import { askAgentButton } from './error-handoff.js'
 import { appURL, pluginAppRoot } from './apps.js'
 import { filesHref, parseFilesPath } from './files.js'
 import { threadHref, threadFromPath } from './thread-opening.js'
@@ -104,7 +105,9 @@ export function renderPanel({ host, item, before = [], after = [], header = null
   const side = host.panelId === 'side'
   const kind = host.registry.entries('panel.item').findLast(entry => entry.id === item?.kind)
   const content = item ? kind ? host.registry.invoke(kind, 'render', { ...context, host, item, panel: host.panelId, wide: true })
-    : h('div', { class: 'pane-nothing', role: 'status', text: 'This item is unavailable. Its plugin may be off.' }) : empty
+    : h('div', { class: 'pane-nothing', role: 'status' },
+        h('p', { text: 'This item is unavailable. Its plugin may be off.' }),
+        askAgentButton({ message: 'This item is unavailable. Its plugin may be off.', surface: 'panel-item', action: `Opening panel item "${item.kind || 'unknown'}"`, inThread: false, isPlugin: true, variant: 'pill' })) : empty
   return h(side ? 'section' : 'main', { class: `pane${side ? ' side-pane' : ''}`, key: side ? 'side-pane' : 'main-pane', 'data-panel': host.panelId, ...(side ? { 'aria-label': 'Side panel' } : {}) },
     ...before, header, content, ...after)
 }

@@ -5,11 +5,11 @@
  * so does an image seen full size, light on its own dark (image-view.js). */
 /* Docked audio play/speed own neutral surfaces in the plugin stylesheet.
  * :where() keeps the inline speed control's selector specificity unchanged. */
-:root :is(.iconbtn,.pillbtn,.roundbtn,.plusbtn,.modelbtn,.chip,.editor-done,.stepbtn,.cancel,.fs-add,.settings-select,.provider-chip,.player-rate:where(:not(.playerbar-rate)),.player-retry,.takebtn.discard,.approve .allow,.approve .allowchat,.selbtn):not(.primary):not(.secondary):not(.nav *,.rail *,.accounttile,.account-action,.fs-entry *,.image-view *,.banner-retry *) {
+:root :is(.iconbtn,.pillbtn,.roundbtn,.plusbtn,.modelbtn,.chip,.editor-done,.stepbtn,.cancel,.fs-add,.settings-select,.provider-chip,.player-rate:where(:not(.playerbar-rate)),.player-retry,.takebtn.discard,.approve .allow,.approve .allowchat,.selbtn):not(.primary):not(.secondary):not(.nav *,.rail *,.accounttile,.account-action,.ask-agent-pill,.fs-entry *,.image-view *,.banner *,.banner-retry *) {
   background:transparent; color:var(--paper-ink); border-color:transparent; box-shadow:none;
 }
 /* Keep border boxes the same size; borderless controls have no painted edge. */
-:root :is(.iconbtn,.pillbtn,.roundbtn,.plusbtn,.modelbtn,.chip,.editor-done,.stepbtn,.cancel,.fs-add,.provider-chip,.player-rate:where(:not(.playerbar-rate)),.player-retry,.takebtn.discard,.approve .allow,.approve .allowchat,.selbtn):not(.primary):not(.secondary):not(.nav *,.rail *,.accounttile,.account-action,.fs-entry *,.image-view *,.banner-retry *):is(:hover,:active,:focus-visible) {
+:root :is(.iconbtn,.pillbtn,.roundbtn,.plusbtn,.modelbtn,.chip,.editor-done,.stepbtn,.cancel,.fs-add,.provider-chip,.player-rate:where(:not(.playerbar-rate)),.player-retry,.takebtn.discard,.approve .allow,.approve .allowchat,.selbtn):not(.primary):not(.secondary):not(.nav *,.rail *,.accounttile,.account-action,.ask-agent-pill,.fs-entry *,.image-view *,.banner *,.banner-retry *):is(:hover,:active,:focus-visible) {
   background:var(--paper-hover); color:var(--paper-ink); border-color:transparent; box-shadow:none;
 }
 /* Account row actions stay Newspaper tier with a quiet hairline outline on cards. */

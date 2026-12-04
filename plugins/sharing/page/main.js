@@ -383,11 +383,19 @@ export function activate(loam) {
       missing: ['Not in Shared with me', 'This file was removed from Shared with me on this Loam.', [back]],
       down: ['Couldn’t open it just now', entry.error || 'Its Loam didn’t answer.', [H('button', { type: 'button', class: 'go primary', onclick: () => entry.retry?.() }, 'Try again'), back]],
     }[entry.status] || ['', '', []]
+    const ask = loam.ui.askAgentButton?.({
+      message: [say[0], say[1]].filter(Boolean).join('. '),
+      surface: `plugin-sharing-${entry.status}`,
+      page: 'Files › Shared',
+      isPlugin: true,
+      inThread: false,
+      variant: 'pill',
+    })
     const hostBox = H('div', { class: 'sh-wm-host' },
       H('div', { class: 'sh-wm-state', role: 'status' },
         H('span', { class: 'sh-wm-glyph' }, icon(entry.status === 'down' ? 'changed' : 'people', 22)),
         H('h2', { text: say[0] }), H('p', { text: say[1] }),
-        H('div', { class: 'sh-wm-acts' }, ...say[2].filter(Boolean))))
+        H('div', { class: 'sh-wm-acts' }, ...say[2].filter(Boolean), ask)))
     if (side) {
       return H('div', { key: `sharing:state:${entry.key}:${entry.status}`, class: 'fs-file sh-wm-file wide in-side' },
         renderSideHeader(c, { label: d?.title || c.file?.row?.name || 'Shared file', location: 'Shared with me', includeMenu: Boolean(d) }),

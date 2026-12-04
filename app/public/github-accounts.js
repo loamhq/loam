@@ -1,6 +1,7 @@
 import { h } from './ui.js'
 import { manifestForm, manifestTarget, orgLogin } from './integrations.js'
 import { formatDate } from './time.js'
+import { errorActions } from './error-handoff.js'
 
 // Account mutations use only the account routes. The callback pages keep the
 // existing manifest/install return contract; credentials stay with the host.
@@ -69,7 +70,7 @@ export function createGithubAccounts({ state, api, changed, reload,
   }
   function view() {
     const gh = state()
-    return [gh.accountsError ? [notice(gh.accountsError, true), button('Try again', reload)] : null,
+    return [gh.accountsError ? [h('p', { class: 'note warn', role: 'alert', 'data-error-handoff': 'own', text: gh.accountsError }), errorActions([button('Try again', reload)], { message: gh.accountsError, surface: 'settings-github', page: 'Settings › Connections › GitHub', isPlugin: true, inThread: false, variant: 'pill' })] : null,
       gh.accounts === null && !gh.accountsError ? notice('Loading GitHub accounts…') : null,
       st.links ? h('div', { class: 'github-account-links', role: 'status' },
         notice(`${st.links.account} disconnected. To finish on GitHub:`),
