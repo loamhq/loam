@@ -72,12 +72,19 @@ const HOST_RELAY_JS = `(() => {
   }
   const params = new URLSearchParams(location.hash.slice(1));
   const id = params.get('c') || '';
+  const initMode = params.get('m') === 'dark' ? 'dark' : 'light';
   const child = document.createElement('iframe');
+  function applyMode(mode) {
+    const m = mode === 'dark' ? 'dark' : 'light';
+    document.documentElement.style.colorScheme = m;
+    child.style.colorScheme = m;
+  }
+  applyMode(initMode);
   child.setAttribute('sandbox', 'allow-scripts allow-forms');
   child.setAttribute('referrerpolicy', 'no-referrer');
   child.setAttribute('scrolling', 'no');
   child.title = 'Card';
-  child.src = '/card-frame.html#c=' + encodeURIComponent(id);
+  child.src = '/card-frame.html#c=' + encodeURIComponent(id) + '&m=' + initMode;
   document.body.appendChild(child);
 
   const parentOrigin = location.origin;
@@ -85,6 +92,9 @@ const HOST_RELAY_JS = `(() => {
     const data = e.data;
     if (!data || data.loamCard !== true || data.id !== id) return;
     if (e.source === window.parent && e.origin === parentOrigin) {
+      if ((data.type === 'theme' || data.type === 'render') && (data.mode === 'light' || data.mode === 'dark')) {
+        applyMode(data.mode);
+      }
       try { child.contentWindow?.postMessage(data, '*'); } catch {}
     } else if (e.source === child.contentWindow) {
       try { window.parent.postMessage(data, parentOrigin); } catch {}
@@ -130,6 +140,9 @@ function buildFrameBootstrap(nonce) {
   const addWinListener = window.addEventListener.bind(window);
   const params = new URLSearchParams(location.hash.slice(1));
   const frameId = params.get('c') || '';
+  const initMode = params.get('m') === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = initMode;
+  document.documentElement.style.colorScheme = initMode;
   const channelKey = (crypto?.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now().toString(36));
 
   // Lock down direct network / WebRTC / worker / popup / child-frame vectors
@@ -448,7 +461,7 @@ function buildFrameBootstrap(nonce) {
   function measureNow() {
     measureQueued = false;
     if (measureTimer) { clearTimeout(measureTimer); measureTimer = null; }
-    const errH = errEl.hidden ? 0 : Math.ceil(errEl.getBoundingClientRect().height) + 10;
+    const errH = errEl.hidden ? 0 : Math.ceil(errEl.getBoundingClientRect().height) + 12;
     const sh = Math.max(
       stage.getBoundingClientRect().height + errH,
       stage.scrollHeight + errH,
@@ -498,6 +511,7 @@ function buildFrameBootstrap(nonce) {
     cardTitle = String(opts.title || '');
     cardReadonly = Boolean(opts.readonly);
     document.documentElement.dataset.insetClose = opts.insetClose ? '1' : '0';
+    document.documentElement.dataset.flushTop = opts.flushTop ? '1' : '0';
     showError('');
 
     const doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
@@ -680,6 +694,7 @@ function buildFrameBootstrap(nonce) {
       applyTheme(data);
     } else if (data.type === 'inset') {
       document.documentElement.dataset.insetClose = data.insetClose ? '1' : '0';
+      if (data.flushTop !== undefined) document.documentElement.dataset.flushTop = data.flushTop ? '1' : '0';
       scheduleMeasure();
     } else if (data.type === 'render') {
       if (data.tokens || data.mode || typeof data.fontsCss === 'string') applyTheme(data);

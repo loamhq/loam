@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { installDom } from './fakedom.js'
 import {
   isCardLang,
@@ -16,6 +19,7 @@ import {
   countClosedCards,
   receiptLabel,
   hasAgentMovedOn,
+  CARD_BASE_CSS,
 } from '../public/card-doc.js'
 import {
   cardFrameNonce,
@@ -241,4 +245,32 @@ test('server serves /card-host.html, /card-frame.html and relays card API routes
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }
+})
+
+test('card surface keeps color-scheme in lockstep across all iframe layers and one calm surface', () => {
+  const n = cardFrameNonce()
+  const hostHtml = renderCardHost(n)
+  const frameHtml = renderCardFrame(n)
+  const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public/style.css')
+  const styleCss = fs.readFileSync(cssPath, 'utf8')
+
+  // Outer iframe in main document follows :root[data-theme], not OS prefers-color-scheme.
+  assert.match(styleCss, /\.thread-card-frame\s*\{[^}]*color-scheme:\s*light/)
+  assert.match(styleCss, /:root\[data-theme="dark"\]\s+\.thread-card-frame\s*\{[^}]*color-scheme:\s*dark/)
+  // Shell owns the single rounded surface with edge-to-edge clipping; padding lives in #stage.
+  assert.match(styleCss, /\.thread-card\s*\{[^}]*background:\s*var\(--paper-raised\)[^}]*padding:\s*0[^}]*overflow:\s*hidden/)
+  assert.match(CARD_BASE_CSS, /#stage\s*\{\s*padding:\s*14px 14px 12px;/)
+  assert.match(CARD_BASE_CSS, /html\[data-flush-top="1"\]\s+#stage\s*\{\s*padding-top:\s*4px;/)
+  // Folded "open again" aside uses the same calm surface, border, and corner radius.
+  assert.match(styleCss, /\.thread-card-aside\s*\{[^}]*background:\s*var\(--paper-raised\)[^}]*border:\s*1px solid var\(--paper-rule\)[^}]*border-radius:\s*16px/)
+
+  // Both sandbox layers sync color-scheme on boot (via #m=) and on relayed theme/render updates.
+  assert.ok(hostHtml.includes("params.get('m') === 'dark'"))
+  assert.ok(hostHtml.includes('document.documentElement.style.colorScheme = m'))
+  assert.ok(hostHtml.includes('child.style.colorScheme = m'))
+  assert.ok(hostHtml.includes("'/card-frame.html#c=' + encodeURIComponent(id) + '&m=' + initMode"))
+  assert.ok(hostHtml.includes("data.type === 'theme' || data.type === 'render'"))
+  assert.ok(frameHtml.includes("const initMode = params.get('m') === 'dark' ? 'dark' : 'light'"))
+  assert.ok(frameHtml.includes('document.documentElement.style.colorScheme = initMode'))
+  assert.ok(frameHtml.includes("document.documentElement.dataset.flushTop = opts.flushTop ? '1' : '0'"))
 })

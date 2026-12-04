@@ -427,3 +427,24 @@ have never met.
   44 px `.account-copy-btn` Copy button (`icon.copy` → `icon.check` + `Copied`).
   See `test/chat-app-links-browser.mjs`, `test/account-browser.mjs`, and
   `docs/evidence/chat-app-links/README.md`.
+- **Interactive thread cards render as one continuous surface**
+  (`public/style.css`, `public/card-doc.js`, `public/reply-cards.js`,
+  `src/card-frame.js`): under CSS Color Adjustment Level 1, a browser paints an
+  opaque `Canvas` rectangle behind any `<iframe>` whose used `color-scheme`
+  differs from its embedded document's root `color-scheme` — even with
+  `background: transparent`. Because cards use a two-layer sandbox
+  (`iframe.thread-card-frame` → `/card-host.html` → child `<iframe>` →
+  `/card-frame.html`), every layer keeps `color-scheme` locked to the app's
+  active `data-theme` (`light` or `dark`, never OS `prefers-color-scheme`): CSS
+  sets `color-scheme` on `.thread-card-frame`, `reply-cards.js` passes `&m=` in
+  the hash at mount, `/card-host.html` sets `colorScheme` on its `<html>` and
+  child `<iframe>` on boot and on every relayed `theme`/`render` message, and
+  `/card-frame.html` mirrors it on boot and in `applyTheme()`. `.thread-card`
+  owns the single rounded surface (`--paper-raised`, `--reading-ground:
+  var(--paper-raised)`, `padding: 0`, `overflow: hidden`) while `#stage` inside
+  the iframe carries the single body padding (`14px 14px 12px`, `padding-top:
+  4px` when `data-flush-top="1"` below `.thread-card-head` or
+  `.thread-card-kicker`), and `.thread-card-aside` (folded `You closed this ·
+  open again`) shares the same `--paper-raised` surface, border, and `16px`
+  radius. See `test/reply-cards.test.js`, `test/reply-cards-browser.mjs`,
+  `test/card-surface-browser.mjs`, and `docs/evidence/card-surface/README.md`.

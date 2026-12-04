@@ -352,10 +352,16 @@ export function receiptLabel(text) {
 // Any agent `<style>` overrides every rule cleanly.
 export const CARD_BASE_CSS = `${VISUAL_BASE_CSS}
 
+#stage {
+  padding: 14px 14px 12px;
+}
+html[data-flush-top="1"] #stage {
+  padding-top: 4px;
+}
 html[data-inset-close="1"] #stage > :where(:first-child:not(form)),
 html[data-inset-close="1"] #stage > :where(form:first-child) > :where(:first-child),
-html[data-inset-close="1"] #stage > :where(.kicker:first-child + .ask),
-html[data-inset-close="1"] #stage > :where(form:first-child) > :where(.kicker:first-child + .ask) {
+html[data-inset-close="1"] #stage > :where(.kicker:first-child + :is(.ask, h1, h2, h3, h4)),
+html[data-inset-close="1"] #stage > :where(form:first-child) > :where(.kicker:first-child + :is(.ask, h1, h2, h3, h4)) {
   padding-right: 40px;
 }
 :where(.kicker) {
@@ -556,7 +562,7 @@ html[data-inset-close="1"] #stage > :where(form:first-child) > :where(.kicker:fi
   margin: 0;
 }
 #loam-card-err {
-  margin-top: 8px;
+  margin: -4px 14px 12px;
   padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--paper-rule));

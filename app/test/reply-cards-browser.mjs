@@ -736,8 +736,39 @@ try {
   await waitUntil(async () => (await page.locator(s2).getAttribute('data-card-state')) === 'stale', 'sibling card 2 expires when agent moves on')
   console.log('PASS  7. siblings_stay_open_across_card_replies_and_no_blank_loading_frames')
 
+  // 8. Single calm surface: color-scheme stays locked across outer iframe, card-host,
+  //    and card-frame even when OS prefers-color-scheme opposes data-theme.
   await ctx.close()
-  console.log('\nALL 7 CHROMIUM CARD CHECKS PASSED')
+  const mismatchCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark' })
+  const mismatchPage = await mismatchCtx.newPage()
+  const surfaceMsg = harness.addAgentMessage([
+    'One calm surface check:',
+    '',
+    '```card Surface check',
+    '<form data-loam-reply><div class="ask">Pick a surface</div><div class="row"><span></span><button class="btn primary" type="submit">Send</button></div></form>',
+    '```',
+  ].join('\n'))
+  await mismatchPage.goto(`${harness.appUrl}/threads/${harness.threadId}`, { waitUntil: 'domcontentloaded' })
+  await mismatchPage.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  const surfSel = `[data-card-id="${surfaceMsg.id}:0"]`
+  const surfInner = await cardInnerFrame(mismatchPage, surfSel)
+  await waitUntil(async () => (await surfInner.locator('html').getAttribute('data-theme')) === 'light', 'surface card synced to light')
+  const surfOuterEl = await mismatchPage.$(`${surfSel} iframe.thread-card-frame`)
+  const surfHost = await surfOuterEl.contentFrame()
+  const outerIframeCS = await mismatchPage.locator(`${surfSel} iframe.thread-card-frame`).evaluate((el) => getComputedStyle(el).colorScheme)
+  const hostCS = await surfHost.evaluate(() => ({
+    html: getComputedStyle(document.documentElement).colorScheme,
+    child: getComputedStyle(document.querySelector('iframe')).colorScheme,
+  }))
+  const innerCS = await surfInner.evaluate(() => getComputedStyle(document.documentElement).colorScheme)
+  assert.equal(outerIframeCS, 'light')
+  assert.equal(hostCS.html, 'light')
+  assert.equal(hostCS.child, 'light')
+  assert.equal(innerCS, 'light')
+  await mismatchCtx.close()
+  console.log('PASS  8. single_surface_color_scheme_lockstep_across_mismatched_os_scheme')
+
+  console.log('\nALL 8 CHROMIUM CARD CHECKS PASSED')
 } finally {
   await browser.close()
   await harness.close()

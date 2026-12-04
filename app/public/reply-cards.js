@@ -279,13 +279,18 @@ async function runPluginSameOriginSend(dest, msg, { api, basePath }) {
 
 // ------------------------------------------------------ sandboxed frame mount
 
-function mountCardFrame({ html, title, outsideHosts, insetClose, hostEl, onFail, onClose, onRpc, onFirstSize }) {
+function currentThemeMode() {
+  return globalThis.document?.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light'
+}
+
+function mountCardFrame({ html, title, outsideHosts, insetClose, flushTop, hostEl, onFail, onClose, onRpc, onFirstSize }) {
   ensureGlobalListeners()
   const id = nextFrameId()
+  const initMode = currentThemeMode()
   const iframe = h('iframe', {
     class: 'thread-card-frame loading',
     referrerpolicy: 'no-referrer',
-    src: `/card-host.html#c=${encodeURIComponent(id)}`,
+    src: `/card-host.html#c=${encodeURIComponent(id)}&m=${initMode}`,
     title: title || 'Interactive card',
     scrolling: 'no',
   })
@@ -325,6 +330,7 @@ function mountCardFrame({ html, title, outsideHosts, insetClose, hostEl, onFail,
         title: title || '',
         hosts: outsideHosts,
         insetClose: Boolean(insetClose),
+        flushTop: Boolean(flushTop),
         readonly: false,
         tokens: snap.tokens,
         mode: snap.mode,
@@ -731,6 +737,7 @@ export function createCardWidget({
       title: resolvedTitle || 'Interactive card',
       outsideHosts: hosts,
       insetClose: canClose && !hasTopBar && !kickerNode,
+      flushTop: hasTopBar || Boolean(kickerNode),
       hostEl: cardBox,
       onClose: () => doClose(),
       onRpc: handleRpc,
