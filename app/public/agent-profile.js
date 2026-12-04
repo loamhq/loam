@@ -6,6 +6,7 @@ import { settingsRow } from './chat-ui.js'
 import { agentLook } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
 import { modelsOf, effortsOf, effortFits, defaultsOf, providerDisplayName } from './providers.js'
+import { askAgentButton, errorActions } from './error-handoff.js'
 import { formatDate } from './time.js'
 
 const enc = encodeURIComponent
@@ -215,7 +216,9 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       settingsRow({ title: 'Reviewer instructions', lead: icon.file(18), onclick: c.reviewerInstructions, props: { 'aria-expanded': Boolean(reading) } }),
       reading && (typeof reading.text === 'string'
         ? h('div', { class: 'md reviewer-document' }, markdown(reading.text))
-        : h('p', { class: 'note', role: 'status', text: reading.loading ? 'Reading instructions…' : 'Instructions are unavailable.' })),
+        : reading.loading
+          ? h('p', { class: 'note', role: 'status', text: 'Reading instructions…' })
+          : h('p', { class: 'note', role: 'status' }, 'Instructions are unavailable.', ' ', askAgentButton({ message: 'Instructions are unavailable.', surface: 'reviewer-instructions', page: 'Settings › Agents › Reviewer', inThread: false, variant: 'inline', compact: true }))),
     ]
   }
   function selectOptions(choices, value) {
@@ -352,7 +355,7 @@ export function mountProfile(host, { controller = host.profiles, activity = host
             data.identity.face ? settingsRow({ title: 'Use the theme’s face', lead: icon.refresh(18), onclick: () => { st.faceMenu = false; c.face() }, props: { role: 'menuitem', disabled: st.busy } }) : null)),
           { title: `${name}’s face`, heading: false, width: 280, anchor: `[data-profile-face="${surface}"]`, close: () => { st.faceMenu = false; host.schedule() } }) : null,
         st.soul ? h('blockquote', { class: 'profile-soul', cite: data.files.soul?.path }, h('p', { text: st.soul }), h('cite', { text: 'From the soul' })) : null,
-        st.soulError ? h('p', { class: 'note', role: 'status', text: st.soulError }) : null,
+        st.soulError ? h('p', { class: 'note', role: 'status' }, st.soulError, ' ', askAgentButton({ message: st.soulError, surface: 'agent-soul', page: 'Agent profile', inThread: false, variant: 'inline', compact: true })) : null,
         h('div', { class: 'profile-actions' },
           h('button', { class: `pillbtn primary${!st.edit && !st.confirmArchive && !(st.tab === 'Schedules' && st.manageSchedules) ? '' : ' quiet-primary'}`, disabled: isArchived, onclick: () => host.threads.create(agent) }, icon.plus(16), 'New thread'),
           h('button', { class: 'pillbtn', text: 'Read soul', disabled: !data.files.soul?.root || data.files.soul.exists === false, onclick: () => open(data.files.soul) }),
@@ -375,7 +378,13 @@ export function mountProfile(host, { controller = host.profiles, activity = host
         })] : files))]
   }
   function notices() { return [st.error ? h('p', { class: 'schedule-error', role: 'alert', text: st.error }) : null, st.busy ? h('p', { class: 'note', role: 'status', text: st.confirmArchive ? 'Archiving… This can take up to 20 minutes. Keep this page open.' : 'Saving…' }) : null] }
-  function loading() { return [...notices(), st.loading ? h('p', { class: 'note', role: 'status', text: 'Loading…' }) : h('button', { class: 'pillbtn', text: 'Try again', onclick: () => c.load(st.target.kind, st.target.id) })] }
+  function loading() {
+    if (st.loading) return [...notices(), h('p', { class: 'note', role: 'status', text: 'Loading…' })]
+    return [
+      st.error ? h('p', { class: 'schedule-error', role: 'alert', 'data-error-handoff': 'own', text: st.error }) : null,
+      errorActions([h('button', { class: 'pillbtn', text: 'Try again', onclick: () => c.load(st.target.kind, st.target.id) })], { message: st.error, surface: 'agent-profile', page: 'Agent profile', inThread: false, variant: 'pill' }),
+    ]
+  }
   function settingsDetail() {
     const { target, data } = st
     return [...(!data ? loading() : [host.settingsHead(target.kind === 'engineer' ? data.project === 'default' ? 'Every other project' : `${data.project} engineer` : data.name), ...notices(),

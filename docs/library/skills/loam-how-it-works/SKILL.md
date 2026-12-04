@@ -213,7 +213,7 @@ The nightly reviewer and engineer jobs can use Claude, ChatGPT or Gemini.
 
 **When something needs attention.** The app shows a turn’s status in its thread when it is waiting for room,
 hit a provider usage limit or error (with when a limit resets and a way to switch models or try again),
-could not run or ended without a reply. An agent whose own
+could not run or ended without a reply. Any actionable error shown in the app also offers a one-tap handoff to an agent — inside the current thread to the agent answering there, or from elsewhere (Files, Apps, Settings, Activity, Market, Share, or a failed plugin page) into a new thread with the agent chosen to hear when Loam needs attention (never sent automatically, and omitted when the server cannot be reached, the session has ended, or no agent can run). In the thread it appears as a quiet card (`You asked <Name> about an error`) with folded details, while the agent receives the exact words shown, the page, what was tapped or the request and status that failed, the time, the Loam version, and whether it repeated in the session (nothing from notes or other threads). The agent reassures the owner first and then decides whether to explain, fix it here, offer a report to Loam's makers on the owner's yes, or both (`loam-filing-a-bug-or-feature`). An agent whose own
 most recent scheduled run failed also sees that failure at the top of its next turn.
 Failed or refused runs (including the reviewer), failed chat turns, drift, memory pressure,
 checks, plugin events and updates go to the agent the owner chose in

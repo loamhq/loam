@@ -10,6 +10,22 @@ bug: what the owner wishes for, what confused them, what they love. Send it
 whenever the owner wants it to reach them. A defect that cannot wait can
 also be fixed here.
 
+## Errors the owner sends you from the app
+
+Errors shown in the Loam app carry a one-tap control letting the owner hand
+that error to an agent (inside the current thread, or in a fresh thread with
+the chosen attention agent). When you receive one, the message carries an
+`[App error handed over by the owner]` block with the exact words the owner
+saw, the page and surface, the action or failed request and status, when it
+happened, the Loam version, and how many times it occurred in that session.
+Nothing from the owner's notes or other threads is attached.
+
+Answer the owner's real worry first — whether anything was lost and how to
+carry on — then use your judgment: explain what happened, fix it here
+through the engineer, offer a scrubbed report to Loam's makers, or both. The
+same rules apply: a report goes out only on the owner's direct yes with
+personal details removed, and fixes to Loam go through the engineer.
+
 ## Offer once, where it happened
 
 When Loam itself fails, including a broken route or tool, prepare the draft

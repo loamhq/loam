@@ -18,6 +18,7 @@ import { modelPill, settingsRow, listHeading, personaGrid, rowTop, chatHeader, c
 import { authenticatedFetch as fetch, authExpired, failureSentence } from './auth.js'
 import { createPermissionCards } from './permission-cards.js'
 import { h, kept, blob, avatarLook, icon, dress } from './ui.js'
+import { askAgentButton, errorBanner, formatErrorHandoffRows } from './error-handoff.js'
 import { markdown, strip } from './markdown.js'
 import { replyVisuals } from './reply-visuals.js'
 import { stripVisualBlocks } from './visual-doc.js'
@@ -1565,7 +1566,12 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         !st.archived ? personaMenu() : null,
 
         st.searchOpen ? h('div', { class: 'search tt-search' }, icon.search(16), h('input', { type: 'search', placeholder: 'Find a thread', 'aria-label': 'Find a thread', value: st.query, oninput: (e) => { st.query = e.target.value; redraw() } }), round('Close search', icon.close(12), () => { st.searchOpen = false; st.query = ''; redraw() })) : null,
-        st.error ? h('div', { class: 'banner', role: 'alert', text: st.error }) : null,
+        st.error ? errorBanner({
+          message: st.error,
+          surface: st.archived ? 'archived-thread-list' : 'thread-list',
+          page: st.archived ? 'Archived threads' : 'Chats',
+          inThread: false,
+        }) : null,
         h('div', { class: 'tt-rows', key: 'thread-rows' }, selection.view(), pinnedNodes, recentNodes),
         // With no threads at all, the wide layout's pane already says so; the
         // list column does not say it twice.
@@ -1773,13 +1779,25 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
             redraw()
           }), { class: 'quietlink', disabled: active }) : null)
       }
-      return h('div', { class: 'tt-send-status' }, h('span', { role: 'alert', text: `Not sent yet. ${item.error}` }), button('Edit message', async () => {
-        if (draft.value.trim() || compose.files().length) return
-        draft.value = item.body.text; compose.restore(item.attachments); st.open.replyTo = item.reply
-        saveCompose()
-        await outbox.remove(item.order)
-        draft.focus(); redraw()
-      }, { class: 'quietlink', disabled: Boolean(draft.value.trim() || compose.files().length) }))
+      return h('div', { class: 'tt-send-status' },
+        h('span', { role: 'alert', 'data-error-handoff': 'own', text: `Not sent yet. ${item.error}` }),
+        button('Edit message', async () => {
+          if (draft.value.trim() || compose.files().length) return
+          draft.value = item.body.text; compose.restore(item.attachments); st.open.replyTo = item.reply
+          saveCompose()
+          await outbox.remove(item.order)
+          draft.focus(); redraw()
+        }, { class: 'quietlink', disabled: Boolean(draft.value.trim() || compose.files().length) }),
+        askAgentButton({
+          message: `Not sent yet. ${item.error}`,
+          surface: 'thread-send-refused',
+          action: 'Sending a message in this thread',
+          inThread: true,
+          thread: st.open?.thread,
+          panel: sidePanel ? 'side' : 'main',
+          variant: 'inline',
+          compact: true,
+        }))
     }
     if (m.streaming || m.id === 'pending-send') return null
     const stamp = replyTimestamp(m.at)
@@ -1867,7 +1885,32 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         ? marketCards?.(piece.cards, { from, key: `${m.id}:${slot}:${j}` }) ?? h('p', { class: 'market-card-plain', key: `cards:${m.id}:${slot}:${j}`, text: piece.cards.map(plainWords).join(', ') })
         : prose(piece.text, `${slot}:${j}`))
     }
-    const body = mine ? h('div', { class: 'line right' }, h('div', { class: 'mine' }, userBubble({ class: `${(m.queued || m.id === 'pending-send') ? 'pending ' : ''}tt-bubble${files ? ' with-files' : ''}${long ? ' foldable' : ''}${long && !shown ? ' clamped' : ''}`, 'data-mine': key }, files, messageQuote(m), h('div', { class: 'user-message-body' }, prose(m.text, 'person')),
+    const handoff = mine && m.error_handoff && typeof m.error_handoff === 'object' ? m.error_handoff : null
+    const handoffKey = handoff ? `handoff:${st.open.thread.id}:${m.id}` : ''
+    const handoffRows = handoff ? formatErrorHandoffRows(handoff, (iso) => formatDateTime(iso) || iso) : []
+    const handoffTitle = handoff
+      ? (handoff.agent ? `You asked ${name(handoff.agent)} about an error` : (m.text || 'You asked your agent about an error'))
+      : ''
+    const body = handoff
+      ? h('div', { class: 'line right' }, h('div', { class: 'mine tt-handoff-wrap' },
+          h('div', { class: 'tt-error-handoff', 'data-error-handoff-card': '' },
+            h('span', { class: 'tt-handoff-label', text: handoffTitle }),
+            handoffRows.length ? h('details', {
+              class: 'tt-handoff-details',
+              open: openMessages.has(handoffKey),
+              ontoggle: (event) => {
+                if (!event.currentTarget.isConnected) return
+                if (event.currentTarget.open) openMessages.add(handoffKey)
+                else openMessages.delete(handoffKey)
+              },
+            },
+              h('summary', { class: 'tt-handoff-summary', text: 'Details' }),
+              h('dl', { class: 'tt-handoff-facts' }, ...handoffRows.flatMap((row) => [
+                h('dt', { text: row.label }),
+                h('dd', { class: row.mono ? 'mono' : null, text: row.value }),
+              ]))) : null),
+          footer))
+      : mine ? h('div', { class: 'line right' }, h('div', { class: 'mine' }, userBubble({ class: `${(m.queued || m.id === 'pending-send') ? 'pending ' : ''}tt-bubble${files ? ' with-files' : ''}${long ? ' foldable' : ''}${long && !shown ? ' clamped' : ''}`, 'data-mine': key }, files, messageQuote(m), h('div', { class: 'user-message-body' }, prose(m.text, 'person')),
       long ? button(shown ? 'Show less' : 'Show more', () => { if (shown) openMessages.delete(key); else openMessages.add(key); redraw() }, { class: 'morebtn', 'aria-expanded': String(shown) }) : null), footer))
       : segments.map((part, index) => {
         if (part.text !== undefined) return h('div', { class: 'line left', key: `text:${index}` }, agentProse([
@@ -1903,7 +1946,16 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         ? (!m.text || st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting)
         : (hasSteps && (st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting || !st.open.steps?.get(m.author)))) ? waitingLine(m.author) : null,
       !mine && lastText < 0 ? files : null, !mine && lastText < 0 ? footer : null,
-      load?.status === 'error' ? h('div', { class: 'tt-steps-retry muted', role: 'status' }, 'Steps couldn’t be loaded. ', button('Try again', () => st.open.replySteps.ensure(m.id, true), { class: 'quietlink' })) : null,
+      load?.status === 'error' ? h('div', { class: 'tt-steps-retry muted', role: 'status' }, 'Steps couldn’t be loaded. ', button('Try again', () => st.open.replySteps.ensure(m.id, true), { class: 'quietlink' }), ' ', askAgentButton({
+        message: 'Steps couldn’t be loaded.',
+        surface: 'thread-steps',
+        action: 'Loading reply steps',
+        inThread: true,
+        thread: st.open?.thread,
+        panel: sidePanel ? 'side' : 'main',
+        variant: 'inline',
+        compact: true,
+      })) : null,
       ...permissions.map(permission), branchLinks(m))
   }
   async function retryTurn(m) {
@@ -1928,6 +1980,17 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function failedTurnLine(m, info) {
     const o = st.open
     const busy = Boolean(o?.retrying || o?.sending)
+    const ask = info.kind !== 'setup' ? askAgentButton({
+      message: [info.summary, info.note].filter(Boolean).join(' '),
+      detail: info.raw || undefined,
+      surface: `thread-turn-${info.kind}`,
+      inThread: true,
+      thread: o?.thread,
+      panel: sidePanel ? 'side' : 'main',
+      avoidEngine: ['limit', 'signin'].includes(info.kind) ? info.engine : null,
+      variant: 'pill',
+      className: 'tt-failed-ask',
+    }) : null
     return h('div', { class: 'exitline tt-system tt-system-failed', key: m.id, 'data-message-id': m.id, 'data-failure': info.kind },
       h('p', { class: 'tt-failed-summary', text: info.summary }),
       info.note ? h('p', { class: 'tt-failed-note', text: info.note }) : null,
@@ -1935,6 +1998,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         info.canSwitchModel ? button('Choose another model', () => openConfiguration(), { class: 'pillbtn tt-failed-model' }) : null,
         info.retryable ? button(o?.retrying === m.persona ? 'Trying again…' : 'Try again', () => retryTurn(m), { class: 'pillbtn tt-failed-retry', disabled: busy }) : null,
         info.action === 'providers' && openSettings ? button('Go to Connections', () => openSettings('providers'), { class: 'pillbtn tt-failed-go' }) : null,
+        ask,
         info.kind !== 'setup' ? h('details', { class: 'tt-failed-details', open: openMessages.has(`failed:${st.open.thread.id}:${m.id}`), ontoggle: (event) => { if (event.currentTarget.isConnected) { if (event.currentTarget.open) openMessages.add(`failed:${st.open.thread.id}:${m.id}`); else openMessages.delete(`failed:${st.open.thread.id}:${m.id}`) } } },
           h('summary', { text: 'Details' }),
           h('pre', { class: 'tt-failed-raw', text: info.raw })) : null))
@@ -2191,7 +2255,15 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           !Object.hasOwn(member, 'model') ? h('p', { class: 'tt-configuration-note', text: 'Model settings need a runtime update.' }) : null)),
           !o.thread.members.length ? h('p', { class: 'tt-configuration-note', text: 'Bring an agent into this thread to choose their provider and model.' }) : null,
           h('div', { class: 'tt-configuration-add' }, ...catalog().filter((a) => !o.thread.members.some((m) => m.persona === a.id)).map((a) => button([icon.plus(12), ` ${a.name}`], () => patch({ add: [a.id] }), { disabled: o.patching, 'aria-label': `Add ${a.name}` }))),
-          o.error ? h('p', { class: 'banner', role: 'alert', text: failureSentence(o.error) }) : null),
+          o.error ? errorBanner({
+            message: failureSentence(o.error),
+            surface: 'thread-config',
+            page: 'Thread › Providers & models',
+            inThread: !o.creating && !o.createFailed && !o.readFailed && o.error !== 'This thread was deleted.',
+            thread: o.thread,
+            panel: sidePanel ? 'side' : 'main',
+            onSent: () => { o.error = ''; o.deleteBlocked = null; closeConfiguration() },
+          }) : null),
         h('div', { class: 'tt-configuration-foot' }, h('span', { role: 'status', text: o.patching ? 'Saving…' : o.configurationSaved ? 'Saved to this thread' : 'Each agent uses their own settings' }), button('Done', closeConfiguration))), { title: 'Providers & models', width: 480, heading: false, anchor: `button[aria-label=${JSON.stringify(conf.returnLabel)}]`, close: closeConfiguration }) ]
   }
   async function deleteThread() {
@@ -2266,7 +2338,15 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           !deleteLocked ? settingsRow({ title: 'Delete thread', lead: h('span', { class: 'icon-tile' }, icon.close(14)), onclick: () => { o.confirmDelete = true; o.focusDelete = true; redraw() }, props: { class: 'setrow tt-danger', disabled: busy } }) : null,
           o.confirmDelete && o.confirmDelete !== 'header' ? h('div', { class: 'tt-delete-confirm', role: 'group', 'aria-label': 'Confirm delete' }, h('p', { text: 'Delete this thread and its conversation? This cannot be undone.' }), button('Keep thread', () => { o.confirmDelete = false; redraw() }), button('Delete permanently', deleteThread, { class: 'pillbtn tt-danger', disabled: busy })) : null),
         renderPluginSurface('details'),
-        o.error ? h('p', { class: 'banner', role: 'alert', text: failureSentence(o.error) }) : null)))
+        o.error ? errorBanner({
+          message: failureSentence(o.error),
+          surface: 'thread-details',
+          page: 'Thread › Details',
+          inThread: !o.creating && !o.createFailed && !o.readFailed && o.error !== 'This thread was deleted.',
+          thread: o.thread,
+          panel: sidePanel ? 'side' : 'main',
+          onSent: () => { o.error = ''; o.deleteBlocked = null; chooseView(null) },
+        }) : null)))
   }
   function emptyThread() {
     return h('div', { class: 'pane-body' }, registry.draw('app.overlay', { slot: 'player' }), emptyState({ object: 'speech', title: 'Good things start here.', body: 'Choose a conversation or start a new thread.' }))
@@ -2397,7 +2477,17 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
             o.loading ? h('div', { class: 'tt-opening-note', role: 'status', text: 'Opening the latest messages…' }) : null,
             o.has_more || o.moreBusy ? h('div', { class: 'tt-history', key: 'history' },
               o.moreBusy ? h('div', { class: 'earlier tt-history-loading', role: 'status', text: 'Loading earlier…' }) : button('Earlier messages', () => earlier(), { class: 'earlier' }),
-              o.historyError ? h('div', { class: 'muted', role: 'status', text: o.historyError }) : null) : null,
+              o.historyError ? h('div', { class: 'muted tt-history-error', role: 'status' }, o.historyError, ' ', askAgentButton({
+                message: o.historyError,
+                surface: 'thread-history',
+                action: 'Loading earlier messages',
+                inThread: true,
+                thread: o.thread,
+                panel: sidePanel ? 'side' : 'main',
+                variant: 'inline',
+                compact: true,
+                onSent: () => { o.historyError = '' },
+              })) : null) : null,
             !o.loading && !messages.length ? emptyConversation({
               title: o.promptTitle || (o.thread.default ? `A new thread with ${name(o.thread.default)}` : 'A thread without an agent'),
               body: o.promptBody || (o.thread.default ? 'Start with a thought. Bring others in with @.' : 'Keep a note here, or tag an agent with @ to start a conversation.'),
@@ -2407,7 +2497,25 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
             agentDraftController.view(o.thread.id))),
         chatDock(h('div', { class: 'tt-composer' },
           listeners,
-          o.error ? h('div', { class: 'banner', role: 'alert' }, o.error, o.createFailed ? button('Try creating again', () => create(o.thread.default, { promptTitle: o.promptTitle, promptBody: o.promptBody, placeholder: o.promptPlaceholder, draft: draft.value, source: o.replyTo?.thread ? o.replyTo : null })) : button('Refresh thread', () => open(o.thread.id))) : null,
+          o.error ? errorBanner({
+            message: o.error,
+            surface: 'thread-banner',
+            page: 'Thread',
+            inThread: !o.creating && !o.createFailed && !o.readFailed && o.error !== 'This thread was deleted.',
+            thread: o.thread,
+            panel: sidePanel ? 'side' : 'main',
+            actions: [
+              o.createFailed
+                ? button('Try creating again', () => create(o.thread.default, { promptTitle: o.promptTitle, promptBody: o.promptBody, placeholder: o.promptPlaceholder, draft: draft.value, source: o.replyTo?.thread ? o.replyTo : null }))
+                : button('Refresh thread', () => open(o.thread.id)),
+            ],
+            onSent: () => {
+              if (!o.createFailed && !o.readFailed && o.error !== 'This thread was deleted.') {
+                o.error = ''
+                o.deleteBlocked = null
+              }
+            },
+          }) : null,
           connectionNotice(o),
           limitNotice(o, defaultMember),
           composingReply(), renderedComposer), compose.hint?.())),
@@ -2632,7 +2740,21 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   function pause() { endRowPress(); clearMenus(); generation++; gesture.reset(); selection.disconnect(); clearReturn(); clearListeningTimers(st.open); clearTaskTimers(st.open); clearTimeout(st.open?.replyHighlightTimer); clearTimeout(st.open?.copyMessageTimer); if (st.open) st.open.copiedMessage = null; authors.disconnect(); st.open?.prose?.stop(); st.open?.replySteps?.watch(null); clearTimeout(awaitTimer); awaitTimer = null; stopStream(); stopList() }
   const uploadPreview = (file, name) => transport('POST', `${path(st.open.thread.id)}/attachments`, { name, size: file.size, type: file.type })
-  return { uploadPreview, st, load, agentDrafts, loadAgentDrafts, refreshAgents() { runtimeAgents = null; redraw() }, preview, open, close, create, list, showArchived, row: threadRow, activityRows, activityFace: t => threadFace(t, 36), activityInfo: t => {
+  function acceptExternalMessage(threadId, message) {
+    if (!message?.id) return
+    if (st.open?.thread.id === threadId) {
+      applyThreadEvent(st.open, { type: 'message.done', message })
+      st.open.atEnd = true
+      const scroller = dom.querySelector?.('.tt-stream')
+      if (scroller) follow.jump?.(scroller)
+      redraw()
+    }
+    const row = st.threads.find((t) => t.id === threadId)
+    if (row) {
+      updateRow({ ...row, last: { id: message.id, author: message.author, at: message.at, text: message.text } })
+    }
+  }
+  return { uploadPreview, acceptExternalMessage, st, load, agentDrafts, loadAgentDrafts, refreshAgents() { runtimeAgents = null; redraw() }, preview, open, close, create, list, showArchived, row: threadRow, activityRows, activityFace: t => threadFace(t, 36), activityInfo: t => {
     const state = threadSubtitle({ ...t, unread: 0 }, name, activityOptions(t))
     const groups = threadActivity(t, activityOptions(t))
     return { status: groups.asking.length ? 'Needs your input' : groups.working.length ? 'Working' : groups.waiting.length ? 'Waiting' : 'Quiet',

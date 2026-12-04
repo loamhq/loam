@@ -7,6 +7,7 @@ import { emptyState } from './empty-state.js'
 import { menuSurface } from './menu-surface.js'
 import { historyBackButton } from './panel-history.js'
 import { AGENT_COLOURS } from './avatar-colours.js'
+import { askAgentButton, errorActions, detectPluginGatewayError, recordErrorEvent } from './error-handoff.js'
 
 export function pluginAppRoot(value) {
   if (typeof value !== 'string' || /[\\\s\u0000-\u001f\u007f]/.test(value)) return null
@@ -110,7 +111,7 @@ export function buildAppThread(threads, agents = []) {
 export function createApps({ registry = createCoreRegistry(), api, redraw, wide, avatar, agentName, newThread,
   openBrowser = url => globalThis.open(url, '_blank', 'noopener,noreferrer'), copy, side = () => null, navigate = null, isCurrent = () => true, leave = null,
   historyButton = () => null, panel = 'main', panelControls = null }) {
-  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', frameError: '', selected: null, copied: false, copyError: '', reload: 0 }
+  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', frameError: '', gatewayError: null, selected: null, copied: false, copyError: '', reload: 0 }
   let request = 0, copyRequest = 0, refreshRequest = 0, returnTo = null, mediaRequest = 0, mediaTimer, pressTimer, press, suppressedURL, suppressedUntil = 0
   async function load({ list = false } = {}) {
     const ticket = ++request
@@ -133,11 +134,11 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     if ((!wide() && !routed && !embeddedPlugin) || !canFrame(app)) return openBrowser(appURL(app.url))
     if (navigate && !routed) return navigate({ kind: 'app', app })
     refreshRequest += 1
-    st.selected = app; st.frameError = ''; st.actionsFor = null; returnTo = node; resetCopy(); redraw()
+    st.selected = app; st.frameError = ''; st.gatewayError = null; st.actionsFor = null; returnTo = node; resetCopy(); redraw()
   }
   function back() {
     refreshRequest += 1
-    st.frameError = ''
+    st.frameError = ''; st.gatewayError = null
     if (leave) return leave()
     st.selected = null; redraw()
     requestAnimationFrame(() => (returnTo?.isConnected ? returnTo : document.querySelector('.apps-row'))?.focus?.())
@@ -157,6 +158,7 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
   }
   async function refresh(app = st.selected, url = app?.url ?? st.selected?.url) {
     st.actionsFor = null
+    st.gatewayError = null
     const unavailable = app && appUnavailable(app)
     const href = app && !unavailable ? appURL(app.url) : null
     if (href) {
@@ -285,7 +287,8 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
       h('button', { class: className, type: 'button', onclick: () => copyLink(app, href) }, icon.copy(16), 'Copy link')]
   }
   function copyStatus() {
-    return h('p', { class: 'apps-copy-status', role: 'status', text: st.copyError || (st.copied ? 'Copied' : '') })
+    if (!st.copyError) return h('p', { class: 'apps-copy-status', role: 'status', text: st.copied ? 'Copied' : '' })
+    return h('p', { class: 'apps-copy-status', role: 'status' }, st.copyError, ' ', askAgentButton({ message: st.copyError, surface: 'apps-copy', page: 'Apps', inThread: false, variant: 'inline', compact: true }))
   }
   function row(app) {
     const unavailable = appUnavailable(app), expiry = expiresSoon(app)
@@ -342,11 +345,54 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
           'aria-haspopup': 'dialog', 'aria-expanded': String(menuOpen), onclick: () => {
             st.actionsFor = menuOpen ? null : url; resetCopy(); redraw()
           } }, icon.dots(18))),
-      app && !unavailable ? h('iframe', { id: `app-embed-${panel}`, class: 'apps-embed', key: `${targetURL}:${st.reload}`, src: targetURL, title: name, referrerpolicy: 'strict-origin-when-cross-origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads' })
-        : h('div', { class: 'apps-empty', role: 'status' },
-          h('p', { text: unavailable ? `${name} · ${unavailable}` : frameError || 'Opening app…' }),
-          unavailable ? h('p', { class: 'note', text: 'Manage this plugin in Settings › Plugins.' })
-            : !app && st.frameError && pluginAppRoot(url) ? h('p', { class: 'note', text: 'Check Apps or Settings › Plugins to see what is installed.' }) : null),
+      app && !unavailable && st.gatewayError?.url !== targetURL ? h('iframe', {
+        id: `app-embed-${panel}`,
+        class: 'apps-embed',
+        key: `${targetURL}:${st.reload}`,
+        src: targetURL,
+        title: name,
+        referrerpolicy: 'strict-origin-when-cross-origin',
+        sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads',
+        onload: event => {
+          if (!sameOrigin(targetURL)) return
+          try {
+            const hit = detectPluginGatewayError(event.currentTarget?.contentDocument)
+            if (hit) {
+              st.gatewayError = { url: targetURL, message: hit.message, status: hit.status }
+              recordErrorEvent({ message: hit.message, surface: 'apps-iframe-gateway', method: 'GET', path: targetURL, status: hit.status, action: `Opening app "${name}" (${targetURL})` })
+              redraw()
+            }
+          } catch { /* Cross-origin document: leave iframe as loaded. */ }
+        },
+        onerror: () => {
+          const message = `${name} could not be loaded.`
+          st.gatewayError = { url: targetURL, message, status: null }
+          recordErrorEvent({ message, surface: 'apps-iframe-error', method: 'GET', path: targetURL, action: `Opening app "${name}" (${targetURL})` })
+          redraw()
+        },
+      })
+        : (() => {
+            const gatewayErr = st.gatewayError?.url === targetURL ? st.gatewayError : null
+            const headline = gatewayErr ? gatewayErr.message : unavailable ? `${name} · ${unavailable}` : frameError || 'Opening app…'
+            const isTransient = !gatewayErr && (unavailable === 'Starting' || unavailable === 'Stopping' || (!unavailable && (!frameError || frameError === 'This app opens in a browser.')))
+            const actions = gatewayErr ? [h('button', { class: 'pillbtn content-mark', type: 'button', text: 'Try again', onclick: () => refresh(app, url) })] : []
+            const actionRow = !isTransient ? errorActions(actions, {
+              message: headline,
+              surface: gatewayErr ? 'apps-iframe-gateway' : 'apps-frame',
+              page: 'Apps',
+              action: `Opening app "${name}" (${targetURL || url})`,
+              request: gatewayErr ? { method: 'GET', path: targetURL, ...(gatewayErr.status ? { status: gatewayErr.status } : {}) } : undefined,
+              isPlugin: Boolean(gatewayErr || app?.kind === 'plugin' || pluginAppRoot(url)),
+              inThread: false,
+              variant: 'pill',
+            }, { className: 'error-actions error-actions-center' }) : null
+            return h('div', { class: 'apps-empty', role: gatewayErr ? 'alert' : 'status', 'data-error-handoff': 'own' },
+              h('p', { text: headline }),
+              gatewayErr ? h('p', { class: 'note', text: 'Manage this plugin in Settings › Plugins.' })
+                : unavailable ? h('p', { class: 'note', text: 'Manage this plugin in Settings › Plugins.' })
+                : !app && st.frameError && pluginAppRoot(url) ? h('p', { class: 'note', text: 'Check Apps or Settings › Plugins to see what is installed.' }) : null,
+              actionRow)
+          })(),
       menuOpen ? menuSurface(h('div', { class: 'popover apps-actions-menu' },
         refreshItem,
         ...(app ? actionItems(app, 'setrow', closeMenu, targetURL) : []),
@@ -372,7 +418,15 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     return h(list ? 'div' : 'main', { class: `apps-page${list ? ' apps-list' : ''}`, key: 'apps', 'aria-label': 'Apps' },
       list ? h('div', { class: 'list-head' }, h('h1', { class: 'display', text: 'Apps' }), collapse) : h('header', { class: 'apps-list-heading' }, h('h1', { class: 'display', text: 'Apps' })),
       h('div', { class: list ? 'scroll apps-list-scroll' : 'apps-catalog' },
-      st.error ? h('div', { class: 'apps-notice', role: 'alert' }, h('p', { text: st.error }), h('button', { class: 'pillbtn content-mark', text: 'Try again', disabled: st.loading, onclick: () => load({ list: true }) })) : null,
+      st.error ? h('div', { class: 'apps-notice', role: 'alert', 'data-error-handoff': 'own' },
+        h('p', { text: st.error }),
+        errorActions([h('button', { class: 'pillbtn content-mark', text: 'Try again', disabled: st.loading, onclick: () => load({ list: true }) })], {
+          message: st.error,
+          surface: 'apps-list',
+          page: 'Apps',
+          inThread: false,
+          variant: 'pill',
+        })) : null,
       !st.loaded && st.loading ? h('p', { class: 'muted', role: 'status', text: 'Loading apps…' }) : null,
       ...registry.draw('apps.source', { apps: st.apps, row, open, defaultView: (source, title) => {
         const apps = st.apps.filter(app => app.source === source)

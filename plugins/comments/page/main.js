@@ -191,6 +191,7 @@ export function activate(loam) {
         api,
         doc,
         face,
+        askAgent: loam.ui.askAgentButton ?? null,
         projection: remote ? null : entry.file.projection,
         history: !remote,
         headEnd: () => (remote ? [] : drawHeaderActions(entry)),
@@ -340,6 +341,7 @@ export function activate(loam) {
     entry.panel = createCommentsPanel({
       api,
       face,
+      askAgent: loam.ui.askAgentButton ?? null,
       readOnly: !remote && file.root !== 'vault',
       onCount: (open) => {
         if (entry.count !== open) {

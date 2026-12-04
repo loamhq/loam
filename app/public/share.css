@@ -290,6 +290,17 @@ html, body {
   color: var(--paper-raised-ink);
 }
 
+.share-ask-btn {
+  cursor: pointer;
+  font: inherit;
+  border: 1px solid var(--paper-rule-strong, var(--paper-rule));
+}
+
+.share-error .share-ask-btn {
+  display: inline-block;
+  margin-top: 8px;
+}
+
 @media (min-width: 640px) {
   .share-card {
     padding: 28px 26px 24px;

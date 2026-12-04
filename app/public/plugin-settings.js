@@ -7,6 +7,7 @@ import { themeImageURL, themeImagePosition } from './theme-image.js'
 import { listingAddress, personalUpdate, skippedUpdate } from './market-card.js'
 import { settingsRow } from './chat-ui.js'
 import { modelLabel, providerDisplayName } from './providers.js'
+import { askAgentButton, errorActions } from './error-handoff.js'
 const label = id => ({ 'core.message': 'the message bubble', 'core.thread-list': 'the thread list', 'core.composer': 'the composer', 'core.files.viewer': 'the Files viewer', 'core.files.editor': 'the Files editor', 'core.rail': 'the navigation rail', 'core.activity': 'Activity', 'core.apps': 'Apps', 'core.settings': 'Settings' }[id] ?? id)
 const ORIGINS = { loam: 'Built into Loam', market: 'From the Market', yours: 'Made by you', link: 'From a link' }
 const UNREVIEWED = 'Unreviewed by Loam'
@@ -272,7 +273,16 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       service.state === 'failing' ? h('div', { class: 'plugin-service-failure' },
         h('details', { key: `log:${row.key}`, open: st.logs.has(row.key), ontoggle: event => { if (event.currentTarget.isConnected) event.currentTarget.open ? st.logs.add(row.key) : st.logs.delete(row.key) } },
           h('summary', { text: 'Recent log' }), h('pre', { text: Array.isArray(log) ? log.join('\n') : log || 'No log lines available.' })),
-        button(st.restarting === row.id ? 'Restarting…' : 'Restart', () => restart(row), 'pillbtn content-mark', { disabled: st.restarting !== null, 'aria-label': `Restart ${row.name || row.id}` })) : null,
+        errorActions([button(st.restarting === row.id ? 'Restarting…' : 'Restart', () => restart(row), 'pillbtn content-mark', { disabled: st.restarting !== null, 'aria-label': `Restart ${row.name || row.id}` })], {
+          message: `${row.name || row.id} server is failing.`,
+          detail: (Array.isArray(log) ? log.slice(-15).join('\n') : String(log || '').slice(-1200)) || undefined,
+          surface: 'plugin-service',
+          page: 'Settings › Plugins',
+          action: `Viewing plugin "${row.name || row.id}"`,
+          isPlugin: true,
+          inThread: false,
+          variant: 'pill',
+        })) : null,
       st.serviceError?.id === row.id ? notice(st.serviceError.message) : null)
   }
   // The row's files URL belongs to the broker. Browser assets use the app's relay.
@@ -402,7 +412,8 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
         showcase.view({ key: `plugin-${row.id}`, look: row.id, name: row.name || row.id,
           options: (installed || row).options ?? [], palette: row.palette ?? [], from: 'installed', settings }),
         settings && status.error ? h('div', { class: 'appearance-status err', role: 'status' }, status.error,
-          button('Try again', () => status.saving ? theme.save() : theme.refresh(), 'quietlink')) : null]
+          button('Try again', () => status.saving ? theme.save() : theme.refresh(), 'quietlink'),
+          askAgentButton({ message: status.error, surface: 'plugin-theme-settings', page: 'Settings › Plugins', isPlugin: true, inThread: false, variant: 'inline', compact: true })) : null]
     }
     const file = rel => `/api/plugins/${encodeURIComponent(row.id)}/files/${String(rel).split('/').map(encodeURIComponent).join('/')}`
     const shots = (row.screenshots ?? []).map(sh => ({ caption: sh.caption, src: file(sh.src), src_dark: sh.src_dark ? file(sh.src_dark) : null }))

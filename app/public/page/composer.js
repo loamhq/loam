@@ -6,6 +6,7 @@ import { removeAttachment, bytes, uploading, stored, heldFiles, isVideoName } fr
 import { formatBytes, formatRate, formatEta } from "../uploads.js"
 import { loginView, videoAttachmentHint } from "../providers.js"
 import { menuSurface } from "../menu-surface.js"
+import { askAgentButton } from "../error-handoff.js"
 
 // Mounted once. Cross-module state and operations are explicit host services.
 export function mount(host) {
@@ -341,7 +342,9 @@ function attachStrip() {
             ? h('div', { class: 'upload-track', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) },
                 h('div', { class: `upload-fill${reconnecting ? ' reconnecting' : ''}${paused ? ' paused' : ''}`, style: { width: `${pct}%` } }))
             : null,
-          h('span', { class: 'attachment-chip-sub', role: item.error || done || reconnecting || paused ? 'status' : null, text: resumableChipSub(item, loaded, total, pct) }),
+          h('span', { class: 'attachment-chip-sub', role: item.error || done || reconnecting || paused ? 'status' : null },
+            resumableChipSub(item, loaded, total, pct),
+            item.error ? [' ', askAgentButton({ message: item.error, surface: 'thread-attachment', action: `Attaching "${item.name}"`, inThread: true, thread: activeThread()?.thread, panel: host.panelId, variant: 'inline', compact: true })] : null),
         )
       }
       return h(
@@ -352,7 +355,9 @@ function attachStrip() {
           'span',
           { class: 'attachment-chip-who' },
           h('span', { class: 'attachment-chip-name', text: item.name }),
-          h('span', { class: 'attachment-chip-sub', role: item.error ? 'status' : null, text: chipSub(item) }),
+          h('span', { class: 'attachment-chip-sub', role: item.error ? 'status' : null },
+            chipSub(item),
+            item.error ? [' ', askAgentButton({ message: item.error, surface: 'thread-attachment', action: `Attaching "${item.name}"`, inThread: true, thread: activeThread()?.thread, panel: host.panelId, variant: 'inline', compact: true })] : null),
         ),
         h(
           'button',

@@ -7,6 +7,7 @@ import { formatDate, formatTime } from './time.js'
 import { segmentedControl } from './chat-ui.js'
 import { authenticatedFetch as fetch } from './auth.js'
 import { agentName } from './sessions.js'
+import { askAgentButton, errorBanner, errorActions } from './error-handoff.js'
 // Files: the vault and the agents' spaces, browsed,
 // read and edited through the host.
 //
@@ -2020,6 +2021,10 @@ function renameField(files, resource, slot, { compact = false, live = false } = 
   s.cancelBtn.disabled = s.busy
   s.help.textContent = s.busy ? 'Renaming…' : 'Enter to save · Esc to cancel'
   s.errorNode.textContent = s.error
+  if (s.error) {
+    const ask = askAgentButton({ message: s.error, surface: 'files-rename', page: 'Files', action: `Renaming "${resource.name}"`, inThread: false, variant: 'inline', compact: true })
+    if (ask) s.errorNode.append(document.createTextNode(' '), ask)
+  }
   s.form.setAttribute('aria-busy', String(s.busy))
   s.form.className = `fs-rename-form fs-rename-${slot}${compact ? ' fs-rename-compact' : ''}`
   return live ? s.form : kept(s.form)
@@ -2635,12 +2640,21 @@ export function folderView(files, { go, wide, collapse = null, historyBack = nul
 
 function notFoundBox({ kind = 'folder', wide = false, go = null, files = null }) {
   const back = () => (go ? go('vault', '', { isFile: false }) : files?.show?.('vault', ''))
+  const backBtn = h('button', { type: 'button', class: 'pillbtn secondary fs-notfound-back', text: 'Back to Your files', onclick: back })
+  const askBtn = askAgentButton({
+    message: `Not found. This ${kind === 'file' ? 'file' : 'folder'} isn’t there. It may have moved, or the address may be wrong.`,
+    status: 404,
+    surface: 'files-not-found',
+    page: 'Files',
+    inThread: false,
+    variant: 'pill',
+  })
   return emptyState({
     object: kind === 'file' ? 'page' : 'folder',
     size: wide ? 'small' : 'pane',
     title: 'Not found',
     body: 'This file or folder isn’t there. It may have moved, or the address may be wrong.',
-    action: h('button', { type: 'button', class: 'pillbtn secondary fs-notfound-back', text: 'Back to Your files', onclick: back }),
+    action: askBtn ? h('div', { class: 'error-actions error-actions-center' }, backBtn, askBtn) : backBtn,
     props: { class: 'fs-notfound', role: 'status' },
   })
 }
@@ -2649,13 +2663,23 @@ function notFoundBox({ kind = 'folder', wide = false, go = null, files = null })
 // by the viewer with its own actions, rather than exposing transport wording.
 function errorBox(message, status, retry, extra = null) {
   const lead = status === 401 ? 'The host would not let this page in.' : status === 403 ? 'The host does not allow this here.' : status === 404 ? 'Not found.' : status === 503 ? 'Files is not available from the host right now.' : null
+  const text = message || 'Something went wrong.'
+  const actions = retry ? [h('button', { class: 'pillbtn', text: 'Try again', onclick: retry })] : []
+  const ask = askAgentButton({
+    message: lead ? `${lead} ${text}` : text,
+    status: typeof status === 'number' ? status : null,
+    surface: 'files-error',
+    page: 'Files',
+    inThread: false,
+    variant: 'banner',
+  })
   return h(
     'div',
-    { class: 'banner banner-retry', role: 'alert' },
+    { class: 'banner banner-retry', role: 'alert', 'data-error-handoff': 'own' },
     lead ? h('div', { class: 'fs-errlead', text: lead }) : null,
-    h('div', { text: message || 'Something went wrong.' }),
+    h('div', { text }),
     extra,
-    retry ? h('button', { class: 'pillbtn', text: 'Try again', onclick: retry }) : null,
+    actions.length || ask ? h('div', { class: 'banner-actions' }, ...actions, ask) : null,
   )
 }
 
@@ -2886,6 +2910,7 @@ function builtinFileView(files, { close, closeLabel, historyBack = null, wide, s
       h('span', { class: 'fs-chip', text: `${tileOf(name).label} file` }),
       f.blobError ? h('div', { class: 'fs-quiet', text: f.blobError }) : null,
       f.caps.download ? downloadButton(f) : h('div', { class: 'fs-quiet', text: 'The host does not offer this file for download.' }),
+      f.blobError ? askAgentButton({ message: f.blobError, surface: 'files-media', page: 'Files', action: `Opening "${name}"`, inThread: false, variant: 'pill' }) : null,
     )
   else if (f.mode === 'preview' && f.view === 'markdown')
     body = h(
@@ -2898,7 +2923,7 @@ function builtinFileView(files, { close, closeLabel, historyBack = null, wide, s
       'div',
       { class: 'fs-htmlframe' },
       h('iframe', { class: 'fs-iframe', key: `html:${f.liveUrl ?? 'static'}:${f.liveReload ?? 0}:${f.revision}`, sandbox: f.liveUrl ? 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads' : '', referrerpolicy: 'no-referrer', title: `Preview of ${name}`, src: f.liveUrl ?? `${previewHref(f.root, f.path)}&rev=${encodeURIComponent(f.revision ?? '')}` }),
-      f.liveError ? h('div', { class: 'fs-note', role: 'status', text: `${f.liveError} Showing a static preview.` }) : null,
+      f.liveError ? h('div', { class: 'fs-note', role: 'status' }, `${f.liveError} Showing a static preview.`, ' ', askAgentButton({ message: `${f.liveError} Showing a static preview.`, surface: 'files-live-preview', page: 'Files', action: `Opening live preview of "${name}"`, inThread: false, isPlugin: true, variant: 'inline', compact: true })) : null,
       changed ? h('div', { class: 'fs-note', text: 'This is the saved version. Save to see your changes here.' }) : null,
     )
   else body = h('div', { class: `fs-editwrap${take ? ' taking' : ''}` }, field(f, { readOnly: !editable, mono: f.view !== 'markdown' }), take, wide ? null : tools)
@@ -2921,9 +2946,18 @@ function builtinFileView(files, { close, closeLabel, historyBack = null, wide, s
     notice,
     f.schedule && !changed && !f.saving ? h('div', { class: `fs-schedule-save${['broken', 'refused'].includes(f.schedule.state) ? ' bad' : ''}`, role: 'status' },
       h('p', { text: f.schedule.state === 'live' ? `Saved · runs ${f.schedule.words}` : `Saved · ${f.schedule.state_words}` }),
-      f.schedule.problem?.line ? h('code', { text: `Line ${f.schedule.problem.line} · ${f.schedule.problem.text}` }) : null) : null,
+      f.schedule.problem?.line ? h('code', { text: `Line ${f.schedule.problem.line} · ${f.schedule.problem.text}` }) : null,
+      ['broken', 'refused'].includes(f.schedule.state) ? askAgentButton({
+        message: `Saved · ${f.schedule.state_words}`,
+        detail: f.schedule.problem?.line ? `Line ${f.schedule.problem.line} · ${f.schedule.problem.text}` : undefined,
+        surface: 'files-schedule',
+        page: 'Files',
+        action: `Saving schedule "${name}"`,
+        inThread: false,
+        variant: 'inline',
+      }) : null) : null,
     f.conflict ? conflictBox(files, f) : null,
-    f.failed && f.flash ? h('div', { class: 'banner banner-retry', role: 'alert', text: f.flash }) : null,
+    f.failed && f.flash ? errorBanner({ message: f.flash, className: 'banner banner-retry', surface: 'files-save', page: 'Files', action: `Saving "${name}"`, inThread: false }) : null,
     body,
   ]
 
@@ -2975,7 +3009,11 @@ export function fitPreviewTables(root) {
 
 // What a link that went nowhere said, where the person is.
 function noticeLine(files) {
-  return files.st.notice && files.st.sheet?.kind !== 'resource' ? h('div', { class: 'listnotice inline', role: 'status', text: files.st.notice }) : null
+  if (!files.st.notice || files.st.sheet?.kind === 'resource') return null
+  const text = files.st.notice
+  if (text === FILES_LOCATION_HIDDEN) return h('div', { class: 'listnotice inline', role: 'status', text })
+  const ask = askAgentButton({ message: text, surface: 'files-notice', page: 'Files', inThread: false, variant: 'inline', onSent: () => { files.st.notice = '' } })
+  return h('div', { class: 'listnotice inline', role: 'status' }, h('span', { class: 'listnotice-text', text }), ask)
 }
 
 // A save the host refused because the file moved under it — the vault's sync,
@@ -2987,7 +3025,7 @@ function conflictBox(files, f) {
   const c = f.conflict
   return h(
     'div',
-    { class: 'banner banner-retry fs-conflict', role: 'alert' },
+    { class: 'banner banner-retry fs-conflict', role: 'alert', 'data-error-handoff': 'own' },
     h('div', { class: 'fs-errlead', text: 'This note changed on the host since you opened it.' }),
     h('div', { text: 'Your edit is kept here and has not been saved. Keep yours to write it over the newer version, or take theirs to drop your edit and read what is there now.' }),
     c.message ? h('div', { class: 'fs-hostline', text: c.message }) : null,
@@ -2996,6 +3034,16 @@ function conflictBox(files, f) {
       { class: 'fs-actions' },
       c.current ? h('button', { class: 'primary fs-keepmine', disabled: f.saving, text: f.saving ? 'Saving…' : 'Keep mine', onclick: () => files.save({ over: c.current }) }) : null,
       h('button', { class: 'pillbtn fs-taketheirs', disabled: f.saving, text: 'Take theirs', onclick: () => files.reload() }),
+      askAgentButton({
+        message: 'This note changed on the host since you opened it.',
+        detail: c.message || undefined,
+        status: 409,
+        surface: 'files-conflict',
+        page: 'Files',
+        action: `Saving "${nameOf(f.path)}"`,
+        inThread: false,
+        variant: 'banner',
+      }),
     ),
   )
 }
@@ -3066,6 +3114,10 @@ function uploadRow(files, item, close) {
   if (item.state === 'failed' && item.retry) {
     actions.push(h('button', { class: 'pillbtn content-mark fs-retry', type: 'button', text: 'Retry', onclick: () => { files.retryUpload(item); close.redraw?.() } }))
   }
+  if (item.state === 'failed' && item.error) {
+    const ask = askAgentButton({ message: item.error, surface: 'files-upload', page: 'Files', action: `Uploading "${name}"`, inThread: false, variant: 'inline', compact: true })
+    if (ask) actions.push(ask)
+  }
   return h(
     'div',
     { class: `sheetrow fs-uploading${item.state === 'failed' ? ' failed' : ''}${item.resumable ? ' resumable' : ''}`, key },
@@ -3107,7 +3159,8 @@ export function addSheet(files, { close, nameField, nameValue = () => nameField.
               h('div', { class: 'icon-tile fs-foldertile' }, icon.folder(16)),
               h('span', { text: f.name }), icon.chevronRight(10))))
           : h('div', { class: 'fs-quiet', text: 'No subfolders here.' }),
-      s.error ? h('p', { class: 'fs-delete-error', role: 'alert', text: s.error }) : null,
+      s.error ? h('p', { class: 'fs-delete-error', role: 'alert', 'data-error-handoff': 'own', text: s.error }) : null,
+      s.error ? askAgentButton({ message: s.error, surface: 'files-move', page: 'Files', inThread: false, variant: 'quiet', onSent: close }) : null,
       h('div', { class: 'fs-actions fs-move-actions', 'aria-busy': String(s.busy) },
         h('button', { class: 'pillbtn', type: 'button', disabled: s.busy, text: 'Cancel', onclick: close }),
         h('button', { class: 'pillbtn primary fs-move-submit', type: 'button', disabled: s.busy || same, text: s.busy ? 'Moving…' : 'Move here', onclick: files.confirmMove })),
@@ -3118,7 +3171,8 @@ export function addSheet(files, { close, nameField, nameValue = () => nameField.
       h('h2', { class: 'display sheettitle', text: 'Delete file?' }),
       h('p', { class: 'fs-delete-copy' }, h('strong', { text: s.name }), ' will be moved to trash.'),
       s.dirty ? h('p', { class: 'fs-delete-copy', text: 'Unsaved changes will be discarded.' }) : null,
-      s.error ? h('p', { class: 'fs-delete-error', role: 'alert', text: s.error }) : null,
+      s.error ? h('p', { class: 'fs-delete-error', role: 'alert', 'data-error-handoff': 'own', text: s.error }) : null,
+      s.error ? askAgentButton({ message: s.error, surface: 'files-delete', page: 'Files', inThread: false, variant: 'quiet', onSent: close }) : null,
       h('div', { class: 'fs-actions fs-delete-actions', 'aria-busy': String(s.busy) },
         h('button', { class: 'pillbtn', type: 'button', disabled: s.busy, text: 'Cancel', onclick: close }),
         h('button', { class: 'pillbtn primary fs-delete-submit', type: 'button', disabled: s.busy, text: s.busy ? 'Deleting…' : 'Delete file', onclick: files.confirmDelete }),
@@ -3182,7 +3236,7 @@ export function addSheet(files, { close, nameField, nameValue = () => nameField.
       } }, icon.send(18), h('span', { text: archiveMatch?.busy ? 'Preparing zip…' : 'Download as zip' })) : null,
       s.resource ? h('button', { class: 'sheetrow fs-menu-copy', disabled: !s.resource.shareLink, onclick: () => files.copyLink(s.resource) }, icon.link(18), h('span', { text: copyLinkLabel(s.resource) })) : null,
       archiveMatch?.error ? h('div', { class: 'listnotice inline', role: 'alert', text: archiveMatch.error }) : null,
-      s.resource && files.st.notice ? h('div', { class: 'listnotice inline', role: 'status', text: files.st.notice }) : null,
+      s.resource && files.st.notice ? h('div', { class: 'listnotice inline', role: 'status' }, h('span', { class: 'listnotice-text', text: files.st.notice }), askAgentButton({ message: files.st.notice, surface: 'files-notice', page: 'Files', inThread: false, variant: 'inline', compact: true })) : null,
       h(
         'button',
         { class: 'sheetrow fs-shortcuttoggle fs-pintoggle', onclick: () => { s.toggle(); files.st.sheet = null; close.redraw?.() } },

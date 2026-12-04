@@ -435,3 +435,42 @@
 .video-chip .attachment-chip-sub { white-space: normal; }
 
 .reviewer-document { padding: 0 1rem 1rem; overflow-wrap: anywhere; }
+
+/* Thread error banner sizing & calm error-handoff message card */
+.tt-composer > .banner { width: calc(100% - 24px); max-width: 760px; margin: 0 auto 10px; }
+.desk .tt-composer > .banner { width: 100%; }
+.tt-send-status { flex-wrap: wrap; gap: 4px 10px; }
+.tt-history-error { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; }
+.tt-failed-ask { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+
+.tt-handoff-wrap { align-items: flex-end; max-width: min(480px, 100%); }
+.tt-error-handoff {
+  display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  max-width: 100%; padding: 9px 14px 8px; border-radius: 16px;
+  background: var(--paper-raised); border: 1px solid var(--paper-rule);
+  color: var(--paper-ink-2); font-size: 13.5px; line-height: 1.4;
+}
+.tt-handoff-label { color: var(--paper-ink); font-weight: 500; overflow-wrap: anywhere; }
+.tt-handoff-details { width: 100%; font-size: 12.5px; color: var(--paper-ink-3); }
+.tt-handoff-summary {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 28px; cursor: pointer; user-select: none; padding: 1px 0;
+  list-style: none; color: var(--paper-ink-2); font-weight: 500;
+}
+.tt-handoff-summary::-webkit-details-marker { display: none; }
+.tt-handoff-summary::marker { content: ''; }
+.tt-handoff-summary::before {
+  content: '›'; display: inline-block; font-size: 14px; line-height: 1;
+  color: var(--paper-ink-3); transition: transform var(--motion-fast) var(--ease-standard);
+}
+.tt-handoff-details[open] > .tt-handoff-summary::before { transform: rotate(90deg); }
+.tt-handoff-summary:focus-visible { outline: 2px solid var(--signal-crema); outline-offset: 2px; border-radius: 4px; }
+.tt-handoff-facts {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px;
+  margin: 5px 0 3px; padding: 9px 12px; border-radius: 10px;
+  background: var(--paper-page); border: 1px solid var(--paper-rule);
+  font-size: 12px; line-height: 1.45; text-align: left;
+}
+.tt-handoff-facts dt { color: var(--paper-ink-3); font-weight: 600; white-space: nowrap; }
+.tt-handoff-facts dd { margin: 0; color: var(--paper-ink-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+.tt-handoff-facts dd.mono { font-family: var(--font-mono); font-size: 11.5px; }

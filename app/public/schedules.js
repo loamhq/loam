@@ -4,6 +4,7 @@ import { formatDate, formatTime } from './time.js'
 import { segmentedControl } from './chat-ui.js'
 import { h } from './ui.js'
 import { emptyState } from './empty-state.js'
+import { errorActions } from './error-handoff.js'
 
 const encode = encodeURIComponent
 const pathOf = (agent, name) => `/schedules/${encode(agent)}${name === undefined ? '' : `/${encode(name)}`}`
@@ -154,7 +155,9 @@ export function schedulePanel(controller, agentName) {
   const rows = [...st.rows].sort((a, b) => Number(b.kind === 'reflection') - Number(a.kind === 'reflection'))
   return h('section', { class: 'schedules', 'aria-label': `${agentName} schedules`, 'aria-busy': String(st.loading) },
     st.loading ? h('p', { class: 'muted', role: 'status', text: 'Loading schedules…' }) : null,
-    st.error ? h('div', {}, h('p', { class: 'schedule-error', role: 'alert', text: st.error }), h('button', { class: 'pillbtn schedule-button content-mark', text: 'Try again', onclick: () => controller.load(st.agent, { seen: true }) })) : null,
+    st.error ? h('div', {},
+      h('p', { class: 'schedule-error', role: 'alert', 'data-error-handoff': 'own', text: st.error }),
+      errorActions([h('button', { class: 'pillbtn schedule-button content-mark', text: 'Try again', onclick: () => controller.load(st.agent, { seen: true }) })], { message: st.error, surface: 'schedules', page: 'Schedules', inThread: false, variant: 'pill' })) : null,
     h('div', { class: 'schedule-card' }, ...rows.map((row) => {
       const reason = runReason(row)
       return h('article', { class: `schedule-item ${row.state || ''}`, key: row.name },

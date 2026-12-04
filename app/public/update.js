@@ -1,5 +1,6 @@
 import { h } from './ui.js'
 import { formatDateTime } from './time.js'
+import { askAgentButton } from './error-handoff.js'
 
 export const updateInProgress = run => ['starting', 'running'].includes(run?.outcome)
 const outcomes = { starting: 'Getting ready…', running: 'Updating Loam…', applied: 'Update finished', 'rolled-back': 'Previous version restored', refused: 'Nothing changed', failed: 'The update couldn’t finish', interrupted: 'The update was interrupted' }
@@ -170,7 +171,7 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
         pausedNote ? h('div', { class: 'setrow update-auto-note', role: 'status' },
           h('div', { class: 'setrow-who' },
             h('div', { class: 'setrow-title', text: pausedNote.title }),
-            h('div', { class: 'setrow-sub', text: pausedNote.body }))) : null,
+            h('div', { class: 'setrow-sub' }, pausedNote.body, ' ', askAgentButton({ message: `${pausedNote.title}. ${pausedNote.body}`, surface: 'settings-update-paused', page: 'Settings › About Loam', inThread: false, variant: 'inline' })))) : null,
         st.autoError ? h('div', { class: 'setrow update-auto-error', role: 'alert' },
           h('div', { class: 'setrow-who' },
             h('div', { class: 'setrow-sub', text: st.autoError }))) : null),
@@ -192,8 +193,19 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
         h('p', { text: 'You’ve changed files in System/Loam. Updating replaces them with the release’s copies. Your versions are backed up so your agent can help recover anything you want to keep.' }),
         libraryView(st.review),
         h('div', { class: 'update-actions' }, button('Cancel', () => { st.review = null; changed() }, false, locked), button('Back up and update', () => begin('apply', true), true, locked))) : null,
-      problem ? h('div', { class: 'card update-problem', role: 'status' }, h('p', { text: problem }), refusal ? h('p', { class: 'note', text: 'Your agent can help you with this.' }) : null,
-        refusal?.files?.length ? h('ul', {}, refusal.files.map(file => h('li', { text: file }))) : null) : null,
+      problem ? h('div', { class: 'card update-problem', role: 'status' },
+        h('p', { text: problem }),
+        refusal ? h('p', { class: 'note', text: 'Your agent can help you with this.' }) : null,
+        refusal?.files?.length ? h('ul', {}, refusal.files.map(file => h('li', { text: file }))) : null,
+        askAgentButton({
+          message: problem,
+          detail: refusal?.files?.length ? `Files: ${refusal.files.join(', ')}` : undefined,
+          surface: 'settings-update',
+          page: 'Settings › About Loam',
+          isPlugin: true,
+          inThread: false,
+          variant: 'pill',
+        })) : null,
       run ? h('section', { class: 'card update-progress', 'aria-label': 'Update progress' },
         h('h3', { role: 'status', text: outcomes[run.outcome] ?? run.outcome }),
         run.to_version ? h('p', { class: 'note', text: `${run.from_version || 'Earlier version'} → ${run.to_version}` }) : null,
@@ -201,6 +213,14 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
         run.message ? h('p', { text: run.message }) : null,
         run.outcome === 'failed' ? h('p', { class: 'note', text: run.rolled_back ? 'Your previous version was restored. Your agent can help with the failed step.' : 'Your agent can help you finish or restore the previous version.' }) : null,
         run.outcome === 'interrupted' ? h('p', { class: 'note', text: 'You can restore the previous version below.' }) : null,
+        !active && !st.reconnecting && ['failed', 'interrupted', 'refused'].includes(run.outcome) ? askAgentButton({
+          message: [outcomes[run.outcome] ?? run.outcome, run.message].filter(Boolean).join(': '),
+          detail: (run.steps ?? []).filter(s => ['failed', 'refused'].includes(s.status)).map(s => [s.words, s.detail].filter(Boolean).join(' — ')).join('\n') || undefined,
+          surface: 'settings-update-run',
+          page: 'Settings › About Loam',
+          inThread: false,
+          variant: 'pill',
+        }) : null,
         active && run.steps?.length ? h('ol', { class: 'update-steps' }, run.steps.map(step => h('li', { class: `update-step ${step.status}` },
           h('span', { class: 'update-step-state', text: step.status === 'done' ? '✓' : step.status === 'running' ? '…' : '·', 'aria-hidden': 'true' }),
           h('div', {}, h('div', { text: step.words }), h('span', { class: 'note', text: step.status }))))) : null,

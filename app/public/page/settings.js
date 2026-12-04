@@ -24,6 +24,7 @@ import { SIZE_MIN, SIZE_MAX, SIZE_STEP, SIZE_DEFAULT, stepSize } from '../scale.
 import { installation, INSTALLATION_DEFAULTS } from '../installation.js'
 import { MAKERS_SITE, MAKERS_EMAIL, makersSiteName } from '../makers.js'
 import { copyText } from '../clipboard.js'
+import { askAgentButton, errorActions } from '../error-handoff.js'
 
 // The Loam's own domain when configured (never the placeholder default).
 export function accountDomain(install = installation()) {
@@ -255,7 +256,7 @@ function settingsAccount({ back = true, sheet = null } = {}) {
                 'aria-label': makersCopy.copied ? `Copied ${MAKERS_EMAIL}` : `Copy ${MAKERS_EMAIL}`,
                 onclick: copyMakersEmail,
               }, makersCopy.copied ? icon.check(15) : icon.copy(15), makersCopy.copied ? 'Copied' : 'Copy')),
-            makersCopy.failed ? h('p', { class: 'reason', role: 'status', text: 'Couldn’t copy the address. Tap it to email or select it.' }) : null)))),
+            makersCopy.failed ? h('p', { class: 'reason', role: 'status' }, 'Couldn’t copy the address. Tap it to email or select it.', ' ', askAgentButton({ message: 'Couldn’t copy the address. Tap it to email or select it.', surface: 'settings-account-copy', page: 'Settings › Account', inThread: false, variant: 'inline', compact: true })) : null)))),
   ]
 }
 
@@ -284,7 +285,9 @@ function settingsAbout({ back = true } = {}) {
               h('div', { class: 'note about-fact-note', text: 'Resource counts only — never messages, files or agent names.' }))
           : h('dd', { text: value }),
       ]))
-        : h('p', { class: 'note', role: 'status', text: server.failed ? 'This server’s details couldn’t be read.' : 'Reading this server…' }))]
+        : server.failed
+          ? h('p', { class: 'note', role: 'status' }, 'This server’s details couldn’t be read.', ' ', askAgentButton({ message: 'This server’s details couldn’t be read.', surface: 'settings-about-server', page: 'Settings › About Loam', inThread: false, variant: 'inline', compact: true }))
+          : h('p', { class: 'note', role: 'status', text: 'Reading this server…' }))]
 }
 
 const githubAccounts = createGithubAccounts({ state: () => host.state.github, api: (...args) => host.api(...args), changed: () => host.schedule(), reload: () => host.loadGithub() })
@@ -340,7 +343,8 @@ function settingsAppearance({ back = true } = {}) {
     : status.sizeLocalOnly ? 'Size saved on this device until the host supports 60%–200%.'
       : 'Sun saved on this device until the host supports it.'
   const feedback = h('div', { class: `appearance-status${status.error ? ' err' : ''}`, role: 'status' }, status.error || (status.saving ? 'Saving…' : status.localOnly ? localNotice : 'Changes saved'),
-    status.error ? h('button', { class: 'quietlink', type: 'button', text: 'Try again', onclick: () => status.saving ? host.theme.save() : host.theme.refresh() }) : null)
+    status.error ? h('button', { class: 'quietlink', type: 'button', text: 'Try again', onclick: () => status.saving ? host.theme.save() : host.theme.refresh() }) : null,
+    status.error ? askAgentButton({ message: status.error, surface: 'settings-appearance', page: 'Settings › Appearance', inThread: false, variant: 'inline', compact: true }) : null)
   return [
     back ? settingsBack('Settings', 'root') : null,
     settingsHead('Appearance', 'Theme and mode sync across devices. Phone and desktop keep their own size and Sun transition.'),
@@ -639,7 +643,9 @@ function settingsAgents({ back = true } = {}) {
       onclick: () => detail('agent', agent.id) })) : h('p', { class: 'note profile-empty', text: host.state.agentsReady ? 'No agents are available yet.' : 'Agents could not be loaded.' })),
     attentionRow(st),
     st.directoryLoading ? h('p', { class: 'note', role: 'status', text: 'Loading system…' }) : null,
-    st.directoryError ? h('div', {}, h('p', { class: 'schedule-error', role: 'alert', text: st.directoryError }), h('button', { class: 'pillbtn', text: 'Try again', onclick: () => host.settingsProfiles.directory() })) : null,
+    st.directoryError ? h('div', {},
+      h('p', { class: 'schedule-error', role: 'alert', 'data-error-handoff': 'own', text: st.directoryError }),
+      errorActions([h('button', { class: 'pillbtn', text: 'Try again', onclick: () => host.settingsProfiles.directory() })], { message: st.directoryError, surface: 'settings-agents', page: 'Settings › Agents', inThread: false, variant: 'pill' })) : null,
     systemRows.length ? h('section', { class: 'profile-group profile-group-system', 'aria-label': 'System' },
       h('h3', { class: 'kicker', text: 'System' }),
       h('details', { class: 'profile-system-help', open: Boolean(host.state.sheet?.systemHelp),
@@ -664,7 +670,7 @@ function settingsProviders({ back = true, heading = true, footnote = true } = {}
     // page it is fixed on.
     ...(host.state.agentAvailability?.agents_can_run === false ? [] : host.state.providers.map((p) => host.loginNotice(p.id)).filter(Boolean)),
     rows.length === 0
-      ? h('div', { class: 'reason', text: 'Providers could not be loaded. Try reopening Settings.' })
+      ? h('div', { class: 'reason' }, 'Providers could not be loaded. Try reopening Settings.', ' ', askAgentButton({ message: 'Providers could not be loaded. Try reopening Settings.', surface: 'settings-providers', page: 'Settings › Connections', inThread: false, variant: 'inline', compact: true }))
       : h(
           'div',
           { class: 'rows' },
@@ -971,6 +977,7 @@ function githubAccountCard(account) {
     own.user?.login ? h('div', { class: 'ghline note', text: `Signed in as ${own.user.login}` }) : null,
     renewal && !own.health?.last_error ? h('div', { class: 'note ghquiet', text: `Sign in again by ${renewal}` }) : null,
     own.health?.last_error ? h('div', { class: 'note ghquiet warn', text: own.health.last_error }) : null,
+    own.health?.last_error ? askAgentButton({ message: own.health.last_error, surface: 'settings-github-health', page: 'Settings › Connections › GitHub', isPlugin: true, inThread: false, variant: 'quiet' }) : null,
     ...githubOutcome(account.org || 'github'),
     h('div', { class: 'ghpills' }, ...view.actions.filter(action => !['refresh', 'disconnect'].includes(action)).map(action => h('button', {
       class: 'pillbtn content-mark ghpill', text: GH_PILLS[action].label, disabled: host.state.github.busy !== null,
@@ -986,9 +993,10 @@ function githubAccountCard(account) {
 // the broker's sentence in the warning ink, or what happened.
 function githubOutcome(at) {
   const gh = host.state.github
-  if (gh.at !== at) return [null, null]
+  if (gh.at !== at) return [null, null, null]
   return [
     gh.error ? h('div', { class: 'note warn gherror', role: 'status', text: gh.error }) : null,
+    gh.error ? askAgentButton({ message: gh.error, surface: 'settings-github', page: 'Settings › Connections › GitHub', isPlugin: true, inThread: false, variant: 'quiet' }) : null,
     gh.done && !gh.error ? h('div', { class: 'note ghdone', text: gh.done }) : null,
   ]
 }

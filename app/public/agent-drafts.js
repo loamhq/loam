@@ -225,7 +225,7 @@ export function createAgentDrafts({
     const rows = visibleRows(thread)
     if (st.thread !== thread || (!rows.length && !st.error)) return null
     return h('section', { class: 'agent-drafts', 'aria-label': 'New agent review', 'data-thread-trailing': 'true' },
-      st.error ? h('p', { role: 'alert', class: 'schedule-error', text: st.error }) : null,
+      st.error ? h('p', { role: 'alert', class: 'schedule-error', 'data-error-scope': 'thread', 'data-error-surface': 'thread-agent-drafts', text: st.error }) : null,
       ...rows.map(card))
   }
   return { st, load, confirm, dismiss, collapseAll, visibleRows, view }

@@ -38,6 +38,7 @@ import { createThemeShowcase } from '../theme-showcase.js'
 import { pluginGallery } from '../plugin-gallery.js'
 import { creatorLinks } from '../creator-links.js'
 import { emptyState } from '../empty-state.js'
+import { askAgentButton } from '../error-handoff.js'
 
 const SUGGEST = 5
 
@@ -440,7 +441,10 @@ export function mount(host) {
   function notice() {
     if (!st.list && st.loading) return h('div', { class: 'market-loading', role: 'status' }, h('span', { class: 'market-pulse', 'aria-hidden': 'true' }), 'Reading the Market…')
     if (st.list?.state === 'unreachable') return h('div', { class: 'market-note', role: 'status' }, h('p', { text: 'The Market can’t be reached right now. What you have keeps working, and anything shared as a link still installs.' }),
-      h('div', { class: 'market-note-acts' }, button(st.loading ? 'Trying…' : 'Try again', () => load(true), 'pillbtn secondary', { disabled: st.loading }), button('Install from a link', () => openLinkInstall(), 'pillbtn')))
+      h('div', { class: 'market-note-acts' },
+        button(st.loading ? 'Trying…' : 'Try again', () => load(true), 'pillbtn secondary', { disabled: st.loading }),
+        button('Install from a link', () => openLinkInstall(), 'pillbtn'),
+        askAgentButton({ message: 'The Market can’t be reached right now.', detail: st.list.message || undefined, surface: 'market-unreachable', page: 'Market', isPlugin: true, inThread: false, variant: 'pill' })))
     if (st.list?.state === 'off') return h('div', { class: 'market-note', role: 'status' }, h('p', { text: 'This Loam has the Market turned off (marketplace.list in its config). Anything shared as a link still installs.' }), button('Install from a link', () => openLinkInstall(), 'pillbtn'))
     return null
   }
@@ -482,7 +486,9 @@ export function mount(host) {
   // screen once they have scrolled away (`dock`).
   function listing(id) {
     const entry = entryOf(id), d = detailsOf(id)
-    if (!entry) return [h('div', { class: 'market-note', role: 'status' }, st.list ? h('p', { text: 'This listing is no longer in the Market.' }) : h('p', { text: 'Reading the Market…' }))]
+    if (!entry) return [h('div', { class: 'market-note', role: 'status' }, st.list
+      ? [h('p', { text: 'This listing is no longer in the Market.' }), askAgentButton({ message: `This listing is no longer in the Market (${id}).`, surface: 'market-missing', page: 'Market', inThread: false, variant: 'pill' })]
+      : h('p', { text: 'Reading the Market…' }))]
     const kind = kindOf(entry), body = d.body, theme = kind === 'theme'
     const cover = coverOf(entry)
     const frame = cover ? coverImg(entry, cover) : theme ? livePreview(entry, true) : null
@@ -585,7 +591,7 @@ export function mount(host) {
         // words, this column is what the plugin itself declares.
         h('h2', { class: 'kicker market-side-title', id: 'market-touches-title', text: entry.review?.note?.summary ? 'What it declares' : 'What it touches' }),
         d.state === 'loading' ? h('p', { class: 'note market-reading', role: 'status' }, h('span', { class: 'market-pulse', 'aria-hidden': 'true' }), 'Reading what it declares, from its own link…')
-          : d.state === 'error' ? h('p', { class: 'note', role: 'status', text: `Its declaration could not be read just now (${d.error}). Installing shows it before you say yes.` })
+          : d.state === 'error' ? h('p', { class: 'note', role: 'status' }, `Its declaration could not be read just now (${d.error}). Installing shows it before you say yes.`, ' ', askAgentButton({ message: `Its declaration could not be read just now (${d.error}).`, surface: 'market-declaration', page: 'Market', isPlugin: true, inThread: false, variant: 'inline', compact: true }))
           : touchList(touches),
         body?.why ? h('p', { class: 'note market-why', text: `${body.why}: it is listed so you can see it, and it installs once Loam can.` }) : null),
       h('section', { class: 'market-details', 'aria-labelledby': 'market-details-title' },

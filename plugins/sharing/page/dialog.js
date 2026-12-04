@@ -253,7 +253,7 @@ export function createShareDialog({
           h('div', {}, h('div', { class: 'sh-tk-lbl', text: 'Password' }), pw),
           h('div', { class: 'sh-tk-link' }, h('span', { text: location.host }), h('span', { text: '/s/…' })))),
       h('div', { class: 'sh-tk-mem' }, h('span', { text: 'Their browser remembers it for' }), daysSel),
-      c.short ? h('p', { class: 'sh-cap sh-warn', role: 'alert', text: 'A password needs at least 6 characters.' }) : null,
+      c.short ? h('p', { class: 'sh-cap sh-warn', role: 'alert', 'data-error-handoff': 'skip', text: 'A password needs at least 6 characters.' }) : null,
       go,
       cap,
       ...sheetExtras('card', c.name))
