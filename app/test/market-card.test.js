@@ -91,6 +91,84 @@ test('an unknown listing id is drawn as its words, plain: no card, no link, no e
   assert.equal(textOf(offMarket.marketCards([{ id: 'pocket-sync', label: 'Pocket Sync' }], { key: 'x' })), 'Pocket Sync', 'a Market that is off: words')
 })
 
+test('download counts render an inline icon and number with accessible labels in every Market surface', async () => {
+  const { mount } = await import('../public/page/market.js')
+  const counts = { images: 1234, 'pocket-sync': 6, moss: 1, tide: 0 }
+  const plugins = LISTINGS.map(({ declaration, guide, icon, from, installable, why, ...e }) => ({
+    ...e, installed: false, ...(e.id in counts ? { downloads: counts[e.id] } : {}),
+  }))
+  const host = cardsHost({ state: 'listed', plugins })
+  const market = mount(host)
+  await market.loadMarket()
+
+  const assertBadge = (root, wantText, wantLabel, label) => {
+    const badges = findAll(root, n => n.className === 'market-dl')
+    assert.equal(badges.length, 1, `${label}: one .market-dl badge`)
+    const badge = badges[0]
+    assert.equal(textOf(badge), wantText, `${label}: formatted count without word`)
+    assert.equal(badge.getAttribute('aria-label'), wantLabel, `${label}: aria-label`)
+    assert.equal(badge.getAttribute('title'), wantLabel, `${label}: title`)
+    const svgs = findAll(badge, n => n.nodeName.toLowerCase() === 'svg')
+    assert.equal(svgs.length, 1, `${label}: inline svg icon`)
+    assert.equal(svgs[0].getAttribute('aria-hidden'), 'true', `${label}: svg is aria-hidden`)
+    assert.doesNotMatch(textOf(root), /\bdownloads?\b/i, `${label}: no visible word "download(s)"`)
+  }
+
+  const render = sheet => ({ childNodes: market.marketNodes(sheet).filter(Boolean) })
+
+  // 1. Front page: lead card, theme cards, extension rows
+  host.state.sheet = { kind: 'market', view: 'front' }
+  const frontNodes = render(host.state.sheet)
+  const leadBy = findAll(frontNodes, n => n.className === 'market-lead-by')[0]
+  assert.ok(leadBy, 'lead card byline')
+  assert.equal(textOf(leadBy), 'by Loam contributors · 1,234')
+  assertBadge(leadBy, '1,234', '1,234 downloads', 'lead card')
+
+  const themeBys = findAll(frontNodes, n => n.className === 'market-theme-by')
+  const mossBy = themeBys.find(n => textOf(n).includes('Ada Park'))
+  assert.ok(mossBy, 'theme card with downloads')
+  assert.equal(textOf(mossBy), 'Ada Park · 1')
+  assertBadge(mossBy, '1', '1 download', 'theme card singular')
+  const tideBy = themeBys.find(n => textOf(n).includes('Sam Rivera'))
+  assert.ok(tideBy, 'theme card with zero downloads')
+  assert.equal(textOf(tideBy), 'Sam Rivera', 'zero downloads stays hidden with no separator')
+  assert.equal(findAll(tideBy, n => n.className === 'market-dl').length, 0)
+
+  const pocketItem = findAll(frontNodes, n => n.className === 'market-item' && textOf(n).includes('Pocket Sync'))[0]
+  assert.ok(pocketItem, 'extension row')
+  const pocketBy = findAll(pocketItem, n => n.className === 'market-by')[0]
+  assert.equal(textOf(pocketBy), 'Ada Park · 6')
+  assertBadge(pocketBy, '6', '6 downloads', 'extension row')
+
+  // 2. Search results: best match + search-term highlighting on author alongside icon
+  host.state.sheet = { kind: 'market', view: 'results', q: 'Ada Park', k: 'extension' }
+  const resultsNodes = render(host.state.sheet)
+  const bestBy = findAll(resultsNodes, n => n.className === 'market-best').flatMap(b => findAll(b, n => n.className === 'market-by'))[0]
+  assert.ok(bestBy, 'search best-match byline')
+  assert.ok(findAll(bestBy, n => n.nodeName.toLowerCase() === 'mark').length >= 1, 'search highlighting preserved on author')
+  assertBadge(bestBy, '6', '6 downloads', 'search best-match')
+
+  // 3. Listing detail page
+  host.state.sheet = { kind: 'market', view: 'listing', id: 'pocket-sync' }
+  const listingNodes = render(host.state.sheet)
+  const listingDl = findAll(listingNodes, n => n.className === 'market-listing-downloads')[0]
+  assert.ok(listingDl, 'listing detail downloads')
+  assertBadge(listingDl, '6', '6 downloads', 'listing detail')
+
+  host.state.sheet = { kind: 'market', view: 'listing', id: 'tide' }
+  const zeroListingNodes = render(host.state.sheet)
+  assert.equal(findAll(zeroListingNodes, n => n.className === 'market-listing-downloads').length, 0, 'listing detail hides zero downloads')
+
+  // 4. Inline Market install card in a chat thread
+  const cardWrap = market.marketCards([{ id: 'pocket-sync', label: 'Pocket Sync' }, { id: 'tide', label: 'Tide' }], { from: 'A thread', key: 'm-dl' })
+  const makers = findAll(cardWrap, n => n.className === 'market-card-maker')
+  assert.equal(makers.length, 2)
+  assert.equal(textOf(makers[0]), 'Ada Park · 6')
+  assertBadge(makers[0], '6', '6 downloads', 'inline chat card')
+  assert.equal(textOf(makers[1]), 'Sam Rivera', 'inline chat card hides zero downloads')
+  assert.equal(findAll(makers[1], n => n.className === 'market-dl').length, 0)
+})
+
 // The agent's half: bin/loam-market search ranks with the page's own
 // function, over the same list the broker hands the page.
 test('the agent’s search and the Market page rank the same query the same', { timeout: 60000 }, () => {

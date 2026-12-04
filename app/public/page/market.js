@@ -239,9 +239,23 @@ export function mount(host) {
     const hue = hueOf(entry.id)
     return h('span', { class: `market-tile market-tile-${size}`, 'aria-hidden': 'true', style: { '--tile': `var(${hue})` }, text: (entry.name || entry.id).trim().charAt(0).toUpperCase() })
   }
-  const downloads = e => Number.isSafeInteger(e.downloads) && e.downloads > 0
-    ? `${e.downloads.toLocaleString()} ${e.downloads === 1 ? 'download' : 'downloads'}` : ''
-  const withDownloads = (text, entry) => [text, downloads(entry)].filter(Boolean).join(' · ')
+  const downloadsCount = e => Number.isSafeInteger(e?.downloads) && e.downloads > 0 ? e.downloads : 0
+  function downloadsBadge(e) {
+    const n = downloadsCount(e)
+    if (!n) return null
+    const formatted = n.toLocaleString()
+    const label = `${formatted} ${n === 1 ? 'download' : 'downloads'}`
+    const glyph = icon.download(12)
+    glyph.setAttribute('aria-hidden', 'true')
+    glyph.setAttribute('focusable', 'false')
+    return h('span', { class: 'market-dl', 'aria-label': label, title: label }, glyph, formatted)
+  }
+  function withDownloads(lead, entry) {
+    const parts = (Array.isArray(lead) ? lead : [lead]).filter(p => p !== null && p !== undefined && p !== '')
+    const badge = downloadsBadge(entry)
+    if (!badge) return parts
+    return parts.length ? [...parts, ' · ', badge] : [badge]
+  }
   const byline = entry => [entry.author, KIND_ONE[kindOf(entry)]].filter(Boolean).join(' · ')
   function reach(entry) {
     const d = st.details.get(entry.id)
@@ -308,7 +322,7 @@ export function mount(host) {
         h('span', { class: 'market-theme-try' }, tryButton(entry, 'small', { glass: photo }))),
       h('div', { class: 'market-theme-meta', onclick: open },
         h('h3', { class: 'display market-name' }, ...marked(entry.name, q)),
-        h('span', { class: 'market-theme-by', text: withDownloads(creatorOf(entry), entry) })),
+        h('span', { class: 'market-theme-by' }, ...withDownloads(creatorOf(entry), entry))),
       entry.description ? h('p', { class: 'market-desc', onclick: open }, ...marked(entry.description, q)) : null)
   }
   // A section's themes, in rows of two wide then three tall (tileRows).
@@ -335,13 +349,14 @@ export function mount(host) {
   // hit area is the whole card; the button sits above it.
   function item(entry, q = '', { kind: withKind = false } = {}) {
     const by = withKind ? byline(entry) : creatorOf(entry)
+    const byNodes = withDownloads(by ? marked(by, q) : [], entry)
     return h('article', { class: 'market-item', key: `item:${entry.id}` },
       blobMark(entry, 'market-item-mark'),
       h('div', { class: 'market-item-words' },
         h('h3', { class: 'market-item-title' }, h('button', { type: 'button', class: 'display market-name market-item-open', onclick: () => openListing(entry.id), 'aria-label': `About ${entry.name}` }, ...marked(entry.name, q))),
         entry.description ? h('p', { class: 'market-desc' }, ...marked(entry.description, q)) : null,
         h('div', { class: 'market-item-foot' },
-          h('span', { class: 'market-by' }, by ? h('span', {}, ...marked(withDownloads(by, entry), q)) : null, reach(entry)),
+          h('span', { class: 'market-by' }, byNodes.length ? h('span', {}, ...byNodes) : null, reach(entry)),
           h('span', { class: 'market-item-act' }, action(entry, { size: 'small' })))))
   }
   const items = (list, q = '', opts) => h('div', { class: `market-items${list.length === 1 ? ' market-items-one' : ''}` }, ...list.map(e => item(e, q, opts)))
@@ -420,7 +435,7 @@ export function mount(host) {
     const cover = coverOf(entry), kind = kindOf(entry)
     const kicker = entry.featured ? `Featured ${KIND_ONE[kind].toLowerCase()}` : byLoam(entry) ? `From Loam · ${KIND_ONE[kind]}` : KIND_ONE[kind]
     const art = cover ? coverImg(entry, cover) : kind === 'theme' && themeState(entry.id) !== 'error' ? livePreview(entry, true) : h('span', { class: 'market-lead-mark' }, blobMark(entry, 'market-blob-xl'))
-    const by = creatorOf(entry)
+    const by = creatorOf(entry), leadBy = withDownloads(by ? `by ${by}` : '', entry)
     return h('article', { class: `market-lead ${cover ? 'market-lead-photo' : 'market-lead-plate'}${kind === 'theme' ? ' market-lead-theme' : ''}`, 'aria-labelledby': 'market-lead-title', key: `lead:${entry.id}` },
       h('button', { type: 'button', class: 'market-lead-cover', 'aria-label': `About ${entry.name}`, onclick: () => openListing(entry.id) }, art),
       h('div', { class: 'market-lead-cap' },
@@ -428,7 +443,7 @@ export function mount(host) {
           h('p', { class: 'kicker market-kicker', text: kicker }),
           h('h2', { class: 'display', id: 'market-lead-title', text: entry.name }),
           entry.description ? h('p', { class: 'market-lead-desc', text: entry.description }) : null,
-          by ? h('p', { class: 'market-lead-by', text: withDownloads(`by ${by}`, entry) }) : null),
+          leadBy.length ? h('p', { class: 'market-lead-by' }, ...leadBy) : null),
         h('div', { class: 'market-lead-acts' }, tryButton(entry, '', { glass: Boolean(cover) }), action(entry, { from: 'lead' }))))
   }
   function section({ kind, entries: list, total }) {
@@ -472,7 +487,7 @@ export function mount(host) {
           h('p', { class: 'kicker market-kicker', text: 'Best match' }),
           h('h2', { class: 'display' }, h('button', { type: 'button', class: 'market-best-name', onclick: () => openListing(best.id) }, ...marked(best.name, q))),
           best.description ? h('p', { class: 'market-best-desc' }, ...marked(best.description, q)) : null,
-          h('p', { class: 'market-by' }, h('span', {}, ...marked(withDownloads(byline(best), best), q)), reach(best)),
+          h('p', { class: 'market-by' }, h('span', {}, ...withDownloads(marked(byline(best), q), best)), reach(best)),
           h('div', { class: 'market-lead-acts' }, action(best, { from: 'lead' }), tryButton(best)))) : null,
       rest.length ? h('section', { class: 'market-section', 'aria-labelledby': 'market-also' }, h('div', { class: 'market-section-head' }, h('div', { class: 'market-section-titles' }, h('h2', { class: 'display', id: 'market-also', text: 'Also close' }))),
         items(rest, q, { kind: true })) : null,
@@ -502,7 +517,7 @@ export function mount(host) {
           h('p', { class: 'kicker market-kicker', text: [KIND_ONE[kind], version ? `version ${version}` : null].filter(Boolean).join(' · ') }),
           h('h1', { class: 'display market-listing-title', tabindex: '-1', text: entry.name }),
           entry.description ? h('p', { class: 'market-listing-desc', text: entry.description }) : null,
-          downloads(entry) ? h('p', { class: 'market-listing-downloads', text: downloads(entry) }) : null),
+          downloadsCount(entry) ? h('p', { class: 'market-listing-downloads' }, downloadsBadge(entry)) : null),
         listingActs(entry, body, kind)),
       maker(entry, body),
       theme && body?.theme && themeState(id) !== 'error' ? showcase.view({ key: `market-${id}`, look: id, name: entry.name, options: body.theme.options ?? [], palette: body.theme.palette ?? [], from: themeInstalled(id) ? 'installed' : 'market' }) : null,
@@ -1055,7 +1070,7 @@ export function mount(host) {
         h('p', { class: 'market-card-kicker' }, icon.spark(11), `Market · ${KIND_ONE[kind]}`),
         h('button', { type: 'button', class: 'market-card-name', onclick: openIt, 'aria-label': `About ${entry.name}` }, entry.name),
         entry.description ? h('span', { class: 'market-card-line', text: entry.description }) : null,
-        h('span', { class: 'market-card-by' }, h('span', { class: 'market-card-maker', text: withDownloads(entry.author, entry) }),
+        h('span', { class: 'market-card-by' }, h('span', { class: 'market-card-maker' }, ...withDownloads(entry.author, entry)),
           r ? h('span', { class: `market-reach market-reach-${r.tone}` }, h('i', { 'aria-hidden': 'true' }), r.text) : null)),
       h('div', { class: 'market-card-acts' }, act))
   }
