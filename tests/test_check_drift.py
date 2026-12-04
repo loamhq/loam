@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -46,9 +47,32 @@ def lane_checks(cd) -> None:
     notes = cd.check_lane_models(findings, [], prov)
     check("the reviewer on Antigravity is not compared with a Claude session",
           "reviewer" not in asked and not findings, repr((asked, findings)))
-    check("...and the note says where it runs",
-          any("reviewer: on Gemini" in n for n in notes),
+    check("...and the note says where it runs without Claude-centric phrasing",
+          any("reviewer: on Gemini" in n and "no Claude family" not in n for n in notes),
           repr(notes))
+
+    # Non-Claude personas name their actual provider (never hardcoded to Codex).
+    import tempfile, shutil
+    tmp_labs = Path(tempfile.mkdtemp(prefix="loam-cd-labs-"))
+    saved_labs = cd.AI_LABS
+    try:
+        cd.AI_LABS = tmp_labs
+        for name, prov_id in (("gem", "antigravity"), ("oc", "opencode"), ("gpt", "codex")):
+            d = tmp_labs / name
+            d.mkdir()
+            (d / "agent.json").write_text(json.dumps({"name": name, "provider": prov_id}))
+        prov_with_settings = type("P", (), {"REVIEWER_MODEL": "fable",
+                                            "settings": staticmethod(lambda _ws: {"model": "fable"})})
+        p_findings: list = []
+        p_notes = cd.check_lane_models(p_findings, ["gem", "oc", "gpt"], prov_with_settings)
+        check("check_lane_models names Gemini, OpenCode, and ChatGPT accurately",
+              any("gem: wakes and crons run on Gemini" in n for n in p_notes)
+              and any("oc: wakes and crons run on OpenCode" in n for n in p_notes)
+              and any("gpt: wakes and crons run on ChatGPT" in n for n in p_notes),
+              repr(p_notes))
+    finally:
+        cd.AI_LABS = saved_labs
+        shutil.rmtree(tmp_labs, ignore_errors=True)
 
     cd.loam_profile.reviewer_provider = lambda: "claude-code"
     cd.loam_profile.reviewer_choice = lambda model, *a, **k: ("opus", None)

@@ -298,8 +298,10 @@ try:
           "t-x" in fresh and "thread gone" in fresh, fresh)
     session, why = lr.resumable(moved, ws, "claude-code")
     check("...never resuming a session the session host may hold", session is None, why)
-    check("a Codex persona's result is never resumed (yet)",
-          lr.resumable({**rec, "caller": "cron"}, ws, "codex")[0] is None)
+    check("non-Claude personas' results are never resumed and name their actual provider",
+          lr.resumable({**rec, "caller": "cron"}, ws, "codex") == (None, "this persona's runs are on ChatGPT, and its session id was not recorded")
+          and lr.resumable({**rec, "caller": "cron"}, ws, "antigravity") == (None, "this persona's runs are on Gemini, and its session id was not recorded")
+          and lr.resumable({**rec, "caller": "cron"}, ws, "opencode") == (None, "this persona's runs are on OpenCode, and its session id was not recorded"))
     argv = wake.claude_argv(AGENT, "reflection", "p", None, session_id="abc")
     check("every Claude wake names its own session id",
           argv[argv.index("--session-id") + 1] == "abc" and "--resume" not in argv, argv)

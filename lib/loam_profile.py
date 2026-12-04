@@ -53,10 +53,10 @@ REVIEWER_DROPIN = "schedule.conf"
 # Antigravity since 2026-11-15 (lib/loam_agy_job.py), offered and chosen by
 # nobody until the owner's trial says so.
 ENGINEER_PROVIDERS = ("claude-code", "codex", "antigravity")
-# The providers a persona's wake and cron run on (bin/wake): Codex since
-# 2026-11-13 (lib/loam_codex_wake.py), OpenCode (lib/loam_opencode_wake.py).
-# Antigravity is not one yet; see ``lane_choice``.
-LANE_PROVIDERS = ("claude-code", "codex", "opencode")
+# The providers a persona's wake and cron run on (bin/wake): Claude Code,
+# Codex (lib/loam_codex_wake.py), Antigravity (lib/loam_antigravity_wake.py),
+# and OpenCode (lib/loam_opencode_wake.py) — all four providers.
+LANE_PROVIDERS = ("claude-code", "codex", "antigravity", "opencode")
 # The reviewer supports the same CLIs as project engineering. Antigravity
 # carries its thinking level in the model ID, with no separate effort.
 REVIEWER_PROVIDERS = ENGINEER_PROVIDERS

@@ -201,10 +201,9 @@ while it says `enabled: true`, and a change to it takes effect within a
 minute: the agent writes its own, giving a `reason:` for each change, and
 the owner can open and edit any of them in the app. A run starts when the
 box has memory for it; nothing caps how long it runs. Wakes, crons and background
-deliveries can use Claude, ChatGPT or OpenCode. An automatic choice uses the first
-connected provider those runs support. An explicit unsupported provider
-pauses those runs. The nightly reviewer and engineer jobs can use Claude, ChatGPT or
-Gemini.
+deliveries run on whichever provider the agent is set to — Claude, ChatGPT,
+Gemini or OpenCode — or the first connected provider when set to automatic.
+The nightly reviewer and engineer jobs can use Claude, ChatGPT or Gemini.
 
 **Notifications.** The owner manages enabled devices and the account-wide level in Settings › Notifications: **Everything** (default — automatic push notifications on every finished agent reply or post in a thread, plus explicit agent `notify` calls), **Up to my agents** (no automatic reply notifications; explicit agent `notify` calls only), or **Off**. Every agent can call `mcp__engineer__notify` (or `bin/notify`) to send a push notification linking to a thread or vault file; notifications targeting a thread the owner currently has open and visible on a device are suppressed on that device.
 

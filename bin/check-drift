@@ -1035,19 +1035,25 @@ def check_lane_models(findings: list, names: list[str], prov) -> list[str]:
             card = {}
         choice = loam_profile.lane_choice(card, prov.settings(AI_LABS / n)["model"])
         if choice["provider"] != "claude-code":
-            notes.append(f"  {n}: {choice['note'] or 'wakes and crons run on Codex'}")
+            note = choice["note"] or (
+                f"wakes and crons run on {loam_profile.PROVIDER_NAMES[choice['provider']]}"
+            )
+            notes.append(f"  {n}: {note}")
             continue
         lanes.append((n, AI_LABS / n, choice["model"]))
     engineer = eng.engineer_choice(eng.platform_project())
     if engineer["runtime"] == "claude":
         lanes.append(("engineer", AGENTS / "engineer", engineer["model"]))
+    elif engineer["runtime"]:
+        eng_provider = eng.PROVIDER_OF.get(engineer["runtime"])
+        if eng_provider:
+            notes.append(f"  engineer: on {loam_profile.PROVIDER_NAMES[eng_provider]}")
     reviewer = loam_profile.reviewer_provider()
     if reviewer == "claude-code":
         lanes.append(("reviewer", AGENTS / "reviewer",
                       loam_profile.reviewer_choice(prov.REVIEWER_MODEL, provider=reviewer)[0]))
     elif reviewer:
-        notes.append(f"  reviewer: on {loam_profile.PROVIDER_NAMES[reviewer]} "
-                     f"-- no Claude family to check")
+        notes.append(f"  reviewer: on {loam_profile.PROVIDER_NAMES[reviewer]}")
 
     for label, ws, configured in lanes:
         # `best` and `opusplan` name a policy, not a family; there is no

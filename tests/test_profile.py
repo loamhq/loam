@@ -383,10 +383,12 @@ async def main():
         status, body = await http(port, "PATCH", "/v1/agents/ada",
                                   {"provider": "antigravity"})
         d = body.get("defaults", {})
-        check("Antigravity: wakes are paused, and the profile says why",
-              status == 200 and d["wakes"]["provider"] is None
-              and d["wakes"]["model"] is None and d["not_honoured"]
-              and "Gemini" in d["not_honoured"][0], d)
+        check("Antigravity: wakes run on Antigravity, nothing not honoured",
+              status == 200 and d["wakes"] == {"provider": "antigravity", "model": None, "effort": None}
+              and d["not_honoured"] == [], d)
+        check("an Antigravity wake takes the persona's Gemini model (lane_choice)",
+              profile.lane_choice({"provider": "antigravity", "model": "gemini-4-neon-high"}, "fable")
+              == {"provider": "antigravity", "model": "gemini-4-neon-high", "effort": None, "note": None})
         status, body = await http(port, "PATCH", "/v1/agents/ada",
                                   {"provider": "chatgpt"})
         check("a provider there is none of is a 400", status == 400, body)

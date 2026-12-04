@@ -255,9 +255,7 @@ async def exercise(case, root, baseline=False):
             for p in ("codex", "antigravity") if rows[p]["connected"]]}, image_preview
         settings = await route("GET", f"/agents/{agent}")
         assert settings["defaults"]["effective"]["provider"] == expected, settings["defaults"]
-        assert settings["defaults"]["wakes"]["provider"] == (
-            "codex" if expected == "codex" else
-            "claude-code" if expected == "claude-code" else None)
+        assert settings["defaults"]["wakes"]["provider"] == expected, settings["defaults"]
         reviewer_expected = {"several": "codex", "explicit": "claude-code"}.get(case, expected)
         review = await route("GET", "/system/reviewer")
         assert profile.reviewer_provider() == review["effective"]["provider"] == reviewer_expected

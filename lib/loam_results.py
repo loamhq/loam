@@ -229,7 +229,9 @@ def resumable(record: dict, project: Path, provider: str) -> tuple[str | None, s
     there; never a conversation, which the broker may hold."""
     session = record.get("caller_session")
     if provider != "claude-code":
-        return None, "this persona's runs are on Codex, and its session id was not recorded"
+        import loam_broker as brk  # noqa: PLC0415
+        name = brk.PROVIDER_NAMES.get(provider, provider)
+        return None, f"this persona's runs are on {name}, and its session id was not recorded"
     if record.get("caller") == "conversation" or record.get("headless"):
         return None, "it was a conversation's, which the session host holds"
     if not session:

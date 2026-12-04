@@ -104,6 +104,7 @@ def files_cases(ws: Path) -> None:
               in_order(text, bodies))
 
     wake = load("wake_parity", AGENTS / "bin" / "wake")
+    import loam_antigravity_wake as aw  # noqa: PLC0415
     for lane, cron in (("reflection", None), ("cron:probe", "probe")):
         lane_text, path = wake.lane_input(ws, cron)
         lane_path = path if lane_text is not None else None
@@ -114,6 +115,8 @@ def files_cases(ws: Path) -> None:
         wake_bodies = bodies + ([lane_text] if cron else [])
         check(f"files: Codex {lane} gets the same files verbatim in order",
               in_order(cw.instructions(ws, lane, lane_path, lane_text), wake_bodies))
+        check(f"files: Antigravity {lane} gets the same files verbatim in order",
+              in_order(aw.instructions(ws, lane, lane_path, lane_text), wake_bodies))
 
 
 # --- tools ------------------------------------------------------------------
@@ -175,12 +178,10 @@ def record_cases() -> None:
 def lanes_cases() -> None:
     got = {p: (loam_profile.lane_choice({"provider": p}, "fable")["provider"],
                loam_profile.defaults("x", {"provider": p})["not_honoured"])
-           for p in ("claude-code", "codex", "antigravity")}
-    check("lanes: wakes and crons run on Claude Code and on Codex, nothing not honoured",
-          got["claude-code"] == ("claude-code", []) and got["codex"] == ("codex", []), got)
-    check("lanes: an explicit Antigravity choice pauses the unsupported lane",
-          got["antigravity"][0] is None and got["antigravity"][1]
-          and "Gemini" in got["antigravity"][1][0], got["antigravity"])
+           for p in ("claude-code", "codex", "antigravity", "opencode")}
+    check("lanes: wakes and crons run on every provider, nothing not honoured",
+          all(got[p] == (p, []) for p in ("claude-code", "codex", "antigravity", "opencode")),
+          got)
     wake = (AGENTS / "bin" / "wake").read_text()
     check("lanes: bin/wake takes the lane's provider for the lock and the log line",
           '"engine": LANE_PROVIDER' in wake and 'setdefault("provider", LANE_PROVIDER)' in wake)

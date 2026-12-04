@@ -326,10 +326,10 @@ def test_wake_stubbed(root: Path) -> None:
     check("wake: a Claude Code persona's wake stays on Claude Code",
           code == 0 and not touched and line.get("provider") == "claude-code", line)
 
-    # Antigravity: not a lane provider yet, and the line says so.
-    check("wake: an explicit Antigravity choice pauses the unsupported lane",
-          loam_profile.lane_choice({"provider": "antigravity"}, "fable")["provider"] is None
-          and loam_profile.lane_choice({"provider": "antigravity"}, "fable")["note"])
+    # Antigravity: supported as a lane provider too, taking its own model and level.
+    check("wake: an explicit Antigravity choice runs wakes on Antigravity",
+          loam_profile.lane_choice({"provider": "antigravity", "model": "gemini-4-neon-high"}, "fable")
+          == {"provider": "antigravity", "model": "gemini-4-neon-high", "effort": None, "note": None})
 
 
 # --- live -------------------------------------------------------------------

@@ -703,6 +703,119 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
     return 0
 
 
+def run_antigravity(project: Path, agent: str, vault: Path, started: str,
+                    cron: str | None, lane: str, lane_text: str | None,
+                    lane_path: Path | None) -> int:
+    """The lane on Antigravity (Gemini), from the identity gate on. Mirrors
+    ``run_codex`` and ``run_opencode``."""
+    import loam_antigravity_wake as aw  # noqa: PLC0415
+    from loam_identity import (  # noqa: PLC0415
+        IdentityError,
+        ProbeMisbehaved,
+        preflight_identity,
+    )
+
+    global LANE_MODEL
+    step("identity")
+    refused_login = aw.login_refusal()
+    if refused_login:
+        return account_refused(agent, vault, started, lane, "identity", refused_login)
+    label = f"cron `{cron}`" if cron else "reflection wake"
+    env = aw.env_for_lane()
+    probe_warning: str | None = None
+    try:
+        canary, decoy_owner = preflight_identity(
+            project, model=LANE_MODEL,
+            ask=lambda q: aw.ask(project, LANE_MODEL, q, env=env))
+    except AccountRefused as exc:
+        return account_refused(agent, vault, started, lane, "identity", str(exc))
+    except ProbeMisbehaved as exc:
+        canary = getattr(exc, "canary", None)
+        decoy_owner = getattr(exc, "decoy_owner", None)
+        probe_warning = str(exc)
+        print(f"preflight warning: {lane} identity probe misbehaved after retry "
+              f"({probe_warning}); proceeding", file=sys.stderr)
+    except (IdentityError, aw.AntigravityWakeError, subprocess.SubprocessError, OSError) as exc:
+        reason = f"{lane} identity preflight refused: {exc}"
+        print(reason, file=sys.stderr)
+        record_failure(agent, vault, reason)
+        log_line(agent, {"ts": started, "ok": False, "stage": "identity",
+                         "lane": lane, "error": str(exc)})
+        return 5
+
+    step("prompt")
+    prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
+    step("launch")
+    try:
+        out = aw.run(project, label, lane_path, lane_text, prompt,
+                     model=LANE_MODEL, effort=LANE_EFFORT,
+                     timeout=loam_cron.lane_timeout_s(agent, lane),
+                     env=env, vault=vault)
+    except aw.AntigravityWakeError as exc:
+        finished = now_iso()
+        if exc.refused:
+            return account_refused(agent, vault, started, lane, "invoke", str(exc),
+                                   finished=finished, **cgroup_memory())
+        reason = f"{lane}: antigravity could not run the lane: {exc}"
+        print(reason, file=sys.stderr)
+        record_failure(agent, vault, reason)
+        log_line(agent, {"ts": started, "finished": finished, "ok": False,
+                         "stage": "invoke", "lane": lane, "error": str(exc),
+                         **cgroup_memory()})
+        return 4
+    CRASH["launched"] = True
+    step("record")
+    finished = now_iso()
+    memory = cgroup_memory()
+    LANE_MODEL = out.model or LANE_MODEL
+    spent = {"usage": aw.claude_usage(out.usage)} if out.usage else {}
+    common = {
+        "ts": started, "finished": finished, "lane": lane,
+        "antigravity_conversation": out.conversation_id,
+        "api_turns": out.round_trips, "root_turns": out.turns,
+        "subagents": out.subagents, "total_cost_usd": None,
+        "reply_chars": len(out.reply), **spent, **memory,
+    }
+    if not out.ok:
+        refused = aw.account_refusal(out)
+        if refused:
+            return account_refused(agent, vault, started, lane, "invoke", refused,
+                                   finished=finished,
+                                   antigravity_conversation=out.conversation_id,
+                                   **spent, **memory)
+        if memory.get("mem_oom_kill"):
+            import loam_limits  # noqa: PLC0415
+            loam_limits.record_safe(
+                "oom_kill",
+                outcome="killed",
+                subject={"agent": agent, "lane": lane},
+                detail={"source": "cgroup_memory_events",
+                        "oom_kills": memory["mem_oom_kill"],
+                        "provider": LANE_PROVIDER},
+            )
+        reason = f"{lane}: the Antigravity turn failed: {(out.error or '')[:400]}"
+        print(reason, file=sys.stderr)
+        record_failure(agent, vault, reason)
+        log_line(agent, {**common, "ok": False, "stage": "invoke",
+                         "error": (out.error or "")[:2000],
+                         "error_kind": out.error_kind})
+        return 4
+
+    if not cron:
+        advance_marker(state_path, head, finished)
+    log_line(agent, {
+        **common, "ok": True, "vault_ref": head,
+        "num_turns": out.num_turns, "max_turns": None, "hit_turn_cap": False,
+        "identity_canary": canary, "identity_decoy_from": decoy_owner,
+        **({"identity_probe_warning": probe_warning} if probe_warning else {}),
+        **({"ignored_side_call_error": out.ignored_side_call_error}
+           if out.ignored_side_call_error else {}),
+        "lane_chars": len(lane_text or ""),
+    })
+    print(out.reply)
+    return 0
+
+
 def run_opencode(project: Path, agent: str, vault: Path, started: str,
                  cron: str | None, lane: str, lane_text: str | None,
                  lane_path: Path | None) -> int:
@@ -893,6 +1006,9 @@ def run(project: Path, agent: str, vault: Path, started: str,
     if LANE_PROVIDER == "codex":
         return run_codex(project, agent, vault, started, cron, lane,
                          lane_text, lane_path if cron else None)
+    if LANE_PROVIDER == "antigravity":
+        return run_antigravity(project, agent, vault, started, cron, lane,
+                               lane_text, lane_path if cron else None)
     if LANE_PROVIDER == "opencode":
         return run_opencode(project, agent, vault, started, cron, lane,
                             lane_text, lane_path if cron else None)
@@ -1162,6 +1278,9 @@ def deliver_attention(project: Path, agent: str, vault: Path) -> str:
                 step("launch")
                 if LANE_PROVIDER == "codex":
                     ok, extra, reply = _deliver_codex(project, None, None, None, prompt)
+                elif LANE_PROVIDER == "antigravity":
+                    ok, extra, reply = _deliver_antigravity(
+                        project, None, None, None, prompt, vault=vault)
                 elif LANE_PROVIDER == "opencode":
                     ok, extra, reply = _deliver_opencode(project, None, None, None, prompt)
                 else:
@@ -1310,6 +1429,10 @@ def _deliver(project: Path, agent: str, vault: Path, record: dict, lane: str,
         ok, extra, reply = _deliver_codex(project, cron, lane_text, lane_path,
                                           lr.fresh_text(record, why))
         resumed = False
+    elif LANE_PROVIDER == "antigravity":
+        ok, extra, reply = _deliver_antigravity(project, cron, lane_text, lane_path,
+                                                lr.fresh_text(record, why), vault=vault)
+        resumed = False
     elif LANE_PROVIDER == "opencode":
         ok, extra, reply = _deliver_opencode(project, cron, lane_text, lane_path,
                                              lr.fresh_text(record, why))
@@ -1417,6 +1540,27 @@ def _deliver_codex(project: Path, cron: str | None, lane_text: str | None,
         return False, {"error": str(exc)}, ""
     extra = {"codex_thread": out.thread_id, "reply_chars": len(out.reply or ""),
              **({"usage": cw.claude_usage(out.usage)} if out.usage else {})}
+    if not out.ok:
+        extra["error"] = (out.error or "")[:2000]
+    return out.ok, extra, out.reply or ""
+
+
+def _deliver_antigravity(project: Path, cron: str | None, lane_text: str | None,
+                         lane_path: Path | None, prompt: str, *,
+                         vault: Path | None = None):
+    """A fresh Antigravity conversation with the result."""
+    import loam_antigravity_wake as aw  # noqa: PLC0415
+    label = f"cron `{cron}`" if cron else "reflection wake"
+    try:
+        out = aw.run(project, label,
+                     lane_path if lane_text is not None else None, lane_text,
+                     prompt, model=LANE_MODEL, effort=LANE_EFFORT,
+                     timeout=None, env=aw.env_for_lane(), vault=vault)
+    except aw.AntigravityWakeError as exc:
+        return False, {"error": str(exc)}, ""
+    extra = {"antigravity_conversation": out.conversation_id,
+             "reply_chars": len(out.reply or ""),
+             **({"usage": aw.claude_usage(out.usage)} if out.usage else {})}
     if not out.ok:
         extra["error"] = (out.error or "")[:2000]
     return out.ok, extra, out.reply or ""
