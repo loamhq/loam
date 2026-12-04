@@ -335,7 +335,10 @@ export function receiptLabel(text) {
 // Any agent `<style>` overrides every rule cleanly.
 export const CARD_BASE_CSS = `${VISUAL_BASE_CSS}
 
-html[data-inset-close="1"] #stage > :where(:first-child) {
+html[data-inset-close="1"] #stage > :where(:first-child:not(form)),
+html[data-inset-close="1"] #stage > :where(form:first-child) > :where(:first-child),
+html[data-inset-close="1"] #stage > :where(.kicker:first-child + .ask),
+html[data-inset-close="1"] #stage > :where(form:first-child) > :where(.kicker:first-child + .ask) {
   padding-right: 40px;
 }
 :where(.kicker) {
@@ -476,7 +479,7 @@ html[data-inset-close="1"] #stage > :where(:first-child) {
   line-height: 1.4;
   margin-top: 1px;
 }
-:where(.opt.sel, .opt:has(input:checked)) {
+:where(.opt.sel:not(:has(input)), .opt:has(input:checked)) {
   border-color: var(--latte-espresso);
   background: color-mix(in srgb, var(--latte-foam) 40%, transparent);
 }
