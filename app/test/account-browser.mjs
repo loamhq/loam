@@ -221,6 +221,7 @@ try {
         assert.match(await page.getByRole('link', { name: 'Add a passkey', exact: true }).getAttribute('href'), /\/settings$/)
         assert.match(await page.getByRole('link', { name: 'Sign out', exact: true }).getAttribute('href'), /\/logout$/)
         assert.equal(await page.getByRole('link', { name: `See ${makersSiteName()}`, exact: true }).getAttribute('href'), MAKERS_SITE)
+        assert.equal(await page.getByRole('link', { name: MAKERS_EMAIL, exact: true }).getAttribute('href'), `mailto:${MAKERS_EMAIL}`)
 
         // Verify quiet action buttons have 1px hairline border and transparent fill
         const btnStyle = await page.getByRole('link', { name: 'Change password', exact: true }).evaluate((el) => {
@@ -233,6 +234,21 @@ try {
 
         await page.screenshot({ path: path.join(out, `account-own-${width}-${mode}.png`), animations: 'disabled' })
         await shootBottom(`account-own-${width}-${mode}-end.png`)
+
+        // Copy button beside Email the makers copies the address and shows Copied.
+        await page.evaluate(() => {
+          window.__copied = []
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (v) => { window.__copied.push(v) } },
+          })
+        })
+        const copyEmailBtn = page.getByRole('button', { name: `Copy ${MAKERS_EMAIL}`, exact: true })
+        await copyEmailBtn.scrollIntoViewIfNeeded()
+        await copyEmailBtn.click()
+        await page.getByRole('button', { name: `Copied ${MAKERS_EMAIL}`, exact: true }).waitFor()
+        assert.deepEqual(await page.evaluate(() => window.__copied), [MAKERS_EMAIL])
+        await shootBottom(`account-own-${width}-${mode}-copied.png`)
 
         // Interactive passkey code flow (prevent popup navigation so we stay on page)
         await page.evaluate(() => {

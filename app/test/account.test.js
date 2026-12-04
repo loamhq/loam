@@ -249,3 +249,35 @@ test('omitted slot defaults to after-banner once, empty/false registrations keep
   assert.match(text(safeRoot), /Runs on your own server/)
   assert.ok(find(safeRoot, 'account-hosted-promo'))
 })
+
+test('Email the makers offers a mailto link and a working Copy button with Copied feedback', async () => {
+  const { settings } = fixture({ domain: 'maya.example.org', passkeys: [] })
+  const copied = []
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async (v) => { copied.push(v) } } },
+  })
+  try {
+    settings.settingsAccount({ back: false })
+    await flush()
+    const root = h('div', {}, ...settings.settingsAccount({ back: false }))
+    const contact = find(root, 'account-contact')
+    const mailto = tags(contact, 'a').find(a => a.getAttribute('href') === `mailto:${MAKERS_EMAIL}`)
+    assert.ok(mailto)
+    const copyBtn = find(contact, 'account-copy-btn')
+    assert.ok(copyBtn, 'Email the makers has a Copy button')
+    assert.equal(copyBtn.getAttribute('aria-label'), `Copy ${MAKERS_EMAIL}`)
+    assert.equal(text(copyBtn), 'Copy')
+    copyBtn.fire('click')
+    await flush()
+    assert.deepEqual(copied, [MAKERS_EMAIL])
+    const after = h('div', {}, ...settings.settingsAccount({ back: false }))
+    const afterBtn = find(after, 'account-copy-btn')
+    assert.equal(text(afterBtn), 'Copied')
+    assert.equal(afterBtn.getAttribute('aria-label'), `Copied ${MAKERS_EMAIL}`)
+  } finally {
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav)
+    else delete globalThis.navigator
+  }
+})

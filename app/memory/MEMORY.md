@@ -404,3 +404,26 @@ have never met.
   **Settings › Market** stays in place on both desktop and phone with its back
   link to Settings intact. See `test/market-rail.test.js`,
   `test/market-rail-browser.mjs`, and `docs/evidence/market-rail/README.md`.
+- **Chat links to plugin apps (`/x/<id>/…`) and in-app routes**
+  (`public/markdown.js`, `public/apps.js`, `public/panel-items.js`,
+  `public/panels.js`, `public/app-modal-history.js`, `public/app.js`,
+  `public/page/side-panel.js`, `public/page/files.js`, `src/server.js`,
+  `src/config.js`): `safeHref()` accepts `/x/<plugin-id>` (with optional
+  sub-path, query, and hash, rejecting `.`/`..`), `/settings/…`, `/activity`,
+  `/market/…`, and `/?modal=…` / `/?screen=…` / `/?chats=…` so in-app links
+  never fall through to `fileRef()` → `/api/files/resolve`. `appURL()`
+  normalizes bare `/x/<id>` to `/x/<id>/` and preserves sub-paths/queries/hashes;
+  `findAppByURL()` matches catalog rows by `pluginAppRoot()`, keeps the exact
+  sub-route in `itemDescriptor()` and the iframe `src`, sends `POST /api/apps/open`
+  with the catalog's canonical `app.url` on link/side opens, and renders
+  `This app isn’t installed on this Loam.` for missing plugin IDs. Clicking an
+  app link inside chat or a preview follows `linkTarget()` (side panel beside
+  the chat on wide desktop, full-screen `/apps?url=…` on phone, which
+  `prepareLanding()` preserves on reload for `/x/` URLs). Modal links open
+  their Settings, Market, or Activity overlay in-app without reloading.
+  `GET /api/apps/media` resolves `/x/*` captures through `PLUGIN_GATEWAY_URL`
+  (default `http://127.0.0.1:8933`) instead of the web app's own loopback port.
+  **Settings › Account › Email the makers** pairs the `mailto:` link with a
+  44 px `.account-copy-btn` Copy button (`icon.copy` → `icon.check` + `Copied`).
+  See `test/chat-app-links-browser.mjs`, `test/account-browser.mjs`, and
+  `docs/evidence/chat-app-links/README.md`.

@@ -23,7 +23,7 @@ import { mount as mountSheets } from './page/sheets.js'
 import { mount as mountMarket } from './page/market.js'
 import { menuSurface, createMenuSurfaces } from './menu-surface.js'
 import { backTitle, createWorkspaceHistory, historyBackButton, historyShortcut } from './panel-history.js'
-import { createAppModalHistory, modalFromURL, modalURL } from './app-modal-history.js'
+import { createAppModalHistory, isModalPath, modalFromURL, modalURL } from './app-modal-history.js'
 import { settingsRow, agentProse, userBubble, messageFiles, stepFold, emptyConversation, panelHeader, settingsNav, segmentedControl, createMessageState, sheetHandle } from './chat-ui.js'
 import { setAvatarColours } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
@@ -44,9 +44,9 @@ import { authenticatedFetch as fetch, authExpired, expireAuth, failureSentence }
 
 import { blockView, toolSummary, foldFacts, foldsAsStep, contextWords, compactionWords, modelShortName } from './transcript.js'
 import { richField, readField, caretPoint, setMarkdown } from './compose.js'
-import { createFiles, folderView, fileView, fitPreviewTables, addSheet, parseFilesPath, listFromURL, filesHref, FILES_LOCATION_HIDDEN, isFolder, nameOf as fileNameOf, resolveOf, missingSentence, externalHref, vaultUrlRef, formatText, uploadAccept, ROOT_LOOK, parentOf, drawnTypeOf, bytesAre, downloadHref, sameFileAddress } from './files.js'
+import { createFiles, folderView, fileView, fitPreviewTables, addSheet, parseFilesPath, listFromURL, filesHref, FILES_LOCATION_HIDDEN, isFolder, nameOf as fileNameOf, resolveOf, missingSentence, externalHref, vaultUrlRef, formatText, uploadAccept, ROOT_LOOK, parentOf, drawnTypeOf, bytesAre, downloadHref, sameFileAddress, linkTarget } from './files.js'
 import { createActivity } from './activity.js'
-import { createApps, canFrame, buildAppThread } from './apps.js'
+import { createApps, canFrame, buildAppThread, appURL, pluginAppRoot, findAppByURL, missingAppMessage } from './apps.js'
 import { SETTINGS_SECTIONS, settingsHome } from './app-shape.js'
 
 import { createThreads } from './threads.js'
@@ -267,6 +267,7 @@ const shell = Object.defineProperties({}, {
   backAction: { get: () => backAction },
   backButton: { get: () => backButton },
   followPanelAddress: { get: () => followPanelAddress },
+  openModalAddress: { get: () => openModalAddress },
   panels: { get: () => panels },
   panelId: { get: () => 'main' },
   panelDOM: { get: () => panelDOM('main') },
@@ -1226,7 +1227,7 @@ const mainPanel = {
   threads,
   pending: () => Boolean(threads.st.open?.creating || threads.st.open?.createFailed),
   item: () => state.mainItem?.kind === 'file' && files.st.file ? { ...state.mainItem, mode: files.st.file.mode }
-    : state.mainItem?.kind === 'app' && apps.st.selected ? { kind: 'app', app: apps.st.selected }
+    : state.mainItem?.kind === 'app' && apps.st.selected ? { kind: 'app', app: apps.st.selected, url: state.mainItem.url }
     : state.mainItem?.kind === 'thread' ? { ...state.mainItem, view: threads.currentView() } : state.mainItem,
   guard: retry => {
     if (!files.dirty()) return true
@@ -1250,14 +1251,14 @@ const mainPanel = {
     state.screen = item.kind === 'app' ? 'apps' : 'item'
     if (item.kind === 'catalog') apps.load()
     if (item.kind !== 'app') { schedule(); return }
-    const url = item.url ?? item.app?.url
+    const url = appURL(item.url ?? item.app?.url)
     apps.st.selected = null
-    if (item.app && item.app.kind !== 'plugin') { apps.open(item.app, null, { routed: true }); return }
+    if (item.app && item.app.kind !== 'plugin') { apps.open(item.app, null, { routed: true, recordOpen: Boolean(item.recordOpen) }); return }
     apps.load().then(() => {
       if (state.mainItem?.kind !== 'app' || importRequest !== ticket || apps.st.error) return
-      const app = apps.st.apps.find(app => app.url === url)
-      if (app && canFrame(app)) apps.open(app, null, { routed: true })
-      else { apps.st.error = app ? 'This app opens in a browser.' : 'That app is no longer available.'; schedule() }
+      const app = findAppByURL(apps.st.apps, url)
+      if (app && canFrame(app)) apps.open(app, null, { routed: true, recordOpen: Boolean(item.recordOpen) })
+      else { apps.st.error = app ? 'This app opens in a browser.' : missingAppMessage(url); schedule() }
     })
   },
 }
@@ -1422,9 +1423,10 @@ async function prepareLanding() {
   if (url.searchParams.get('screen') === 'activity') {
     url.searchParams.delete('screen'); url.searchParams.set('modal', 'activity')
   }
-  if (!isWide() && url.pathname === '/apps') url.searchParams.delete('url')
+  if (!isWide() && url.pathname === '/apps' && !pluginAppRoot(url.searchParams.get('url'))) url.searchParams.delete('url')
   const modal = modalFromURL(url), side = sideFromURL(url)
   const base = modalURL(url, null)
+  if (isModalPath(base.pathname)) base.pathname = '/'
   base.searchParams.delete('side')
   const tab = placeFromURL(base)
   state.navigator = tab
@@ -1454,30 +1456,76 @@ async function prepareLanding() {
   }
 }
 
-function followPanelAddress(value, surface) {
+function openModalAddress(sheet) {
+  if (!sheet) return false
+  if (sheet.kind === 'market') {
+    modules.market.openMarket({ kind: sheet.k, q: sheet.q, id: sheet.id })
+    if (sheet.install) modules.market.openLinkInstall({ link: sheet.install })
+    return true
+  }
+  if (sheet.kind === 'activity') {
+    page.openSheet({ kind: 'activity' })
+    activity.load()
+    return true
+  }
+  if (sheet.kind === 'settings') {
+    page.goSettings(sheet.page || 'root', sheet.provider ?? null)
+    if (sheet.account && state.sheet?.kind === 'settings') state.sheet.account = sheet.account
+    if (sheet.detail) modules.settings.goSettingsDetail(sheet.detail.kind, sheet.detail.id, { fromReviewerPlugin: sheet.fromReviewerPlugin })
+    if (sheet.archivedAgents) settingsProfiles.archived()
+    schedule()
+    return true
+  }
+  return false
+}
+
+function followPanelAddress(value, surface, { recordOpen = false } = {}) {
   const url = new URL(value, globalThis.location?.href ?? 'http://placeholder')
   const at = parseFilesPath(url.pathname)
   const host = surface === 'side' ? sidePanel.host : page
   if (at) return host.goFiles(at.root, at.path, { fragment: url.hash.slice(1) || null, list: listFromURL(url.href), panelLink: Boolean(surface) })
   const item = itemFromURL(url) ?? (surface && url.pathname === '/apps' ? { kind: 'catalog', id: 'apps' } : null)
-  if (!item) return openPlace(placeFromURL(url))
-  return panels[surface === 'side' ? 'openSide' : 'openMain']({ ...item, view: url.searchParams.get('view'), message: url.searchParams.get('message'), focusMessage: true })
+  if (!item) {
+    if (url.pathname === '/' && url.searchParams.get('chats') === 'archived') { openPlace('chats'); threads.showArchived(true); return true }
+    return openPlace(placeFromURL(url))
+  }
+  return panels[surface === 'side' ? 'openSide' : 'openMain']({
+    ...item,
+    ...(recordOpen && item.kind === 'app' ? { recordOpen: true } : {}),
+    view: url.searchParams.get('view'),
+    message: url.searchParams.get('message'),
+    focusMessage: true,
+  })
 }
 
 panels.sideHost = sidePanel.host
 // Markdown and ordinary in-app links use the route of the pane they came
 // from. File references with their own resolver have already handled click.
 root.addEventListener('click', event => {
-  if (event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !globalThis.location?.href) return
+  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || !globalThis.location?.href) return
   const link = event.target?.closest?.('a[href]')
   if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self' && !link.closest('.md, .fs-preview, .tt-stream'))) return
   let url
   try { url = new URL(link.href, location.href) } catch { return }
-  if (url.origin !== location.origin || modalFromURL(url)) return
+  if (url.origin !== location.origin) return
+  const modal = modalFromURL(url)
+  if (modal) {
+    if (event.altKey) return
+    event.preventDefault()
+    openModalAddress(modal)
+    return
+  }
   const item = itemFromURL(url)
-  if (!item && !parseFilesPath(url.pathname) && url.pathname !== '/apps') return
+  const appPlace = url.pathname === '/apps' || (url.pathname === '/' && (url.searchParams.get('chats') === 'archived' || url.searchParams.get('screen')?.startsWith('plugin:')))
+  if (!item && !parseFilesPath(url.pathname) && !appPlace) return
+  if (event.altKey && (!item || !panels.available())) return
   event.preventDefault()
-  followPanelAddress(url, link.closest('[data-panel=side]') ? 'side' : 'main')
+  const originPanel = link.closest('[data-panel=side]') ? 'side' : 'main'
+  const surface = event.altKey && panels.available() ? 'side'
+    : item?.kind === 'app' && link.closest('.md, .fs-preview, .tt-stream')
+      ? linkTarget(event, { wide: Boolean(panels.available()), panel: originPanel, overlay: Boolean(originPanel !== 'side' && state.sheet) })
+      : originPanel
+  followPanelAddress(url, surface, { recordOpen: item?.kind === 'app' })
 })
 // Capture before a control can stop propagation. This observes interaction
 // without moving keyboard focus, changing navigation or rebuilding a mount.

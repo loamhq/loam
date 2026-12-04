@@ -13,9 +13,14 @@ function baseURL(url) {
   for (const key of keys) base.searchParams.delete(key)
   return base
 }
+export function isModalPath(pathname) {
+  if (typeof pathname !== 'string') return false
+  const clean = pathname.replace(/\/+$/, '') || '/'
+  return clean === '/activity' || clean === '/settings' || clean.startsWith('/settings/') || clean === '/market' || clean.startsWith('/market/')
+}
 export function modalFromURL(url) {
-  const location = new URL(url), q = location.searchParams, kind = q.get('modal')
-  if (kind === 'activity') return { kind }
+  const location = new URL(url, 'http://placeholder'), q = location.searchParams, kind = q.get('modal')
+  if (kind === 'activity' || (!kind && q.get('screen') === 'activity')) return { kind: 'activity' }
   if (kind === 'market') {
     const listing = /^[a-z][a-z0-9-]*$/.test(q.get('listing') ?? '') ? q.get('listing') : null
     const k = ['theme', 'extension', 'app', 'agent', 'skill'].includes(q.get(marketKind(location))) ? q.get(marketKind(location)) : 'all'
@@ -23,11 +28,34 @@ export function modalFromURL(url) {
     const install = /^(?:https:\/\/github\.com\/|[\w-][\w.-]*\/)[^\s]{1,400}$/.test(q.get('install') ?? '') ? q.get('install') : null
     return { kind, view: listing ? 'listing' : query ? 'results' : k !== 'all' ? 'kind' : 'front', id: listing, k, q: query, ...(install ? { install } : {}) }
   }
-  if (kind !== 'settings') return null
-  return { kind, page: q.get('section') || 'root', provider: q.get('provider'), account: q.get('account'),
-    ...(q.get('archived') === '1' ? { archivedAgents: true } : {}),
-    ...(q.get('profile') === 'reviewer' && q.get('reviewer_from_plugin') === '1' ? { fromReviewerPlugin: true } : {}),
-    ...(['agent', 'engineer', 'reviewer'].includes(q.get('profile')) && q.get('profile_id') ? { detail: { kind: q.get('profile'), id: q.get('profile_id') } } : {}) }
+  if (kind === 'settings') {
+    return { kind, page: q.get('section') || 'root', provider: q.get('provider'), account: q.get('account'),
+      ...(q.get('archived') === '1' ? { archivedAgents: true } : {}),
+      ...(q.get('profile') === 'reviewer' && q.get('reviewer_from_plugin') === '1' ? { fromReviewerPlugin: true } : {}),
+      ...(['agent', 'engineer', 'reviewer'].includes(q.get('profile')) && q.get('profile_id') ? { detail: { kind: q.get('profile'), id: q.get('profile_id') } } : {}) }
+  }
+  if (kind) return null
+  const parts = location.pathname.replace(/\/+$/, '').split('/').filter(Boolean).map(seg => { try { return decodeURIComponent(seg) } catch { return seg } })
+  if (parts.length === 1 && parts[0] === 'activity') return { kind: 'activity' }
+  if (parts[0] === 'market' && parts.length <= 2) {
+    const seg = parts[1] ?? null
+    if (seg && !/^[a-z][a-z0-9-]*$/.test(seg)) return null
+    const listing = seg ?? (/^[a-z][a-z0-9-]*$/.test(q.get('listing') ?? '') ? q.get('listing') : null)
+    const k = ['theme', 'extension', 'app', 'agent', 'skill'].includes(q.get(marketKind(location))) ? q.get(marketKind(location)) : 'all'
+    const query = (q.get('q') ?? '').slice(0, 200)
+    const install = /^(?:https:\/\/github\.com\/|[\w-][\w.-]*\/)[^\s]{1,400}$/.test(q.get('install') ?? '') ? q.get('install') : null
+    return { kind: 'market', view: listing ? 'listing' : query ? 'results' : k !== 'all' ? 'kind' : 'front', id: listing, k, q: query, ...(install ? { install } : {}) }
+  }
+  if (parts[0] === 'settings' && parts.length <= 3) {
+    const rawPage = parts[1] || q.get('section') || 'root'
+    const rawTarget = parts[2] || q.get('provider') || null
+    const page = rawTarget && rawPage === 'providers' ? 'provider'
+      : rawTarget && rawPage === 'integrations' ? 'integration'
+      : rawTarget && ['api-keys', 'keys', 'accounts'].includes(rawPage) ? 'api-key'
+      : rawPage
+    return { kind: 'settings', page, provider: rawTarget, account: q.get('account') }
+  }
+  return null
 }
 export function modalURL(url, sheet) {
   const next = baseURL(url)

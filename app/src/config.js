@@ -28,6 +28,15 @@ export function readConfig(env = process.env) {
   const host = (env.APP_HOST ?? '').trim() || '127.0.0.1'
   const brokerUrl = (env.BROKER_URL ?? '').trim().replace(/\/+$/, '')
   const brokerToken = (env.BROKER_TOKEN ?? '').trim()
+  const pluginGatewayUrl = (env.PLUGIN_GATEWAY_URL ?? '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:8933'
+  try {
+    const gw = new URL(pluginGatewayUrl)
+    if (gw.protocol !== 'http:' || gw.username || gw.password || gw.pathname !== '/' || gw.search || gw.hash || !['127.0.0.1', 'localhost', '[::1]'].includes(gw.hostname)) {
+      throw new Error('PLUGIN_GATEWAY_URL must be a plain loopback HTTP origin.')
+    }
+  } catch {
+    throw new Error('PLUGIN_GATEWAY_URL must be a plain loopback HTTP origin.')
+  }
   // How much the app says on stdout: `debug` adds a line per static file,
   // `info` (the default) is every other request,
   // `off` is silence. Anything else reads as `info`.
@@ -62,6 +71,7 @@ export function readConfig(env = process.env) {
     filesContentOrigin,
     brokerUrl,
     brokerToken,
+    pluginGatewayUrl,
     logLevel,
     appMedia: {
       dir: (env.APP_MEDIA_DIR ?? '').trim() || '/storage/app-media',

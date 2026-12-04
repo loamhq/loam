@@ -126,3 +126,28 @@ test('media and image routes serve cached bytes from this origin, revalidate the
   assert.equal((await fetch(web.url + '/api/apps/media/image?url=' + encodeURIComponent(url) + '&kind=missing')).status, 200)
   apps = []; assert.equal((await fetch(web.url + row.icon)).status, 404)
 })
+test('plugin app media resolves /x/* through PLUGIN_GATEWAY_URL rather than the web app port', async t => {
+  const dir = await directory(t), gatewayHits = [], captured = []
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+  const gateway = http.createServer((req, res) => {
+    gatewayHits.push(req.url)
+    if (req.url === '/x/demo/mark.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml' }); return res.end(svg) }
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<!doctype html><link rel="icon" href="/x/demo/mark.svg"><h1>Demo plugin</h1>')
+  })
+  gateway.listen(0, '127.0.0.1'); await once(gateway, 'listening')
+  t.after(() => { gateway.closeAllConnections(); gateway.close() })
+  const gatewayOrigin = `http://127.0.0.1:${gateway.address().port}`
+  const plugin = { name: 'Demo', url: '/x/demo/', kind: 'plugin', on: true, state: 'running', frame: true }
+  const media = createAppMedia({ dir }, { icons: createAppIcons(), capture: async opts => { captured.push(opts.url); return jpeg } })
+  const broker = await fakeBroker({ 'GET /v1/apps': (_, res) => res.end(JSON.stringify({ apps: [plugin], sources: ['yours'] })) })
+  const web = await appAgainst(broker, { PLUGIN_GATEWAY_URL: gatewayOrigin }, { appMedia: media })
+  t.after(closing(web, broker))
+  assert.equal((await (await fetch(web.url + '/api/apps/media')).json()).apps[0].pending, true)
+  await media.idle()
+  const row = (await (await fetch(web.url + '/api/apps/media')).json()).apps[0]
+  assert.ok(row.preview)
+  assert.ok(row.icon)
+  assert.deepEqual(captured, [`${gatewayOrigin}/x/demo/`])
+  assert.deepEqual(gatewayHits, ['/x/demo/', '/x/demo/mark.svg'])
+})

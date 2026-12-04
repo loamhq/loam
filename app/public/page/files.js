@@ -5,7 +5,8 @@ import { setFileLinks, setVaultUrls } from "../markdown.js"
 import { createPicker } from "../filepicker.js"
 import { sessionFromAddress } from "../imported-threads.js"
 import { authenticatedFetch as fetch } from "../auth.js"
-import { itemDescriptor } from '../panel-items.js'
+import { itemDescriptor, itemFromURL } from '../panel-items.js'
+import { modalFromURL } from '../app-modal-history.js'
 import { fileShortcuts, toggleFileShortcut } from '../store.js'
 
 // One channel per tab so same-tab panels sync directly while other tabs follow.
@@ -330,6 +331,26 @@ function sameOriginFileRef(raw) {
   } catch { return null }
 }
 
+function sameOriginAppRoute(raw) {
+  if (typeof raw !== 'string') return null
+  const text = raw.trim()
+  if (!text || text.startsWith('//')) return null
+  const origin = globalThis.location?.origin
+  let url
+  try {
+    if (text.startsWith('/')) url = new URL(text, origin || 'http://placeholder')
+    else if (origin && /^https?:\/\//i.test(text)) {
+      url = new URL(text)
+      if (url.origin !== origin) return null
+    } else return null
+  } catch { return null }
+  const modal = modalFromURL(url)
+  if (modal) return { modal, url }
+  const item = itemFromURL(url)
+  if (item?.kind === 'app') return { item, url }
+  return null
+}
+
 // A reference from a chat, Files preview, side panel, or editor plugin,
 // resolved by the host and answered by its `status`: one file or folder is
 // opened (at its heading, if the link named one), several are a choice the
@@ -340,6 +361,17 @@ function sameOriginFileRef(raw) {
 async function openFileRef(ref, from = null, event = null, { panel = null } = {}) {
   const originPanel = (event?.currentTarget?.closest?.('[data-panel]') ?? event?.target?.closest?.('[data-panel]'))?.getAttribute('data-panel')
   if (navigation && originPanel === 'side') return host.panels.sideHost.openFileRef(ref, from, event, { panel })
+  const inApp = sameOriginAppRoute(ref)
+  if (inApp?.modal && host.openModalAddress) return host.openModalAddress(inApp.modal)
+  if (inApp?.item?.kind === 'app' && host.followPanelAddress) {
+    const target = linkTarget(event, {
+      wide: Boolean(host.panels?.available()),
+      panel: host.panelId ?? 'main',
+      overlay: Boolean(host.panelId !== 'side' && host.state.sheet),
+      forcePanel: panel,
+    })
+    return host.followPanelAddress(inApp.url, target, { recordOpen: true })
+  }
   const published = vaultUrlRef(ref, vaultUrls)
   const localFile = published ? null : sameOriginFileRef(ref)
   if (!published && !localFile) {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { modalFromURL, modalURL, settingsParent, createAppModalHistory } from '../public/app-modal-history.js'
+import { isModalPath, modalFromURL, modalURL, settingsParent, createAppModalHistory } from '../public/app-modal-history.js'
 import { createWorkspaceHistory } from '../public/panel-history.js'
 import { mount as mountSettings } from '../public/page/settings.js'
 import { installDom } from './fakedom.js'
@@ -151,4 +151,21 @@ test('Settings profile detail scopes Recent to its agent or engineer, including 
   assert.equal(host.engineerActivity.st.kind, '')
   assert.equal(host.engineerActivity.st.agent, 'test-agent')
   assert.deepEqual(loads, [['engineer', 'Notebook', undefined], ['agent', 'test-agent', undefined]])
+})
+test('clean path modal links (/settings/…, /activity, /market/…) and ?screen=activity resolve to modals', () => {
+  assert.deepEqual(modalFromURL('https://app.example/settings'), { kind: 'settings', page: 'root', provider: null, account: null })
+  assert.deepEqual(modalFromURL('https://app.example/settings/plugins'), { kind: 'settings', page: 'plugins', provider: null, account: null })
+  assert.deepEqual(modalFromURL('https://app.example/settings/plugins/read-aloud'), { kind: 'settings', page: 'plugins', provider: 'read-aloud', account: null })
+  assert.deepEqual(modalFromURL('https://app.example/settings/providers/claude-code'), { kind: 'settings', page: 'provider', provider: 'claude-code', account: null })
+  assert.deepEqual(modalFromURL('https://app.example/settings/api-keys/openai'), { kind: 'settings', page: 'api-key', provider: 'openai', account: null })
+  assert.deepEqual(modalFromURL('https://app.example/settings/integrations/github'), { kind: 'settings', page: 'integration', provider: 'github', account: null })
+  assert.deepEqual(modalFromURL('https://app.example/activity'), { kind: 'activity' })
+  assert.deepEqual(modalFromURL('https://app.example/?screen=activity'), { kind: 'activity' })
+  assert.deepEqual(modalFromURL('https://app.example/market'), { kind: 'market', view: 'front', id: null, k: 'all', q: '' })
+  assert.deepEqual(modalFromURL('https://app.example/market/pocket-sync'), { kind: 'market', view: 'listing', id: 'pocket-sync', k: 'all', q: '' })
+  assert.equal(isModalPath('/settings/plugins'), true)
+  assert.equal(isModalPath('/activity'), true)
+  assert.equal(isModalPath('/market/pocket-sync'), true)
+  assert.equal(isModalPath('/x/demo/'), false)
+  assert.equal(isModalPath('/threads/notes'), false)
 })

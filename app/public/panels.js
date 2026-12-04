@@ -8,11 +8,12 @@ export const DEFAULT_SPLIT = 56
 const key = 'loam.panels'
 const deviceStorage = () => { try { return globalThis.localStorage } catch { return null } }
 export function itemKey(item) {
-  if (!itemDescriptor(item)) return null
-  if (item.kind === 'thread') return `thread:${item.id}`
-  if (item.kind === 'file') return `file:${item.root}:${item.path}`
-  if (item.kind === 'app' && (item.app?.url || item.url)) return `app:${item.app?.url ?? item.url}`
-  return typeof item.kind === 'string' && item.id ? `${item.kind}:${item.id}` : null
+  const at = itemDescriptor(item)
+  if (!at) return null
+  if (at.kind === 'thread') return `thread:${at.id}`
+  if (at.kind === 'file') return `file:${at.root}:${at.path}`
+  if (at.kind === 'app') return `app:${at.url}`
+  return `${at.kind}:${at.id}`
 }
 export function readPanels(storage = deviceStorage()) {
   try {

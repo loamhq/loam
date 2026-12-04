@@ -51,3 +51,21 @@ test('the old app/side store migrates once without overriding explicit panel add
   assert.equal(itemFromURL(migratePanelURL('/?threads=fixture', saved)), null)
   assert.equal(migratePanelURL('/', { ...saved, legacy: false }), '/')
 })
+test('same-origin /x/<plugin-id> routes resolve as app items with sub-path, query and hash preserved', () => {
+  for (const [input, expected] of [
+    ['/x/property-preview/', '/x/property-preview/'],
+    ['/x/property-preview', '/x/property-preview/'],
+    ['/x/property-preview/listings/42?city=lisbon#results', '/x/property-preview/listings/42?city=lisbon#results'],
+    ['https://example.com/x/property-preview/?view=map#top', '/x/property-preview/?view=map#top'],
+  ]) {
+    const item = itemFromURL(input)
+    assert.deepEqual(item, { kind: 'app', url: expected })
+    assert.deepEqual(itemFromURL(itemHref(item)), item)
+    assert.equal(placeFromURL(new URL(input, 'https://example.com')), 'apps')
+  }
+  assert.equal(itemFromURL('/x/property-preview/../secret'), null)
+  assert.deepEqual(
+    itemDescriptor({ kind: 'app', app: { url: '/x/property-preview/' }, url: '/x/property-preview/listings/42?q=1' }),
+    { kind: 'app', url: '/x/property-preview/listings/42?q=1' },
+  )
+})
