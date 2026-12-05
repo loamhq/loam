@@ -23,7 +23,7 @@ provider lists it and reads it when its subject comes up:
 | `loam-finding-something-to-build` | Finding, with the owner, something worth building for them |
 | `loam-building-a-plugin` | A plugin (or a theme): the first way to change Loam |
 | `loam-publishing-to-the-marketplace` | Sharing a plugin by link, and asking for a marketplace listing |
-| `loam-making-an-agent` | Making a new agent with the owner: a character, not a job |
+| `loam-making-an-agent` | Making a new agent with the owner: a character, not a job, agreed in conversation before drafting |
 | `loam-bringing-context-from-another-ai` | Bringing what another AI knew about the owner into the vault, if they want to |
 | `loam-agent-name-and-face` | Renaming an agent and changing its picture |
 | `loam-working-with-the-engineer` | Briefing an engineer, and checking what comes back |

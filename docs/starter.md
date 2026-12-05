@@ -107,9 +107,10 @@ like a closer look.
 
 When the person asks to make an agent, Iris's map points her to
 `loam-making-an-agent` in any thread, including Hello and Settings › Agents
-› New agent. The skill guides her through exploring who they are looking for,
-separating soul from first understanding, showing and revising the draft, and
-making the version the person approves.
+› New agent. The skill guides her through agreeing on their character, values
+and name in conversation before drafting what was agreed, separating soul from
+first understanding, showing and revising the draft, and making the version
+the person approves.
 
 ## The page's contract (for U4)
 

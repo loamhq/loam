@@ -390,18 +390,19 @@ ENTRIES: list[Entry] = [
                  'it), "provider", "wake" (HH:MM), "map" (or "map_file")',
           body=lambda v, m: dict(v) if isinstance(v, dict) else {"name": v},
           note="How to make an agent: read the library skill "
-               "loam-making-an-agent first (a character, never a job). Draft "
-               "their name, soul and (when you have one) first understanding "
-               "page here before you describe them; the face is the theme's "
-               "until the person uploads one (agent.face). Then introduce "
-               "them briefly in conversation (no sample reply, and not the "
-               "whole soul unless asked), so their one yes is to the draft; "
-               "change it with agent.revise on their word and show it again, "
-               "and once they say yes to the version shown, agent.confirm "
-               "with that revision and the id of their yes message. A yes "
-               "given before a revision does not make it. The answer's "
-               "`problems` say what still stands in the way. Their files are "
-               "theirs from the moment they are made."),
+               "loam-making-an-agent first (a character, never a job). Agree "
+               "on their character, values and name with the person in "
+               "conversation first; once they say you are there, write the "
+               "draft here (name, soul and first understanding page) to record "
+               "what was agreed; the face is the theme's until they upload "
+               "one (agent.face). Then introduce them briefly in conversation "
+               "(no sample reply; offer the full soul, and show it when asked); "
+               "change the draft with agent.revise on their word and show it "
+               "again, and once they say yes to the version shown, "
+               "agent.confirm with that revision and the id of their yes "
+               "message. A yes given before a revision does not make it. The "
+               "answer's `problems` say what still stands in the way. Their "
+               "files are theirs from the moment they are made."),
     Entry("agent.revise", "action", "Change a draft on the person's word",
           "PATCH /api/agents/drafts/{draft}", route="PATCH /v1/agents/drafts/{draft}",
           target="draft id (d-...)", unattended=False,
