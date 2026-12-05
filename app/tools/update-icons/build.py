@@ -130,7 +130,7 @@ def build_one(kind, script_name, work_dir, dest_dir, prefix, args):
                 "--beauty-samples", str(args.beauty_samples),
             ])
 
-    sigma_s, sigma_r = (1.8, 0.08) if kind == "latte" else (1.1, 0.045)
+    sigma_s, sigma_r = (1.8, 0.08) if kind == "latte" else (0.8, 0.032)
     clean_dir = os.path.join(work_dir, "clean")
     denoise_single(os.path.join(work_dir, f"{kind}-still.png"),
                    os.path.join(clean_dir, f"{kind}-still.png"), sigma_s, sigma_r)
