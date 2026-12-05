@@ -509,6 +509,31 @@ def read_submission_data(thread_id: str | None, message_id: str | None) -> dict[
     return doc
 
 
+def save_card_note(thread_id: str, message_id: str, card_id: str, note: str) -> None:
+    """Persist a private agent continuation note beside a card receipt message.
+
+    Never written to the thread Markdown record; injected into the agent's
+    transcript prompt by ``loam_threads.transcript()``.
+    """
+    clean = str(note or "").strip()[:4000]
+    if not clean:
+        return
+    path = _data_path(thread_id, message_id)
+    doc = _read_json(path, {})
+    doc["card_id"] = card_id
+    doc["note"] = clean
+    _write_json(path, doc)
+
+
+def read_card_note(thread_id: str | None, message_id: str | None) -> dict[str, Any] | None:
+    if not thread_id or not message_id:
+        return None
+    doc = _read_json(_data_path(thread_id, message_id), {})
+    if not isinstance(doc.get("note"), str) or not doc["note"].strip():
+        return None
+    return doc
+
+
 def default_submit_summary(data: Any) -> str:
     if isinstance(data, list) and data and all(isinstance(x, (str, int, float)) for x in data):
         text = ", ".join(str(x).strip() for x in data if str(x).strip())
@@ -1023,6 +1048,7 @@ def _public_pending(item: dict[str, Any], *, apps_domain: str = "", app_host: st
         "outside_hosts": out_hosts,
         **({"send_labels": clean_labels} if clean_labels else {}),
         **({"settings_path": item["settings_path"]} if item.get("settings_path") else {}),
+        **({"has_resume": True} if item.get("resume") else {}),
         "status": item.get("status") or "pending",
         "closed": bool(item.get("closed")),
         "created_at": item.get("created_at") or "",
@@ -1081,7 +1107,79 @@ def _clean_send_labels(raw: Any) -> dict[str, str]:
     return out
 
 
+_RESUME_STATUSES = ("answered", "cancelled", "expired")
+_PERSONA_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+
+
+def clean_resume(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize optional ``resume`` continuation intent on a
+    pending plugin card (used on create, patch, and resolve)."""
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return {"wake": True, "post_receipt": True, "on_statuses": ["answered"]}
+    if not isinstance(raw, dict):
+        raise CardError("`resume` must be an object or boolean.", 400)
+    out: dict[str, Any] = {
+        "wake": raw.get("wake", True) is not False,
+        "post_receipt": raw.get("post_receipt", True) is not False,
+    }
+    persona = str(raw.get("persona") or "").strip().lower()
+    if persona:
+        if not _PERSONA_SLUG_RE.fullmatch(persona):
+            raise CardError("`resume.persona` must be a valid persona id.", 400)
+        out["persona"] = persona
+    prompt = raw.get("prompt")
+    if prompt is not None:
+        if not isinstance(prompt, str):
+            raise CardError("`resume.prompt` must be a string.", 400)
+        clean_prompt = prompt.strip()[:4000]
+        if clean_prompt:
+            out["prompt"] = clean_prompt
+    summary = raw.get("summary")
+    if summary is not None:
+        if not isinstance(summary, str):
+            raise CardError("`resume.summary` must be a string.", 400)
+        clean_summary = " ".join(summary.split()).strip()[:300]
+        if clean_summary:
+            out["summary"] = clean_summary
+    raw_statuses = raw.get("on_statuses")
+    if raw_statuses is None:
+        out["on_statuses"] = ["answered"]
+    else:
+        if isinstance(raw_statuses, str):
+            raw_statuses = [raw_statuses]
+        if not isinstance(raw_statuses, list) or not raw_statuses:
+            raise CardError("`resume.on_statuses` must be a non-empty list.", 400)
+        statuses: list[str] = []
+        for s in raw_statuses:
+            st = str(s or "").strip().lower()
+            if st not in _RESUME_STATUSES:
+                raise CardError(
+                    "`resume.on_statuses` entries must be answered, cancelled, or expired.", 400
+                )
+            if st not in statuses:
+                statuses.append(st)
+        out["on_statuses"] = statuses
+    return out
+
+
+def _check_scope(item_plugin: str | None, scope_plugin: str | None) -> None:
+    if scope_plugin and (item_plugin or "").strip().lower() != scope_plugin:
+        raise CardError("That card belongs to another plugin.", 403)
+
+
+def _check_scoped_callback(callback_url: str | None, scope_plugin: str | None) -> None:
+    if not callback_url or not scope_plugin:
+        return
+    if not (callback_url == f"/x/{scope_plugin}" or callback_url.startswith(f"/x/{scope_plugin}/")):
+        raise CardError(
+            f"`callback_url` must be under /x/{scope_plugin}/ for this plugin.", 403
+        )
+
+
 def create_pending_card(payload: dict[str, Any], *,
+                        scope_plugin: str | None = None,
                         apps_domain: str | None = None,
                         app_host: str = "") -> tuple[dict[str, Any], bool]:
     """Raise (or update by ``dedupe_key`` / ``(plugin, external_id)``) a plugin card.
@@ -1090,7 +1188,15 @@ def create_pending_card(payload: dict[str, Any], *,
     """
     if not isinstance(payload, dict):
         raise CardError("Card payload must be a JSON object.", 400)
-    plugin = str(payload.get("plugin") or "").strip().lower()
+    raw_plugin = str(payload.get("plugin") or "").strip().lower()
+    if scope_plugin:
+        if raw_plugin and raw_plugin != scope_plugin:
+            raise CardError(
+                f"Plugin mismatch: this endpoint is scoped to {scope_plugin!r}.", 403
+            )
+        plugin = scope_plugin
+    else:
+        plugin = raw_plugin
     if not plugin or not _PLUGIN_ID_RE.fullmatch(plugin):
         raise CardError("`plugin` must be a lowercase plugin id.", 400)
     html = payload.get("html")
@@ -1111,6 +1217,9 @@ def create_pending_card(payload: dict[str, Any], *,
     callback_url = str(payload.get("callback_url") or "").strip() or None
     if callback_url is not None and not _safe_plugin_path(callback_url):
         raise CardError("`callback_url` must be a relative plugin route under /x/<plugin>/.", 400)
+    _check_scoped_callback(callback_url, scope_plugin)
+    has_resume_field = "resume" in payload
+    resume_cfg = clean_resume(payload.get("resume")) if has_resume_field else None
     raw_ttl = payload.get("ttl_seconds", DEFAULT_TTL_S)
     try:
         ttl = int(raw_ttl)
@@ -1150,6 +1259,7 @@ def create_pending_card(payload: dict[str, Any], *,
                 "persona": persona if persona is not None else match.get("persona"),
                 "callback_url": callback_url if callback_url is not None else match.get("callback_url"),
                 "settings_path": settings_path if settings_path is not None else match.get("settings_path"),
+                "resume": resume_cfg if has_resume_field else match.get("resume"),
                 "expires_ts": exp_ts,
                 "expires_at": exp_iso,
                 "updated_ts": now_ts,
@@ -1175,6 +1285,7 @@ def create_pending_card(payload: dict[str, Any], *,
                 "send_labels": send_labels,
                 "callback_url": callback_url,
                 "settings_path": settings_path,
+                "resume": resume_cfg,
                 "status": "pending",
                 "closed": False,
                 "created_at": now_iso,
@@ -1193,6 +1304,7 @@ def create_pending_card(payload: dict[str, Any], *,
 
 
 def get_pending_card(card_id: str, *, include_internal: bool = False,
+                     scope_plugin: str | None = None,
                      apps_domain: str | None = None, app_host: str = "") -> dict[str, Any]:
     if not _PENDING_ID_RE.fullmatch(str(card_id or "").strip()):
         raise CardError("Invalid pending card id.", 404)
@@ -1206,15 +1318,19 @@ def get_pending_card(card_id: str, *, include_internal: bool = False,
             _write_json(_pending_path(), items)
     if found is None:
         raise CardError(f"No pending card {card_id!r}.", 404)
+    _check_scope(found.get("plugin"), scope_plugin)
     if include_internal:
         return found
     return _public_pending(found, apps_domain=domain, app_host=app_host)
 
 
 def update_pending_card(card_id: str, payload: dict[str, Any], *,
+                        scope_plugin: str | None = None,
                         apps_domain: str | None = None, app_host: str = "") -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise CardError("Patch payload must be a JSON object.", 400)
+    if scope_plugin and payload.get("plugin") and str(payload.get("plugin")).strip().lower() != scope_plugin:
+        raise CardError(f"Plugin mismatch: this endpoint is scoped to {scope_plugin!r}.", 403)
     now_ts = time.time()
     domain = default_apps_domain() if apps_domain is None else apps_domain
     with _locked():
@@ -1223,6 +1339,7 @@ def update_pending_card(card_id: str, payload: dict[str, Any], *,
         item = next((r for r in items if r.get("id") == card_id), None)
         if item is None:
             raise CardError(f"No pending card {card_id!r}.", 404)
+        _check_scope(item.get("plugin"), scope_plugin)
         if item.get("status") != "pending":
             raise CardError("That card is already resolved.", 409)
         if "html" in payload:
@@ -1244,7 +1361,10 @@ def update_pending_card(card_id: str, payload: dict[str, Any], *,
             cb = str(payload["callback_url"] or "").strip() or None
             if cb is not None and not _safe_plugin_path(cb):
                 raise CardError("`callback_url` must start with /x/.", 400)
+            _check_scoped_callback(cb, scope_plugin)
             item["callback_url"] = cb
+        if "resume" in payload:
+            item["resume"] = clean_resume(payload["resume"])
         if "ttl_seconds" in payload:
             try:
                 ttl = max(60, min(MAX_TTL_S, int(payload["ttl_seconds"])))
@@ -1259,6 +1379,7 @@ def update_pending_card(card_id: str, payload: dict[str, Any], *,
 
 
 def set_pending_closed(card_id: str, closed: bool, *,
+                       scope_plugin: str | None = None,
                        apps_domain: str | None = None, app_host: str = "") -> dict[str, Any]:
     now_ts = time.time()
     domain = default_apps_domain() if apps_domain is None else apps_domain
@@ -1268,6 +1389,7 @@ def set_pending_closed(card_id: str, closed: bool, *,
         item = next((r for r in items if r.get("id") == card_id), None)
         if item is None:
             raise CardError(f"No pending card {card_id!r}.", 404)
+        _check_scope(item.get("plugin"), scope_plugin)
         if item.get("status") != "pending":
             raise CardError("That card is already resolved.", 409)
         item["closed"] = bool(closed)
@@ -1285,9 +1407,10 @@ def resolve_pending_card(card_id: str, *,
                          message_id: str | None = None,
                          key_id: str | None = None,
                          key_label: str | None = None,
+                         scope_plugin: str | None = None,
                          apps_domain: str | None = None,
                          app_host: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
-    """Resolve a pending plugin card idempotently. Returns ``(public_card, internal_record)``."""
+    """Resolve a pending plugin card atomically. Returns ``(public_card, internal_record)``."""
     if status not in ("answered", "cancelled", "expired"):
         raise CardError("`status` must be answered, cancelled, or expired.", 400)
     now_ts = time.time()
@@ -1299,6 +1422,7 @@ def resolve_pending_card(card_id: str, *,
         item = next((r for r in items if r.get("id") == card_id), None)
         if item is None:
             raise CardError(f"No pending card {card_id!r}.", 404)
+        _check_scope(item.get("plugin"), scope_plugin)
         if item.get("status") != "pending":
             raise CardError("This card has already been resolved.", 409)
         item["status"] = status
@@ -1324,7 +1448,30 @@ def resolve_pending_card(card_id: str, *,
     return _public_pending(saved, apps_domain=domain, app_host=app_host), saved
 
 
-def delete_pending_card(card_id: str) -> dict[str, Any]:
+def attach_resolution_message(card_id: str, message_id: str, *,
+                              summary: str | None = None,
+                              apps_domain: str | None = None,
+                              app_host: str = "") -> dict[str, Any] | None:
+    """Record ``message_id`` on an already-resolved card after the receipt posts."""
+    if not message_id:
+        return None
+    domain = default_apps_domain() if apps_domain is None else apps_domain
+    with _locked():
+        items = _read_json(_pending_path(), [])
+        item = next((r for r in items if r.get("id") == card_id), None)
+        if item is None:
+            return None
+        res = dict(item.get("resolution") or {})
+        res["message_id"] = message_id
+        if summary:
+            res["summary"] = str(summary)[:400]
+        item["resolution"] = res
+        saved = dict(item)
+        _write_json(_pending_path(), items)
+    return _public_pending(saved, apps_domain=domain, app_host=app_host)
+
+
+def delete_pending_card(card_id: str, *, scope_plugin: str | None = None) -> dict[str, Any]:
     now_ts = time.time()
     with _locked():
         items = _read_json(_pending_path(), [])
@@ -1332,6 +1479,7 @@ def delete_pending_card(card_id: str) -> dict[str, Any]:
         found = next((dict(r) for r in items if r.get("id") == card_id), None)
         if found is None:
             raise CardError(f"No pending card {card_id!r}.", 404)
+        _check_scope(found.get("plugin"), scope_plugin)
         items[:] = [r for r in items if r.get("id") != card_id]
         _write_json(_pending_path(), items)
     return found
@@ -1448,7 +1596,7 @@ def dispatch_plugin_callback(record: dict[str, Any], resolution: dict[str, Any],
     pid, subpath = m.group(1), m.group(2)
     try:
         import loam_plugin_servers  # noqa: PLC0415
-        port = loam_plugin_servers.ports().get(pid)
+        port = loam_plugin_servers.read_ports().get(pid)
     except Exception:  # noqa: BLE001
         port = None
     if not port:

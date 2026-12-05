@@ -274,3 +274,34 @@ test('card surface keeps color-scheme in lockstep across all iframe layers and o
   assert.ok(frameHtml.includes('document.documentElement.style.colorScheme = initMode'))
   assert.ok(frameHtml.includes("document.documentElement.dataset.flushTop = opts.flushTop ? '1' : '0'"))
 })
+
+test('createPendingCards clears resolved cards optimistically and queues reload while loading', async () => {
+  const { createPendingCards } = await import('../public/reply-cards.js')
+  let loadCalls = 0
+  let resolveFirstLoad
+  let currentList = [{ id: 'pc-1', source: 'plugin', plugin: 'google', status: 'pending', title: 'Approve' }]
+  const pc = createPendingCards({
+    api: async () => {
+      loadCalls += 1
+      if (loadCalls === 1) {
+        return await new Promise((resolve) => { resolveFirstLoad = () => resolve({ cards: currentList }) })
+      }
+      return { cards: currentList }
+    },
+  })
+  // Seed initial state and start an in-flight load
+  pc.st.list = [...currentList]
+  const first = pc.load({ quiet: true })
+  assert.equal(pc.st.loading, true)
+  // card.updated arrives while load() is in flight: removes optimistically AND queues a follow-up reload
+  currentList = []
+  pc.applyEvent({ type: 'card.updated', card: { id: 'pc-1', status: 'answered' } })
+  assert.equal(pc.count(), 0)
+  // Finish first load (which still had stale card from before resolve)
+  resolveFirstLoad()
+  await first
+  // Wait for queued follow-up reload to clear the stale result
+  await new Promise((r) => setTimeout(r, 150))
+  assert.ok(loadCalls >= 2)
+  assert.equal(pc.count(), 0)
+})

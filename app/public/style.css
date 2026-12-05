@@ -3683,7 +3683,7 @@ html.visual-view-open, html.visual-view-open body { overflow:hidden; }
 .thread-card-context { display:inline-flex; align-items:center; gap:8px; min-width:0; font-size:12px; color:var(--paper-ink-3); }
 .thread-card-context-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:34ch; }
 .thread-card-context-link { font-size:12px; white-space:nowrap; }
-.thread-card-close { flex:none; display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; padding:0; border:0; border-radius:12px; background:none; color:var(--paper-ink-3); font-size:20px; line-height:1; cursor:pointer; touch-action:manipulation; transition:background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
+.thread-card-close { flex:none; display:inline-flex; align-items:center; justify-content:center; width:max(44px, calc(44px / var(--ui-scale, 1))); height:max(44px, calc(44px / var(--ui-scale, 1))); padding:0; border:0; border-radius:12px; background:none; color:var(--paper-ink-3); font-size:20px; line-height:1; cursor:pointer; touch-action:manipulation; transition:background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
 .thread-card-close.floating { position:absolute; top:4px; right:4px; z-index:2; }
 @media (hover: hover) { .thread-card-close:hover { background:var(--paper-card); color:var(--paper-ink); } }
 .thread-card-close:focus-visible { outline:2px solid var(--latte-espresso); outline-offset:1px; color:var(--paper-ink); }

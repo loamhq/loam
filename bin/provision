@@ -367,15 +367,22 @@ def mcp_config(name: str, workspace: Path) -> dict:
 CODEX_HOME = lc.STATE / "broker" / "codex"
 CODEX_INSTALL = lc.HOME / ".local" / "share" / "codex"
 
-# Explicitly forward the environment a stdio server needs to find the user systemd bus
-# and the calling lane.
+# Explicitly forward the runtime context environment to every stdio MCP server
+# (Codex strips parent env vars unless named in `env_vars`), plus the user
+# systemd bus for `engineer`.
+CODEX_RUNTIME_ENV_VARS = [
+    "LOAM_THREAD_ID",
+    "LOAM_SESSION_ID",
+    "LOAM_AGENT",
+    "LOAM_WAKE",
+]
 CODEX_ENV_VARS = {"engineer": ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
                                "LOAM_WAKE"]}
 # Passed through by name at run time, never copied at render time:
-# antigravity_mcp writes the render's own value of each variable above into
-# the file, and a render from inside an engineer job would have fixed
-# `LOAM_WAKE=engineer:<job>` into every later Antigravity brief.
-RUN_TIME_ONLY_VARS = {"LOAM_WAKE"}
+# antigravity_mcp and opencode_config write the render's own value of each
+# variable above into the file, and a render from inside an engineer job or
+# thread turn must never freeze per-run context into rendered configs.
+RUN_TIME_ONLY_VARS = {"LOAM_WAKE", "LOAM_THREAD_ID", "LOAM_SESSION_ID", "LOAM_AGENT"}
 
 
 def _toml(value) -> str:
@@ -453,8 +460,12 @@ def codex_config(name: str, workspace: Path) -> str:
         out.append('default_tools_approval_mode = "approve"')
         if spec.get("env"):
             out.append(f"env = {_toml(spec['env'])}")
-        if server in CODEX_ENV_VARS:
-            out.append(f"env_vars = {_toml(CODEX_ENV_VARS[server])}")
+        if spec.get("type") != "http":
+            pass_vars = list(dict.fromkeys([
+                *CODEX_ENV_VARS.get(server, []),
+                *CODEX_RUNTIME_ENV_VARS,
+            ]))
+            out.append(f"env_vars = {_toml(pass_vars)}")
         out.append("")
 
     # The same hook scripts, one rule with two callers. SessionEnd has no

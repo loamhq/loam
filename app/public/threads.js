@@ -350,7 +350,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       const current = st.open && body.threads.find((t) => t.id === st.open.thread.id)
       if (current) { st.open.summaryBarrier = null; updateRow(current) }
     } else if (e.type === 'thread.changed' && e.summary) updateRow(e.summary)
-    else if (e.type === 'card.updated') { registry.emit('card.updated', e); return }
+    else if (e.type === 'card.updated') {
+      if (st.open && (!e.thread || e.thread === st.open.thread.id)) {
+        applyThreadEvent(st.open, e)
+        redraw()
+      }
+      registry.emit('card.updated', e)
+      return
+    }
     else if (e.type === 'thread.removed') {
       if (typeof e.thread === 'string') confirmRemoval(e.thread)
     } else return

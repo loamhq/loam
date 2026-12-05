@@ -710,6 +710,7 @@ def run(pinned: str | None) -> int:
     head = git("rev-parse", "--short", "HEAD")
 
     os.environ["LOAM_WAKE"] = f"{LANE}:{run_id}"
+    os.environ.pop("LOAM_THREAD_ID", None)
     os.environ["CLAUDE_PROJECT_DIR"] = str(REVIEWER)
 
     prompt = PROMPT.format(

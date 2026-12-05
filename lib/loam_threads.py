@@ -2423,6 +2423,11 @@ def transcript(msgs: list[dict], record: list[dict] | None = None,
                     body += (f"\n[Saved to Loam's key store under \"{key_id}\"{fld} "
                              f"in Settings › Connections › API keys. The secret value "
                              f"is private and not included in the thread or prompt.]")
+            if thread_id and m.get("id"):
+                import loam_cards  # noqa: PLC0415
+                note_doc = loam_cards.read_card_note(thread_id, m["id"])
+                if note_doc and isinstance(note_doc.get("note"), str) and note_doc["note"].strip():
+                    body += f"\n[Loam card continuation, not printed in the thread:]\n{note_doc['note'].strip()}"
         files = [f"- {attachment_path(a)}" for a in (m.get("attachments") or [])
                  if isinstance(a, dict) and a.get("path")]
         if files:

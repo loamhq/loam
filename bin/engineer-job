@@ -2646,6 +2646,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     # all, so this is the second of two independent reasons a build log never
     # lands in the record of what the owner and their personas said to each other.
     os.environ["LOAM_WAKE"] = f"engineer:{job_id}"
+    os.environ.pop("LOAM_THREAD_ID", None)
     # Cancelled before it ever ran (durable; recovery never resurrects it).
     if p["cancelled"].is_file():
         write_cancelled(p, job_id)

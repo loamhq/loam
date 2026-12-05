@@ -788,4 +788,5 @@ def env_for_lane(base: dict | None = None,
     out = opencode.env(base, extra_config=extra_config)
     out.pop(lw.SESSION_ENV, None)
     out.pop(lw.SESSION_FILE_ENV, None)
+    out.pop(lw.THREAD_ENV, None)
     return out

@@ -1253,7 +1253,8 @@ class Server:
                     raise BrokerError(503, "session maintenance in progress; retry shortly")
                 await self.route(method, path, params, payload, writer,
                                  raw=body, content_type=ctype,
-                                 if_none_match=headers.get("if-none-match", ""))
+                                 if_none_match=headers.get("if-none-match", ""),
+                                 plugin_scope=headers.get("x-loam-plugin-scope", ""))
         except (BrokerError, threads_rec.ThreadError) as exc:
             writer.write(response(exc.status, {"error": exc.message,
                                                **getattr(exc, "detail", {})}))
@@ -1261,7 +1262,8 @@ class Server:
 
     async def route(self, method: str, path: str, params: dict, payload: dict,
                     writer: asyncio.StreamWriter, raw: bytes = b"",
-                    content_type: str = "", if_none_match: str = "") -> None:
+                    content_type: str = "", if_none_match: str = "",
+                    plugin_scope: str = "") -> None:
         parts = [p for p in path.split("/") if p]
         broker = self.broker
         remote = getattr(broker, "remote", False)
@@ -1537,7 +1539,9 @@ class Server:
 
         # Update state, checks, apply and rollback use the same implementation as the CLI.
         if parts[:2] == ["v1", "cards"]:
-            await self.cards_route(method, parts[2:], params, payload, writer)
+            raw_scope = (plugin_scope or "").strip().lower() or None
+            await self.cards_route(method, parts[2:], params, payload, writer,
+                                   scope_plugin=raw_scope)
             return
 
         if parts[:2] == ["v1", "update"]:
@@ -2642,25 +2646,90 @@ class Server:
             writer.write(response(exc.status, {"error": exc.message}, nocache))
             await writer.drain()
 
+    @staticmethod
+    def _card_resume_plan(internal: dict, payload: dict, *,
+                          status: str, summary: str) -> dict:
+        """Compute receipt + auto-resume plan for a resolved pending card."""
+        stored = internal.get("resume") if isinstance(internal.get("resume"), dict) else None
+        has_override = "resume" in payload
+        override_raw = payload.get("resume")
+        override = loam_cards.clean_resume(override_raw) if has_override else None
+        if has_override and override is None:
+            # Explicit `resume: false` disables stored resume defaults.
+            stored = None
+        merged = {**(stored or {}), **(override or {})} if (stored or override) else None
+        resume_prompt = str(payload.get("resume_prompt") or "").strip()[:4000]
+        if not resume_prompt and merged and merged.get("prompt"):
+            resume_prompt = str(merged["prompt"]).strip()[:4000]
+        persona = (
+            str(payload.get("persona") or "").strip().lower()
+            or (merged.get("persona") if merged else None)
+            or internal.get("persona")
+            or None
+        )
+        eff_summary = summary or (merged.get("summary") if merged else "") or ""
+        if merged is not None:
+            status_ok = status in (merged.get("on_statuses") or ["answered"])
+            want_wake = (
+                bool(payload["wake"]) if isinstance(payload.get("wake"), bool)
+                else (bool(merged.get("wake", True)) if status_ok else False)
+            )
+            want_receipt = (
+                bool(payload["post_receipt"]) if isinstance(payload.get("post_receipt"), bool)
+                else (bool(merged.get("post_receipt", True)) if status_ok and bool(eff_summary) else False)
+            )
+        else:
+            explicit_receipt = bool(payload.get("post_receipt"))
+            explicit_wake = payload.get("wake")
+            status_ok = status == "answered"
+            want_receipt = bool(explicit_receipt and eff_summary and status_ok)
+            if isinstance(explicit_wake, bool):
+                want_wake = explicit_wake and (status_ok or bool(resume_prompt))
+            else:
+                want_wake = bool(want_receipt or (resume_prompt and status_ok))
+        return {
+            "persona": persona,
+            "summary": eff_summary,
+            "prompt": resume_prompt,
+            "post_receipt": want_receipt,
+            "wake": want_wake,
+        }
+
     async def cards_route(self, method: str, tail: list[str], params: dict,
-                          payload: dict, writer: asyncio.StreamWriter) -> None:
+                          payload: dict, writer: asyncio.StreamWriter, *,
+                          scope_plugin: str | None = None) -> None:
         nocache = "Cache-Control: no-store\r\n"
         engine = self.threads
         apps_domain = self._card_apps_domain()
         app_host = self._card_app_host(payload) if isinstance(payload, dict) else ""
         if not app_host and params.get("_app_host"):
             app_host = loam_cards.normalize_host(params.get("_app_host"))
+        if scope_plugin is not None:
+            scope_plugin = scope_plugin.strip().lower()
+            if not loam_cards._PLUGIN_ID_RE.fullmatch(scope_plugin):
+                writer.write(response(400, {"error": "Invalid plugin scope."}, nocache))
+                await writer.drain()
+                return
         try:
             if not tail:
                 if method == "GET":
                     status = (params.get("status") or "pending").strip().lower()
                     if status not in ("pending", "all", "answered", "cancelled", "expired"):
                         raise loam_cards.CardError("Invalid `status` filter.", 400)
-                    include_inline = truthy(params.get("include_inline", "1"))
+                    req_plugin = (params.get("plugin") or "").strip().lower() or None
+                    if scope_plugin:
+                        if req_plugin and req_plugin != scope_plugin:
+                            raise loam_cards.CardError(
+                                f"Plugin mismatch: this endpoint is scoped to {scope_plugin!r}.", 403
+                            )
+                        req_plugin = scope_plugin
+                        include_inline = False
+                    else:
+                        include_inline = truthy(params.get("include_inline", "1"))
                     items = await asyncio.to_thread(
                         loam_cards.list_pending_cards,
                         thread_id=(params.get("thread_id") or "").strip() or None,
-                        plugin=(params.get("plugin") or "").strip().lower() or None,
+                        plugin=req_plugin,
                         status=status,
                         include_inline=include_inline,
                         apps_domain=apps_domain,
@@ -2675,6 +2744,7 @@ class Server:
                         threads_rec.read(tid)  # 404 if thread does not exist
                     card, should_notify = await asyncio.to_thread(
                         loam_cards.create_pending_card, payload,
+                        scope_plugin=scope_plugin,
                         apps_domain=apps_domain, app_host=app_host,
                     )
                     pending_for_thread = (
@@ -2706,6 +2776,7 @@ class Server:
                 if method == "GET":
                     card = await asyncio.to_thread(
                         loam_cards.get_pending_card, card_id,
+                        scope_plugin=scope_plugin,
                         apps_domain=apps_domain, app_host=app_host,
                     )
                     writer.write(response(200, {"card": card}, nocache))
@@ -2714,6 +2785,7 @@ class Server:
                 if method == "PATCH":
                     card = await asyncio.to_thread(
                         loam_cards.update_pending_card, card_id, payload,
+                        scope_plugin=scope_plugin,
                         apps_domain=apps_domain, app_host=app_host,
                     )
                     tid = card.get("thread_id")
@@ -2732,7 +2804,10 @@ class Server:
                     await writer.drain()
                     return
                 if method == "DELETE":
-                    gone = await asyncio.to_thread(loam_cards.delete_pending_card, card_id)
+                    gone = await asyncio.to_thread(
+                        loam_cards.delete_pending_card, card_id,
+                        scope_plugin=scope_plugin,
+                    )
                     tid = gone.get("thread_id")
                     pending_for_thread = (
                         await asyncio.to_thread(
@@ -2753,10 +2828,13 @@ class Server:
             action = rest[0]
             if len(rest) != 1 or method != "POST":
                 raise loam_cards.CardError("Unknown /v1/cards route.", 404)
+            if scope_plugin and action not in ("resolve", "close", "reopen"):
+                raise loam_cards.CardError("That card action is reserved for the owner UI.", 403)
 
             if action in ("close", "reopen"):
                 card = await asyncio.to_thread(
                     loam_cards.set_pending_closed, card_id, action == "close",
+                    scope_plugin=scope_plugin,
                     apps_domain=apps_domain, app_host=app_host,
                 )
                 tid = card.get("thread_id")
@@ -2775,43 +2853,65 @@ class Server:
                 await writer.drain()
                 return
 
-            raw_rec = await asyncio.to_thread(
-                loam_cards.get_pending_card, card_id, include_internal=True,
-                apps_domain=apps_domain, app_host=app_host,
-            )
-            if raw_rec.get("status") != "pending":
-                raise loam_cards.CardError("This card has already been resolved.", 409)
-            tid = raw_rec.get("thread_id")
-            persona = raw_rec.get("persona") or None
-            anchor_msg = raw_rec.get("message_id") or None
-
             if action == "resolve":
                 status = str(payload.get("status") or "answered").strip().lower()
                 summary = " ".join(str(payload.get("summary") or "").split()).strip()[:300]
                 kind = str(payload.get("kind") or "resolve").strip()[:40]
-                by = str(payload.get("by") or raw_rec.get("plugin") or lc.OWNER_ID).strip()[:60]
+                by_raw = str(payload.get("by") or scope_plugin or "").strip()[:60]
+                # Validate resume payload BEFORE atomically resolving the card.
+                if "resume" in payload:
+                    loam_cards.clean_resume(payload.get("resume"))
+                # Atomically transition pending -> resolved FIRST so concurrent
+                # double-taps get 409 and never post duplicate receipts or wakes.
+                card, internal = await asyncio.to_thread(
+                    loam_cards.resolve_pending_card, card_id,
+                    status=status, summary=summary, kind=kind,
+                    by=by_raw or None,
+                    scope_plugin=scope_plugin,
+                    apps_domain=apps_domain, app_host=app_host,
+                )
+                tid = internal.get("thread_id")
+                anchor_msg = internal.get("message_id") or None
+                plan = self._card_resume_plan(internal, payload, status=status, summary=summary)
                 msg = None
-                if tid and payload.get("post_receipt") and summary and status == "answered":
-                    receipt_text = loam_cards.format_receipt_text(summary)
+                woke = False
+                if tid and plan["post_receipt"] and plan["summary"]:
+                    receipt_text = loam_cards.format_receipt_text(plan["summary"])
                     clean_summary = receipt_text.removeprefix("✓ ").strip()
-                    receipt = {"card_id": card_id, "kind": kind, "plugin": raw_rec.get("plugin"), "summary": clean_summary[:200]}
-                    if payload.get("wake", True):
+                    receipt = {
+                        "card_id": card_id,
+                        "kind": kind,
+                        "plugin": internal.get("plugin"),
+                        "summary": clean_summary[:200],
+                    }
+                    if plan["wake"]:
                         msg = engine.post_person(
                             tid, receipt_text,
                             reply_to=anchor_msg,
                             card_receipt=receipt,
-                            target_persona=persona,
+                            card_note=plan["prompt"] or None,
+                            target_persona=plan["persona"],
                         )
+                        woke = True
                     else:
                         msg = threads_rec.append(tid, threads_rec.OWNER, receipt_text,
                                                  reply_to=anchor_msg, card_receipt=receipt)
                         engine.publish(tid, {"type": "message.done", "message": msg})
-                card, _ = await asyncio.to_thread(
-                    loam_cards.resolve_pending_card, card_id,
-                    status=status, summary=summary, kind=kind, by=by,
-                    message_id=msg["id"] if msg else None,
-                    apps_domain=apps_domain, app_host=app_host,
-                )
+                    updated = await asyncio.to_thread(
+                        loam_cards.attach_resolution_message, card_id, msg["id"],
+                        summary=clean_summary,
+                        apps_domain=apps_domain, app_host=app_host,
+                    )
+                    if updated is not None:
+                        card = updated
+                elif tid and plan["wake"]:
+                    note = plan["prompt"] or (
+                        f"[Loam: pending card {card_id} ({internal.get('title') or internal.get('plugin')}) "
+                        f"was resolved ({status}): {plan['summary'] or 'done'}. "
+                        f"Continue with your interrupted action.]"
+                    )
+                    outcome = engine.resume_card_turn(tid, plan["persona"], card_id, note)
+                    woke = outcome == "scheduled"
                 pending_for_thread = (
                     await asyncio.to_thread(
                         loam_cards.list_pending_cards, thread_id=tid, include_inline=False,
@@ -2823,12 +2923,22 @@ class Server:
                     "card": card,
                     **({"pending_cards": pending_for_thread} if pending_for_thread is not None else {}),
                 })
-                body = {"ok": True, "card": card}
+                body = {"ok": True, "card": card, "woke": woke}
                 if msg is not None:
                     body["message"] = msg
                 writer.write(response(200, body, nocache))
                 await writer.drain()
                 return
+
+            raw_rec = await asyncio.to_thread(
+                loam_cards.get_pending_card, card_id, include_internal=True,
+                apps_domain=apps_domain, app_host=app_host,
+            )
+            if raw_rec.get("status") != "pending":
+                raise loam_cards.CardError("This card has already been resolved.", 409)
+            tid = raw_rec.get("thread_id")
+            persona = raw_rec.get("persona") or None
+            anchor_msg = raw_rec.get("message_id") or None
 
             if action == "respond":
                 kind = str(payload.get("action") or "reply").strip().lower()
@@ -2857,23 +2967,38 @@ class Server:
                 else:
                     summary = " ".join(str(payload.get("summary") or "").split()).strip()[:300] or "Done"
                     receipt_text = loam_cards.format_receipt_text(summary)
+                # Resolve atomically FIRST so concurrent double-taps cannot post duplicate receipts or wakes.
+                card, internal = await asyncio.to_thread(
+                    loam_cards.resolve_pending_card, card_id,
+                    status="answered", summary=summary, kind=kind, by=lc.OWNER_ID,
+                    apps_domain=apps_domain, app_host=app_host,
+                )
                 msg = None
-                if tid and (kind in ("reply", "submit") or payload.get("reply") is True):
-                    receipt = {"card_id": card_id, "kind": kind, "plugin": raw_rec.get("plugin"), "summary": summary[:200]}
+                plan = self._card_resume_plan(internal, payload, status="answered", summary=summary)
+                want_post = bool(tid and (kind in ("reply", "submit") or payload.get("reply") is True or (kind == "done" and plan["post_receipt"])))
+                if want_post:
+                    receipt = {"card_id": card_id, "kind": kind, "plugin": internal.get("plugin"), "summary": summary[:200]}
                     msg = engine.post_person(
                         tid, receipt_text,
                         reply_to=anchor_msg,
                         card_receipt=receipt,
                         card_data=data_val,
                         has_card_data=(kind == "submit"),
-                        target_persona=persona,
+                        card_note=plan["prompt"] or None,
+                        target_persona=plan["persona"] or persona,
                     )
-                card, internal = await asyncio.to_thread(
-                    loam_cards.resolve_pending_card, card_id,
-                    status="answered", summary=summary, kind=kind, by=lc.OWNER_ID,
-                    message_id=msg["id"] if msg else None,
-                    apps_domain=apps_domain, app_host=app_host,
-                )
+                    updated = await asyncio.to_thread(
+                        loam_cards.attach_resolution_message, card_id, msg["id"],
+                        apps_domain=apps_domain, app_host=app_host,
+                    )
+                    if updated is not None:
+                        card = updated
+                elif tid and kind == "done" and plan["wake"]:
+                    note = plan["prompt"] or (
+                        f"[Loam: pending card {card_id} ({internal.get('title') or internal.get('plugin')}) "
+                        f"was answered: {summary}. Continue with your interrupted action.]"
+                    )
+                    engine.resume_card_turn(tid, plan["persona"] or persona, card_id, note)
                 self._schedule_card_callback(internal, card.get("resolution") or {}, data=data_val)
                 pending_for_thread = (
                     await asyncio.to_thread(
@@ -2899,14 +3024,20 @@ class Server:
                     opencode.invalidate_cache()
                 print(f"cards: saved key {saved['id']} via pending/{card_id}",
                       file=sys.stderr, flush=True)
-                msg = None
                 summary = saved["summary"]
+                card, internal = await asyncio.to_thread(
+                    loam_cards.resolve_pending_card, card_id,
+                    status="answered", summary=summary, kind="save_key", by=lc.OWNER_ID,
+                    key_id=saved["id"], key_label=saved["name"],
+                    apps_domain=apps_domain, app_host=app_host,
+                )
+                msg = None
                 if tid and payload.get("notify", True) is not False:
                     receipt_text = loam_cards.format_receipt_text(summary)
                     summary = receipt_text.removeprefix("✓ ").strip()
                     receipt = {
                         "card_id": card_id, "kind": "save_key",
-                        "plugin": raw_rec.get("plugin"),
+                        "plugin": internal.get("plugin"),
                         "key_id": saved["id"], "key_label": saved["name"],
                         **({"field": saved["field"]} if saved.get("field") else {}),
                         "summary": summary[:200],
@@ -2917,13 +3048,13 @@ class Server:
                         card_receipt=receipt,
                         target_persona=persona,
                     )
-                card, internal = await asyncio.to_thread(
-                    loam_cards.resolve_pending_card, card_id,
-                    status="answered", summary=summary, kind="save_key", by=lc.OWNER_ID,
-                    message_id=msg["id"] if msg else None,
-                    key_id=saved["id"], key_label=saved["name"],
-                    apps_domain=apps_domain, app_host=app_host,
-                )
+                    updated = await asyncio.to_thread(
+                        loam_cards.attach_resolution_message, card_id, msg["id"],
+                        summary=summary,
+                        apps_domain=apps_domain, app_host=app_host,
+                    )
+                    if updated is not None:
+                        card = updated
                 self._schedule_card_callback(internal, card.get("resolution") or {})
                 pending_for_thread = (
                     await asyncio.to_thread(
@@ -2974,24 +3105,30 @@ class Server:
                 card = None
                 msg = None
                 if want_done and result["ok"]:
+                    summary = (loam_cards.format_receipt_text(raw_summary).removeprefix("✓ ").strip()
+                               if raw_summary else f"Sent to {spec['host']}")
+                    card, internal = await asyncio.to_thread(
+                        loam_cards.resolve_pending_card, card_id,
+                        status="answered", summary=summary, kind="send", by=lc.OWNER_ID,
+                        apps_domain=apps_domain, app_host=app_host,
+                    )
+                    plan = self._card_resume_plan(internal, payload, status="answered", summary=summary)
                     if tid and payload.get("reply", True) is not False and raw_summary:
                         receipt_text = loam_cards.format_receipt_text(raw_summary)
-                        summary = receipt_text.removeprefix("✓ ").strip()
-                        receipt = {"card_id": card_id, "kind": "send", "plugin": raw_rec.get("plugin"), "host": spec["host"], "summary": summary[:200]}
+                        receipt = {"card_id": card_id, "kind": "send", "plugin": internal.get("plugin"), "host": spec["host"], "summary": summary[:200]}
                         msg = engine.post_person(
                             tid, receipt_text,
                             reply_to=anchor_msg,
                             card_receipt=receipt,
-                            target_persona=persona,
+                            card_note=plan["prompt"] or None,
+                            target_persona=plan["persona"] or persona,
                         )
-                    else:
-                        summary = raw_summary or f"Sent to {spec['host']}"
-                    card, internal = await asyncio.to_thread(
-                        loam_cards.resolve_pending_card, card_id,
-                        status="answered", summary=summary, kind="send", by=lc.OWNER_ID,
-                        message_id=msg["id"] if msg else None,
-                        apps_domain=apps_domain, app_host=app_host,
-                    )
+                        updated = await asyncio.to_thread(
+                            loam_cards.attach_resolution_message, card_id, msg["id"],
+                            apps_domain=apps_domain, app_host=app_host,
+                        )
+                        if updated is not None:
+                            card = updated
                     self._schedule_card_callback(internal, card.get("resolution") or {})
                     pending_for_thread = (
                         await asyncio.to_thread(

@@ -30,11 +30,17 @@ GATEWAY_UNIT = "loam-plugins-gateway.service"
 GATEWAY_PORT = 8933                 # bin/plugin-gateway, on 127.0.0.1
 DOOR_PORT = 8936                    # its share door, /s/*, without the login (2026-11-16)
 SERVICES_PATH = "/v1/plugin-services"  # token-free loopback plugin.service discovery (2026-12-04)
+CARDS_PATH = "/v1/plugin-cards"        # token-free plugin-scoped cards proxy (2026-12-04)
 
 
 def services_url(port: int = GATEWAY_PORT) -> str:
     """Loopback plugin-gateway URL for token-free plugin.service discovery."""
     return f"http://127.0.0.1:{port}{SERVICES_PATH}"
+
+
+def cards_url(pid: str, port: int = GATEWAY_PORT) -> str:
+    """Loopback plugin-gateway URL for token-free, plugin-scoped pending cards."""
+    return f"http://127.0.0.1:{port}{CARDS_PATH}/{pid}"
 # Files whose content determines what the running plugin-gateway executes or reads.
 GATEWAY_CODE_FILES = (
     "bin/plugin-gateway",
@@ -514,10 +520,11 @@ def environment(pid: str, want: dict, port: int) -> dict[str, str]:
         # keys, resolved; absent when it declares none (lib/loam_keys.py).
         "LOAM_PLUGIN_KEYS": str(private / "keys.env"),
         "LOAM_PLUGIN_FACTS": str(lc.ROOT / "bin" / "plugin-facts"),
-        # Since 2026-12-04: token-free loopback plugin.service discovery on the
-        # plugin gateway (GET /v1/plugin-services[?interface=<name>]), so plugins
-        # never need to read LOAM_BROKER_TOKEN_FILE to find peer services.
+        # Since 2026-12-04: token-free loopback plugin.service discovery and
+        # plugin-scoped pending cards on the plugin gateway, so plugins never
+        # need to read LOAM_BROKER_TOKEN_FILE.
         "LOAM_PLUGIN_SERVICES_URL": services_url(),
+        "LOAM_PLUGIN_CARDS_URL": cards_url(pid),
         "LOAM_PLUGIN_MEMORY_MAX": memory_max_for(want),
         "LOAM_LIB": str(lc.ROOT / "lib"),
         "LOAM_BROKER_URL": f"http://{cfg.BIND_ADDR}:{cfg.PORT}",

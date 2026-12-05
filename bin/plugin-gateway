@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import http.client
 import json
 import os
 import re
@@ -40,7 +41,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
@@ -150,6 +151,10 @@ def answer(status: int, reason: str, text: str, extra: str = "") -> bytes:
 
 
 _LOOPBACK_HOST = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
+CARDS_PATH_RE = re.compile(
+    r"^/v1/plugin-cards/([a-z][a-z0-9-]{0,63})(?:/([A-Za-z0-9_.:-]{1,80})(?:/(resolve|close|reopen))?)?$"
+)
+CARDS_BODY_MAX = 512 * 1024
 
 
 def json_answer(status: int, reason: str, payload: dict, extra: str = "") -> bytes:
@@ -158,6 +163,111 @@ def json_answer(status: int, reason: str, payload: dict, extra: str = "") -> byt
             f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
             f"X-Content-Type-Options: nosniff\r\n{extra}"
             f"Connection: close\r\n\r\n").encode("latin-1") + body
+
+
+def _raw_json_answer(status: int, reason: str, body: bytes) -> bytes:
+    return (f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\n"
+            f"X-Content-Type-Options: nosniff\r\n"
+            f"Connection: close\r\n\r\n").encode("latin-1") + body
+
+
+async def _read_bounded_body(reader: asyncio.StreamReader, lines: list[str], limit: int) -> tuple[bytes | None, str | None]:
+    """Read an HTTP/1.1 request body (Content-Length or chunked) up to `limit` bytes."""
+    length = None
+    chunked = False
+    for line in lines:
+        if ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        low = name.strip().lower()
+        val = value.strip()
+        if low == "content-length":
+            if not val.isdigit():
+                return None, "invalid Content-Length"
+            length = int(val)
+        elif low == "transfer-encoding" and "chunked" in val.lower():
+            chunked = True
+    if chunked:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            try:
+                size_line = await reader.readline()
+            except asyncio.LimitOverrunError:
+                return None, "chunk header too large"
+            if not size_line:
+                return None, "unexpected EOF in chunked body"
+            size_hex = size_line.split(b";", 1)[0].strip()
+            try:
+                size = int(size_hex, 16)
+            except ValueError:
+                return None, "invalid chunk size"
+            if size < 0 or total + size > limit:
+                return None, "body too large"
+            if size == 0:
+                while True:
+                    trailer = await reader.readline()
+                    if trailer in (b"\r\n", b"\n", b""):
+                        break
+                return b"".join(chunks), None
+            try:
+                data = await reader.readexactly(size)
+                crlf = await reader.readexactly(2)
+            except asyncio.IncompleteReadError:
+                return None, "truncated chunk"
+            if crlf != b"\r\n":
+                return None, "malformed chunk terminator"
+            chunks.append(data)
+            total += size
+    if length is None or length == 0:
+        return b"", None
+    if length > limit:
+        return None, "body too large"
+    try:
+        return await reader.readexactly(length), None
+    except asyncio.IncompleteReadError:
+        return None, "truncated request body"
+
+
+def _broker_cards_request(method: str, pid: str, card_id: str | None,
+                          action: str | None, query_str: str,
+                          body: bytes) -> tuple[int, str, bytes]:
+    """Forward a plugin-scoped cards request to the local session broker using
+    the gateway's broker bearer token and ``X-Loam-Plugin-Scope``."""
+    broker_url = os.environ.get("LOAM_BROKER_URL") or f"http://{servers.cfg.BIND_ADDR}:{servers.cfg.PORT}"
+    token_file = Path(os.environ.get("LOAM_BROKER_TOKEN_FILE") or str(servers.cfg.TOKEN_PATH))
+    try:
+        token = token_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return 503, "Service Unavailable", json.dumps({"error": "broker token unavailable"}).encode("utf-8")
+    u = urlsplit(broker_url)
+    host = u.hostname or servers.cfg.BIND_ADDR
+    port = u.port or servers.cfg.PORT
+    path = "/v1/cards"
+    if card_id:
+        path += f"/{card_id}"
+        if action:
+            path += f"/{action}"
+    if query_str:
+        path += f"?{query_str}"
+    req_headers = {
+        "Authorization": f"Bearer {token}",
+        "X-Loam-Plugin-Scope": pid,
+        "Connection": "close",
+    }
+    if body:
+        req_headers["Content-Type"] = "application/json"
+    conn = http.client.HTTPConnection(host, port, timeout=15)
+    try:
+        conn.request(method, path, body=body if body else None, headers=req_headers)
+        resp = conn.getresponse()
+        raw = resp.read(512 * 1024)
+        return int(resp.status), resp.reason or "OK", raw
+    except OSError as exc:
+        return 502, "Bad Gateway", json.dumps({"error": f"broker unavailable: {exc}"}).encode("utf-8")
+    finally:
+        conn.close()
 
 
 def _service_request_allowed(lines: list[str]) -> bool:
@@ -607,6 +717,36 @@ async def handle(
             iface = qs["interface"][0] if qs.get("interface") else None
             svcs = await asyncio.to_thread(_services_from_state, iface)
             writer.write(json_answer(200, "OK", {"services": svcs}))
+            return
+        cm = CARDS_PATH_RE.match(path_only)
+        if cm:
+            if not _service_request_allowed(lines[1:]):
+                writer.write(json_answer(403, "Forbidden",
+                                         {"error": "loopback client request required"}))
+                return
+            cpid, card_id, action = cm.group(1), cm.group(2), cm.group(3)
+            allowed_methods = (
+                {"GET", "POST"} if not card_id
+                else {"POST"} if action
+                else {"GET", "PATCH", "DELETE"}
+            )
+            if method not in allowed_methods:
+                allow_hdr = ", ".join(sorted(allowed_methods))
+                writer.write(json_answer(405, "Method Not Allowed",
+                                         {"error": f"method {method} not allowed on plugin cards"},
+                                         f"Allow: {allow_hdr}\r\n"))
+                return
+            req_body = b""
+            if method in ("POST", "PATCH"):
+                req_body, err = await _read_bounded_body(reader, lines[1:], CARDS_BODY_MAX)
+                if err is not None:
+                    code, rsn = (413, "Payload Too Large") if "large" in err else (400, "Bad Request")
+                    writer.write(json_answer(code, rsn, {"error": err}))
+                    return
+            status, reason, resp_body = await asyncio.to_thread(
+                _broker_cards_request, method, cpid, card_id, action, query_str, req_body
+            )
+            writer.write(_raw_json_answer(status, reason, resp_body))
             return
         m = PATH.match(target)
         if not m:

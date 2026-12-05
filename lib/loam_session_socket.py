@@ -240,9 +240,19 @@ class SessionSocket:
             agent = req["agent"]
             if type(req["resume"]) is not bool or not isinstance(agent, str):
                 raise BrokerError(400, "invalid start request")
+            import inspect  # noqa: PLC0415
+            ltid = req.get("loam_thread_id")
+            extra = {}
+            if ltid:
+                try:
+                    params = inspect.signature(self.host.start_session).parameters.values()
+                    if any(p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "loam_thread_id" for p in params):
+                        extra["loam_thread_id"] = ltid
+                except (TypeError, ValueError):
+                    pass
             session = await self.host.start_session(agent, sid, req["resume"],
                                                     req.get("provider"), req.get("model"),
-                                                    req.get("effort"))
+                                                    req.get("effort"), **extra)
             await write_frame(writer, {"ok": snapshot(session)})
             return
         session = self.host.load(sid)

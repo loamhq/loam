@@ -252,7 +252,8 @@ class SessionHost:
                             resume: bool = False,
                             provider: str | None = None,
                             model: str | None = None,
-                            effort: str | None = None) -> Session:
+                            effort: str | None = None,
+                            loam_thread_id: str | None = None) -> Session:
         if self.stopping:
             raise BrokerError(503, "the broker is stopping; start the session "
                                    "again once it is back")
@@ -310,16 +311,28 @@ class SessionHost:
             if owner != agent or (requested and requested != engine):
                 raise BrokerError(409, "session is starting for another agent or provider")
             return await asyncio.shield(task)
-        # A resident CLI keeps its tools from launch. Apply an Images switch
-        # when the next turn resumes, after work on the old route has finished.
+        # A resident CLI keeps its tools and env from launch. Apply an Images
+        # switch or an updated LOAM_THREAD_ID binding when the next turn
+        # resumes, after work on the old route has finished.
         retire = None
+        clean_tid = (loam_thread_id or "").strip() or None
         if session_id and session_id in self.sessions:
             existing = self.sessions[session_id]
             if existing.agent != agent or (requested and requested != existing.provider):
                 raise BrokerError(409, "session belongs to another agent or provider")
             if existing.state == "running" and not existing._stop_requested:
-                if (existing.provider not in ("claude-code", "codex") or existing.busy()
-                        or existing.images_tool == existing.has_images_tool()):
+                thread_mismatch = bool(clean_tid and existing.loam_thread_id != clean_tid)
+                if thread_mismatch and existing.provider == "antigravity":
+                    # Antigravity spawns a fresh process per turn, so updating
+                    # the binding takes effect on the very next turn.
+                    existing.loam_thread_id = clean_tid
+                    existing.save()
+                    thread_mismatch = False
+                images_mismatch = (existing.provider in ("claude-code", "codex")
+                                   and existing.images_tool != existing.has_images_tool())
+                if existing.busy() or (not images_mismatch and not thread_mismatch):
+                    if clean_tid and existing.loam_thread_id != clean_tid:
+                        existing.loam_thread_id = clean_tid
                     # Refresh activity on reuse so a concurrent room/idle/pressure
                     # pass cannot reclaim this session before its turn dispatches.
                     existing.last_activity = time.time()
@@ -344,12 +357,17 @@ class SessionHost:
                         return retire
                     await retire.stop(reason="retire")
                     if retire.stdout_task is not None:
-                        await retire.stdout_task
+                        try:
+                            await retire.stdout_task
+                        except asyncio.CancelledError:
+                            pass
                 await self.make_room(agent)
                 if self.stopping:
                     raise BrokerError(503, "the broker is stopping")
                 self._starting.add(sid)
-                return await self._start(agent, sid, resume, provider, model, effort)
+                start_extra = {"loam_thread_id": clean_tid} if clean_tid else {}
+                return await self._start(agent, sid, resume, provider, model, effort,
+                                         **start_extra)
             finally:
                 self._starting.discard(sid)
                 self._opening.pop(sid, None)
@@ -623,9 +641,12 @@ class SessionHost:
 
     async def _start(self, agent: str, session_id: str | None, resume: bool,
                      provider: str, model: str | None,
-                     effort: str | None) -> Session:
+                     effort: str | None,
+                     loam_thread_id: str | None = None) -> Session:
         session = self.adopt(session_class(provider)(
             agent, session_id, provider=provider, model=model, effort=effort))
+        if loam_thread_id:
+            session.loam_thread_id = loam_thread_id
         # Register before start publishes the record so subscribers see the new count.
         # Restore the prior entry if the process fails to start.
         prior = self.sessions.get(session.id)

@@ -759,6 +759,7 @@ def _env(plugin: dict, secrets: list[str] | None = None) -> dict[str, str]:
            "LOAM_PLUGIN_PRIVATE": str(private_dir(plugin["id"])),
            "LOAM_PLUGIN_FACTS": str(lc.ROOT / "bin" / "plugin-facts"),
            "LOAM_PLUGIN_SERVICES_URL": loam_plugin_servers.services_url(),
+           "LOAM_PLUGIN_CARDS_URL": loam_plugin_servers.cards_url(plugin["id"]),
            "LOAM_LIB": str(lc.ROOT / "lib"),
            "PYTHONPYCACHEPREFIX": str(lc.PYCACHE)}
     if secrets:
