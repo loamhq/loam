@@ -221,14 +221,132 @@ def parse_models(text: str) -> list[dict]:
 # gemini-4-hydrogen-low conflicts with --effort=xhigh", exit 1). `--effort`
 # is also refused for an id that takes none ("--effort is not supported for
 # model \"gemini-pro-orchestrator\""), and a bare family id takes it
-# (`--model gemini-4-hydrogen --effort high` runs). So the one mapping Loam
-# uses: **the id from `agy models` is the whole choice, level included**,
-# and `--effort` is passed only beside an id that does not end in a level.
-LEVEL_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
+# (`--model gemini-4-hydrogen --effort high` runs). Loam parses level-suffixed
+# IDs generically into (base model, level) so the UI and thread overrides can
+# pick model and thinking level separately while always resolving back to the
+# concrete variant ID (`agy models`) when invoking `agy` (passing `--effort`
+# only beside an ID that does not carry its level).
+LEVEL_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+LEVEL_RE = re.compile(r"-(minimal|low|medium|high|xhigh|max|ultra)$", re.I)
+NAME_LEVEL_RE = re.compile(
+    r"\s*\((minimal|low|medium|high|xhigh|extra[\s-]*high|max|ultra)\)\s*$", re.I
+)
+
+
+def normalize_level(level: str | None) -> str | None:
+    if not isinstance(level, str):
+        return None
+    clean = re.sub(r"[\s_-]+", " ", level.strip().lower())
+    if not clean:
+        return None
+    if clean == "extra high":
+        return "xhigh"
+    return clean if clean in LEVEL_ORDER else None
+
+
+def split_model(model: str | None) -> tuple[str | None, str | None]:
+    """Split a level-encoded Antigravity model ID into ``(base_id, level)``.
+    Non-suffixed IDs (e.g. ``gemini-pro-orchestrator-neon``) return ``(id, None)``.
+    """
+    if not isinstance(model, str) or not model.strip():
+        return None, None
+    clean = model.strip()
+    m = LEVEL_RE.search(clean)
+    if m:
+        return clean[:m.start()], m.group(1).lower()
+    return clean, None
+
+
+def strip_level_tag(name: str | None) -> str | None:
+    if not isinstance(name, str):
+        return name
+    return NAME_LEVEL_RE.sub("", name).strip()
 
 
 def carries_level(model: str | None) -> bool:
-    return bool(model and LEVEL_RE.search(model))
+    return bool(split_model(model)[1])
+
+
+def known_models() -> list[dict]:
+    """Return cached login models without spawning a CLI probe, else disk models."""
+    cached = _login_cache
+    if cached is not None and cached[1] == _login_key():
+        models = cached[2].get("models") if isinstance(cached[2], dict) else None
+        if isinstance(models, list) and models:
+            return list(models)
+    return read_models()
+
+
+def _level_rank(level: str) -> tuple[int, str]:
+    return (LEVEL_ORDER.index(level), level) if level in LEVEL_ORDER else (len(LEVEL_ORDER), level)
+
+
+def _variant_map(base_id: str, models: list[dict]) -> dict[str, str]:
+    variants: dict[str, str] = {}
+    for row in models or ():
+        if not isinstance(row, dict):
+            continue
+        mid = row.get("id")
+        base, lvl = split_model(mid)
+        if base == base_id and lvl is not None:
+            variants.setdefault(lvl, mid)
+    return variants
+
+
+def variant_efforts(model: str | None, models: list[dict] | None = None) -> list[str] | None:
+    """For a level-encoded Antigravity model (concrete variant ID or base ID),
+    return its catalog thinking levels in ascending order. Return ``None`` when
+    the model is not part of a level-encoded variant family."""
+    base_id, own_level = split_model(model)
+    if not base_id:
+        return None
+    catalog = known_models() if models is None else models
+    variants = _variant_map(base_id, catalog)
+    if variants:
+        return sorted(variants.keys(), key=_level_rank)
+    if own_level is not None:
+        return [own_level]
+    return None
+
+
+def efforts_for(model: str | None = None, models: list[dict] | None = None) -> list[str]:
+    """Return the thinking levels supported for ``model`` on Antigravity."""
+    if model:
+        levels = variant_efforts(model, models)
+        if levels is not None:
+            return levels
+    return list(EFFORTS)
+
+
+def resolve_variant(model: str | None, effort: str | None = None,
+                    models: list[dict] | None = None) -> tuple[str | None, str | None]:
+    """Resolve ``(model, effort)`` into ``(concrete_model, cli_effort)`` for ``agy``.
+
+    Level-encoded variant models resolve to their concrete variant ID with
+    ``cli_effort=None`` (so ``agy`` never receives a conflicting ``--effort``).
+    Non-variant models (e.g. Orchestrator) pass through unchanged.
+    """
+    if not isinstance(model, str) or not model.strip():
+        return model, effort
+    clean = model.strip()
+    base_id, own_level = split_model(clean)
+    catalog = known_models() if models is None else models
+    variants = _variant_map(base_id, catalog) if base_id else {}
+    if variants or own_level is not None:
+        norm = normalize_level(effort)
+        if norm:
+            if norm in variants:
+                return variants[norm], None
+            if not variants and own_level is not None and norm == own_level:
+                return clean, None
+        if own_level is not None:
+            return clean, None
+        if "high" in variants:
+            return variants["high"], None
+        if "medium" in variants:
+            return variants["medium"], None
+        return next(iter(variants.values())), None
+    return clean, effort
 
 
 _refreshing = threading.Lock()
@@ -922,6 +1040,7 @@ def argv(prompt: str, conversation: str | None, model: str | None,
     """Build a headless turn with the configured permission mode. This invocation has no
     interactive approval channel.
     """
+    model, effort = resolve_variant(model, effort)
     out = [AGY, f"--print={prompt}", "--output-format", "stream-json",
            "--dangerously-skip-permissions"]
     if conversation:

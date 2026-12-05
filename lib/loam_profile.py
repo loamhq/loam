@@ -228,8 +228,11 @@ def reviewer_choice(model: str, pinned: bool = False,
             return (model if pinned else choice["model"]), choice["effort"]
         return default_model, choice["effort"] or default_effort
     if provider == "antigravity":
+        import loam_antigravity as agy  # noqa: PLC0415
         if pinned or choice["model"]:
-            return (model if pinned else choice["model"]), None
+            chosen = model if pinned else choice["model"]
+            eff = None if agy.carries_level(chosen) else choice["effort"]
+            return chosen, eff
         if stored.get("provider") == provider or os.environ.get("LOAM_REVIEWER_PROVIDER") == provider:
             return REVIEWER_AGY_MODEL, None
         return providers.compatible_defaults(provider, REVIEWER_AGY_MODEL, None)
@@ -373,6 +376,10 @@ def _apply_defaults(config: dict, patch: dict, check) -> dict:
             if field == "model" and provider == "opencode" and "effort" not in patch and new.get("effort"):
                 import loam_opencode  # noqa: PLC0415
                 if new["effort"] not in loam_opencode.efforts_for(new["model"]):
+                    new.pop("effort", None)
+            if field == "model" and provider == "antigravity" and "effort" not in patch and new.get("effort"):
+                import loam_antigravity as agy  # noqa: PLC0415
+                if agy.carries_level(new["model"]) or not providers.effort_fits(provider, new["model"], new["effort"]):
                     new.pop("effort", None)
     return new
 
@@ -796,18 +803,26 @@ def update_engineer(name: str, patch: dict, check) -> dict:
             if patch[field] is None:
                 row.pop(field, None)
             elif field == "effort" and row["provider"] == "antigravity":
-                # One mapping (lib/loam_antigravity.py, LEVEL_RE): the
-                # model id carries the level, so there is no second knob
-                # to disagree with it.
-                raise ProfileError(
-                    f"a {PROVIDER_NAMES['antigravity']} engineer's thinking level is part of its "
-                    "model id (gemini-4-hydrogen-high, -xhigh, ...): set "
-                    "`model` to the id with the level you want")
+                import loam_antigravity as agy  # noqa: PLC0415
+                eff_model = row.get("model") or eng.AGY_ENGINEER_MODEL
+                if agy.carries_level(eff_model):
+                    # One mapping (lib/loam_antigravity.py, LEVEL_RE): the
+                    # model id carries the level, so there is no second knob
+                    # to disagree with it.
+                    raise ProfileError(
+                        f"a {PROVIDER_NAMES['antigravity']} engineer's thinking level is part of its "
+                        "model id (gemini-4-hydrogen-high, -xhigh, ...): set "
+                        "`model` to the id with the level you want")
+                row[field] = check(row["provider"], field, patch[field])
             else:
                 row[field] = check(row["provider"], field, patch[field])
                 if field == "model" and row["provider"] == "opencode" and "effort" not in patch and row.get("effort"):
                     import loam_opencode  # noqa: PLC0415
                     if row["effort"] not in loam_opencode.efforts_for(row["model"]):
+                        row.pop("effort", None)
+                if field == "model" and row["provider"] == "antigravity" and "effort" not in patch and row.get("effort"):
+                    import loam_antigravity as agy  # noqa: PLC0415
+                    if agy.carries_level(row["model"]):
                         row.pop("effort", None)
         if "model" in patch and patch["model"] is None and row.get("provider") == "opencode" and "effort" not in patch and row.get("effort"):
             import loam_opencode  # noqa: PLC0415
@@ -1010,10 +1025,15 @@ def update_reviewer(patch: dict, check) -> dict:
                     for k in ("model", "effort"):
                         clean.setdefault(k, None)
             if patch[field] is not None and field == "effort" and provider == "antigravity":
-                raise ProfileError(
-                    f"on {PROVIDER_NAMES['antigravity']} the reviewer's thinking level is part of its "
-                    "model id (gemini-4-hydrogen-high, claude-opus-5-5-high, ...): "
-                    "set `model` to the id with the level you want")
+                import loam_antigravity as agy  # noqa: PLC0415
+                eff_model = (clean.get("model") if "model" in clean
+                             else (stored.get("model") if stored_provider == "antigravity" else None))
+                eff_model = eff_model or REVIEWER_AGY_MODEL
+                if agy.carries_level(eff_model):
+                    raise ProfileError(
+                        f"on {PROVIDER_NAMES['antigravity']} the reviewer's thinking level is part of its "
+                        "model id (gemini-4-hydrogen-high, claude-opus-5-5-high, ...): "
+                        "set `model` to the id with the level you want")
             clean[field] = (None if patch[field] is None
                             else check(provider, field, patch[field]))
             if field == "model" and provider == "opencode" and "effort" not in patch:
@@ -1022,6 +1042,13 @@ def update_reviewer(patch: dict, check) -> dict:
                     import loam_opencode  # noqa: PLC0415
                     target_model = clean["model"] or (os.environ.get("LOAM_OPENCODE_REVIEWER_MODEL") or "").strip() or loam_opencode.default_model()
                     if target_model and prev_effort not in loam_opencode.efforts_for(target_model):
+                        clean["effort"] = None
+            if field == "model" and provider == "antigravity" and "effort" not in patch:
+                prev_effort = stored.get("effort") if stored_provider == "antigravity" else None
+                if prev_effort:
+                    import loam_antigravity as agy  # noqa: PLC0415
+                    target_model = clean["model"] or REVIEWER_AGY_MODEL
+                    if agy.carries_level(target_model):
                         clean["effort"] = None
 
     def change(current):

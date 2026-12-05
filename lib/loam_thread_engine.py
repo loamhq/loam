@@ -665,9 +665,13 @@ def used_model(reply: "Reply", session, chosen: str | None) -> str | None:
 def used_effort(reply: "Reply", session, engine: str, model: str | None,
                 chosen: str | None) -> str | None:
     """Prefer the effort reported by the reply, then the requested/session effort,
-    omitting any effort that does not apply to the model (e.g. level in model name)."""
+    or the thinking level encoded in an Antigravity variant model ID."""
     import loam_provider_defaults as providers  # noqa: PLC0415
     effort = getattr(reply, "effort", None) or chosen or getattr(session, "effort", None)
+    if engine == "antigravity":
+        _, encoded = agy.split_model(model)
+        if encoded:
+            return encoded
     if not isinstance(effort, str) or not effort.strip():
         return None
     effort = effort.strip()
@@ -2311,6 +2315,8 @@ class ThreadEngine:
             model = turn.model or (meta.get("models") or {}).get(turn.persona) or choice["model"]
             raw_effort = (meta.get("efforts") or {}).get(turn.persona) or choice["effort"]
             effort = raw_effort if effort_fits(engine, model, raw_effort) else None
+            if engine == "antigravity" and model:
+                model, effort = agy.resolve_variant(model, effort)
         others = [t["persona"] for t in self.live_turns(turn.thread_id)
                   if t["persona"] != turn.persona]
         if others:

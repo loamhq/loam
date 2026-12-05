@@ -2362,13 +2362,15 @@ class Server:
                 return effort
             return choices({"effort": effort}, engine).get("effort")
         if engine == "antigravity":
-            if agy.carries_level(effective_model):
+            models = agy.login_state().get("models") or []
+            offered = agy.efforts_for(effective_model, models)
+            if not offered:
                 raise BrokerError(
-                    400, f"model {effective_model!r} already includes its thinking level.")
-            if effort not in agy.EFFORTS:
+                    400, f"effort {effort!r} is not offered by {effective_model or 'this model'}.")
+            if effort not in offered:
                 raise BrokerError(
-                    400, f"effort {effort!r} is not an Antigravity level: "
-                         f"{', '.join(agy.EFFORTS)}.")
+                    400, f"effort {effort!r} is not a level for {effective_model or 'Antigravity'}: "
+                         f"{', '.join(offered)}.")
             return effort
         if engine == "opencode":
             target = effective_model or opencode.default_model()
@@ -4916,10 +4918,10 @@ class Server:
             "usage_reason": None if usage is not None else
             "no reading yet: /quota has not answered on this login",
             "login": agy.row_login(state),
-            # A model whose ID includes its reasoning level already fixes its effort.
+            # Level-encoded models expose the exact levels available for their
+            # base model in the catalog; non-suffixed models expose EFFORTS.
             "models": [{"id": m["id"], "name": m["name"], "default": False,
-                        "efforts": ([] if agy.carries_level(m["id"])
-                                    else list(agy.EFFORTS)),
+                        "efforts": agy.efforts_for(m["id"], state["models"]),
                         "context_window": None}
                        for m in state["models"]],
             "efforts": list(agy.EFFORTS) if state["connected"] else [],

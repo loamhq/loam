@@ -2,7 +2,7 @@
 import { formatTime, formatDate, formatDateTime, calendarDay } from './time.js'
 import { awaitingPhrase } from './awaiting.js'
 import { threadTurns, messageSegments } from './thread-record.js'
-import { modelLabel, providerDisplayName, effortsOf, defaultsOf, modelCarriesEffort } from './providers.js'
+import { modelLabel, providerDisplayName, effortsOf, defaultsOf, listedModelName, parseModelEffort } from './providers.js'
 
 export function replyLabels(message, providers = []) {
   const provider = providers.find((p) => p.id === message.engine)
@@ -41,9 +41,21 @@ export function composerModel(member, messages, providers = []) {
   }
   const effectiveModelId = targetModel ?? defaultsOf(provider).model ?? null
   const offered = effortsOf(provider, effectiveModelId)
-  const rawEffort = member.effort ?? member.default_effort ?? defaultsOf(provider).effort ?? null
-  const carries = modelCarriesEffort(provider, effectiveModelId, modelLabel(provider, effectiveModelId).fullName)
-  const effort = rawEffort && !carries && (offered.some((e) => e.id === rawEffort) || (member.effort && offered.length > 0)) ? rawEffort : null
+  const parsed = provider?.id === 'antigravity'
+    ? parseModelEffort(effectiveModelId, listedModelName(provider, effectiveModelId))
+    : { encoded: false, level: null }
+  const variantLevel = parsed.encoded ? parsed.level : null
+  const effectiveEntry = provider?.models?.find((model) => model?.id === effectiveModelId)
+  const nonReasoning = provider?.id !== 'antigravity'
+    && effectiveEntry && Array.isArray(effectiveEntry.efforts) && effectiveEntry.efforts.length === 0
+  const explicitEffort = member.effort ?? null
+  const fits = (lvl) => Boolean(lvl) && (offered.some((e) => e.id === lvl) || (variantLevel && lvl === variantLevel))
+  const effort = nonReasoning ? null
+    : (explicitEffort && (fits(explicitEffort) || offered.length > 0)) ? explicitEffort
+    : fits(member.default_effort) ? member.default_effort
+    : variantLevel ? variantLevel
+    : fits(defaultsOf(provider).effort) ? defaultsOf(provider).effort
+    : null
   if (!effort) return { name: baseName, title: baseTitle }
   return {
     name: `${baseName} · ${effort}`,

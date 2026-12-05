@@ -4,7 +4,7 @@ import { foldsAsStep, blockView, compactionWords, foldFacts, toolSummary, modelS
 import { agentProse, userBubble, messageFiles, stepFold } from "../chat-ui.js"
 import { markdown, strip } from "../markdown.js"
 import { departureLine } from "../asks.js"
-import { listedModelName, modelCarriesEffort } from "../providers.js"
+import { listedModelName, splitTurnModelAndEffort } from "../providers.js"
 
 // Mounted once. Cross-module state and operations are explicit host services.
 export function mount(host) {
@@ -413,9 +413,9 @@ function turnModelName(id, provider = null) { return listedModelName(provider, i
 
 function turnFacts(n, provider = undefined) {
   const bits = []
-  const model = turnModelName(n.model, provider)
-  if (model) bits.push(model)
-  if (n.effort && !modelCarriesEffort(provider, n.model, model)) bits.push(`Thinking: ${n.effort}`)
+  const { modelName, effort } = splitTurnModelAndEffort(provider, n.model, n.effort, modelShortName)
+  if (modelName) bits.push(modelName)
+  if (effort) bits.push(`Thinking: ${effort}`)
   const context = contextWords(n.context)
   if (context) bits.push(context)
   if (n.usage.input !== null || n.usage.output !== null) bits.push(`${n.usage.input ?? 0} in / ${n.usage.output ?? 0} out`)
@@ -439,7 +439,7 @@ function turnLine(n, key = null) {
   // Nothing to say is also nothing to tap, and nothing drawn: a turn whose
   // snapshot has not arrived yet has no line until it does. It was an empty
   // `div` until 2026-09-30, which is a node with padding and no words.
-  const lead = turnModelName(n.model)
+  const lead = splitTurnModelAndEffort(undefined, n.model, null, modelShortName).modelName
   if (bits.length === 0 || !lead) return null
   const mine = key ?? 'turn'
   const isOpen = openTurns.has(mine)
