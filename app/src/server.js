@@ -778,9 +778,10 @@ export function createApp({
     // The providers — the vendor accounts a session runs on. Every one of them,
     // wired or not: a row that says "Codex — not wired" is an answer where a
     // missing row is a bug report.
-    if ((rest === '/update' || rest === '/update/progress') && method === 'GET') return await relayJson(res, 'GET', `/v1${rest}`)
+    if ((rest === '/update' || rest === '/update/progress' || rest === '/update/releases') && method === 'GET') return await relayJson(res, 'GET', `/v1${rest}`)
     if (rest === '/update' && method === 'PATCH') return await relayJson(res, 'PATCH', '/v1/update', await readBody(req))
     if (['/update/check', '/update/apply', '/update/rollback'].includes(rest) && method === 'POST') return await relayJson(res, 'POST', `/v1${rest}`, await readBody(req))
+    if (rest === '/update/releases/seen' && method === 'POST') return await relayJson(res, 'POST', '/v1/update/releases/seen', await readBody(req))
 
     if (rest === '/providers' && method === 'GET') {
       return await relayJson(res, 'GET', '/v1/providers')

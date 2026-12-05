@@ -529,6 +529,8 @@ one short message about the most relevant major change. A small change gets
 a line only if it affects something they use. Skip contributor details and
 keep the list of changes out of the conversation.
 
+**Settings › What’s new** gives the owner a calm, offline release feed parsed directly from this install’s own `docs/releases/<version>.md` files (showing the current release’s Major items followed by its Small items, plus Major items only for up to four earlier releases, each with a **Full notes** link to its tagged file on GitHub; Behind-the-scenes entries are omitted). Whenever this box moves to a newer Loam version — automatically or by hand — a single quiet banner appears at the top of the Chats list (`Loam updated to <version> · See what’s new`) styled with the active theme’s tokens and a small animated 3D emblem. Tapping it opens **Settings › What’s new**, and either opening What’s new or dismissing with `×` clears the banner once per version across all of the owner’s devices (persisted in `<state>/update/whats_new.json` and synced live over the thread-list event stream). If multiple updates arrive before the owner checks, one banner shows for the newest version; no notification or push is ever sent for it.
+
 An agent that encounters a Loam fault offers once to tell its makers. You
 see the exact report, including scrubbed bug diagnostics and any proposed
 fix, before deciding. The preview says whether account-free sending is

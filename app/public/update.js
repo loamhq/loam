@@ -6,7 +6,7 @@ export const updateInProgress = run => ['starting', 'running'].includes(run?.out
 const outcomes = { starting: 'Getting ready…', running: 'Updating Loam…', applied: 'Update finished', 'rolled-back': 'Previous version restored', refused: 'Nothing changed', failed: 'The update couldn’t finish', interrupted: 'The update was interrupted' }
 const changeKeys = check => ['added', 'changed', 'removed'].filter(key => check?.changes?.[key]?.length)
 
-export function createUpdate({ api, changed, reload = () => location.reload(), later = setTimeout, cancel = clearTimeout }) {
+export function createUpdate({ api, changed, onWhatsNew = null, reload = () => location.reload(), later = setTimeout, cancel = clearTimeout }) {
   const st = { data: null, busy: false, operation: null, error: '', autoBusy: false, autoError: '', refusal: null, review: null, reconnecting: false, confirmRollback: false, detailsOpen: false }
   let timer = null, disposed = false, reloaded = false
   function stop() { disposed = true; cancel(timer); timer = null }
@@ -152,7 +152,8 @@ export function createUpdate({ api, changed, reload = () => location.reload(), l
         data?.current?.kind && data.current.kind !== 'stock' && localDetails ? h('p', { class: 'note', text: localDetails }) : null,
         signingText ? h('p', { class: 'note update-signing', text: signingText }) : null,
         h('div', { class: 'update-version-actions' },
-          button(st.busy && st.operation === 'check' ? 'Checking…' : 'Check for updates', checkUpdate, false, locked, 'account-action'))),
+          button(st.busy && st.operation === 'check' ? 'Checking…' : 'Check for updates', checkUpdate, false, locked, 'account-action'),
+          onWhatsNew ? button('See what’s new', onWhatsNew, false, false, 'account-action') : null)),
       h('section', { class: 'rows update-auto', 'aria-label': 'Automatic updates' },
         h('div', { class: 'setrow update-auto-row' },
           h('div', { class: 'setrow-who' },

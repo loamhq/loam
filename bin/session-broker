@@ -4614,7 +4614,8 @@ class Server:
         refusal. docs/update.md."""
         nocache = "Cache-Control: no-store\r\n"
         routes = {((), "GET"), ((), "PATCH"), (("progress",), "GET"), (("check",), "POST"),
-                  (("apply",), "POST"), (("rollback",), "POST")}
+                  (("apply",), "POST"), (("rollback",), "POST"),
+                  (("releases",), "GET"), (("releases", "seen"), "POST")}
         key = (tuple(tail), method)
         if key not in routes:
             known = any(tuple(tail) == r[0] for r in routes)
@@ -4626,6 +4627,40 @@ class Server:
         try:
             if key == ((), "GET"):
                 body, status = await asyncio.to_thread(loam_update.status), 200
+            elif key == (("releases",), "GET"):
+                body, status = await asyncio.to_thread(loam_update.whats_new_state), 200
+            elif key == (("releases", "seen"), "POST"):
+                if payload and not isinstance(payload, dict):
+                    writer.write(response(400, {"error": "Send a JSON object."}, nocache))
+                    await writer.drain()
+                    return
+                body_in = payload if isinstance(payload, dict) else {}
+                version = body_in.get("version")
+                if version is not None and not isinstance(version, str):
+                    writer.write(response(400, {"error": "`version` must be a version string."}, nocache))
+                    await writer.drain()
+                    return
+                reason = body_in.get("reason")
+                if reason is not None and reason not in ("opened", "dismissed"):
+                    writer.write(response(400, {"error": "`reason` must be \"opened\" or \"dismissed\"."}, nocache))
+                    await writer.drain()
+                    return
+                try:
+                    body = await asyncio.to_thread(
+                        loam_update.mark_whats_new_seen,
+                        version,
+                        reason=reason or "opened",
+                        by=author(body_in),
+                    )
+                except ValueError as exc:
+                    writer.write(response(400, {"error": str(exc)}, nocache))
+                    await writer.drain()
+                    return
+                status = 200
+                self.threads.publish_whats_new({
+                    "seen_version": body.get("seen_version"),
+                    "banner": body.get("banner"),
+                })
             elif key == ((), "PATCH"):
                 if not isinstance(payload, dict):
                     writer.write(response(400, {"error": "Send `auto_update` as true or false."}, nocache))

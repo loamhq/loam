@@ -62,6 +62,7 @@ export function registerPage(loam) {
     ['connections', 'Connections', 'link', () => host.settingsConnections],
     ['plugins', 'Plugins', 'puzzle', () => host.settingsPlugins],
     ['files', 'Files', 'folder', () => host.settingsFiles],
+    ['whats-new', 'What’s new', 'list', () => host.settingsWhatsNew],
     ['about', 'About Loam', 'info', () => host.settingsAbout],
   ]
   for (const [id, title, icon, view] of sections) loam.places.settings.section.add({ id, title, icon, render: context => view()(context) })

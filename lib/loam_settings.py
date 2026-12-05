@@ -909,6 +909,8 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "rest === '/system/persona'": ["system.persona"],
     "rest === '/update'": ["system.auto_update"],
     "rest === '/update/progress'": "a read: the running update's steps",
+    "rest === '/update/releases'": "a read: local release notes feed and synced updated-banner state for Settings › What's new",
+    "rest === '/update/releases/seen'": "mark the current Loam release as seen or dismissed across devices (not a setting)",
     "rest === '/system/reviewer/instructions'": "a read",
     "rest === '/system/reviewer'": ["reviewer.schedule", "reviewer.provider",
                                     "reviewer.model", "reviewer.effort"],

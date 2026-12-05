@@ -64,6 +64,7 @@ import { createStore, fileShortcuts, toggleFileShortcut } from './store.js'
 import { createSchedules, schedulePanel } from './schedules.js'
 import { createNotifications } from './notifications.js'
 import { createPendingCards, renderCard } from './reply-cards.js'
+import { createWhatsNew } from './whats-new.js'
 import { createTheme } from './theme.js'
 import { agentLook, createAgents, providerGlyph, longAgo } from './sessions.js'
 import { connectedCount, providerRows, providerDetail, loginView, listedModelName } from './providers.js'
@@ -275,7 +276,7 @@ const moved = Object.fromEntries(Object.entries({
   accounts: "loadGithub githubStep keepGithub setupGithub connectOrg installGithub refreshGithub disconnectGithub githubReturn providerSignIn connectKeys orgField orgAppField",
   composer: "DRAFT_MAX_PX MAC draft editorDraft openEditor closeEditor sendFromEditor fileChooser imageChooser growDraft submitDraft attachStrip chipSub loginNotice activeThread composer expandGlyph editorNodes menuPage menuRootOf menuOpen openPage openMenu togglePlus closeMenus composerMenu menuRow menuSheet menuGroups menuPopover",
   transcript: "lineKeys lineCount keyOf MINE_MAX_PX MINE_SLACK_PX fitMine COPIED_MS copied copyWithCue copyButton stepItems stepChildren itemNode foldCard stepNode askLine openBlocks longToolDetails toggleOpen toolNode toolDetail fitToolOutputs answeredLine openTurns toggleTurn turnModelName turnFacts turnLine",
-  settings: "backInSettings settingsBody settingsSheet settingsItems settingsDialog settingsPlugins settingsAppearance settingsNotifications settingsChats goSettings settingsBack settingsHead tile settingsRoot settingsFiles settingsAgents settingsProviders settingsApiKey settingsAccount settingsConnections settingsAbout apiKeys settingsProvider usageCard providersWarn integrationsWarn listWords settingsIntegrations githubOutcome connectCard githubCard GH_PILLS githubPills githubConfirm githubLinks openReviewerSettings",
+  settings: "backInSettings settingsBody settingsSheet settingsItems settingsDialog settingsPlugins settingsAppearance settingsNotifications settingsChats goSettings settingsBack settingsHead tile settingsRoot settingsFiles settingsAgents settingsProviders settingsApiKey settingsAccount settingsConnections settingsWhatsNew settingsAbout apiKeys settingsProvider usageCard providersWarn integrationsWarn listWords settingsIntegrations githubOutcome connectCard githubCard GH_PILLS githubPills githubConfirm githubLinks openReviewerSettings",
   layout: "nav profileScreen profileBody desk rail filesList listColumn setCollapsed mainPane profilePane filesPane",
   sheets: "openSheet closeSheet sheetTop SHEET_SETTLE_MS pickerNodes filesSheetNodes sheetNodes",
   market: "backMarketOverlay marketCards marketState openMarket openMarketInstall openLinkInstall marketNodes marketInstallNodes marketSync marketDoor marketFindMore marketLinkDoor loadMarket"
@@ -294,10 +295,16 @@ const pendingCards = createPendingCards({
     schedule()
   },
 })
+const whatsNew = createWhatsNew({
+  api,
+  changed: () => schedule(),
+  openSettings: target => goSettings(target),
+})
 const shell = Object.defineProperties({}, {
   sendKeys: { get: () => sendKeys },
   notifications: { get: () => notifications },
   pendingCards: { get: () => pendingCards },
+  whatsNew: { get: () => whatsNew },
   workspaceHistory: { get: () => workspaceHistory },
   recordSide: { get: () => recordSide },
   browseFiles: { get: () => browseFiles },
@@ -1610,7 +1617,7 @@ function currentErrorPage(spec = {}) {
   if (spec.page) return spec.page
   if (state.sheet?.kind === 'settings') {
     const label = SETTINGS_SECTIONS.find(s => s.id === state.sheet.page)?.label
-      ?? ({ providers: 'Connections', provider: 'Connections', 'api-keys': 'Connections › API keys', 'api-key': 'Connections › API keys', integrations: 'Connections', integration: 'Connections', update: 'About Loam', about: 'About Loam', plugins: 'Plugins', account: 'Account', agents: 'Agents', appearance: 'Appearance', notifications: 'Notifications', chats: 'Chats', files: 'Files' }[state.sheet.page])
+      ?? ({ providers: 'Connections', provider: 'Connections', 'api-keys': 'Connections › API keys', 'api-key': 'Connections › API keys', integrations: 'Connections', integration: 'Connections', update: 'About Loam', about: 'About Loam', 'whats-new': 'What’s new', plugins: 'Plugins', account: 'Account', agents: 'Agents', appearance: 'Appearance', notifications: 'Notifications', chats: 'Chats', files: 'Files' }[state.sheet.page])
     return label ? `Settings › ${label}` : 'Settings'
   }
   if (state.sheet?.kind === 'market') return 'Market'
@@ -1997,7 +2004,9 @@ function openNotificationTarget(data) {
 }
 
 coreScope.events.on('card.updated', e => pendingCards.applyEvent(e))
+coreScope.events.on('update.whats_new', e => whatsNew.applyEvent(e))
 pendingCards.load({ quiet: true })
+whatsNew.load({ quiet: true })
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js')
@@ -2014,13 +2023,14 @@ window.addEventListener('loam:signin', () => {
 
 // App size uses the host preference rather than the browser's own zoom.
 document.addEventListener('keydown', (event) => theme.key(event, theme.kind === 'desktop'))
-window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
+window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); whatsNew.load({ quiet: true }); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     theme.save()
     notifications.syncPresence([], { keepalive: true })
   } else {
     theme.refresh()
+    whatsNew.load({ quiet: true })
     notifications.syncPresence(activeVisibleThreads(), { force: true })
   }
 })
