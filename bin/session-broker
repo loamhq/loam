@@ -3236,12 +3236,15 @@ class Server:
             got = threads_rec.page(thread_id, params.get("before") or None, limit)
             meta = got["meta"]
             messages = got["messages"]
-            # Reading the newest page marks it seen unless the caller opts out with seen=0.
+            latest = got.get("latest_id")
+            first_unseen_id = got.get("first_unseen_id") if not params.get("before") else None
+            # Reading the newest page marks the whole thread seen through its
+            # highest message ID unless the caller opts out with seen=0.
             marked = False
-            if messages and not params.get("before") \
+            if latest and not params.get("before") \
                     and truthy(params.get("seen", "1")):
                 marked = threads_rec.mark_seen(
-                    thread_id, messages[-1]["id"], advance_only=True)
+                    thread_id, latest, advance_only=True)
             if params.get("steps") == "full":
                 messages = with_steps(thread_id, messages)
             # Include active jobs and recently finished jobs briefed from this thread.
@@ -3258,6 +3261,8 @@ class Server:
             writer.write(response(200, {
                 "thread": summary,
                 "messages": messages, "has_more": got["has_more"],
+                "latest_id": latest,
+                "first_unseen_message_id": first_unseen_id,
                 "ordered_submissions": True,
                 "draft_reply": threads_rec.draft_reply_for(thread_id),
                 # Return all active turns in start order. Older clients read the first as turn.
@@ -3403,10 +3408,10 @@ class Server:
                       f"{sorted(k for k in payload if k != 'by')}",
                       file=sys.stderr, flush=True)
             if payload.get("seen"):
-                msgs = threads_rec.read(thread_id)[1]
-                if msgs:
+                latest = threads_rec.latest_id(threads_rec.read(thread_id)[1])
+                if latest:
                     threads_rec.mark_seen(
-                        thread_id, msgs[-1]["id"], advance_only=True)
+                        thread_id, latest, advance_only=True)
             summary = engine.summary(thread_id)
             engine.publish(thread_id, {"type": "thread.changed", "summary": summary})
             writer.write(response(200, summary))

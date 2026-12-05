@@ -238,6 +238,185 @@ async def main():
         check(f"{prov}: GET clears unread back to 0",
               (status, body["thread"]["unread"]), (200, 0))
 
+    # -- 5. Out-of-order message IDs (mid-thread branch markers & recovered replies) --
+    def make_mid_branch_thread(title, *, kind="system", seen_at="m18"):
+        tid = threads.create(title=title, persona="ada")["id"]
+        for i in range(1, 21):
+            who = OWNER if i % 2 == 1 else "ada"
+            threads.append(tid, who, f"msg {i}")
+        if seen_at:
+            threads.mark_seen(tid, seen_at)
+        extra = {"link": {"thread": "t-branch01", "title": f"From {title}"}} if kind == "system" else {}
+        marker = threads.insert_after(tid, "m18", "system" if kind == "system" else "ada",
+                                      f"Branched into From {title}" if kind == "system" else "Recovered reply",
+                                      kind=kind, **extra)
+        assert marker["id"] == "m21"
+        return tid
+
+    # 5a. Exact live shape (seen == m20, branch marker m21 inserted after m18):
+    #     branch marker does not create a phantom unread dot; opening advances seen to m21.
+    t_live = make_mid_branch_thread("Live shape", kind="system", seen_at="m18")
+    threads.mark_seen(t_live, "m20")  # simulate legacy threads.json stuck at m20
+    check("legacy seen=m20 with m21 branch marker has unread == 0 immediately",
+          server.threads.summary(t_live)["unread"], 0)
+    drain(q1); drain(q2)
+    status, body = await call(server, "GET", f"/v1/threads/{t_live}")
+    check("GET on legacy seen=m20 thread returns latest_id=m21, first_unseen=None, unread=0",
+          (status, body["latest_id"], body["first_unseen_message_id"], body["thread"]["unread"]),
+          (200, "m21", None, 0))
+    check("GET advances stored seen from m20 to m21",
+          threads.load_state("threads.json")[t_live]["seen"], "m21")
+    threads.append(t_live, "ada", "New reply after branch")
+    check("subsequent reply m22 marks thread unread == 1",
+          server.threads.summary(t_live)["unread"], 1)
+
+    # 5b. Unread replies m19 (owner), m20 (ada) + mid-thread branch marker m21:
+    #     GET, PATCH {seen: true}, and POST /v1/threads/seen all advance seen to m21,
+    #     clear unread to 0, broadcast thread.changed(unread=0), and m22 re-marks unread=1.
+    for via in ("GET", "PATCH", "POST_ALL"):
+        tid = make_mid_branch_thread(f"Mid branch via {via}", kind="system", seen_at="m18")
+        check(f"{via}: mid-thread branch marker not counted in unread (only m20)",
+              server.threads.summary(tid)["unread"], 1)
+        check(f"{via}: first_unseen skips m21 branch marker and points to m20",
+              threads.first_unseen(tid, threads.read(tid)[1]), "m20")
+        drain(q1); drain(q2)
+        if via == "GET":
+            status, body = await call(server, "GET", f"/v1/threads/{tid}")
+            check("GET mid-branch returns unread=0, latest_id=m21, first_unseen=m20",
+                  (status, body["thread"]["unread"], body["latest_id"], body["first_unseen_message_id"]),
+                  (200, 0, "m21", "m20"))
+        elif via == "PATCH":
+            status, body = await call(server, "PATCH", f"/v1/threads/{tid}", {"seen": True})
+            check("PATCH {seen: true} mid-branch returns unread=0",
+                  (status, body["unread"]), (200, 0))
+        else:
+            status, body = await call(server, "POST", "/v1/threads/seen", {})
+            check("POST /v1/threads/seen mid-branch marks thread",
+                  (status, tid in body["threads"]), (200, True))
+        check(f"{via}: stored seen advanced to m21 (not m20)",
+              threads.load_state("threads.json")[tid]["seen"], "m21")
+        check(f"{via}: unread stays 0 after mark seen",
+              server.threads.summary(tid)["unread"], 0)
+        ev1, ev2 = drain(q1), drain(q2)
+        check(f"{via}: broadcasts thread.changed (unread=0) to list streams",
+              (any(e["type"] == "thread.changed" and e["thread"] == tid and e["summary"]["unread"] == 0 for e in ev1),
+               any(e["type"] == "thread.changed" and e["thread"] == tid and e["summary"]["unread"] == 0 for e in ev2)),
+              (True, True))
+        m22 = threads.append(tid, "ada", "Follow-up m22")
+        check(f"{via}: subsequent reply {m22['id']} brings unread back to 1",
+              (m22["id"], server.threads.summary(tid)["unread"]), ("m22", 1))
+        threads.mark_seen(tid, "m22")
+
+    # 5c. Non-branch out-of-order message (kind="message", m21 after m18, seen=m20):
+    #     GET, PATCH {seen: true}, and POST /v1/threads/seen all advance seen to m21.
+    for via in ("GET", "PATCH", "POST_ALL"):
+        tid = make_mid_branch_thread(f"Out-of-order msg via {via}", kind="message", seen_at="m20")
+        check(f"{via} countable m21: starts unread == 1",
+              server.threads.summary(tid)["unread"], 1)
+        drain(q1); drain(q2)
+        if via == "GET":
+            status, body = await call(server, "GET", f"/v1/threads/{tid}")
+            got_unread = body["thread"]["unread"]
+        elif via == "PATCH":
+            status, body = await call(server, "PATCH", f"/v1/threads/{tid}", {"seen": True})
+            got_unread = body["unread"]
+        else:
+            status, body = await call(server, "POST", "/v1/threads/seen", {})
+            got_unread = server.threads.summary(tid)["unread"]
+        ev1 = drain(q1)
+        check(f"{via} countable m21: clears unread to 0, stores seen=m21, broadcasts",
+              (status, got_unread, threads.load_state("threads.json")[tid]["seen"],
+               any(e["type"] == "thread.changed" and e["thread"] == tid and e["summary"]["unread"] == 0 for e in ev1)),
+              (200, 0, "m21", True))
+        threads.append(tid, "ada", "Next reply")
+        check(f"{via} countable m21: m22 brings unread back to 1",
+              server.threads.summary(tid)["unread"], 1)
+        threads.mark_seen(tid, "m22")
+
+    # -- 6. Long thread (>50 msgs) with m61 inserted after m2 (outside newest 50-msg page) --
+    def make_long_branch_thread(title, *, kind="system", seen_at="m58"):
+        tid = threads.create(title=title, persona="ada")["id"]
+        for i in range(1, 61):
+            who = OWNER if i % 2 == 1 else "ada"
+            threads.append(tid, who, f"long msg {i}")
+        threads.mark_seen(tid, seen_at)
+        extra = {"link": {"thread": "t-longbr", "title": f"From {title}"}} if kind == "system" else {}
+        marker = threads.insert_after(tid, "m2", "system" if kind == "system" else "ada",
+                                      "Branched early" if kind == "system" else "Recovered early",
+                                      kind=kind, **extra)
+        assert marker["id"] == "m61"
+        return tid
+
+    for kind, seen_at in (("system", "m58"), ("message", "m60")):
+        for via in ("GET", "PATCH", "POST_ALL"):
+            tid = make_long_branch_thread(f"Long {kind} via {via}", kind=kind, seen_at=seen_at)
+            check(f"long {kind} {via}: starts unread == 1",
+                  server.threads.summary(tid)["unread"], 1)
+            drain(q1); drain(q2)
+            if via == "GET":
+                status, body = await call(server, "GET", f"/v1/threads/{tid}", params={"limit": "50"})
+                page_ids = {m["id"] for m in body["messages"]}
+                check(f"long {kind} GET: m61 is outside the 50-message page yet latest_id=m61",
+                      (status, "m61" in page_ids, body["latest_id"], body["thread"]["unread"]),
+                      (200, False, "m61", 0))
+                if kind == "system":
+                    check("long system GET: first_unseen_message_id points to m60, not m61",
+                          body["first_unseen_message_id"], "m60")
+            elif via == "PATCH":
+                status, body = await call(server, "PATCH", f"/v1/threads/{tid}", {"seen": True})
+                check(f"long {kind} PATCH: clears unread to 0", (status, body["unread"]), (200, 0))
+            else:
+                status, body = await call(server, "POST", "/v1/threads/seen", {})
+                check(f"long {kind} POST_ALL: marks thread and clears unread",
+                      (status, tid in body["threads"], server.threads.summary(tid)["unread"]),
+                      (200, True, 0))
+            ev1 = drain(q1)
+            check(f"long {kind} {via}: stored seen=m61 and broadcast unread=0",
+                  (threads.load_state("threads.json")[tid]["seen"],
+                   any(e["type"] == "thread.changed" and e["thread"] == tid and e["summary"]["unread"] == 0 for e in ev1)),
+                  ("m61", True))
+
+    # -- 7. Branching from an earlier message on an already-seen thread leaves no phantom unread --
+    t_seen = threads.create(title="Already seen source", persona="ada")["id"]
+    threads.append(t_seen, OWNER, "First question")
+    threads.append(t_seen, "ada", "First answer")
+    threads.append(t_seen, OWNER, "Second question")
+    threads.append(t_seen, "ada", "Second answer")
+    status, _ = await call(server, "GET", f"/v1/threads/{t_seen}")
+    check("source thread marked seen before branching",
+          (status, server.threads.summary(t_seen)["unread"],
+           threads.load_state("threads.json")[t_seen]["seen"]),
+          (200, 0, "m4"))
+    # Modern POST /v1/threads/<id>/branch
+    status, branched = await call(server, "POST", f"/v1/threads/{t_seen}/branch",
+                                  {"message": "m2", "persona": "ada"})
+    check("POST /branch from earlier message keeps source unread == 0",
+          (status, server.threads.summary(t_seen)["unread"]), (201, 0))
+    # Legacy insert_after branch marker on an already-seen thread
+    m5 = threads.insert_after(t_seen, "m2", "system", "Branched into side quest",
+                              kind="system", link={"thread": branched["id"], "title": "Side quest"})
+    check("insert_after branch marker on already-seen thread leaves unread == 0 and advances seen to m5",
+          (m5["id"], server.threads.summary(t_seen)["unread"],
+           threads.load_state("threads.json")[t_seen]["seen"]),
+          ("m5", 0, "m5"))
+    drain(q1)
+    status, body = await call(server, "GET", f"/v1/threads/{t_seen}")
+    check("subsequent GET on already-seen branched thread emits no spurious thread.changed",
+          (status, body["thread"]["unread"], body["first_unseen_message_id"], drain(q1)),
+          (200, 0, None, []))
+    m6 = threads.append(t_seen, "ada", "New real reply after branch")
+    check("subsequent real reply m6 marks source thread unread == 1",
+          (m6["id"], server.threads.summary(t_seen)["unread"],
+           threads.first_unseen(t_seen, threads.read(t_seen)[1])),
+          ("m6", 1, "m6"))
+
+    # -- 8. latest_id and max_id helpers handle out-of-order message lists --
+    check("latest_id picks highest numeric ID regardless of file order",
+          threads.latest_id([{"id": "m18"}, {"id": "m21", "after": "m18"}, {"id": "m19"}, {"id": "m20"}]),
+          "m21")
+    check("max_id compares numerically across strings",
+          threads.max_id("m9", "m21", "m20", None), "m21")
+
     server.threads.unlisten_list(q1)
     server.threads.unlisten_list(q2)
 

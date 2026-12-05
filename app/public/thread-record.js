@@ -334,6 +334,17 @@ export function withMarks(messages, marks) {
   return out
 }
 export function messageNumber(id) { return Number(String(id).match(/(\d+)$/)?.[1] ?? 0) }
+export function latestMessageId(messages, candidate = null) {
+  let best = typeof candidate === 'string' && candidate ? candidate : null
+  let bestNum = best ? messageNumber(best) : 0
+  for (const m of messages ?? []) {
+    const id = m?.id
+    if (typeof id !== 'string' || !id) continue
+    const n = messageNumber(id)
+    if (n > bestNum || (bestNum === 0 && n === 0)) { best = id; bestNum = n }
+  }
+  return best
+}
 
 // Anchor unmatched permission and question cards where they were raised so
 // messages sent while a card is open land below it, in view at the bottom.

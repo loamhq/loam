@@ -445,8 +445,9 @@ async def main():
     await call(server, "GET", f"/v1/threads/{t5}", params={"seen": "false", "limit": "1"})
     check("...?seen=false too", seen(), "m1")
     await call(server, "GET", f"/v1/threads/{t5}", params={"limit": "1"})
-    check("a plain GET of the newest page still marks seen",
-          seen(), threads.read(t5)[1][-1]["id"])
+    check("a plain GET of the newest page still marks seen through the highest ID",
+          (seen(), threads.summary(t5)["unread"]),
+          (threads.latest_id(threads.read(t5)[1]), 0))
 
 
 asyncio.run(main())

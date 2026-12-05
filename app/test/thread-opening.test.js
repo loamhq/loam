@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { openingContext, readingAnchor, restoreAnchor, mergeHistory, progressiveProse, threadFromPath, threadHref } from '../public/thread-opening.js'
+import { latestMessageId } from '../public/thread-record.js'
 import { createThreads } from '../public/threads.js'
 import { installDom } from './fakedom.js'
 import { fakeBroker, appAgainst, closing } from './harness.js'
@@ -94,6 +95,61 @@ test('the page attaches after the newest loaded ID; history and snapshots cannot
     opening = []
     await threads.open('one')
     assert.equal(streams.at(-1), '/api/threads/one/events?after=m0', 'an empty page can recover the first message')
+  } finally { threads.close(); globalThis.fetch = originalFetch }
+})
+
+test('out-of-order branch IDs and off-page latest_id advance the SSE cursor past the highest numeric ID', async () => {
+  assert.equal(latestMessageId([{ id: 'm18' }, { id: 'm21', after: 'm18' }, { id: 'm19' }, { id: 'm20' }]), 'm21')
+  assert.equal(latestMessageId([{ id: 'm59' }, { id: 'm60' }], 'm61'), 'm61')
+  assert.equal(latestMessageId([{ id: 'alpha' }, { id: 'beta' }]), 'beta')
+  assert.equal(latestMessageId([]), null)
+
+  installDom()
+  const originalFetch = globalThis.fetch, streams = []
+  globalThis.fetch = async (href, { signal }) => {
+    streams.push(href)
+    return new Response(new ReadableStream({ start(controller) { signal.addEventListener('abort', () => controller.close()) } }), { headers: { 'content-type': 'text/event-stream' } })
+  }
+  const field = { value: '' }
+  const row = { id: 'branched', members: [{ persona: 'sprout' }], unread: 1 }
+  let payload = {
+    thread: { ...row, unread: 0 },
+    messages: [
+      { id: 'm18', kind: 'message', author: 'you' },
+      { id: 'm21', kind: 'system', author: 'system', after: 'm18' },
+      { id: 'm19', kind: 'message', author: 'sprout' },
+      { id: 'm20', kind: 'message', author: 'sprout' },
+    ],
+    has_more: false,
+    first_unseen_message_id: 'm20',
+    turn: null,
+  }
+  const threads = createThreads({
+    api: async () => payload,
+    redraw() {}, enter() {}, agents: () => agents,
+    compose: { field: () => field, restore() {}, files: () => [], leave() {} },
+  })
+  threads.st.checked = true; threads.st.threads = [row]
+  try {
+    await threads.open('branched')
+    assert.equal(threads.st.open.after, 'm21', 'uses highest numeric ID even when m21 precedes m19 and m20')
+    assert.equal(streams.at(-1), '/api/threads/branched/events?after=m21')
+    assert.equal(threads.st.open.firstUnseen, 'm20')
+
+    payload = {
+      thread: { ...row, unread: 0 },
+      messages: [
+        { id: 'm59', kind: 'message', author: 'you' },
+        { id: 'm60', kind: 'message', author: 'sprout' },
+      ],
+      has_more: true,
+      latest_id: 'm61',
+      first_unseen_message_id: 'm60',
+      turn: null,
+    }
+    await threads.open('branched')
+    assert.equal(threads.st.open.after, 'm61', 'uses host latest_id when higher ID sits before the loaded page')
+    assert.equal(streams.at(-1), '/api/threads/branched/events?after=m61')
   } finally { threads.close(); globalThis.fetch = originalFetch }
 })
 test('thread addresses survive reload without making the root address reopen a remembered chat', () => {

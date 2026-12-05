@@ -1136,7 +1136,7 @@ def write_imported(meta: dict, msgs: list[dict]) -> Path:
         row["title_source"] = "manual"
         row["imported"] = len(msgs)
         if msgs:
-            row["seen"] = msgs[-1]["id"]
+            row["seen"] = latest_id(msgs)
         save_state("threads.json", data)
         done = load_state("imported.json")
         done[meta["imported_from"]] = meta["id"]
@@ -1163,8 +1163,8 @@ def append_imported(thread_id: str, msgs: list[dict]) -> list[dict] | None:
         _CACHE.pop(str(path), None)
         data = load_state("threads.json")
         data.setdefault(thread_id, {})["imported"] = len(have) + len(out)
-        if out and data[thread_id].get("seen") == (have[-1]["id"] if have else None):
-            data[thread_id]["seen"] = out[-1]["id"]
+        if out and data[thread_id].get("seen") == (latest_id(have) if have else None):
+            data[thread_id]["seen"] = latest_id(out)
         save_state("threads.json", data)
     return out
 
@@ -1857,6 +1857,16 @@ def insert_after(thread_id: str, msg_id: str, author: str, text: str,
             out = raw[:cut] + render_message(msg) + raw[cut:]
         _write_atomic(path, out)
         _CACHE.pop(str(path), None)
+        if is_branch_marker(msg):
+            data = load_state("threads.json")
+            cur_num = _num(data.get(thread_id, {}).get("seen"))
+            had_unread = any(
+                _num(m.get("id")) > cur_num and counts_as_unread(m)
+                for m in msgs
+            )
+            if cur_num > 0 and not had_unread and _num(msg["id"]) > cur_num:
+                data.setdefault(thread_id, {})["seen"] = msg["id"]
+                save_state("threads.json", data)
     return msg
 
 
@@ -1953,8 +1963,8 @@ def mark_seen(thread_id: str, msg_id: str, *, advance_only: bool = False) -> boo
 
 
 def mark_all_seen() -> list[str]:
-    """Mark every thread with unseen messages as seen through its latest
-    message (including pinned, grouped, and archived threads). Returns the
+    """Mark every thread with unseen messages as seen through its highest
+    message ID (including pinned, grouped, and archived threads). Returns the
     IDs of threads whose seen mark advanced."""
     changed: list[str] = []
     with locked(VAULT):
@@ -1967,11 +1977,13 @@ def mark_all_seen() -> list[str]:
                 continue
             if not msgs:
                 continue
-            last_id = msgs[-1]["id"]
+            last_id = latest_id(msgs)
+            if not last_id:
+                continue
             cur = data.get(thread_id, {}).get("seen")
             cur_num = _num(cur)
             had_unread = any(
-                _num(m.get("id")) > cur_num and not lc.is_owner(m.get("author"))
+                _num(m.get("id")) > cur_num and counts_as_unread(m)
                 for m in msgs
             )
             if had_unread and _num(last_id) > cur_num:
@@ -1997,10 +2009,63 @@ def _num(msg_id: str | None) -> int:
         return 0
 
 
+def is_branch_marker(msg: dict) -> bool:
+    """Whether ``msg`` is an in-place system notice anchored under an earlier
+    message (such as a legacy branch link inserted with ``after``)."""
+    return msg.get("kind") == "system" and bool(msg.get("after"))
+
+
+def counts_as_unread(msg: dict) -> bool:
+    """Whether ``msg`` can contribute to a thread's unread count."""
+    return not lc.is_owner(msg.get("author")) and not is_branch_marker(msg)
+
+
+def max_id(*msg_ids: str | None) -> str | None:
+    """The highest message ID among ``msg_ids`` by numeric ID."""
+    best_id: str | None = None
+    best_num = 0
+    for mid in msg_ids:
+        if not isinstance(mid, str) or not mid:
+            continue
+        n = _num(mid)
+        if n > best_num or (best_id is None and n == 0):
+            best_num = n
+            best_id = mid
+    return best_id
+
+
+def latest_id(msgs: list[dict]) -> str | None:
+    """The highest message ID in ``msgs`` by numeric ID, regardless of record
+    order. Inserted branch markers (``after``) or mid-record replacements can
+    carry a higher ID than ``msgs[-1]``."""
+    best_id: str | None = None
+    best_num = 0
+    for m in msgs:
+        mid = m.get("id")
+        if not isinstance(mid, str) or not mid:
+            continue
+        n = _num(mid)
+        if n > best_num:
+            best_num = n
+            best_id = mid
+    if best_id is not None:
+        return best_id
+    return msgs[-1].get("id") if msgs else None
+
+
 def unread(thread_id: str, msgs: list[dict]) -> int:
     seen = _num(load_state("threads.json").get(thread_id, {}).get("seen", "m0"))
     return sum(1 for m in msgs if _num(m.get("id")) > seen
-               and not lc.is_owner(m.get("author")))
+               and counts_as_unread(m))
+
+
+def first_unseen(thread_id: str, msgs: list[dict]) -> str | None:
+    """The first unseen countable message ID in record order, or None."""
+    seen = _num(load_state("threads.json").get(thread_id, {}).get("seen", "m0"))
+    for m in msgs:
+        if _num(m.get("id")) > seen and counts_as_unread(m):
+            return m.get("id")
+    return None
 
 
 # -- the list -------------------------------------------------------------------
@@ -2159,7 +2224,8 @@ def page(thread_id: str, before: str | None = None, limit: int = PAGE) -> dict:
     """Page back from the position of before in record order. A recovered m17 can precede
     m11. Use the numeric fallback only when the record lacks the requested ID.
     """
-    meta, msgs, _ = read(thread_id)
+    meta, all_msgs, _ = read(thread_id)
+    msgs = all_msgs
     if before:
         at = next((i for i, m in enumerate(msgs) if m.get("id") == before), None)
         if at is not None:
@@ -2169,7 +2235,9 @@ def page(thread_id: str, before: str | None = None, limit: int = PAGE) -> dict:
             msgs = [m for m in msgs if _num(m.get("id")) < cut]
     window = msgs[-limit:] if limit else msgs
     return {"meta": meta, "messages": window,
-            "has_more": len(msgs) > len(window)}
+            "has_more": len(msgs) > len(window),
+            "latest_id": latest_id(all_msgs),
+            "first_unseen_id": first_unseen(thread_id, all_msgs)}
 
 
 # Render the current time in the install's time zone.

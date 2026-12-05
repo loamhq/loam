@@ -1692,7 +1692,7 @@ class ThreadEngine:
                 return False
             heard = [m["id"] for m in news]
             if heard:
-                live.read_through = heard[-1]
+                live.read_through = threads.max_id(live.read_through, threads.latest_id(news))
                 turn.setdefault("steered", []).extend(heard)
                 live.steered_messages.extend(heard)
             if results:
@@ -2398,7 +2398,7 @@ class ThreadEngine:
             prompt = dark + "\n\n" + prompt
             steps.log(f"{turn.thread_id} {turn.persona}: told of a failed "
                       f"scheduled run: {dark[:200]}")
-        through = msgs[-1]["id"] if msgs else "m0"
+        through = threads.latest_id(msgs) or "m0"
         return session, kept, prompt, through
 
     async def _restore_steers(self, turn, session, history):
@@ -2725,7 +2725,7 @@ class ThreadEngine:
                     steered_since = True
                     restore = restored_steers.pop(event.get("dispatch_id"), None)
                     if restore and restore["messages"]:
-                        turn.read_through = restore["messages"][-1]
+                        turn.read_through = threads.max_id(turn.read_through, *restore["messages"])
                         self.turns[turn.key].setdefault("steered", []).extend(restore["messages"])
                         turn.steered_messages.extend(restore["messages"])
                     continue

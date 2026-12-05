@@ -33,7 +33,7 @@ import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelToo
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
-import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, messageNumber, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
+import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, messageNumber, latestMessageId, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
 
 const button = (text, onclick, props = {}) => h('button', { class: 'pillbtn', type: 'button', onclick, ...props }, text)
 export function createThreads({ registry = createCoreRegistry(), linePending = () => false, updateBanner = () => null, headerActionPending = () => false, api, redraw, agents, changedAgent = () => {}, agentsReady = () => false, loadAgents = () => {}, providers = () => [], rail, nav, enter, leave, compose, openProfile, openSettings = null, openRef, address = () => {}, viewAddress = () => {}, archiveAddress = () => false, historyButton = () => null, visitId = () => null, messageState = createMessageState(), sidebar = null, renderText = markdown, marketCards = null, fixture = false, running = null, stepUI = null, dom = document, navigate = null, side = () => null, sidePanel = false, visible = () => true, listIsMain = () => true, missing = () => {} }) {
@@ -538,7 +538,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           ...(fresh.steps == null && m?.steps && fresh.text === m.text && fresh.author === m.author ? { steps: m.steps } : {}) }
       })] : []
       Object.assign(o, body, { messages, has_more: retained.length && messages.length ? savedVisit.has_more : body.has_more,
-        loading: false, refreshing: false, connection: '', connectionDown: false, after: body.messages.at(-1)?.id ?? null })
+        loading: false, refreshing: false, connection: '', connectionDown: false, after: latestMessageId(body.messages, body.latest_id) })
       refreshCreationCards(messages)
       const latestOwner = messages.findLast(m => isOwner(m.author))
       if (!o.thread.default && latestOwner?.unaddressed && !messages.some(m => m.answer_for === latestOwner.id)) {
