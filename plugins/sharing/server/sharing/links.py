@@ -38,6 +38,9 @@ LINK_LOCK_FOR = 3600
 
 WRITES_PER_HOUR = 120
 WRITES_PER_DAY = 600
+MAX_AGENT_KEYS_PER_VISITOR = 10
+MAX_AGENT_KEYS_PER_LINK = 200
+AGENT_TOUCH_INTERVAL = 60
 
 # Word list for readable generated passwords (zero real persona or owner names).
 WORDS = (
@@ -68,6 +71,12 @@ def _key_hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+def _agent_key_id(entry: dict) -> str:
+    if isinstance(entry.get("id"), str) and entry["id"]:
+        return entry["id"]
+    return "ak-" + hashlib.sha256(("loam-ak-id:" + entry["hash"]).encode()).hexdigest()[:10]
+
+
 def _b64(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).decode().rstrip("=")
 
@@ -96,6 +105,7 @@ class Links:
         self.path = self.folder / "links.json"
         self.clock = clock
         self._lock = threading.RLock()
+        self._last_touch: dict[tuple[str, str], float] = {}
 
     def _read(self) -> dict:
         try:
@@ -316,26 +326,114 @@ class Links:
                 link["people"] = link["people"][-200:]
         self._mutate(fn)
 
-    def agent_key_made(self, lid: str, vkey: str) -> str | None:
+    def agent_keys_for(self, lid: str, vkey: str) -> list[dict]:
         link = self.get(lid) or {}
-        for a in link.get("agents", []):
-            if a["visitor"] == vkey:
-                return a.get("created")
-        return None
+        mine = [
+            {
+                "id": _agent_key_id(a),
+                "created": a.get("created"),
+                "last_used": a.get("last_used"),
+            }
+            for a in link.get("agents", [])
+            if a.get("visitor") == vkey
+        ]
+        mine.reverse()
+        return mine
 
-    def new_agent_key(self, lid: str, visitor: str, name: str | None = None) -> str:
+    def agent_key_made(self, lid: str, vkey: str) -> str | None:
+        keys = self.agent_keys_for(lid, vkey)
+        return keys[0].get("created") if keys else None
+
+    def add_agent_key(self, lid: str, visitor: str, name: str | None = None) -> tuple[str, dict, bool]:
         key = "lak_" + secrets.token_urlsafe(32)
+        entry = {
+            "id": "ak-" + secrets.token_hex(5),
+            "hash": _key_hash(key),
+            "visitor": visitor,
+            "name": name or visitor,
+            "created": now_iso(),
+            "last_used": None,
+        }
+        evicted = [False]
 
         def fn(d):
             link = d["links"][lid]
-            link["agents"] = [a for a in link["agents"] if a["visitor"] != visitor]
-            link["agents"].append({
-                "hash": _key_hash(key), "visitor": visitor,
-                "name": name or visitor, "created": now_iso(),
-            })
-            link["agents"] = link["agents"][-200:]
+            agents = list(link.get("agents", []))
+            mine = [(i, a) for i, a in enumerate(agents) if a.get("visitor") == visitor]
+            if len(mine) >= MAX_AGENT_KEYS_PER_VISITOR:
+                unused = [(i, a) for i, a in mine if not a.get("last_used")]
+                if not unused:
+                    raise ShareError(
+                        409,
+                        f"You already have {MAX_AGENT_KEYS_PER_VISITOR} active agent connections on this link. "
+                        "Disconnect one you no longer use to add another.",
+                    )
+                drop_idx = min(unused, key=lambda pair: (pair[1].get("created") or "", pair[0]))[0]
+                dropped = agents.pop(drop_idx)
+                self._last_touch.pop((lid, dropped.get("hash", "")), None)
+                evicted[0] = True
+            agents.append(entry)
+            while len(agents) > MAX_AGENT_KEYS_PER_LINK:
+                unused_all = [(i, a) for i, a in enumerate(agents) if not a.get("last_used") and a is not entry]
+                if unused_all:
+                    drop_idx = min(unused_all, key=lambda pair: (pair[1].get("created") or "", pair[0]))[0]
+                else:
+                    others = [(i, a) for i, a in enumerate(agents) if a is not entry]
+                    drop_idx = min(
+                        others,
+                        key=lambda pair: (pair[1].get("last_used") or pair[1].get("created") or "", pair[0]),
+                    )[0]
+                dropped = agents.pop(drop_idx)
+                self._last_touch.pop((lid, dropped.get("hash", "")), None)
+            link["agents"] = agents
+
         self._mutate(fn)
+        meta = {"id": entry["id"], "created": entry["created"], "last_used": None}
+        return key, meta, evicted[0]
+
+    def new_agent_key(self, lid: str, visitor: str, name: str | None = None) -> str:
+        key, _meta, _evicted = self.add_agent_key(lid, visitor, name)
         return key
+
+    def revoke_agent_key(self, lid: str, visitor: str, key_id: str) -> bool:
+        if not isinstance(key_id, str) or not key_id or len(key_id) > 64:
+            return False
+        with self._lock:
+            data = self._read()
+            link = data["links"].get(lid)
+            if not link:
+                return False
+            agents = list(link.get("agents", []))
+            target_idx = None
+            for i, a in enumerate(agents):
+                if a.get("visitor") == visitor and hmac.compare_digest(_agent_key_id(a), key_id):
+                    target_idx = i
+                    break
+            if target_idx is None:
+                return False
+            removed = agents.pop(target_idx)
+            link["agents"] = agents
+            self._write(data)
+            self._last_touch.pop((lid, removed.get("hash", "")), None)
+            return True
+
+    def _touch_agent(self, lid: str, key_hash: str) -> None:
+        now = self.clock()
+        tkey = (lid, key_hash)
+        with self._lock:
+            prev = self._last_touch.get(tkey)
+            if prev is not None and now - prev < AGENT_TOUCH_INTERVAL:
+                return
+            data = self._read()
+            live = data["links"].get(lid)
+            if not live:
+                return
+            for a in live.get("agents", []):
+                if hmac.compare_digest(a["hash"], key_hash):
+                    a["last_used"] = now_iso()
+                    self._write(data)
+                    self._last_touch[tkey] = now
+                    return
 
     def agent_for(self, link: dict, key: str | None) -> dict | None:
         if not key or not key.startswith("lak_") or len(key) > 200 or not link["on"]:
@@ -343,6 +441,7 @@ class Links:
         h = _key_hash(key)
         for a in link.get("agents", []):
             if hmac.compare_digest(a["hash"], h):
+                self._touch_agent(link["id"], h)
                 return {"visitor": a["visitor"], "name": a.get("name") or a["visitor"]}
         return None
 

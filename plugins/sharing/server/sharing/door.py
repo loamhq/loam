@@ -255,18 +255,38 @@ class Door:
         api = rest[len("/api/"):].strip("/").split("/")
 
         if api == ["agent-key"] and method == "GET" and not agent_visitor:
-            return _json(200, {"made": self.links.agent_key_made(link["id"], _vkey(link, session))})
+            keys = self.links.agent_keys_for(link["id"], _vkey(link, session))
+            return _json(200, {
+                "made": keys[0].get("created") if keys else None,
+                "keys": keys,
+                "limit": links_mod.MAX_AGENT_KEYS_PER_VISITOR,
+            })
         if api == ["agent-key"] and method == "POST" and not agent_visitor:
             self.links.count_write(link["id"])
-            key = self.links.new_agent_key(link["id"], _vkey(link, session), who["name"])
+            vkey = _vkey(link, session)
+            key, meta, evicted = self.links.add_agent_key(link["id"], vkey, who["name"])
             return _json(201, {
+                "id": meta["id"],
                 "key": key,
+                "created": meta["created"],
                 "url": _origin(headers) + prefix,
                 "doc": _origin(headers) + prefix,
                 "guide": _origin(headers) + prefix + "/agent.md",
                 "as": f"{who['name']}'s agent",
                 "mode": eff_mode,
                 "collab": bool(caps),
+                "evicted": evicted,
+                "keys": self.links.agent_keys_for(link["id"], vkey),
+            })
+        if len(api) == 2 and api[0] == "agent-key" and method == "DELETE" and not agent_visitor:
+            self.links.count_write(link["id"])
+            vkey = _vkey(link, session)
+            if not self.links.revoke_agent_key(link["id"], vkey, api[1]):
+                return _json(404, {"error": "No such agent connection."})
+            return _json(200, {
+                "ok": True,
+                "removed": api[1],
+                "keys": self.links.agent_keys_for(link["id"], vkey),
             })
         if api == ["me"] and method == "GET":
             return _json(200, {"me": who, "mode": eff_mode, "link": link["id"], "collab": bool(caps)})
