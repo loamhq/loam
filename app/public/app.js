@@ -297,6 +297,7 @@ const pendingCards = createPendingCards({
 })
 const whatsNew = createWhatsNew({
   api,
+  theme,
   changed: () => schedule(),
   openSettings: target => goSettings(target),
   showMe: target => {

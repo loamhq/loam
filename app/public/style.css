@@ -3066,6 +3066,21 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .about-fact-note { margin-top:2px; }
 
 /* Settings › What's new: calm, app-friendly release feed (2026-12-05). */
+.wn-icon-stage { position:relative; display:inline-block; width:100%; height:100%; flex:none; user-select:none; pointer-events:none; }
+.wn-icon-banner { width:56px; height:56px; }
+.wn-icon-hero { width:64px; height:64px; }
+.wn-icon-img { position:absolute; inset:0; display:block; width:100%; height:100%; object-fit:contain; transition:opacity 140ms ease-out; }
+.wn-icon-stage[data-phase="still"] .wn-icon-still { opacity:1; }
+.wn-icon-stage[data-phase="arrival"] .wn-icon-arrival { opacity:1; }
+.wn-icon-stage[data-phase="arrival"] .wn-icon-loop { opacity:0; }
+.wn-icon-stage[data-phase="loop"] .wn-icon-arrival { opacity:0; }
+.wn-icon-stage[data-phase="loop"] .wn-icon-loop { opacity:1; }
+@media (prefers-reduced-motion: reduce) {
+  .wn-icon-img { transition:none; }
+}
+.whats-new-hero-head { display:flex; align-items:center; gap:14px; min-width:0; }
+.whats-new-hero-head > .sheet-head { flex:1; min-width:0; margin-bottom:0; }
+.whats-new-hero-icon { flex:none; width:64px; height:64px; display:inline-flex; align-items:center; justify-content:center; }
 .whats-new-feed { display:flex; flex-direction:column; gap:16px; min-width:0; }
 .whats-new-release { padding:20px 20px 22px; border-radius:18px; display:flex; flex-direction:column; gap:16px; min-width:0; }
 .whats-new-release-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px 14px; flex-wrap:wrap; }

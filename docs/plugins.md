@@ -51,6 +51,12 @@ image: cover.webp           # a theme's cover picture, a path inside it (kind th
 image_position: 62% 45%     # where the cover is cropped: two percentages
 image_dark: cover-dark.webp # dark mode's cover, if it differs (falls back to image)
 image_position_dark: 50% 30%  # dark mode's crop (falls back to image_position)
+update_icon:                # optional post-update icon (kind theme only; 2026-12-05)
+  still: update-still.webp  # required static frame (used for prefers-reduced-motion)
+  loop: update-loop.webp    # optional seamless loop image (falls back to still)
+  arrival: update-in.webp   # optional one-shot arrival played once before loop
+  arrival_ms: 1500          # optional arrival duration in ms (200..5000)
+  when: {agent-shapes: latte-art} # optional theme option match; else default sprout
 server:                     # how its server starts (only with server/; 2026-11-13)
   run: python3 server/main.py
 icon: assets/icon.svg       # its picture in Apps and Settings > Plugins (2026-11-13)
@@ -214,6 +220,14 @@ the same way; the page shows them in dark mode and falls back to the light
 pair for whichever is absent, and both need a usable `image` (the page throws
 on a dark cover with no default one). The files route serves `image_dark` as
 it does `image`.
+
+**A theme’s post-update icon** (2026-12-05) is `update_icon`, a mapping with a
+required `still` image inside the theme’s folder, optional `loop` and `arrival`
+images (`.webp`, `.avif`, `.jpg`, `.jpeg`, or `.png`), optional `arrival_ms`
+(`200`–`5000`, default `1500`), and optional `when` (`{option-id: choice-id}`,
+at most 8 entries). The files route serves `still`, `loop`, and `arrival` the
+same way as `image`. Invalid fields emit a warning and drop `update_icon`
+cleanly so the theme still works with Loam’s default 3D sprout.
 
 ## Two layers
 
@@ -1430,7 +1444,7 @@ The **stable path a plugin's page code is served at** is
 ```
 
 and everything under `page/` and `assets/`, plus `theme.css`,
-`PLUGIN.md` and a theme's covers (the files its `image` and `image_dark` name), beside it. The bytes come from the folder in force for the id
+`PLUGIN.md` and a theme's covers (`image`, `image_dark`) and optional `update_icon` files (`still`, `loop`, `arrival`), beside it. The bytes come from the folder in force for the id
 (Yours over Shipped). Types: `.js`/`.mjs` `text/javascript`, `.css`
 `text/css`, `.json`, `.svg`, images, fonts, audio, video, `.wasm`; anything
 else `application/octet-stream`. `server/`, any other file, `..`, a link

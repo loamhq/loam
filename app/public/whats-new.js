@@ -1,9 +1,56 @@
 import { h, icon } from './ui.js'
 import { askAgentButton } from './error-handoff.js'
-
-const SVG_NS = 'http://www.w3.org/2000/svg'
+import { themeUpdateIconURLs } from './theme-image.js'
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// Default rendered 3D sprout icon (growing from a small block of loam).
+// Themes that declare `update_icon` in PLUGIN.md override this when any
+// optional `when` option conditions match; everything else gets the sprout.
+export const DEFAULT_UPDATE_ICON = Object.freeze({
+  id: 'default',
+  still: '/assets/update-icon/sprout-still.webp',
+  loop: '/assets/update-icon/sprout-loop.webp',
+  arrival: '/assets/update-icon/sprout-arrival.webp',
+  arrivalMs: 1500,
+})
+
+function iconSpecKey(spec) {
+  return `${spec.id}|${spec.still}|${spec.loop}|${spec.arrival ?? ''}|${spec.arrivalMs ?? 1500}`
+}
+
+function withPlayQuery(url, seq) {
+  if (!url) return ''
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}play=${seq}`
+}
+
+// Resolve the effective update icon for the active theme (including a Market
+// theme being tried via `theme.trying`) and its current option values.
+export function resolveUpdateIcon(theme) {
+  const installed = Array.isArray(theme?.installed) ? theme.installed : []
+  const value = theme?.value ?? null
+  const lookId = theme?.trying ?? value?.theme ?? null
+  if (!lookId || typeof lookId !== 'string') return DEFAULT_UPDATE_ICON
+  const manifest = installed.find(t => t?.id === lookId)
+  if (!manifest) return DEFAULT_UPDATE_ICON
+  const candidate = themeUpdateIconURLs(manifest)
+  if (!candidate) return DEFAULT_UPDATE_ICON
+  if (candidate.when) {
+    const chosen = value?.options?.[lookId] ?? {}
+    for (const [optId, wanted] of Object.entries(candidate.when)) {
+      const effective = chosen[optId] ?? manifest.options?.find(o => o.id === optId)?.default ?? null
+      if (effective !== wanted) return DEFAULT_UPDATE_ICON
+    }
+  }
+  return {
+    id: candidate.id,
+    still: candidate.still,
+    loop: candidate.loop,
+    arrival: candidate.arrival,
+    arrivalMs: candidate.arrivalMs,
+  }
+}
 
 export function formatReleaseDate(isoDay) {
   if (typeof isoDay !== 'string') return ''
@@ -70,63 +117,99 @@ export function renderInlineMarkdown(text) {
   return out
 }
 
-function svgEl(tag, attrs = {}, children = []) {
-  const node = document.createElementNS(SVG_NS, tag)
-  for (const [key, value] of Object.entries(attrs)) {
-    if (value !== null && value !== undefined && value !== false) node.setAttribute(key, String(value))
-  }
-  for (const child of children) {
-    if (child) node.append(child)
-  }
-  return node
-}
-
-// A 3D isometric release parcel styled purely with Loam's active theme tokens
-// (zero inline styles so CSP stays strict). Runs a continuous, calm 4-second
-// 3D float, lid lift, specular sheen, and twin glint loop until dismissed;
-// stops cleanly under prefers-reduced-motion.
-export function updateBannerGlyph() {
-  const svg = svgEl('svg', {
-    class: 'wn-3d-svg',
-    viewBox: '0 0 44 44',
-    width: '46',
-    height: '46',
+// Build a CSP-safe rendered 3D update icon element (zero inline style
+// attributes). In `still` mode (e.g. prefers-reduced-motion), renders only the
+// static frame; otherwise mounts the one-shot arrival WebP (with an instance
+// `?play=N` query so every fresh arrival starts at frame 0) above the
+// preloaded continuous loop WebP and crossfades cleanly when arrival finishes.
+export function updateBannerGlyph(spec = DEFAULT_UPDATE_ICON, {
+  phase = 'still',
+  playSeq = 1,
+  slot = 'banner',
+  size = 56,
+  className = '',
+  onArrivalLoad = null,
+  onLoopLoad = null,
+  onError = null,
+} = {}) {
+  const active = spec && typeof spec === 'object' && spec.still ? spec : DEFAULT_UPDATE_ICON
+  const stageClass = className ? `wn-icon-stage ${className}` : 'wn-icon-stage'
+  const common = {
+    alt: '',
+    width: String(size),
+    height: String(size),
+    decoding: 'async',
+    draggable: 'false',
     'aria-hidden': 'true',
-    focusable: 'false',
-  }, [
-    svgEl('ellipse', { class: 'wn-3d-shadow', cx: '22', cy: '39.4', rx: '12.5', ry: '2.6' }),
-    svgEl('g', { class: 'wn-3d-body' }, [
-      svgEl('g', { class: 'wn-3d-base' }, [
-        svgEl('path', { class: 'wn-3d-inner-glow', d: 'M10.8 20.6 L22 14.8 L33.2 20.6 L22 26.4 Z' }),
-        svgEl('path', { class: 'wn-3d-face-left', d: 'M9 21.4 L22 28.4 L22 37.6 L9 30.6 Z' }),
-        svgEl('path', { class: 'wn-3d-face-right', d: 'M35 21.4 L22 28.4 L22 37.6 L35 30.6 Z' }),
-        svgEl('path', { class: 'wn-3d-ribbon-left', d: 'M14.2 24.2 L17.3 25.9 L17.3 35.1 L14.2 33.4 Z' }),
-        svgEl('path', { class: 'wn-3d-ribbon-right', d: 'M29.8 24.2 L26.7 25.9 L26.7 35.1 L29.8 33.4 Z' }),
-        svgEl('path', { class: 'wn-3d-edge', d: 'M22 28.4 L22 37.6' }),
-      ]),
-      svgEl('circle', { class: 'wn-3d-spark', cx: '22', cy: '20.5', r: '1.8' }),
-      svgEl('g', { class: 'wn-3d-cap' }, [
-        svgEl('path', { class: 'wn-3d-cap-left', d: 'M7.8 18.4 L22 25.8 L22 28.6 L7.8 21.2 Z' }),
-        svgEl('path', { class: 'wn-3d-cap-right', d: 'M36.2 18.4 L22 25.8 L22 28.6 L36.2 21.2 Z' }),
-        svgEl('path', { class: 'wn-3d-cap-top', d: 'M22 10.9 L36.2 18.4 L22 25.8 L7.8 18.4 Z' }),
-        svgEl('path', { class: 'wn-3d-cap-facet', d: 'M22 13 L32.2 18.4 L22 23.7 L11.8 18.4 Z' }),
-        svgEl('path', { class: 'wn-3d-sheen', d: 'M16.5 13.7 L20 11.9 L27.5 23 L24 24.8 Z' }),
-        svgEl('path', { class: 'wn-3d-specular', d: 'M8.6 18.4 L22 25.4 L35.4 18.4' }),
-      ]),
-    ]),
-    svgEl('path', {
-      class: 'wn-3d-glint',
-      d: 'M35.5 4.4 L36.5 7.9 L40 8.9 L36.5 9.9 L35.5 13.4 L34.5 9.9 L31 8.9 L34.5 7.9 Z',
+  }
+  if (phase === 'still' || !active.arrival && active.loop === active.still) {
+    return h('span', {
+      class: stageClass,
+      key: `wn-icon:${slot}`,
+      'data-update-icon': active.id,
+      'data-phase': 'still',
+      'aria-hidden': 'true',
+    },
+      h('img', {
+        ...common,
+        class: 'wn-icon-img wn-icon-still',
+        key: `still:${active.still}`,
+        src: active.still,
+        ...(onError ? { onerror: onError } : {}),
+      }))
+  }
+  if (!active.arrival) {
+    return h('span', {
+      class: stageClass,
+      key: `wn-icon:${slot}`,
+      'data-update-icon': active.id,
+      'data-phase': 'loop',
+      'aria-hidden': 'true',
+    },
+      h('img', {
+        ...common,
+        class: 'wn-icon-img wn-icon-loop',
+        key: `loop:${active.loop}`,
+        src: active.loop,
+        ...(onLoopLoad ? { onload: onLoopLoad } : {}),
+        ...(onError ? { onerror: onError } : {}),
+      }))
+  }
+  const effectivePhase = phase === 'loop' ? 'loop' : 'arrival'
+  return h('span', {
+    class: stageClass,
+    key: `wn-icon:${slot}`,
+    'data-update-icon': active.id,
+    'data-phase': effectivePhase,
+    'aria-hidden': 'true',
+  },
+    h('img', {
+      ...common,
+      class: 'wn-icon-img wn-icon-loop',
+      key: `loop:${active.loop}`,
+      src: active.loop,
+      ...(onLoopLoad ? { onload: onLoopLoad } : {}),
+      ...(onError ? { onerror: onError } : {}),
     }),
-    svgEl('path', {
-      class: 'wn-3d-glint-sm',
-      d: 'M9 7.8 L9.6 9.8 L11.6 10.4 L9.6 11 L9 13 L8.4 11 L6.4 10.4 L8.4 9.8 Z',
-    }),
-  ])
-  return h('span', { class: 'wn-3d-stage', 'aria-hidden': 'true' }, svg)
+    h('img', {
+      ...common,
+      class: 'wn-icon-img wn-icon-arrival',
+      key: `arrival:${active.arrival}:${playSeq}`,
+      src: withPlayQuery(active.arrival, playSeq),
+      ...(onArrivalLoad ? { onload: onArrivalLoad } : {}),
+      ...(onError ? { onerror: onError } : {}),
+    }))
 }
 
-export function createWhatsNew({ api, changed, openSettings, showMe = null, askAgent = null }) {
+export function createWhatsNew({
+  api,
+  theme = null,
+  reducedMotion = null,
+  changed,
+  openSettings,
+  showMe = null,
+  askAgent = null,
+}) {
   const st = {
     data: null,
     loading: false,
@@ -136,6 +219,148 @@ export function createWhatsNew({ api, changed, openSettings, showMe = null, askA
     seenInFlight: null,
   }
   let loadPromise = null
+  let nextPlaySeq = 0
+  const motionQuery = reducedMotion ?? globalThis.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null
+  const isReducedMotion = () => Boolean(motionQuery?.matches)
+
+  const makeSlot = name => ({
+    name,
+    specKey: null,
+    versionKey: null,
+    phase: 'still',
+    playSeq: 0,
+    timer: null,
+    safetyTimer: null,
+    timerDone: false,
+    arrivalLoaded: false,
+    loopLoaded: false,
+    fallback: false,
+  })
+  const slots = {
+    banner: makeSlot('banner'),
+    settings: makeSlot('settings'),
+  }
+
+  function clearSlotTimers(slot) {
+    if (slot.timer) { clearTimeout(slot.timer); slot.timer = null }
+    if (slot.safetyTimer) { clearTimeout(slot.safetyTimer); slot.safetyTimer = null }
+  }
+
+  function effectiveSpec(slot) {
+    const raw = resolveUpdateIcon(theme)
+    const key = iconSpecKey(raw)
+    const specChanged = slot.specKey !== key
+    if (specChanged) {
+      slot.specKey = key
+      slot.fallback = false
+    }
+    return { spec: slot.fallback ? DEFAULT_UPDATE_ICON : raw, specChanged }
+  }
+
+  function finishArrival(slot, seq) {
+    if (slot.playSeq !== seq || slot.phase !== 'arrival') return
+    slot.timerDone = true
+    if (slot.loopLoaded) {
+      clearSlotTimers(slot)
+      slot.phase = 'loop'
+      changed()
+    }
+  }
+
+  function armArrivalTimer(slot, seq, arrivalMs) {
+    if (slot.playSeq !== seq || slot.phase !== 'arrival' || slot.timer) return
+    const delay = Number.isInteger(arrivalMs) && arrivalMs > 0 ? arrivalMs : 1500
+    slot.timer = setTimeout(() => {
+      slot.timer = null
+      finishArrival(slot, seq)
+    }, delay)
+    slot.timer.unref?.()
+  }
+
+  function startSlot(slot, spec) {
+    clearSlotTimers(slot)
+    slot.timerDone = false
+    slot.arrivalLoaded = false
+    slot.loopLoaded = false
+    if (isReducedMotion()) {
+      slot.phase = 'still'
+      return
+    }
+    if (!spec.arrival) {
+      slot.phase = spec.loop === spec.still ? 'still' : 'loop'
+      return
+    }
+    const seq = ++nextPlaySeq
+    slot.playSeq = seq
+    slot.phase = 'arrival'
+    // Safety transition in case a cached/stalled decode never raises `load`.
+    const delay = Number.isInteger(spec.arrivalMs) && spec.arrivalMs > 0 ? spec.arrivalMs : 1500
+    slot.safetyTimer = setTimeout(() => {
+      slot.safetyTimer = null
+      if (slot.playSeq !== seq || slot.phase !== 'arrival') return
+      slot.loopLoaded = true
+      finishArrival(slot, seq)
+    }, delay + 1800)
+    slot.safetyTimer.unref?.()
+  }
+
+  function renderIconSlot(name, { size = 56, className = '', versionKey = null } = {}) {
+    const slot = slots[name]
+    const { spec, specChanged } = effectiveSpec(slot)
+    const versionChanged = versionKey !== null && slot.versionKey !== versionKey
+    if (versionChanged) slot.versionKey = versionKey
+    const reduced = isReducedMotion()
+    if (specChanged || versionChanged || (reduced && slot.phase !== 'still') || (!reduced && slot.phase === 'still' && (spec.arrival || spec.loop !== spec.still))) {
+      startSlot(slot, spec)
+    }
+    const seq = slot.playSeq
+    return updateBannerGlyph(spec, {
+      slot: name,
+      size,
+      className,
+      phase: reduced ? 'still' : slot.phase,
+      playSeq: seq,
+      onArrivalLoad: () => {
+        if (slot.playSeq !== seq) return
+        slot.arrivalLoaded = true
+        armArrivalTimer(slot, seq, spec.arrivalMs)
+      },
+      onLoopLoad: () => {
+        if (slot.playSeq !== seq) return
+        slot.loopLoaded = true
+        if (slot.timerDone && slot.phase === 'arrival') {
+          clearSlotTimers(slot)
+          slot.phase = 'loop'
+          changed()
+        }
+      },
+      onError: spec.id !== DEFAULT_UPDATE_ICON.id
+        ? () => {
+            if (slot.fallback) return
+            slot.fallback = true
+            startSlot(slot, DEFAULT_UPDATE_ICON)
+            changed()
+          }
+        : null,
+    })
+  }
+
+  function replaySlot(name) {
+    const slot = slots[name]
+    if (!slot) return
+    const { spec } = effectiveSpec(slot)
+    startSlot(slot, spec)
+  }
+
+  motionQuery?.addEventListener?.('change', () => {
+    for (const slot of Object.values(slots)) {
+      if (slot.specKey !== null) {
+        const { spec } = effectiveSpec(slot)
+        startSlot(slot, spec)
+      }
+    }
+    changed()
+  })
 
   function activeBanner() {
     const banner = st.data?.banner ?? null
@@ -198,6 +423,8 @@ export function createWhatsNew({ api, changed, openSettings, showMe = null, askA
   }
 
   async function opened() {
+    replaySlot('settings')
+    changed()
     if (!st.loaded) await load({ quiet: false })
     const banner = activeBanner()
     if (banner?.version) {
@@ -226,7 +453,13 @@ export function createWhatsNew({ api, changed, openSettings, showMe = null, askA
 
   function bannerView() {
     const banner = activeBanner()
-    if (!banner) return null
+    if (!banner) {
+      if (slots.banner.versionKey !== null) {
+        clearSlotTimers(slots.banner)
+        slots.banner.versionKey = null
+      }
+      return null
+    }
     return h('div', {
       class: 'update-banner',
       key: `update-banner:${banner.version}`,
@@ -241,7 +474,8 @@ export function createWhatsNew({ api, changed, openSettings, showMe = null, askA
           openSettings?.('whats-new')
         },
       },
-        h('span', { class: 'update-banner-icon', 'aria-hidden': 'true' }, updateBannerGlyph()),
+        h('span', { class: 'update-banner-icon', 'aria-hidden': 'true' },
+          renderIconSlot('banner', { size: 56, className: 'wn-icon-banner', versionKey: banner.version })),
         h('span', { class: 'update-banner-copy' },
           h('span', { class: 'update-banner-title', text: `Loam updated to ${banner.version}` }),
           h('span', { class: 'update-banner-sub', text: 'See what’s new' })),
@@ -357,7 +591,10 @@ export function createWhatsNew({ api, changed, openSettings, showMe = null, askA
 
     return [
       back ? settingsBack('Settings', 'root') : null,
-      settingsHead('What’s new', subtitle),
+      h('div', { class: 'whats-new-hero-head', key: 'whats-new-hero-head' },
+        h('span', { class: 'whats-new-hero-icon', 'aria-hidden': 'true' },
+          renderIconSlot('settings', { size: 64, className: 'wn-icon-hero' })),
+        settingsHead('What’s new', subtitle)),
       st.loading && !st.loaded
         ? h('p', { class: 'note', role: 'status', text: 'Reading release notes…' })
         : st.error && !releases.length
@@ -388,5 +625,5 @@ export function createWhatsNew({ api, changed, openSettings, showMe = null, askA
     ]
   }
 
-  return { st, load, opened, markSeen, applyEvent, activeBanner, summary, bannerView, view }
+  return { st, load, opened, markSeen, applyEvent, activeBanner, summary, bannerView, view, currentIcon: () => resolveUpdateIcon(theme) }
 }

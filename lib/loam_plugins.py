@@ -78,6 +78,7 @@ PLACES = (
 FIELDS = ("id", "name", "version", "author", "api", "kind", "places",
           "overrides", "touches", "settings", "forked_from", "options",
           "image", "image_position", "image_dark", "image_position_dark",
+          "update_icon",
           "agent_settings", "server", "icon", "contributes", "default_on",
           # 2026-11-18: the providers whose keys it uses (lib/loam_keys.py).
           "keys",
@@ -905,6 +906,76 @@ def cover_of(data: dict, kind: list[str], folder: Path | None,
     return out
 
 
+UPDATE_ICON_KEYS = ("still", "loop", "arrival", "arrival_ms", "when")
+UPDATE_ICON_SLUG = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+UPDATE_ICON_ARRIVAL_MIN_MS = 200
+UPDATE_ICON_ARRIVAL_MAX_MS = 5000
+
+
+def update_icon_of(data: dict, kind: list[str], folder: Path | None,
+                   warnings: list[str]) -> dict:
+    """A theme's optional ``update_icon`` declaration: ``still`` (required
+    image in the theme's folder), optional ``loop`` and ``arrival`` images,
+    optional ``arrival_ms`` (200..5000), and optional ``when`` map of
+    ``{option_id: choice_id}``. Invalid fields emit warnings and drop the
+    icon cleanly so the theme keeps working with the default sprout."""
+    raw = data.get("update_icon")
+    if raw is None:
+        return {}
+    if "theme" not in kind:
+        warnings.append("update_icon is a theme's setting; this plugin's kind "
+                        "has no theme, so it is left out")
+        return {}
+    if not isinstance(raw, dict):
+        warnings.append("update_icon must be a mapping with at least `still`; "
+                        "it is left out")
+        return {}
+    extra = [k for k in raw if k not in UPDATE_ICON_KEYS]
+    if extra:
+        warnings.append(f"update_icon has unknown field(s) {', '.join(map(repr, extra))}; "
+                        "they are left out")
+    still = raw.get("still")
+    if still is None or not _cover_image("update_icon.still", still, folder, warnings):
+        if still is None:
+            warnings.append("update_icon needs `still`; it is left out")
+        return {}
+    out: dict = {"still": still}
+    for key in ("loop", "arrival"):
+        val = raw.get(key)
+        if val is not None:
+            if not _cover_image(f"update_icon.{key}", val, folder, warnings):
+                return {}
+            out[key] = val
+    arrival_ms = raw.get("arrival_ms")
+    if arrival_ms is not None:
+        if (isinstance(arrival_ms, bool) or not isinstance(arrival_ms, int)
+                or not (UPDATE_ICON_ARRIVAL_MIN_MS <= arrival_ms <= UPDATE_ICON_ARRIVAL_MAX_MS)):
+            warnings.append(
+                f"update_icon.arrival_ms {arrival_ms!r} must be a whole number "
+                f"from {UPDATE_ICON_ARRIVAL_MIN_MS} to {UPDATE_ICON_ARRIVAL_MAX_MS}; "
+                "it is left out")
+        else:
+            out["arrival_ms"] = arrival_ms
+    when_raw = raw.get("when")
+    if when_raw is not None:
+        if not isinstance(when_raw, dict) or not when_raw or len(when_raw) > OPTIONS_MAX:
+            warnings.append(
+                f"update_icon.when must be a mapping of 1 to {OPTIONS_MAX} "
+                "theme options; update_icon is left out")
+            return {}
+        when: dict[str, str] = {}
+        for opt, choice in when_raw.items():
+            if (not isinstance(opt, str) or not UPDATE_ICON_SLUG.match(opt)
+                    or not isinstance(choice, str) or not UPDATE_ICON_SLUG.match(choice)):
+                warnings.append(
+                    f"update_icon.when entry {opt!r}: {choice!r} must use lowercase "
+                    "option/choice slugs; update_icon is left out")
+                return {}
+            when[opt] = choice
+        out["when"] = when
+    return {"update_icon": out}
+
+
 def _in_folder(image, folder: Path | None) -> bool:
     if not isinstance(image, str) or not IMAGE.match(image):
         return False
@@ -1183,6 +1254,7 @@ def manifest_of(data: dict, folder_name: str | None,
                                 "no theme")
         out["options"] = opts
     out.update(cover_of(data, kind, folder, warnings))
+    out.update(update_icon_of(data, kind, folder, warnings))
     out.update(words_of(data, kind, folder, warnings))
     fields = agent_settings_of(data.get("agent_settings"))
     if fields:
@@ -2947,8 +3019,12 @@ def file_for(pid: str, rel: list[str]) -> tuple[Path, str]:
     row = _effective_for_file(pid)
     shots = {s.get(k) for s in ((row or {}).get("screenshots") or [])
              for k in ("src", "src_dark")}
+    ui_icon = (row or {}).get("update_icon")
+    ui_files = ({ui_icon.get(k) for k in ("still", "loop", "arrival")}
+                if isinstance(ui_icon, dict) else set())
     cover = "/".join(rel) in ({(row or {}).get(k)
-                               for k in ("image", "image_dark", "icon")} | shots) - {None}
+                               for k in ("image", "image_dark", "icon")}
+                              | shots | ui_files) - {None}
     font = (len(rel) == 1 and "theme" in ((row or {}).get("kind") or [])
             and (rel[0] in THEME_FILES or rel[0].lower().endswith(FONT_SUFFIXES)))
     if not ((len(rel) > 1 and rel[0] in SERVED_DIRS)

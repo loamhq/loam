@@ -179,7 +179,13 @@ into the plugins folder under a new id,
 change `id` and `name` in its `PLUGIN.md`, rename the id in every
 `:root[data-look="…"]` selector of its `theme.css`, and change the token
 values, light and dark. Keep to the tokens the original sets: the page drops
-any it does not know. It shows in Settings › Appearance to be chosen; look
+any it does not know. A theme may also supply its own offline post-update icon
+(shown in the Chats update banner and at the top of **Settings › What’s new**)
+via `update_icon` in `PLUGIN.md`: `{still, loop?, arrival?, arrival_ms?, when?}`,
+where `still`, `loop`, and `arrival` are relative `.webp`/`.png`/`.avif`/`.jpg`
+paths inside the theme folder (`still` is required for `prefers-reduced-motion`;
+omitting `update_icon` or a non-matching `when: {option-id: choice-id}` falls
+back to Loam’s default 3D sprout). It shows in Settings › Appearance to be chosen; look
 at it at a phone width and a desktop width, light and dark, before calling
 it done.
 
