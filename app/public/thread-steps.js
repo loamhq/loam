@@ -3,8 +3,9 @@
 import { createTranscript, apply, foldsAsStep, blockView } from './transcript.js'
 
 const views = new WeakMap()
-export function fullStepSegments(steps, recordedModel = null) {
-  if (views.has(steps)) return views.get(steps)
+export function fullStepSegments(steps, recordedModel = null, recordedEffort = null) {
+  const cached = views.get(steps)
+  if (cached && cached.model === recordedModel && cached.effort === recordedEffort) return cached.segments
   const transcript = createTranscript()
   let seq = 0, model = recordedModel
   // Put closed cards where they were asked, then settle their answers in place,
@@ -24,7 +25,11 @@ export function fullStepSegments(steps, recordedModel = null) {
         message: { content: [{ type: 'tool_result', tool_use_id: step.id, content: step.output, is_error: step.is_error }] } })
     } else if (step.event) {
       send({ ...step.event, parent_tool_use_id })
-      if (step.type === 'end' && step.event.type === 'result' && !parent_tool_use_id && transcript.timeline.at(-1)?.kind === 'result') transcript.timeline.at(-1).model = step.event.model ?? model
+      if (step.type === 'end' && step.event.type === 'result' && !parent_tool_use_id && transcript.timeline.at(-1)?.kind === 'result') {
+        const res = transcript.timeline.at(-1)
+        res.model = step.event.model ?? model
+        res.effort = step.event.effort ?? res.effort ?? recordedEffort ?? null
+      }
     }
   })
   // A call without a result in a complete record ended with that reply.
@@ -43,7 +48,7 @@ export function fullStepSegments(steps, recordedModel = null) {
     else if (foldsAsStep(item)) pushStep(item)
     else if (['answer', 'permission', 'result'].includes(item.kind)) segments.push({ item })
   }
-  views.set(steps, segments)
+  views.set(steps, { model: recordedModel, effort: recordedEffort, segments })
   return segments
 }
 

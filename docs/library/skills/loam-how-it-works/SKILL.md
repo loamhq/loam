@@ -49,9 +49,10 @@ keys — and also shareable with plugins that declare `fireworks`) or an
 **OpenCode Go** API key (entered on Welcome or the OpenCode page), or both at
 once, reading its live models from the connected source(s) and showing thinking
 levels only for models that support them. An explicit choice in
-Settings › Agents or a thread's Providers & models stays selected if its sign-in
+Settings › Agents or a thread's Providers & models (or Thread details) stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
-Changing a member's model applies to its next turn. Claude's acknowledgement
+Each thread member can also override its **Thinking** level beside Provider and Model whenever the active model supports separate thinking levels (hidden when the level is already part of the model name, such as Gemini 4 Neon/Carbon/Hydrogen, or when a model offers none); switching to an incompatible provider or model clears the thread's thinking override automatically. The composer pill shows the effective model and thinking level together when one is set, and each reply records the thinking level it ran with so clicking a reply's timestamp shows it alongside the turn's details.
+Changing a member's model or thinking level applies to its next turn. Claude's acknowledgement
 stays in the session journal, and the thread waits for the agent's reply. An
 automatic choice stays empty until a provider connects. Models and thinking
 levels belong to their provider (a Gemini subscription also includes some access

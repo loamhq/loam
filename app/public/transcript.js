@@ -1100,7 +1100,7 @@ function result(state, event) {
     // What the effort was set to for this turn, if the host records one. It is
     // not a field this interface documents on a turn, so it is read where it
     // would be and drawn only when it is there.
-    effort: null,
+    effort: typeof event.effort === 'string' && event.effort !== '' ? event.effort : null,
     // How much of the model's context this turn's last request held, and how
     // much that model has. It is on the `result` that closes the turn and on
     // the turn record; either number may be `null`, which is unknown and is

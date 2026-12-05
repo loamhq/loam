@@ -58,6 +58,41 @@ def compatible_defaults(provider: str | None, model: str | None,
     return model, effort
 
 
+def efforts_for(provider: str | None, model: str | None = None) -> list[str]:
+    """Return the thinking levels ``provider`` offers for ``model`` (or its
+    default model / union when ``model`` is unset)."""
+    if provider == "claude-code":
+        return list(broker.EFFORTS)
+    if provider == "codex":
+        models = codex.read_models()
+        target = model or next((row.get("id") for row in models if row.get("default")), None)
+        if target:
+            entry = next((row for row in models if row.get("id") == target), None)
+            if entry is not None:
+                return list(entry.get("efforts") or ())
+        return list(codex.efforts())
+    if provider == "antigravity":
+        if antigravity.carries_level(model):
+            return []
+        return list(antigravity.EFFORTS)
+    if provider == "opencode":
+        target = model or opencode.default_model()
+        return list(opencode.efforts_for(target))
+    return []
+
+
+def effort_fits(provider: str | None, model: str | None, effort: str | None) -> bool:
+    """Whether ``effort`` is supported by ``provider`` + ``model``."""
+    if effort is None:
+        return True
+    if not provider:
+        return False
+    offered = efforts_for(provider, model)
+    if provider == "codex" and not offered and not model:
+        return True
+    return effort in offered
+
+
 def configured(card: dict) -> str | None:
     value = card.get("provider")
     return value if value in ORDER else None

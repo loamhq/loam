@@ -227,8 +227,9 @@ async def configure_thread(session, title, model, effort):
     # default on its next launch.
     if getattr(session, "model", None) != model and hasattr(session, "set_choices"):
         await session.set_choices({"model": model})
-    # A cleared effort override also takes effect on the next launch.
-    if effort and getattr(session, "effort", None) != effort \
+    # Apply a new effort to the running process. Clearing the override restores the persona
+    # default on its next launch (or immediately on per-turn providers).
+    if getattr(session, "effort", None) != effort \
             and hasattr(session, "set_choices"):
         await session.set_choices({"effort": effort})
     # Out of the Classic chats list, which stays the list it was.

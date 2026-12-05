@@ -2,7 +2,7 @@
 import { formatTime, formatDate, formatDateTime, calendarDay } from './time.js'
 import { awaitingPhrase } from './awaiting.js'
 import { threadTurns, messageSegments } from './thread-record.js'
-import { modelLabel, providerDisplayName } from './providers.js'
+import { modelLabel, providerDisplayName, effortsOf, defaultsOf, modelCarriesEffort } from './providers.js'
 
 export function replyLabels(message, providers = []) {
   const provider = providers.find((p) => p.id === message.engine)
@@ -24,17 +24,32 @@ export function replyChip(message, providers = []) {
 // belongs to each reply. Only older brokers need the latest-reply fallback.
 export function composerModel(member, messages, providers = []) {
   const provider = providers.find((p) => p.id === member.engine)
-  const label = modelLabel(provider, member.model).name ?? 'Agent’s default'
-  const alias = member.engine === 'claude-code' && /^[a-z]+(?:\[1m\])?$/i.test(member.model ?? '')
-  const entry = provider?.models?.find((model) => model?.id === member.model)
+  const targetModel = member.model ?? member.default_model ?? null
+  const label = modelLabel(provider, targetModel).name ?? 'Agent’s default'
+  const alias = member.engine === 'claude-code' && /^[a-z]+(?:\[1m\])?$/i.test(targetModel ?? '')
+  const entry = provider?.models?.find((model) => model?.id === targetModel)
+  let baseName, baseTitle
   if (alias && entry && Object.hasOwn(entry, 'resolves_to')) {
     const resolved = modelLabel(provider, entry.resolves_to).name
-    return { name: resolved ?? label, title: `Agent's choice: ${label}${resolved ? ` (now ${resolved})` : ''}` }
+    baseName = resolved ?? label
+    baseTitle = `Agent's choice: ${label}${resolved ? ` (now ${resolved})` : ''}`
+  } else {
+    const latest = messages.findLast((m) => m.author === member.persona && !m.streaming && m.kind !== 'system' && replyHasContent(m))
+    const used = alias && latest?.engine === member.engine && typeof latest.model === 'string' && latest.model.startsWith(`claude-${targetModel}-`) ? latest.model : null
+    baseName = used ? modelLabel(provider, used).name : label
+    baseTitle = alias ? `Agent's choice: ${label}${used ? ` (latest reply used ${used})` : ''}` : null
   }
-  const latest = messages.findLast((m) => m.author === member.persona && !m.streaming && m.kind !== 'system' && replyHasContent(m))
-  const used = alias && latest?.engine === member.engine && typeof latest.model === 'string' && latest.model.startsWith(`claude-${member.model}-`) ? latest.model : null
-  return { name: used ? modelLabel(provider, used).name : label,
-    title: alias ? `Agent's choice: ${label}${used ? ` (latest reply used ${used})` : ''}` : null }
+  const effectiveModelId = targetModel ?? defaultsOf(provider).model ?? null
+  const offered = effortsOf(provider, effectiveModelId)
+  const rawEffort = member.effort ?? member.default_effort ?? defaultsOf(provider).effort ?? null
+  const carries = modelCarriesEffort(provider, effectiveModelId, modelLabel(provider, effectiveModelId).fullName)
+  const effort = rawEffort && !carries && (offered.some((e) => e.id === rawEffort) || (member.effort && offered.length > 0)) ? rawEffort : null
+  if (!effort) return { name: baseName, title: baseTitle }
+  return {
+    name: `${baseName} · ${effort}`,
+    title: baseTitle ? `${baseTitle} · Thinking: ${effort}` : null,
+    effort,
+  }
 }
 
 // Calendar days, in the reader's time zone, rather than elapsed 24-hour blocks.

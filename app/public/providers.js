@@ -218,6 +218,20 @@ function modelEntry(provider, id) {
   return provider.models.find((m) => m && typeof m === 'object' && m.id === id) ?? null
 }
 
+const EFFORT_ID_SUFFIX = /-(?:low|medium|high|xhigh|max|ultra)$/i
+
+// Whether a model already encodes its thinking level in its own name/id or
+// explicitly takes no separate thinking levels (e.g. Gemini 4 Neon (High) or
+// OpenCode models with efforts: []), so a separate effort label is never duplicated.
+export function modelCarriesEffort(provider, modelId, modelName = null) {
+  if (typeof modelName === 'string' && EFFORT_TAG.test(modelName)) return true
+  if (typeof modelId === 'string' && EFFORT_ID_SUFFIX.test(modelId)) return true
+  const entry = modelEntry(provider, modelId)
+  if (entry && Array.isArray(entry.efforts) && entry.efforts.length === 0) return true
+  if (entry && typeof entry.name === 'string' && EFFORT_TAG.test(entry.name)) return true
+  return false
+}
+
 // Whether an effort is one this model offers — what a change of model is
 // checked against, so a chat set to `ultra` that moves to a model stopping at
 // `max` goes back to its default rather than asking for something refused.

@@ -428,7 +428,7 @@ export function messageSegments(message) {
 function segmentsOf(message) {
   if (message.preset === true) return message.text ? [{ text: message.text }] : []
   if (Array.isArray(message.steps)) {
-    const segments = fullStepSegments(message.steps, message.model)
+    const segments = fullStepSegments(message.steps, message.model, message.effort)
     if (segments.some((part) => part.text?.trim())) return segments
     return [...segments, ...(message.text ? [{ text: message.text }] : [])]
   }

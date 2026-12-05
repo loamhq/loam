@@ -185,6 +185,10 @@ def render_front(meta: dict) -> str:
               if m and p in meta["members"]}
     if models:
         lines.append(f"models: {_yaml_map(models)}")
+    efforts = {p: e for p, e in (meta.get("efforts") or {}).items()
+               if e and p in meta["members"]}
+    if efforts:
+        lines.append(f"efforts: {_yaml_map(efforts)}")
     if meta.get("pinned"):
         lines.append("pinned: true")
     if meta.get("archived"):
@@ -825,7 +829,7 @@ def render_message(msg: dict, quoted: dict | None = None) -> str:
     # Preserve ordered text and tool steps in segments. Carry attachments and chosen
     # models, recovered late replies, branch links, insertion anchors, steered message IDs
     # and runtime-authored presets through serialization.
-    for key in ("persona", "engine", "model", "segments", "attachments", "late",
+    for key in ("persona", "engine", "model", "effort", "segments", "attachments", "late",
                 "link", "after", "steered", "preset", "journal_reply", "submission_id", "submission_hash",
                 "occasion", "first_tag", "unaddressed", "answer_for", "error_handoff", "card_receipt",
                 "card_reply_to"):
@@ -972,6 +976,8 @@ def _resolve_record(meta: dict, msgs: list[dict], aliases: dict[str, str]) -> No
         meta["engines"] = _rekey_map(meta["engines"], aliases)
     if isinstance(meta.get("models"), dict):
         meta["models"] = _rekey_map(meta["models"], aliases)
+    if isinstance(meta.get("efforts"), dict):
+        meta["efforts"] = _rekey_map(meta["efforts"], aliases)
     for m in msgs:
         author = m.get("author")
         if isinstance(author, str) and author != "system" and not lc.is_owner(author):
@@ -1002,6 +1008,7 @@ def read(thread_id: str) -> tuple[dict, list[dict], Path]:
     meta.setdefault("engines", {})
     meta["default"] = meta.get("default") or None
     meta["models"] = meta.get("models") if isinstance(meta.get("models"), dict) else {}
+    meta["efforts"] = meta.get("efforts") if isinstance(meta.get("efforts"), dict) else {}
     meta["icon"] = meta.get("icon") or None
     meta["archived"] = meta.get("archived") is True
     meta["imported_from"] = meta.get("imported_from") or None
@@ -1024,6 +1031,7 @@ def _copy_meta(meta: dict) -> dict:
     out["members"] = list(meta.get("members") or [])
     out["engines"] = dict(meta.get("engines") or {})
     out["models"] = dict(meta.get("models") or {})
+    out["efforts"] = dict(meta.get("efforts") or {})
     out["branched_window"] = list(meta.get("branched_window") or [])
     return out
 
@@ -1084,7 +1092,7 @@ def create(persona: str | None = None, title: str | None = None, *,
     title = clean_title(title or (f"New thread with {display(persona)}"
                                   if persona else "New thread"))
     meta = {"id": thread_id, "title": title, "default": persona,
-            "icon": None, "archived": False, "models": {},
+            "icon": None, "archived": False, "models": {}, "efforts": {},
             "members": members,
             "engines": {},
             "pinned": pinned,
@@ -1555,11 +1563,12 @@ def _apply_title_locked(thread_id: str, meta: dict, path: Path,
 def update(thread_id: str, *, title: str | None = None, default=_UNSET,
            add: list[str] | None = None, remove: list[str] | None = None,
            engines: dict | None = None, models: dict | None = None,
+           efforts: dict | None = None,
            icon=_UNSET, pinned: bool | None = None,
            archived: bool | None = None,
            title_source: str = "manual") -> dict:
     """Change the frontmatter. Clearing the default leaves untagged messages unanswered. A
-    null member model restores its own default. Standing threads enforce their declared locks.
+    null member model or effort restores its own default. Standing threads enforce their declared locks.
     """
     people = roster()
     spec = standing_spec(thread_id)
@@ -1586,6 +1595,7 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
                 meta["members"].remove(p)
                 meta["engines"].pop(p, None)
                 meta["models"].pop(p, None)
+                meta["efforts"].pop(p, None)
         if default is not _UNSET:
             if default is not None and default not in people:
                 raise ThreadError(404, f"no persona named {default!r}")
@@ -1598,8 +1608,9 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
             if p not in meta["members"]:
                 raise ThreadError(400, f"{p} is not a member of this thread")
             if meta["engines"].get(p) != engine:
-                # A model is an engine's; a switch goes back to the persona's.
+                # A model and thinking level belong to an engine; a switch goes back to the persona's.
                 meta["models"].pop(p, None)
+                meta["efforts"].pop(p, None)
             if engine is None:
                 meta["engines"].pop(p, None)
             else:
@@ -1618,6 +1629,26 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
                         raise ThreadError(409, SETUP)
                     meta["engines"][p] = engine
                 meta["models"][p] = model
+            if p not in (efforts or {}) and meta["efforts"].get(p):
+                import loam_provider_defaults as providers  # noqa: PLC0415
+                eff_engine = member_engine(meta, p)
+                eff_model = meta["models"].get(p) or persona_defaults(p, meta["engines"].get(p))["model"]
+                if not providers.effort_fits(eff_engine, eff_model, meta["efforts"][p]):
+                    meta["efforts"].pop(p, None)
+        for p, effort in (efforts or {}).items():
+            if p not in meta["members"]:
+                raise ThreadError(400, f"{p} is not a member of this thread")
+            if effort is None:
+                meta["efforts"].pop(p, None)
+            else:
+                # A saved thinking level belongs to the provider it was checked on.
+                if p not in meta["engines"]:
+                    engine = default_engine(p)
+                    if engine is None:
+                        from loam_provider_defaults import SETUP  # noqa: PLC0415
+                        raise ThreadError(409, SETUP)
+                    meta["engines"][p] = engine
+                meta["efforts"][p] = effort
         if icon is not _UNSET:
             if icon is not None and (not isinstance(icon, str) or len(icon) > 16):
                 raise ThreadError(400, "`icon` is a short string (an emoji) or null")
@@ -2020,16 +2051,27 @@ def summary(thread_id: str, running=None) -> dict:
     draft = load_state("threads.json").get(thread_id, {})
     spec = standing_spec(meta["id"])
     locks = standing_locks(meta["id"])
+    members = []
+    for p in meta["members"]:
+        engine_override = meta["engines"].get(p)
+        choice = persona_defaults(p, engine_override)
+        members.append({
+            "persona": p,
+            "engine": choice["provider"],
+            "engine_override": engine_override,
+            "model": (meta.get("models") or {}).get(p),
+            "effort": (meta.get("efforts") or {}).get(p),
+            "default_model": choice["model"],
+            "default_effort": choice["effort"],
+            "last_spoke_at": spoke.get(p),
+            "running": p in live,
+            "busy": p in live,
+        })
     return {
         "id": meta["id"], "title": meta["title"], "default": meta["default"],
         "icon": None if "icon" in locks else meta.get("icon"),
-        # A null model uses the persona's default. The app reads busy as an alias for running.
-        "members": [{"persona": p, "engine": member_engine(meta, p),
-                     "engine_override": meta["engines"].get(p),
-                     "model": (meta.get("models") or {}).get(p),
-                     "last_spoke_at": spoke.get(p), "running": p in live,
-                     "busy": p in live}
-                    for p in meta["members"]],
+        # A null model or effort uses the persona's default. The app reads busy as an alias for running.
+        "members": members,
         "last": ({"author": last["author"], "text": _snippet(last["text"] or ""),
                   "at": last["at"]} if last else None),
         "unread": unread(thread_id, msgs),

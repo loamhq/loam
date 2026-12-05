@@ -1,6 +1,7 @@
 import { installation } from './installation.js'
 import { owner, setOwner } from './owner.js'
 import { quoteLine } from './thread-replies.js'
+import { effortFits } from './providers.js'
 // Explicit preview only. Synthetic personas and vault paths; in-memory data is
 // discarded on reload and never sent to the runtime or stored in the browser.
 export function createThreadFixture({ modern = true } = {}) {
@@ -9,8 +10,8 @@ export function createThreadFixture({ modern = true } = {}) {
   const providers = [ { id: 'claude-code', name: 'Claude', connected: true, models: [{ id: 'swift', name: 'Swift' }, { id: 'deep', name: 'Deep' }] }, { id: 'codex', name: 'ChatGPT', connected: true }, { id: 'antigravity', name: 'Gemini', connected: true, usage: null } ]
   const now = () => new Date().toISOString()
   let counter = 10
-  const members = agents.map((a) => ({ persona: a.id, engine: 'claude-code', ...(modern ? { model: null, last_spoke_at: a.id === 'sprout' || a.id === 'quill' ? now() : null, busy: false } : {}) }))
-  const thread = (id, title, persona, extra = {}) => ({ id, title, default: persona, members: persona ? [{ persona, engine: 'claude-code', ...(modern ? { model: null, last_spoke_at: null, busy: false } : {}) }] : [], last: { author: persona, text: 'A little progress, and a clear next step.', at: now() }, unread: 0, pinned: false, ...(modern ? { icon: null, archived: false } : {}), created: now(), ...extra })
+  const members = agents.map((a) => ({ persona: a.id, engine: 'claude-code', ...(modern ? { model: null, effort: null, last_spoke_at: a.id === 'sprout' || a.id === 'quill' ? now() : null, busy: false } : {}) }))
+  const thread = (id, title, persona, extra = {}) => ({ id, title, default: persona, members: persona ? [{ persona, engine: 'claude-code', ...(modern ? { model: null, effort: null, last_spoke_at: null, busy: false } : {}) }] : [], last: { author: persona, text: 'A little progress, and a clear next step.', at: now() }, unread: 0, pinned: false, ...(modern ? { icon: null, archived: false } : {}), created: now(), ...extra })
   const morning = thread('morning-notes', 'Morning notes', 'sprout', { pinned: true, members: structuredClone(members), unread: 2 })
   const plan = thread('a-quieter-week', 'A little room for the week', 'sprout', { members: members.slice(0, 3), unread: 2 })
   const records = new Map([morning, plan, thread('small-details', 'The small details that make a difference', 'quill'), thread('weekend', 'Somewhere new for the weekend', 'scout')].map((t) => [t.id, { thread: t,
@@ -77,7 +78,7 @@ export function createThreadFixture({ modern = true } = {}) {
       const targets = tagged.length ? tagged.map((a) => a.id) : [r.thread.default].filter(Boolean)
       for (const persona of targets) {
         if (!r.thread.members.some((m) => m.persona === persona)) {
-          r.thread.members.push({ persona, engine: 'claude-code', ...(modern ? { model: null, last_spoke_at: null, busy: false } : {}) })
+          r.thread.members.push({ persona, engine: 'claude-code', ...(modern ? { model: null, effort: null, last_spoke_at: null, busy: false } : {}) })
           const joined = { id: `m${++counter}`, author: 'system', kind: 'system', text: `You brought in ${agents.find((a) => a.id === persona).name}` }
           r.messages.push(joined); emit(id, { type: 'member.joined', persona, engine: 'claude-code', by: owner().id }); emit(id, { type: 'message.done', message: copy(joined) })
         }
@@ -104,11 +105,19 @@ export function createThreadFixture({ modern = true } = {}) {
       if (body.seen) r.thread.unread = 0
       if (Object.hasOwn(body, 'default')) r.thread.default = body.default
       for (const field of ['icon', 'pinned', 'archived']) if (Object.hasOwn(body, field)) r.thread[field] = body[field]
-      for (const [persona, model] of Object.entries(body.model ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) member.model = model }
+      for (const [persona, engine] of Object.entries(body.engine ?? body.engines ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) { member.engine = engine; member.model = null; member.effort = null } }
+      for (const [persona, model] of Object.entries(body.model ?? {})) {
+        const member = r.thread.members.find((m) => m.persona === persona)
+        if (member) {
+          member.model = model
+          const prov = providers.find((p) => p.id === member.engine)
+          if (member.effort && !effortFits(prov, model ?? member.default_model ?? null, member.effort)) member.effort = null
+        }
+      }
+      for (const [persona, effort] of Object.entries(body.effort ?? body.efforts ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) member.effort = effort }
       if (body.title) r.thread.title = body.title
-      for (const persona of body.add ?? []) if (!r.thread.members.some((m) => m.persona === persona)) { r.thread.members.push({ persona, engine: 'claude-code', ...(modern ? { model: null, last_spoke_at: null, busy: false } : {}) }); emit(id, { type: 'member.joined', persona, engine: 'claude-code' }) }
+      for (const persona of body.add ?? []) if (!r.thread.members.some((m) => m.persona === persona)) { r.thread.members.push({ persona, engine: 'claude-code', ...(modern ? { model: null, effort: null, last_spoke_at: null, busy: false } : {}) }); emit(id, { type: 'member.joined', persona, engine: 'claude-code' }) }
       if (body.remove) r.thread.members = r.thread.members.filter((m) => !body.remove.includes(m.persona))
-      for (const [persona, engine] of Object.entries(body.engine ?? body.engines ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) { member.engine = engine; member.model = null } }
       emit(id, { type: 'thread.changed', summary: copy(r.thread) })
       return copy(r.thread)
     }

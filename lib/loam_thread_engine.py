@@ -662,6 +662,18 @@ def used_model(reply: "Reply", session, chosen: str | None) -> str | None:
     return reply.model or (said if isinstance(said, str) and said else None) or chosen
 
 
+def used_effort(reply: "Reply", session, engine: str, model: str | None,
+                chosen: str | None) -> str | None:
+    """Prefer the effort reported by the reply, then the requested/session effort,
+    omitting any effort that does not apply to the model (e.g. level in model name)."""
+    import loam_provider_defaults as providers  # noqa: PLC0415
+    effort = getattr(reply, "effort", None) or chosen or getattr(session, "effort", None)
+    if not isinstance(effort, str) or not effort.strip():
+        return None
+    effort = effort.strip()
+    return effort if providers.effort_fits(engine, model, effort) else None
+
+
 def mark(session, thread_id: str) -> None:
     """Mark every id the session goes by for the transcript hook: the
     broker's, a fork's ``cli_session_id``, and ``thread_id`` -- the Codex
@@ -706,6 +718,7 @@ class Reply:
         # messages. All three engines state it there (Codex and Antigravity
         # through their translators). The concrete id, never the alias.
         self.model: str | None = None
+        self.effort: str | None = None
 
     @classmethod
     def of(cls, events: list[dict]) -> "Reply":
@@ -737,6 +750,10 @@ class Reply:
             said = (event.get("message") or {}).get("model")
         if isinstance(said, str) and said.strip():
             self.model = said.strip()
+        if event.get("type") in ("system", "result") and event.get("parent_tool_use_id") is None:
+            eff = event.get("effort")
+            if isinstance(eff, str) and eff.strip():
+                self.effort = eff.strip()
 
     def said(self, text: str) -> None:
         self.segments.append(text)
@@ -2284,7 +2301,7 @@ class ThreadEngine:
         if turn.dispatch:
             engine, model, effort = (turn.dispatch[key] for key in ("engine", "model", "effort"))
         else:
-            from loam_provider_defaults import SETUP  # noqa: PLC0415
+            from loam_provider_defaults import SETUP, effort_fits  # noqa: PLC0415
             choice = await asyncio.to_thread(threads.persona_defaults, turn.persona,
                                              meta["engines"].get(turn.persona))
             engine = choice["provider"]
@@ -2292,7 +2309,8 @@ class ThreadEngine:
                 self.mark(turn.thread_id, turn.persona, SETUP)
                 return None
             model = turn.model or (meta.get("models") or {}).get(turn.persona) or choice["model"]
-            effort = choice["effort"]
+            raw_effort = (meta.get("efforts") or {}).get(turn.persona) or choice["effort"]
+            effort = raw_effort if effort_fits(engine, model, raw_effort) else None
         others = [t["persona"] for t in self.live_turns(turn.thread_id)
                   if t["persona"] != turn.persona]
         if others:
@@ -2303,11 +2321,13 @@ class ThreadEngine:
                       f"{', '.join(others)} {'is' if len(others) == 1 else 'are'} "
                       f"mid-turn; they run in parallel")
         self.turns[turn.key] = {"persona": turn.persona, "engine": engine,
-                                "model": model, "started_at": threads.now_iso(),
+                                "model": model, "effort": effort,
+                                "started_at": threads.now_iso(),
                                 "started_ts": time.time()}
         self.clear_mark(turn.thread_id, turn.persona)
         self.publish(turn.thread_id, {"type": "turn.started", "persona": turn.persona,
-                                      "engine": engine, "model": model})
+                                      "engine": engine, "model": model,
+                                      **({"effort": effort} if effort else {})})
         recovering = turn.dispatch is not None
         same_host = False
         if recovering:
@@ -2447,7 +2467,7 @@ class ThreadEngine:
                     steps.log(f"{turn.thread_id} {turn.persona}: a harness turn said "
                               f"nothing; its {len(reply.did)} step(s) carry on")
                 return
-            msg = self.post_reply(turn, session, reply, engine, model, why)
+            msg = self.post_reply(turn, session, reply, engine, model, why, effort=effort)
             posted.append(msg)
             reply = Reply()
             has_real_output = False
@@ -2793,11 +2813,11 @@ class ThreadEngine:
             # system line, no after-result watch: the next turn is starting.
             if reply.spoken():
                 posted.append(self.post_reply(turn, session, reply, engine, model,
-                                              "handed"))
+                                              "handed", effort=effort))
             elif reply.did:
                 # Steps since its `result` and before the hand-over; nothing
                 # at all is the usual case and writes nothing.
-                self.keep_unspoken(turn, session, reply, posted, through, "handed")
+                self.keep_unspoken(turn, session, reply, posted, through, "handed", effort=effort)
             turn.completed, turn.posted = True, bool(posted)
             steps.COUNTS["delivered_while_waiting"] += 1
             tasks = [t.get("description") or t.get("id")
@@ -2814,9 +2834,9 @@ class ThreadEngine:
             # one quiet line says who ended it.
             if reply.spoken():
                 self.post_reply(turn, session, reply, engine, model, "ended",
-                                mentions=False)
+                                mentions=False, effort=effort)
             else:
-                self.keep_unspoken(turn, session, reply, posted, through, "ended")
+                self.keep_unspoken(turn, session, reply, posted, through, "ended", effort=effort)
             turn.completed = True
             line = self.ended_line(turn.thread_id, turn.persona, ended_by)
             self.publish(turn.thread_id, {"type": "message.done", "message": line})
@@ -2825,12 +2845,12 @@ class ThreadEngine:
             ended = "stopping"
         if reply.spoken():
             posted.append(self.post_reply(turn, session, reply, engine, model,
-                                          ended or "result"))
+                                          ended or "result", effort=effort))
         else:
             # Steps and no words: the full record keeps them, the readable
             # record and the stream get no message (2026-11-10).
             self.keep_unspoken(turn, session, reply, posted, through,
-                               ended or "result")
+                               ended or "result", effort=effort)
         turn.posted, turn.completed = bool(posted), ended == "result" and failure is None
         if ended == "result" and not posted and quiet_turn(turn):
             # A job's result read and left unsaid (2026-11-18): the
@@ -2858,7 +2878,7 @@ class ThreadEngine:
         # Codex states its thread id once the session is open; mark it too.
         mark(session, turn.thread_id)
         if ended == "result":
-            self.keep_watching(turn, session, engine, model, backlog=queue)
+            self.keep_watching(turn, session, engine, model, backlog=queue, effort=effort)
         return posted[-1] if posted else None
 
     # -- after the result (2026-11-10) -----------------------------------------
@@ -2890,10 +2910,12 @@ class ThreadEngine:
                 queue = asyncio.Queue()
                 for event in session.replay(since):
                     queue.put_nowait(event)
-                self.keep_watching(turn, session, kept["engine"], session.model, backlog=queue)
+                self.keep_watching(turn, session, kept["engine"], session.model,
+                                   backlog=queue, effort=getattr(session, "effort", None))
 
     def keep_watching(self, turn: Turn, session, engine: str, model: str | None,
-                      backlog: asyncio.Queue | None = None) -> None:
+                      backlog: asyncio.Queue | None = None,
+                      effort: str | None = None) -> None:
         """Keep a light watch on the member's session after its turn's
         `result`: a queue on the session, nothing polled, for as long as the
         session is alive (the reaper ends an idle thread session after
@@ -2916,7 +2938,7 @@ class ThreadEngine:
         after = Turn(turn.thread_id, turn.persona, turn.chain, "notification",
                      model=turn.model)
         after.read_through = turn.read_through
-        task = asyncio.create_task(self._tail(after, session, engine, model, queue))
+        task = asyncio.create_task(self._tail(after, session, engine, model, queue, effort=effort))
         self.tails[key] = {"task": task, "queue": queue, "session": session}
 
     def stop_tail(self, thread_id: str, persona: str) -> None:
@@ -2932,7 +2954,7 @@ class ThreadEngine:
             self.stop_tail(*key)
 
     async def _tail(self, turn: Turn, session, engine: str, model: str | None,
-                    queue: asyncio.Queue) -> None:
+                    queue: asyncio.Queue, effort: str | None = None) -> None:
         reply = Reply()
         foreign = False   # a harness turn somebody else asked for
         key = (turn.thread_id, turn.persona)
@@ -2992,7 +3014,7 @@ class ThreadEngine:
                                   f"turn's result (session {session.id[:8]}) posted "
                                   f"as it finished")
                         tail_posted.append(self.post_reply(
-                            turn, session, reply, engine, model, "notification"))
+                            turn, session, reply, engine, model, "notification", effort=effort))
                         reply = Reply()
                     elif reply.did and more:
                         steps.COUNTS["carried"] += 1
@@ -3001,7 +3023,7 @@ class ThreadEngine:
                             self.keep_unspoken(
                                 turn, session, reply, [],
                                 (threads.session_for(*key) or {}).get("through") or "m0",
-                                "notification")
+                                "notification", effort=effort)
                         reply = Reply()
                     self.members_changed(turn.thread_id)
         except asyncio.CancelledError:
@@ -3249,16 +3271,20 @@ class ThreadEngine:
         return "delivered" if said == "told" else said
 
     def keep_unspoken(self, turn: Turn, session, reply: "Reply", posted: list[dict],
-                      through: str, why: str) -> None:
+                      through: str, why: str, effort: str | None = None) -> None:
         """A harness turn's steps with nothing said after them, into the full
         record alone, as an entry with no message: ``"message": null,
         "unspoken": true`` and ``after``, the last message id it follows."""
         if not reply.events and not reply.did:
             return
         after = posted[-1]["id"] if posted else through
+        engine = getattr(session, "provider", None)
+        used = used_model(reply, session, turn.model)
+        eff = used_effort(reply, session, engine, used, effort) if engine else None
         record = steps.entry({"id": None, "author": turn.persona,
-                              "engine": getattr(session, "provider", None),
-                              "model": used_model(reply, session, turn.model),
+                              "engine": engine,
+                              "model": used,
+                              **({"effort": eff} if eff else {}),
                               "at": threads.now_iso()},
                              turn.thread_id, session.id, reply.events,
                              ended=why, unspoken=True, after=after)
@@ -3328,7 +3354,8 @@ class ThreadEngine:
         return source_id
 
     def post_reply(self, turn: Turn, session, reply: "Reply", engine: str,
-                   model: str | None, why: str, mentions: bool = True) -> dict:
+                   model: str | None, why: str, mentions: bool = True,
+                   effort: str | None = None) -> dict:
         """One reply into the readable record, its full steps beside it, and
         on the stream as its own ``message.done``."""
         text = reply.spoken()
@@ -3351,6 +3378,9 @@ class ThreadEngine:
         used = used_model(reply, session, model)
         if used:
             extra["model"] = used
+        eff = used_effort(reply, session, engine, used, effort)
+        if eff:
+            extra["effort"] = eff
         seq = next((event["seq"] for event in reversed(reply.events)
                     if isinstance(event.get("seq"), int)), None)
         if seq is not None:
@@ -3576,10 +3606,13 @@ class ThreadEngine:
             last = chunk[-1].get("seq")
             if last is not None:
                 marked["journal_reply"] = f"{session.id}/{last}"
+            used = used_model(late, session, model)
+            eff = used_effort(late, session, engine, used, None)
             msg, created = threads.append_once(
                 turn.thread_id, turn.persona, said, did=did, engine=engine,
-                late=True, **marked, **({"model": used} if (used := used_model(
-                    late, session, model)) else {}))
+                late=True, **marked,
+                **({"model": used} if used else {}),
+                **({"effort": eff} if eff else {}))
             if created or not steps.read(turn.thread_id, msg["id"]):
                 steps.write(turn.thread_id, steps.entry(
                     msg, turn.thread_id, session.id, chunk, ended="late",

@@ -29,7 +29,7 @@ import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
 import { agentLook, createAgents, when, providerGlyph } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelsOf, modelLabel, modelTooltip, providerDisplayName } from './providers.js'
+import { modelsOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, modelCarriesEffort, providerDisplayName } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
@@ -322,7 +322,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   const path = (id) => `/threads/${encodeURIComponent(id)}`
   const identityOf = (row) => JSON.stringify([row.title, row.default, row.icon, row.pinned, row.archived,
-    row.members.map((m) => [m.persona, m.engine, m.model]).sort((a, b) => a[0].localeCompare(b[0]))])
+    row.members.map((m) => [m.persona, m.engine, m.model, m.effort ?? null]).sort((a, b) => a[0].localeCompare(b[0]))])
   function updateRow(row) {
     readThreadSummary(row)
     cancelRemoval(row.id)
@@ -604,6 +604,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           rememberReading(o)
           row.steps = state.entry.steps
           row.model ??= state.entry.model
+          row.effort ??= state.entry.effort
           messageSegments(row).forEach((part, index) => { if (part.steps && o.didOpen?.has(`${row.viewKey ?? row.id}:${index}`)) stepUI?.reveal(part.steps) })
         }
         redraw()
@@ -839,7 +840,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       o.summaryBarrier = acknowledged ? null : identityOf(record)
       delete o.streamSummary; delete o.streamIdentities
       const unsupported = ['title', 'default', 'icon', 'pinned', 'archived'].some((key) => Object.hasOwn(body, key) && (record[key] ?? null) !== body[key])
-        || ['model', 'engine'].some((field) => Object.entries(body[field] ?? {}).some(([persona, value]) => (field === 'engine' ? engineOverride(record.members.find((m) => m.persona === persona))
+        || ['model', 'engine', 'effort'].some((field) => Object.entries(body[field] ?? {}).some(([persona, value]) => (field === 'engine' ? engineOverride(record.members.find((m) => m.persona === persona))
           : record.members.find((m) => m.persona === persona)?.[field]) !== value))
       if (unsupported) throw new Error('This runtime hasn’t applied that change. It may need an update; your thread is still here.')
       listingRequest++
@@ -1807,12 +1808,30 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const stamp = replyTimestamp(m.at)
     const turns = segments.filter((part) => part.item?.kind === 'result').map((part) => part.item)
     const facts = turns.map((item) => stepUI?.facts?.(item, m.engine) ?? []).filter((bits) => bits.length)
+    if (!facts.length && !mine && m.kind !== 'system' && m.preset !== true) {
+      const prov = providerCatalog().find((p) => p.id === m.engine)
+      const provName = providerDisplayName(m.engine, providerCatalog())
+      const named = /^<.*>$/.test(m.model ?? '') ? null : m.model
+      const modelFull = named ? modelLabel(prov, named).fullName : null
+      const eff = m.effort && !modelCarriesEffort(prov, named, modelFull) ? m.effort : null
+      if (modelFull || eff) {
+        const bits = []
+        if (provName && (!modelFull || !modelFull.toLowerCase().startsWith(provName.toLowerCase()))) bits.push(provName)
+        if (modelFull) bits.push(modelFull)
+        if (eff) bits.push(`Thinking: ${eff}`)
+        if (bits.length) facts.push(bits)
+      }
+    }
     const failed = turns.some((item) => item.isError)
     const opened = st.open.turnDetails?.has(m.id)
     const time = stamp ? h('time', { class: 'tt-message-time', datetime: stamp.dateTime, title: stamp.title, text: stamp.text }) : null
     const trailing = facts.length ? button(time ?? 'Details', () => {
       st.open.turnDetails ??= new Set()
-      if (st.open.turnDetails.has(m.id)) st.open.turnDetails.delete(m.id); else st.open.turnDetails.add(m.id)
+      if (st.open.turnDetails.has(m.id)) st.open.turnDetails.delete(m.id)
+      else {
+        st.open.turnDetails.add(m.id)
+        if (!m.streaming && !Array.isArray(m.steps)) st.open.replySteps?.ensure(m.id)
+      }
       redraw()
     }, { class: `tt-time-button${failed ? ' err' : ''}`, title: stamp?.title ?? 'Recorded turn details', 'aria-label': `${failed ? 'Failed turn. ' : ''}${stamp ? `${stamp.title}. ` : ''}${opened ? 'Hide' : 'Show'} turn details`, 'aria-expanded': String(Boolean(opened)) }) : time
     const action = (label, glyph, onclick, props = {}) => {
@@ -2223,6 +2242,34 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   const providerName = (member) => providerDisplayName(member.engine, providerCatalog()) ?? 'Connect a provider'
   const modelName = (member) => modelLabel(providerCatalog().find((p) => p.id === member.engine), member.model).name ?? 'Agent’s default'
   const modelTitle = (member) => modelTooltip(providerCatalog().find((p) => p.id === member.engine), member.model) || 'Agent’s default'
+  const effectiveModel = (member) => {
+    const prov = providerCatalog().find((p) => p.id === member.engine)
+    return member.model ?? member.default_model ?? defaultsOf(prov).model ?? null
+  }
+  const memberEfforts = (member) => {
+    const prov = providerCatalog().find((p) => p.id === member.engine)
+    return effortsOf(prov, effectiveModel(member))
+  }
+  const memberDefaultEffort = (member) => {
+    const prov = providerCatalog().find((p) => p.id === member.engine)
+    const raw = member.default_effort ?? defaultsOf(prov).effort ?? null
+    if (!raw) return null
+    return memberEfforts(member).some((e) => e.id === raw) ? raw : null
+  }
+  const defaultEffortLabel = (member) => {
+    const eff = memberDefaultEffort(member)
+    return eff ? `Agent’s default · ${eff}` : 'Agent’s default'
+  }
+  const effortName = (member) => {
+    const active = member.effort || memberDefaultEffort(member)
+    return active ? `Thinking · ${active}` : 'Thinking'
+  }
+  const effortTitle = (member) => member.effort || defaultEffortLabel(member)
+  const showThinking = (member) => {
+    if (!member?.engine) return false
+    if (!Object.hasOwn(member, 'effort') && !member.effort) return false
+    return memberEfforts(member).length > 0 || Boolean(member.effort)
+  }
   function openConfiguration() {
     const o = st.open
     o.configuration = { returnLabel: 'Providers & models' }
@@ -2236,20 +2283,26 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     o.configuration = null; o.choice = null; redraw()
   }
   function configurationControl(member, field) {
-    const o = st.open, label = `${field === 'engine' ? 'Provider' : 'Model'} for ${name(member.persona)}`
+    const o = st.open
+    const kind = field === 'engine' ? 'Provider' : field === 'model' ? 'Model' : 'Thinking'
+    const label = `${kind} for ${name(member.persona)}`
     const active = o.choice === `${field}:${member.persona}`
-    const supported = field === 'engine' || Object.hasOwn(member, 'model')
-    return modelPill({ label: field === 'engine' ? providerName(member) : modelName(member), lead: field === 'engine' ? providerMark(member.engine, 14) : null,
-      title: field === 'model' ? `${label} · ${modelTitle(member)}` : label, on: active, disabled: o.patching || !supported || (field === 'model' && !member.engine),
+    const supported = field === 'engine' || Object.hasOwn(member, field)
+    const pillLabel = field === 'engine' ? providerName(member) : field === 'model' ? modelName(member) : effortName(member)
+    const pillTitle = field === 'model' ? `${label} · ${modelTitle(member)}` : field === 'effort' ? `${label} · ${effortTitle(member)}` : label
+    return modelPill({ label: pillLabel, lead: field === 'engine' ? providerMark(member.engine, 14) : null,
+      title: pillTitle, on: active, disabled: o.patching || !supported || (field !== 'engine' && !member.engine),
       onclick: () => {
         o.choice = active ? null : `${field}:${member.persona}`; redraw()
-      }, props: { id: elementId(`tt-${field}-${member.persona}`), class: `modelbtn tt-${field === 'engine' ? 'engine' : 'model'}-select${active ? ' on' : ''}`, 'aria-label': label,
-        'aria-description': field === 'engine' ? providerName(member) : modelName(member), 'data-value': member[field] ?? '',
+      }, props: { id: elementId(`tt-${field}-${member.persona}`), class: `modelbtn tt-${field}-select${active ? ' on' : ''}`, 'aria-label': label,
+        'aria-description': pillLabel, 'data-value': member[field] ?? '',
         'aria-haspopup': 'listbox', 'aria-controls': elementId(`tt-${field}-${member.persona}-options`), 'aria-expanded': String(active),
         onkeydown: (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); o.choice = `${field}:${member.persona}`; redraw() } } } })
   }
   function configurationOptions(member, field) {
-    const o = st.open, label = `${field === 'engine' ? 'Provider' : 'Model'} for ${name(member.persona)}`
+    const o = st.open
+    const kind = field === 'engine' ? 'Provider' : field === 'model' ? 'Model' : 'Thinking'
+    const label = `${kind} for ${name(member.persona)}`
     if (o.choice !== `${field}:${member.persona}`) return null
     const catalog = providerCatalog()
     let options
@@ -2257,7 +2310,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       options = catalog.map((p) => ({ ...p, name: p.name ?? p.id, disabled: p.connected !== true }))
       if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: 'Agent’s default' })
       if (member.engine && !options.some((p) => p.id === member.engine)) options.push({ id: member.engine, name: member.engine, reason: 'Unavailable', disabled: true })
-    } else {
+    } else if (field === 'model') {
       const prov = catalog.find((p) => p.id === member.engine)
       const listed = modelsOf(prov)
       const multiSource = new Set(listed.map((m) => m.source).filter(Boolean)).size > 1
@@ -2269,6 +2322,13 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         })),
       ]
       if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: modelName(member), reason: 'Saved model' })
+    } else {
+      const listed = memberEfforts(member)
+      options = [
+        { id: '', name: defaultEffortLabel(member) },
+        ...listed,
+      ]
+      if (member.effort && !options.some((e) => e.id === member.effort)) options.push({ id: member.effort, name: member.effort, reason: 'Saved level' })
     }
     const selected = field === 'engine' ? engineOverride(member) : member[field]
     const close = () => { o.choice = null; o.configurationFocus = label; redraw() }
@@ -2280,7 +2340,13 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           const value = option.id || null
           if (value !== selected) {
             o.configurationSaved = false
-            const ok = await patch({ [field]: { [member.persona]: value } })
+            const body = { [field]: { [member.persona]: value } }
+            if (field === 'model' && member.effort) {
+              const prov = catalog.find((p) => p.id === member.engine)
+              const nextModel = value ?? member.default_model ?? defaultsOf(prov).model ?? null
+              if (!effortFits(prov, nextModel, member.effort)) body.effort = { [member.persona]: null }
+            }
+            const ok = await patch(body)
             o.configurationSaved = ok
           }
           if (st.open === o) { o.configurationFocus = label; redraw() }
@@ -2308,8 +2374,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           h('p', { class: 'tt-configuration-note', text: 'For this thread. Kept until you change them.' })),
         h('div', { class: 'tt-configuration-body' }, ...o.thread.members.map((member) => h('div', { class: 'tt-configuration-member', key: member.persona, 'data-member': member.persona },
           h('div', { class: 'tt-configuration-who' }, avatar(member.persona, 32), h('strong', { text: name(member.persona) }), member.persona === o.thread.default ? h('span', { class: 'tag', text: 'Default' }) : null),
-          h('div', { class: 'tt-configuration-controls' }, configurationControl(member, 'engine'), configurationControl(member, 'model')),
-          configurationOptions(member, 'engine'), configurationOptions(member, 'model'),
+          h('div', { class: 'tt-configuration-controls' }, configurationControl(member, 'engine'), configurationControl(member, 'model'), showThinking(member) ? configurationControl(member, 'effort') : null),
+          configurationOptions(member, 'engine'), configurationOptions(member, 'model'), showThinking(member) ? configurationOptions(member, 'effort') : null,
           !Object.hasOwn(member, 'model') ? h('p', { class: 'tt-configuration-note', text: 'Model settings need a runtime update.' }) : null)),
           !o.thread.members.length ? h('p', { class: 'tt-configuration-note', text: 'Bring an agent into this thread to choose their provider and model.' }) : null,
           h('div', { class: 'tt-configuration-add' }, ...catalog().filter((a) => !o.thread.members.some((m) => m.persona === a.id)).map((a) => button([icon.plus(12), ` ${a.name}`], () => patch({ add: [a.id] }), { disabled: o.patching, 'aria-label': `Add ${a.name}` }))),
@@ -2385,8 +2451,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         h('section', { class: 'tt-details-section', id: elementId('tt-members') }, h('h3', { text: 'Members' }), ...o.thread.members.map((m) => h('div', { class: 'tt-member', key: m.persona },
           settingsRow({ as: 'div', lead: h('span', { class: 'run-member-face' }, avatar(m.persona, 40), memberTakingTurn(o.thread, m, o, running?.forMember(o.thread.id, m.persona)) ? h('span', { class: 'dot run-live', title: 'Turn in progress', role: 'img', 'aria-label': 'Turn in progress' }) : null), title: name(m.persona), sub: h('span', { class: 'tt-member-state' }, memberTakingTurn(o.thread, m, o, running?.forMember(o.thread.id, m.persona)) ? 'Working' : backgroundCount(m) ? 'Waiting' : m.last_spoke_at || o.messages.some((line) => line.author === m.persona) ? 'Active in this thread' : 'Hasn’t spoken yet', backgroundBadge(m)),
             right: m.persona === o.thread.default ? h('span', { class: 'tag', text: 'Default' }) : round(`Remove ${name(m.persona)}`, icon.close(12), () => patch({ remove: [m.persona] }), { disabled: busy }) }),
-          h('div', { class: 'tt-member-config' }, configurationControl(m, 'engine'), configurationControl(m, 'model'), running?.forMember(o.thread.id, m.persona) ? button('End session', () => running.requestEnd(running.forMember(o.thread.id, m.persona)), { class: 'quietlink run-member-end' }) : null),
-          configurationOptions(m, 'engine'), configurationOptions(m, 'model'),
+          h('div', { class: 'tt-member-config' }, configurationControl(m, 'engine'), configurationControl(m, 'model'), showThinking(m) ? configurationControl(m, 'effort') : null, running?.forMember(o.thread.id, m.persona) ? button('End session', () => running.requestEnd(running.forMember(o.thread.id, m.persona)), { class: 'quietlink run-member-end' }) : null),
+          configurationOptions(m, 'engine'), configurationOptions(m, 'model'), showThinking(m) ? configurationOptions(m, 'effort') : null,
           !Object.hasOwn(m, 'model') ? h('p', { class: 'tt-configuration-note', text: 'Model settings need a runtime update.' }) : null)),
           h('h4', { class: 'kicker', text: 'Bring someone in' }), h('div', { class: 'tt-add-members' }, ...catalog().filter((a) => !o.thread.members.some((m) => m.persona === a.id)).map((a) => button([icon.plus(12), ` ${a.name}`], () => patch({ add: [a.id] }), { class: 'pillbtn', 'aria-label': `Add ${a.name}`, disabled: busy })))),
         h('section', { class: 'tt-details-section tt-details-actions', id: elementId('tt-manage') },
@@ -2469,6 +2535,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         round('Thread actions', icon.dots(20), () => { const next = !o.headerMenu; clearMenus(); o.headerMenu = next; redraw() }, { class: 'iconbtn ghost', 'aria-expanded': String(Boolean(o.headerMenu)) }),
         sidePanel ? side().controls().at(-1) : null] })
     const chosenModel = defaultMember?.engine && composerModel(defaultMember, o.messages, providerCatalog())
+    const composerModelTip = defaultMember?.engine ? (modelTooltip(providerCatalog().find((p) => p.id === defaultMember.engine), defaultMember.model ?? defaultMember.default_model) || 'Agent’s default') : ''
+    const composerTitle = defaultMember?.engine
+      ? chosenModel.title ?? `${name(defaultMember.persona)} · ${providerName(defaultMember)} · ${composerModelTip}${chosenModel.effort ? ` · Thinking: ${chosenModel.effort}` : ''} · Settings for this thread`
+      : 'Providers & models'
     compose.field().__paintMention = decorateMention
     for (const node of compose.field().querySelectorAll?.('.mention') ?? []) decorateMention(node, node.textContent)
     const renderedComposer = compose.render({ sharedThread: true, record: { session_id: `thread:${o.thread.id}` }, agentId: o.thread.default,
@@ -2480,7 +2550,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       mentionPicker: st.mention ? h('div', { key: 'mentions', class: 'popover tt-mentions', role: 'listbox', 'aria-label': 'Mention an agent',
         'data-menu-inputs': '.draft, .tt-mention-button', onmenudismiss: () => { st.mention = null; redraw() } }, ...mentionChoices().map((a, i) => settingsRow({ title: a.name, sub: a.sub, lead: a.everyone ? icon.users(24) : avatar(a.id, 24), onclick: () => insertMention(a), props: { type: 'button', role: 'option', 'aria-selected': String(i === (st.mention.index ?? 0)), class: `setrow${i === (st.mention.index ?? 0) ? ' on' : ''}` } }))) : null,
       modelControl: modelPill({ label: chosenModel?.name ?? 'Providers & models', lead: defaultMember?.engine ? providerMark(defaultMember.engine, 14) : icon.users(14),
-        title: defaultMember?.engine ? chosenModel.title ?? `${name(defaultMember.persona)} · ${providerName(defaultMember)} · ${modelTitle(defaultMember)} · Settings for this thread` : 'Providers & models',
+        title: composerTitle,
         disabled: Boolean(compose.dictating?.()) || o.loading || o.readFailed || o.creating || o.createFailed, onclick: () => openConfiguration(),
         props: { 'aria-label': 'Providers & models', 'aria-haspopup': 'dialog', 'aria-expanded': String(Boolean(o.configuration)) } }),
       mentionButton: round(st.mention ? 'Remove mention' : 'Mention an agent', '@', toggleMention, { class: `plusbtn tt-mention-button${st.mention ? ' on' : ''}`, onpointerdown: (e) => e.preventDefault(), disabled: o.sending || Boolean(compose.dictating?.()), 'aria-expanded': String(Boolean(st.mention)) }) })

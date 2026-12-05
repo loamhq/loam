@@ -987,10 +987,15 @@ def persona_changes(who: str, before: dict, after: dict) -> list[str]:
             continue
         if after["engines"].get(p) != before["engines"].get(p):
             said.append(f"{who} put {show(p)} on {after['engines'].get(p)}")
-        elif after["models"].get(p) != before["models"].get(p):
-            model = after["models"].get(p)
-            said.append(f"{who} set {show(p)}'s model to {model}" if model
-                        else f"{who} put {show(p)} back on its own model")
+        else:
+            if after["models"].get(p) != before["models"].get(p):
+                model = after["models"].get(p)
+                said.append(f"{who} set {show(p)}'s model to {model}" if model
+                            else f"{who} put {show(p)} back on its own model")
+            if (after.get("efforts") or {}).get(p) != (before.get("efforts") or {}).get(p):
+                effort = (after.get("efforts") or {}).get(p)
+                said.append(f"{who} set {show(p)}'s thinking level to {effort}" if effort
+                            else f"{who} put {show(p)} back on its own thinking level")
     if bool(after.get("pinned")) != bool(before.get("pinned")):
         said.append(f"{who} {'pinned' if after.get('pinned') else 'unpinned'} "
                     f"this thread")
@@ -2328,6 +2333,56 @@ class Server:
                      f"GET /v1/providers lists them.")
         return model.strip()
 
+    def thread_effort(self, persona: str, engine: str, model: str | None, effort) -> str | None:
+        """Validate the requested member thinking level against that provider + model."""
+        if effort is None:
+            return None
+        if not engine:
+            raise BrokerError(409, provider_defaults.SETUP)
+        if not isinstance(effort, str) or not effort.strip():
+            raise BrokerError(400, "`effort` is a string or null")
+        effort = effort.strip()
+        effective_model = model or (threads_rec.persona_defaults(persona, engine)["model"]
+                                    if persona else None)
+        if engine == "claude-code":
+            return choices({"effort": effort}, engine).get("effort")
+        if engine == "codex":
+            models = codex.read_models()
+            target = effective_model or next((m.get("id") for m in models if m.get("default")), None)
+            entry = next((m for m in models if m.get("id") == target), None) if target else None
+            if entry is not None:
+                offered = list(entry.get("efforts") or ())
+                if not offered:
+                    raise BrokerError(
+                        400, f"effort {effort!r} is not offered by {entry.get('name') or target}.")
+                if effort not in offered:
+                    raise BrokerError(
+                        400, f"effort {effort!r} is not a level for {entry.get('name') or target}: "
+                             f"{', '.join(offered)}.")
+                return effort
+            return choices({"effort": effort}, engine).get("effort")
+        if engine == "antigravity":
+            if agy.carries_level(effective_model):
+                raise BrokerError(
+                    400, f"model {effective_model!r} already includes its thinking level.")
+            if effort not in agy.EFFORTS:
+                raise BrokerError(
+                    400, f"effort {effort!r} is not an Antigravity level: "
+                         f"{', '.join(agy.EFFORTS)}.")
+            return effort
+        if engine == "opencode":
+            target = effective_model or opencode.default_model()
+            offered = opencode.efforts_for(target)
+            if not offered:
+                raise BrokerError(
+                    400, f"effort {effort!r} is not offered by the selected OpenCode model.")
+            if effort not in offered:
+                raise BrokerError(
+                    400, f"effort {effort!r} is not an OpenCode level: "
+                         f"{', '.join(offered)}.")
+            return effort
+        return choices({"effort": effort}, engine).get("effort")
+
     def _card_broker_host(self) -> str:
         return f"{cfg.BIND_ADDR}:{cfg.PORT}"
 
@@ -3082,6 +3137,9 @@ class Server:
             models = payload.get("model") if "model" in payload else payload.get("models")
             if models is not None and not isinstance(models, dict):
                 raise BrokerError(400, "`model` is {persona: model or null}")
+            efforts = payload.get("effort") if "effort" in payload else payload.get("efforts")
+            if efforts is not None and not isinstance(efforts, dict):
+                raise BrokerError(400, "`effort` is {persona: effort or null}")
             for key in ("add", "remove"):
                 if payload.get(key) is not None and not isinstance(payload[key], list):
                     payload[key] = [payload[key]]
@@ -3093,14 +3151,35 @@ class Server:
             before = threads_rec.read(thread_id)[0]
             if "if_default" in payload and before["default"] != payload["if_default"]:
                 raise BrokerError(409, "The thread’s agent has changed.")
+            engines_after = {**before["engines"], **(engines or {})}
             if models:
-                engines_after = {**before["engines"], **(engines or {})}
+                models = dict(models)
                 engines = dict(engines or {})
                 for persona, model in models.items():
                     chosen = engines_after.get(persona) or threads_rec.default_engine(persona)
                     models[persona] = self.thread_model(persona, chosen, model)
                     if model is not None:
                         engines[persona] = chosen
+                        engines_after[persona] = chosen
+            if efforts:
+                efforts = dict(efforts)
+                engines = dict(engines or {})
+                models_after = dict(before.get("models") or {})
+                for persona, eng in (engines or {}).items():
+                    if before["engines"].get(persona) != eng:
+                        models_after.pop(persona, None)
+                for persona, model in (models or {}).items():
+                    if model is None:
+                        models_after.pop(persona, None)
+                    else:
+                        models_after[persona] = model
+                for persona, effort in efforts.items():
+                    chosen = engines_after.get(persona) or threads_rec.default_engine(persona)
+                    efforts[persona] = self.thread_effort(
+                        persona, chosen, models_after.get(persona), effort)
+                    if effort is not None:
+                        engines[persona] = chosen
+                        engines_after[persona] = chosen
             if "draft" in payload:
                 # Clear or replace a branch's prepared opening as the page adopts it.
                 if payload["draft"] is not None and not isinstance(payload["draft"], str):
@@ -3118,7 +3197,7 @@ class Server:
                 changes["icon"] = payload["icon"]
             threads_rec.update(thread_id, title=payload.get("title"),
                                add=payload.get("add"), remove=payload.get("remove"),
-                               engines=engines, models=models,
+                               engines=engines, models=models, efforts=efforts,
                                pinned=payload.get("pinned"),
                                archived=payload.get("archived"), **changes)
             after = threads_rec.read(thread_id)[0]

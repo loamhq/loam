@@ -4,7 +4,7 @@ import { foldsAsStep, blockView, compactionWords, foldFacts, toolSummary, modelS
 import { agentProse, userBubble, messageFiles, stepFold } from "../chat-ui.js"
 import { markdown, strip } from "../markdown.js"
 import { departureLine } from "../asks.js"
-import { listedModelName } from "../providers.js"
+import { listedModelName, modelCarriesEffort } from "../providers.js"
 
 // Mounted once. Cross-module state and operations are explicit host services.
 export function mount(host) {
@@ -415,7 +415,7 @@ function turnFacts(n, provider = undefined) {
   const bits = []
   const model = turnModelName(n.model, provider)
   if (model) bits.push(model)
-  if (n.effort) bits.push(n.effort)
+  if (n.effort && !modelCarriesEffort(provider, n.model, model)) bits.push(`Thinking: ${n.effort}`)
   const context = contextWords(n.context)
   if (context) bits.push(context)
   if (n.usage.input !== null || n.usage.output !== null) bits.push(`${n.usage.input ?? 0} in / ${n.usage.output ?? 0} out`)
