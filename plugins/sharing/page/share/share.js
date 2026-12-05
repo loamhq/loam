@@ -39,6 +39,17 @@ async function post(route, body) {
   return { ok: res.ok, status: res.status, data }
 }
 
+async function del(route) {
+  const res = await fetch(`${P}/${route}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: { ...SHARE },
+  })
+  let data = null
+  try { data = await res.json() } catch { data = null }
+  return { ok: res.ok, status: res.status, data }
+}
+
 function made() {
   if (!HOME) return h('span', { class: 'sh-made' }, h('i'), 'Made with Loam')
   return h('a', { class: 'sh-made', href: HOME, target: '_blank', rel: 'noopener noreferrer' }, h('i'), 'Made with Loam')
@@ -157,6 +168,7 @@ async function askName() {
 const store = {
   get(k, d) { try { const v = localStorage.getItem(`sh:${P}:${k}`); return v === null ? d : JSON.parse(v) } catch { return d } },
   set(k, v) { try { localStorage.setItem(`sh:${P}:${k}`, JSON.stringify(v)) } catch { /* private mode */ } },
+  del(k) { try { localStorage.removeItem(`sh:${P}:${k}`) } catch { /* private mode */ } },
 }
 
 async function filePage() {
@@ -234,6 +246,7 @@ async function filePage() {
 
   async function forget() {
     if (!boot.named && !anonymous) clearVisitorName()
+    store.del('agent_conns')
     await post('forget', {})
     location.reload()
   }
@@ -387,6 +400,66 @@ function renderFileContent(info) {
 
 // -- Connect my agent dialog --------------------------------------------------
 
+function readSavedConns(activeKeys) {
+  const raw = store.get('agent_conns', [])
+  const list = Array.isArray(raw)
+    ? raw.filter(c => c && typeof c.id === 'string' && typeof c.key === 'string' && typeof c.url === 'string')
+    : []
+  if (!Array.isArray(activeKeys)) return list
+  const activeIds = new Set(activeKeys.map(k => k.id))
+  const pruned = list.filter(c => activeIds.has(c.id))
+  if (pruned.length !== list.length) {
+    if (pruned.length) store.set('agent_conns', pruned)
+    else store.del('agent_conns')
+  }
+  return pruned
+}
+
+function rememberConn(conn) {
+  const list = readSavedConns().filter(c => c.id !== conn.id)
+  list.unshift(conn)
+  store.set('agent_conns', list.slice(0, 10))
+}
+
+function forgetSavedConn(id) {
+  const list = readSavedConns().filter(c => c.id !== id)
+  if (list.length) store.set('agent_conns', list)
+  else store.del('agent_conns')
+}
+
+function agentPromptText(k) {
+  return [
+    'I’d like your help with a shared file.',
+    `File: ${k.url}`,
+    `Key: ${k.key}`,
+    `Guide: ${k.guide}`,
+    `Read the guide first (send the key as "Authorization: Bearer <key>"). Use plain HTTP with JSON; your notes show as ${k.as}.`,
+  ].join('\n')
+}
+
+function formatCreated(iso) {
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return 'Created earlier'
+  const d = new Date(t)
+  const now = new Date()
+  if (d.toDateString() === now.toDateString()) {
+    return `Created today at ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
+  }
+  return `Created ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
+}
+
+function formatUsed(iso) {
+  if (!iso) return 'Not used yet'
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return 'Used'
+  const s = Math.max(0, (Date.now() - t) / 1000)
+  if (s < 60) return 'Last used just now'
+  if (s < 3600) return `Last used ${Math.round(s / 60)} min ago`
+  if (s < 86400) return `Last used ${Math.round(s / 3600)} hr ago`
+  if (s < 2 * 86400) return 'Last used yesterday'
+  return `Last used ${new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
+}
+
 let agentDialog = null
 async function openAgent(name, info) {
   if (agentDialog) return
@@ -397,6 +470,17 @@ async function openAgent(name, info) {
         ? { view: 'read the file and its notes', comment: 'comment and suggest, like you', edit: 'edit, like you' }[info.mode]
         : { view: 'read and download the file', comment: 'read, download and comment, like you' }[info.mode])
     : 'read and download this file'
+
+  let closed = false
+  function onEsc(e) { if (e.key === 'Escape') close() }
+  function close() {
+    if (closed) return
+    closed = true
+    document.removeEventListener('keydown', onEsc)
+    scrim.classList.remove('on')
+    setTimeout(() => scrim.remove(), 200)
+    agentDialog = null
+  }
 
   agentDialog = h('div', { class: 'sh-dlg sh-agentdlg', role: 'dialog', 'aria-label': 'Connect my agent' },
     h('button', { class: 'sh-ib sh-dlg-x', type: 'button', 'aria-label': 'Close', onclick: close }, icon('x', 17)),
@@ -409,52 +493,228 @@ async function openAgent(name, info) {
   scrim.append(agentDialog)
   document.body.append(scrim)
   requestAnimationFrame(() => scrim.classList.add('on'))
-  function close() { scrim.classList.remove('on'); setTimeout(() => scrim.remove(), 200); agentDialog = null }
-  document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', esc) } })
+  document.addEventListener('keydown', onEsc)
 
-  const st0 = await fetch(`${P}/api/agent-key`, { credentials: 'same-origin', headers: SHARE }).then(x => x.json()).catch(() => ({}))
-  if (st0?.made) {
-    const dt = new Date(st0.made).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-    await new Promise((resolve) => {
-      const ask = () => put(body,
-        h('p', { class: 'sh-agentask', text: 'Make a new key? Your agent stops working here until you give it the new one.' }),
-        h('div', { class: 'sh-agentrow2' },
-          h('button', { class: 'sh-gate-go sh-agentno', type: 'button', onclick: first }, 'Keep the old key'),
-          h('button', { class: 'sh-gate-go', type: 'button', onclick: resolve }, 'Make a new key')))
-      const first = () => put(body,
-        h('p', { class: 'sh-agentfoot', text: `Your agent has a key, made ${dt}. It works until the link is turned off.` }),
-        h('button', { class: 'sh-gate-go', type: 'button', onclick: ask }, 'Make a new key'),
-        h('p', { class: 'sh-agentfoot', text: 'A new key stops the old one working at once.' }))
-      first()
+  let keys = []
+  let confirmId = null
+  let busy = false
+  let notice = null
+
+  async function createConnection() {
+    if (busy) return
+    busy = true
+    confirmId = null
+    notice = null
+    render()
+    const r = await post('api/agent-key', {})
+    busy = false
+    if (closed) return
+    if (!r.ok) {
+      notice = { kind: 'bad', title: 'Could not create connection.', detail: r.data?.error || 'Please try again.' }
+      render()
+      return
+    }
+    const k = r.data
+    rememberConn({
+      id: k.id,
+      key: k.key,
+      url: k.url,
+      guide: k.guide,
+      as: k.as,
+      created: k.created,
     })
-  } else {
-    await new Promise((resolve) => put(body,
-      h('button', { class: 'sh-gate-go', type: 'button', onclick: resolve }, icon('robot', 17), 'Make a key for my agent'),
-      h('p', { class: 'sh-agentfoot', text: 'Your agent uses it to access this shared file, as you can.' })))
+    keys = Array.isArray(k.keys)
+      ? k.keys
+      : [{ id: k.id, created: k.created, last_used: null }, ...keys]
+    if (k.evicted) {
+      notice = {
+        kind: 'ok',
+        title: 'New connection ready.',
+        detail: 'Your oldest unused connection was removed to stay within the connection limit.',
+      }
+    }
+    render()
   }
 
-  put(body, h('p', { class: 'sh-quiet', text: 'Making a key…' }))
-  const r = await post('api/agent-key', {})
-  if (!r.ok) { put(body, h('p', { class: 'sh-gate-msg bad', text: r.data?.error || 'No key could be made.' })); return }
-  const k = r.data
-  const text = [
-    'I’d like your help with a shared file.',
-    `File: ${k.url}`,
-    `Key: ${k.key}`,
-    `Guide: ${k.guide}`,
-    `Read the guide first (send the key as "Authorization: Bearer <key>"). Use plain HTTP with JSON; your notes show as ${k.as}.`,
-  ].join('\n')
-  const copyBtn = h('button', { class: 'sh-gate-go', type: 'button' }, icon('file', 15), 'Copy for my agent')
-  copyBtn.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(text) } catch { /* shown below */ }
-    copyBtn.textContent = 'Copied'
-    setTimeout(() => put(copyBtn, icon('file', 15), 'Copy for my agent'), 1600)
-  })
-  put(body,
-    h('div', { class: 'sh-agentblock' },
-      agentRow('File', k.url), agentRow('Key', k.key), agentRow('Guide', k.guide)),
-    copyBtn,
-    h('p', { class: 'sh-agentfoot', text: 'Paste it into any agent. The key stops working if the link is turned off.' }))
+  async function disconnectConnection(id) {
+    if (busy) return
+    busy = true
+    notice = null
+    render()
+    const r = await del(`api/agent-key/${encodeURIComponent(id)}`)
+    busy = false
+    confirmId = null
+    if (closed) return
+    if (!r.ok) {
+      notice = { kind: 'bad', title: 'Could not disconnect.', detail: r.data?.error || 'Please try again.' }
+      render()
+      return
+    }
+    forgetSavedConn(id)
+    keys = Array.isArray(r.data?.keys) ? r.data.keys : keys.filter(k => k.id !== id)
+    if (keys.length === 0) {
+      notice = {
+        kind: 'ok',
+        title: 'Agent disconnected.',
+        detail: 'It can no longer reach this file.',
+      }
+    } else if (keys.length === 1) {
+      notice = {
+        kind: 'ok',
+        title: 'Agent disconnected.',
+        detail: 'Your other connection still works.',
+      }
+    } else {
+      notice = {
+        kind: 'ok',
+        title: 'Agent disconnected.',
+        detail: `Your other ${keys.length} connections still work.`,
+      }
+    }
+    render()
+  }
+
+  function renderConnectionsList(savedById, showAddAction) {
+    return h('div', { class: 'sh-agentsec' },
+      h('div', { class: 'sh-agentsechead' },
+        h('span', { class: 'sh-agentsectitle', text: 'Your connections' }),
+        showAddAction
+          ? h('button', {
+              class: 'sh-agentadd',
+              type: 'button',
+              disabled: busy,
+              title: 'Add another connection without disconnecting existing ones',
+              onclick: createConnection,
+            }, icon('plus', 13), 'Get a new connection')
+          : null),
+      h('div', { class: 'sh-agentlist' },
+        keys.map((k) => {
+          const isHere = savedById.has(k.id)
+          if (confirmId === k.id) {
+            return h('div', { class: 'sh-agentitem confirming', dataset: { keyId: k.id } },
+              h('div', { class: 'sh-agentconfirm' },
+                h('b', { text: 'Disconnect this agent?' }),
+                h('p', { text: 'It will stop working on this file right away.' }),
+                h('div', { class: 'sh-agentconfirm-btns' },
+                  h('button', {
+                    class: 'sh-agentkeep', type: 'button', disabled: busy,
+                    onclick: () => { confirmId = null; render() },
+                  }, 'Keep'),
+                  h('button', {
+                    class: 'sh-agentdel', type: 'button', disabled: busy,
+                    onclick: () => disconnectConnection(k.id),
+                  }, busy ? 'Disconnecting…' : 'Disconnect'))))
+          }
+          return h('div', { class: 'sh-agentitem', dataset: { keyId: k.id } },
+            h('div', { class: 'sh-agentmeta' },
+              h('div', { class: 'sh-agentwhen' },
+                h('span', { text: formatCreated(k.created) }),
+                isHere ? h('span', { class: 'sh-agenttag', text: 'This browser' }) : null),
+              h('div', { class: 'sh-agentused', text: formatUsed(k.last_used) })),
+            h('button', {
+              class: 'sh-agentdisc', type: 'button', disabled: busy,
+              onclick: () => { confirmId = k.id; notice = null; render() },
+            }, 'Disconnect'))
+        })))
+  }
+
+  function render() {
+    if (closed) return
+    const saved = readSavedConns(keys)
+    const savedById = new Map(saved.map(c => [c.id, c]))
+    const shown = saved[0] || null
+    const anyUsed = keys.some(k => Boolean(k.last_used))
+
+    const noticeNode = notice
+      ? h('div', { class: `sh-agentnotice${notice.kind === 'bad' ? ' bad' : ''}`, role: 'status' },
+          h('b', { text: notice.title }),
+          notice.detail ? h('span', { text: ` ${notice.detail}` }) : null)
+      : null
+
+    // State A: No connections yet (or all disconnected)
+    if (keys.length === 0) {
+      const statusText = notice?.kind === 'ok'
+        ? 'No agent is connected for you on this link.'
+        : 'No agent is connected for you on this link yet.'
+      put(body,
+        noticeNode,
+        h('div', { class: 'sh-agentstatus' },
+          h('span', { class: 'sh-agentdot', 'aria-hidden': 'true' }),
+          h('div', { class: 'sh-agentstatustext' },
+            h('b', { text: statusText }))),
+        h('button', {
+          class: 'sh-gate-go', type: 'button', disabled: busy,
+          onclick: createConnection,
+        }, icon('robot', 17), busy ? 'Creating connection…' : 'Get a connection'),
+        h('p', { class: 'sh-agentfoot', text: 'Your agent uses this connection to reach this file, with the same access you have.' }))
+      return
+    }
+
+    // State B: Active connection(s), and this browser remembers one to copy
+    if (shown) {
+      const statusTitle = keys.length === 1
+        ? (anyUsed ? 'Your agent is connected on this link.' : 'A connection is ready for your agent on this link.')
+        : `${keys.length} agent connections are active on this link.`
+      const statusSub = keys.length === 1
+        ? 'Opening this dialog again won’t disconnect it.'
+        : 'Opening this dialog again won’t disconnect any of them.'
+
+      const text = agentPromptText(shown)
+      const copyBtn = h('button', { class: 'sh-gate-go', type: 'button', disabled: busy }, icon('file', 15), 'Copy for my agent')
+      copyBtn.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(text) } catch { /* shown above */ }
+        put(copyBtn, icon('check', 15), 'Copied')
+        setTimeout(() => { if (!closed) put(copyBtn, icon('file', 15), 'Copy for my agent') }, 1600)
+      })
+
+      put(body,
+        noticeNode,
+        h('div', { class: 'sh-agentstatus is-on' },
+          h('span', { class: 'sh-agentdot on', 'aria-hidden': 'true' }),
+          h('div', { class: 'sh-agentstatustext' },
+            h('b', { text: statusTitle }),
+            h('span', { text: statusSub }))),
+        h('div', { class: 'sh-agentblock' },
+          agentRow('File', shown.url),
+          agentRow('Key', shown.key),
+          agentRow('Guide', shown.guide)),
+        copyBtn,
+        h('p', { class: 'sh-agentfoot', text: 'Paste this into any agent. It stops working if this link is turned off.' }),
+        renderConnectionsList(savedById, true))
+      return
+    }
+
+    // State C: Active connection(s) exist, fresh browser (no local copy stored)
+    const freshTitle = keys.length === 1
+      ? (anyUsed ? 'Your agent is already connected on this link.' : 'You already have an agent connection on this link.')
+      : `You already have ${keys.length} agent connections on this link.`
+
+    put(body,
+      noticeNode,
+      h('div', { class: 'sh-agentstatus is-on' },
+        h('span', { class: 'sh-agentdot on', 'aria-hidden': 'true' }),
+        h('div', { class: 'sh-agentstatustext' },
+          h('b', { text: freshTitle }),
+          h('span', { text: 'For safety, keys are only kept on the browser that created them. Getting a new connection here won’t disconnect an agent that is already connected.' }))),
+      h('button', {
+        class: 'sh-gate-go', type: 'button', disabled: busy,
+        onclick: createConnection,
+      }, icon('plus', 16), busy ? 'Creating connection…' : 'Get a new connection'),
+      h('p', { class: 'sh-agentfoot', text: 'Adds another connection you can copy here, while keeping existing ones working.' }),
+      renderConnectionsList(savedById, false))
+  }
+
+  try {
+    const res = await fetch(`${P}/api/agent-key`, { credentials: 'same-origin', headers: SHARE })
+    if (closed) return
+    if (res.status === 401 || res.status === 404) { close(); location.reload(); return }
+    const st0 = await res.json().catch(() => ({}))
+    keys = Array.isArray(st0?.keys) ? st0.keys : []
+  } catch {
+    if (closed) return
+    notice = { kind: 'bad', title: 'Could not check agent connections.', detail: 'Please try again.' }
+  }
+  render()
 }
 
 function agentRow(label, value) {

@@ -94,6 +94,22 @@ Visitor identity on `/s/<token>`:
 - **Named per-person links**: always sign in under the link's own name without
   reading or overwriting the browser's remembered group name.
 
+Visitor agent connections on `/s/<token>`:
+
+- Opening **Connect my agent** (`GET /api/agent-key`) is read-only and never
+  disconnects an already-connected agent.
+- The server stores only SHA-256 digests of `lak_…` keys (plus per-key ID,
+  `created`, and debounced `last_used` timestamps). A visitor's browser
+  remembers connections it created in `localStorage` (cleared on **Disconnect**
+  or **Forget this browser**), while a fresh browser can **Get a new
+  connection** (`POST /api/agent-key`) alongside existing ones without revoking
+  them.
+- Each connection can be revoked individually via confirmed **Disconnect**
+  (`DELETE /api/agent-key/<id>`, visitor-scoped and blocked for agent bearer
+  tokens). Up to 10 connections per visitor per link are kept; when full, only
+  the oldest unused connection is evicted, and if all 10 are in use the server
+  returns `409` instead of silently disconnecting an active agent.
+
 ---
 
 ## Unified comment model
