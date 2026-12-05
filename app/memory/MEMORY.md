@@ -448,3 +448,25 @@ have never met.
   open again`) shares the same `--paper-raised` surface, border, and `16px`
   radius. See `test/reply-cards.test.js`, `test/reply-cards-browser.mjs`,
   `test/card-surface-browser.mjs`, and `docs/evidence/card-surface/README.md`.
+- **Thread reading typography and progressive-prose measure** (`public/style.css`):
+  agent replies (`.say.agent`) render at `17px / 1.62` (`15.3px / 24.79px`
+  effective at the `0.9` default `--ui-scale`) with vertical rhythm controlled
+  by `--md-*` custom properties scoped to `.say.agent` (`0.95em` paragraph and
+  list bottom, `0.5em` list top so lists collapse cleanly with preceding
+  paragraphs while staying snug beneath headings, `6.5px` list items, `1.45em` /
+  `0.45em` headings with `h4`–`h6` scaled at `1.06em`/`1em`/`0.94em`, `1em`
+  blockquotes with first/last child margin reset, `1.35em` `hr`, `0.85em` inline
+  code, and `0.95em`/`1em` outer margins on code/table blocks while keeping
+  `12.5px` code blocks and `15px` tables unchanged). Keeping the overrides in
+  `--md-*` variables preserves `(0,1,1)` specificity on `.md` elements so
+  `.md > :first-child`/`:last-child` and `.tt-prose-content > :first-child`/`:last-child`
+  always win, and leaves `.say.user.md`, `.fs-preview.md` (`16px / 1.6`), draft
+  cards, and plugin guides untouched (while `.tool-children .say.agent` resets
+  to compact `13.5px / 1.45`). Owner bubbles (`.say`) use `16px / 1.45` with
+  `.say.user.clamped::after { height: 4.35em }` (`3 × 1.45`) to match three
+  lines of leading. Because `progressiveProse` wraps completed replies in
+  `.tt-prose-content`, the `56ch` prose measure (landing at ~78 chars in Figtree
+  and ~63 in system-ui, keeping tables/code/visuals full-width) applies to both
+  `.say.agent > …` and `.say.agent > .tt-prose-content > …`. See
+  `test/style.test.js`, `test/thread-reading-type-browser.mjs`, and
+  `docs/evidence/thread-reading-type/README.md`.

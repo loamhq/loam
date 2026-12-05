@@ -559,7 +559,7 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .screen.thread { position: relative; }
 
 /* Owner messages use a bubble. Agent replies use the full reading column. */
-.say { padding: 9px 14px; font-size: 16px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.say { padding: 9px 14px; font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .line { display: flex; }
 .line.right { justify-content: flex-end; padding-left: 56px; }
 /* No right inset on the agent's side: the fold, a table and a code block run to
@@ -579,28 +579,69 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .unsent-actions .pillbtn { min-height: 44px; }
 /* The agent, on the ground. The horizontal padding goes with the fill — the
  * scroller's own gutter is the margin now — and a couple of pixels of air keep
- * two consecutive paragraphs from touching. */
-.say.agent { background: none; color: var(--paper-ink); width: 100%; padding: 2px 0; }
+ * two consecutive paragraphs from touching. Reading type is one step larger
+ * and looser than the owner's bubble, with `--md-*` tokens driving the
+ * vertical rhythm so `.md > :first-child` / `:last-child` keep winning on
+ * specificity while other `.md` surfaces (user bubbles, Files preview, draft
+ * cards, plugin guides) stay untouched. */
+.say.agent {
+  background: none; color: var(--paper-ink); width: 100%; padding: 2px 0;
+  font-size: 17px; line-height: 1.62;
+  --md-p-gap: 0.95em;
+  --md-list-top: 0.5em;
+  --md-list-bottom: 0.95em;
+  --md-list-indent: 1.35em;
+  --md-li-gap: 6.5px;
+  --md-li-p-gap: 0.5em;
+  --md-h-leading: 1.28;
+  --md-h-top: 1.45em;
+  --md-h-bottom: 0.45em;
+  --md-h4-size: 1.06em;
+  --md-h5-size: 1em;
+  --md-h6-size: 0.94em;
+  --md-quote-gap: 1em;
+  --md-quote-pad: 2px 0 2px 14px;
+  --md-hr-gap: 1.35em;
+  --md-code-size: 0.85em;
+  --md-block-gap: 0.95em;
+  --md-table-gap: 1em;
+}
 
 /* **The measure, and what is allowed past it.** A line of prose is comfortable
  * at 70–75 characters and unreadable at the 760px column's full 95; a table, a
  * code block and the steps fold are the opposite — they want every pixel there
  * is. So the measure is on the prose blocks and on nothing else.
  *
- * `ch` is the width of a `0`, which in this face is wider than an average
- * lowercase letter, so 62ch lands a little over 70 characters rather than at 62.
- * It is one figure and it is here. */
+ * `ch` is the width of a `0`, which in Figtree is ~1.35× an average lowercase
+ * letter, so 56ch lands right around 74–76 characters in Latte (and ~70 in
+ * system-ui Plain) rather than at 56. Completed thread replies wrap markdown
+ * inside `.tt-prose-content`, so both direct children (streaming / transcript)
+ * and `.tt-prose-content` children carry the measure. */
 .say.agent > p,
 .say.agent > ul,
 .say.agent > ol,
 .say.agent > blockquote,
+.say.agent > hr,
 .say.agent > h1,
 .say.agent > h2,
 .say.agent > h3,
 .say.agent > h4,
 .say.agent > h5,
 .say.agent > h6 {
-  max-width: 62ch;
+  max-width: 56ch;
+}
+.say.agent > .tt-prose-content > p,
+.say.agent > .tt-prose-content > ul,
+.say.agent > .tt-prose-content > ol,
+.say.agent > .tt-prose-content > blockquote,
+.say.agent > .tt-prose-content > hr,
+.say.agent > .tt-prose-content > h1,
+.say.agent > .tt-prose-content > h2,
+.say.agent > .tt-prose-content > h3,
+.say.agent > .tt-prose-content > h4,
+.say.agent > .tt-prose-content > h5,
+.say.agent > .tt-prose-content > h6 {
+  max-width: 56ch;
 }
 
 /* Keep the collapsed height in sync with MINE_MAX_PX. Fade the text with the bubble color so its rounded edge stays opaque. */
@@ -616,7 +657,7 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .say.user.clamped:has(> .tt-quote), .say.user.with-files.clamped { max-height:none; padding-bottom:0; }
 .say.user.with-files.clamped > .user-message-body { max-height:calc(var(--mine-max) - 18px); }
 .say.user.clamped::after {
-  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 4.05em;
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 4.35em;
   border-radius: 0 0 6px 20px; pointer-events: none;
   background: linear-gradient(to top, color-mix(in srgb, var(--paper-card) 98%, transparent), color-mix(in srgb, var(--paper-card) 90%, transparent) 35%, color-mix(in srgb, var(--paper-card) 45%, transparent) 75%, transparent);
 }
@@ -644,33 +685,36 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .md { white-space: normal; min-width: 0; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
-.md p { margin: 0 0 8px; }
+.md p { margin: 0 0 var(--md-p-gap, 8px); }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 {
-  font-family: inherit; font-weight: 700; line-height: 1.25; margin: 1.25em 0 .45em;
+  font-family: inherit; font-weight: 700; line-height: var(--md-h-leading, 1.25); margin: var(--md-h-top, 1.25em) 0 var(--md-h-bottom, .45em);
 }
 .md h1 { font-size: calc(var(--type-title) * 1.15); }
 .md h2 { font-size: var(--type-title); }
 .md h3 { font-size: calc(var(--type-title) * .85); }
-.md h4 { font-size: var(--type-lead); }
-.md h5 { font-size: 15px; }
-.md h6 { font-size: 15px; color: var(--paper-ink-3); }
-.md ul, .md ol { margin: 4px 0 8px; padding-left: 21px; }
-.md li { margin: 3px 0; }
-.md li > ul, .md li > ol { margin: 3px 0 0; }
-.md li > p { margin: 0 0 4px; }
+.md h4 { font-size: var(--md-h4-size, var(--type-lead)); }
+.md h5 { font-size: var(--md-h5-size, 15px); }
+.md h6 { font-size: var(--md-h6-size, 15px); color: var(--paper-ink-3); }
+.md ul, .md ol { margin: var(--md-list-top, 4px) 0 var(--md-list-bottom, 8px); padding-left: var(--md-list-indent, 21px); }
+.md li { margin: var(--md-li-gap, 3px) 0; }
+.md li > ul, .md li > ol { margin: var(--md-li-gap, 3px) 0 0; }
+.md li > p { margin: 0 0 var(--md-li-p-gap, 4px); }
+.md li > p:last-child { margin-bottom: 0; }
 .md blockquote {
-  margin: 8px 0; padding: 1px 0 1px 12px;
+  margin: var(--md-quote-gap, 8px) 0; padding: var(--md-quote-pad, 1px 0 1px 12px);
   border-left: 3px solid var(--paper-rule-strong); color: var(--paper-ink-2);
 }
-.md hr { border: 0; border-top: 1px solid var(--paper-rule-strong); margin: 10px 0; }
+.md blockquote > :first-child { margin-top: 0; }
+.md blockquote > :last-child { margin-bottom: 0; }
+.md hr { border: 0; border-top: 1px solid var(--paper-rule-strong); margin: var(--md-hr-gap, 10px) 0; }
 .md a { color: var(--paper-ink); text-decoration: underline; text-decoration-color:var(--signal-crema); text-underline-offset: 2px; overflow-wrap: anywhere; }
 .md code {
-  font-family: var(--font-mono); font-size: 13.5px;
+  font-family: var(--font-mono); font-size: var(--md-code-size, 13.5px);
   background: var(--paper-pane); border-radius: 6px; padding: 1px 5px; overflow-wrap: anywhere;
 }
 /* Let code scroll horizontally while vertical swipes continue through the thread. */
 .md pre {
-  margin: 8px 0; padding: 10px 12px; border-radius: 14px;
+  margin: var(--md-block-gap, 8px) 0; padding: 10px 12px; border-radius: 14px;
   background: var(--surface-code); color: var(--text-code);
   white-space: pre; overflow-x: auto; overflow-y: hidden; max-width: 100%;
   overscroll-behavior-x: contain;
@@ -684,8 +728,8 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
  * scroller, so it stays put while the block slides sideways under it. A pointer
  * finds it on hover; on touch, code blocks keep their bar while tables stay
  * uncluttered (copying the whole reply or selecting text still works). */
-.md .block { position: relative; margin: 8px 0; max-width: 100%; min-width: 0; }
-.md .table-frame { width: fit-content; min-width: min(100%, 44ch); max-width: 100%; margin: 12px 0; }
+.md .block { position: relative; margin: var(--md-block-gap, 8px) 0; max-width: 100%; min-width: 0; }
+.md .table-frame { width: fit-content; min-width: min(100%, 44ch); max-width: 100%; margin: var(--md-table-gap, 12px) 0; }
 .md .block > pre { margin: 0; }
 .md .block > .tablewrap { width: 100%; min-width: 0; margin: 0; }
 .copyblk {
@@ -733,7 +777,7 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
  * cannot fit. */
 .md .tablewrap {
   width: fit-content; min-width: min(100%, 44ch); max-width: 100%;
-  overflow-x: auto; overflow-y: hidden; margin: 12px 0;
+  overflow-x: auto; overflow-y: hidden; margin: var(--md-table-gap, 12px) 0;
   overscroll-behavior-x: contain;
 }
 .md .tablewrap:focus-visible { outline: 2px solid var(--signal-crema); outline-offset: 2px; border-radius: 4px; }
@@ -878,7 +922,14 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .toolrow .tool-content.clamped { max-height: 240px; overflow: hidden; mask-image: linear-gradient(var(--mask-opaque) 80%, transparent); }
 .toolrow .tool-input { color: var(--text-code-muted); line-height: 1.45; }
 .toolrow .tool-children { max-height: none; overflow: visible; white-space: normal; }
-.tool-children .say.agent { color: var(--text-code); }
+.tool-children .say.agent {
+  color: var(--text-code); font-size: 13.5px; line-height: 1.45;
+  --md-p-gap: 8px; --md-list-top: 4px; --md-list-bottom: 8px; --md-list-indent: 21px;
+  --md-li-gap: 3px; --md-li-p-gap: 4px; --md-h-leading: 1.25; --md-h-top: 1.25em;
+  --md-h-bottom: .45em; --md-h4-size: var(--type-lead); --md-h5-size: 15px; --md-h6-size: 15px;
+  --md-quote-gap: 8px; --md-quote-pad: 1px 0 1px 12px; --md-hr-gap: 10px;
+  --md-code-size: 12.5px; --md-block-gap: 8px; --md-table-gap: 10px;
+}
 .toolrow .tool-more { color: var(--text-code); padding: 8px 0 0; min-height: 44px; }
 .record-diff { flex-direction: column; align-items: stretch; }
 .diff-head { display: flex; align-items: center; gap: 8px; }
@@ -2354,7 +2405,7 @@ a.filelink { color: var(--paper-ink-2); text-decoration: underline; cursor: poin
 .md .md-propval { color: var(--paper-ink); min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .md .md-propempty { color: var(--paper-ink-3); }
 .md .md-chip { display: inline-flex; align-items: center; padding: 1px 9px; border-radius: 999px; background: var(--paper-card); font-size: 12.5px; }
-.md li.task { list-style: none; margin-left: -21px; display: flex; gap: 8px; align-items: flex-start; }
+.md li.task { list-style: none; margin-left: calc(var(--md-list-indent, 21px) * -1); display: flex; gap: 8px; align-items: flex-start; }
 .md li.task > .md-taskbody { flex: 1; min-width: 0; }
 .md li.task.done > .md-taskbody { color: var(--paper-ink-3); text-decoration: line-through; text-decoration-color: var(--paper-ink-3); }
 .md .md-task { appearance:none; position:relative; flex:none; width:44px; height:44px; margin:0; border:0; background:transparent; cursor:pointer; }
