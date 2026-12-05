@@ -167,7 +167,8 @@ def _verdict(record: dict) -> str:
 SILENT = ("Nobody is in a conversation and nothing has been posted anywhere. "
           "Read the receipt if you need it and do what it calls for. If "
           f"{lc.OWNER_NAME} needs to hear of it, tell him by the ordinary "
-          "routes, in your own words; if not, stop without writing anything.")
+          "routes, in your own words; if not, stop without writing anything "
+          "(or reply with only NO_REPLY).")
 
 
 def lane_words(lane: str | None) -> str:

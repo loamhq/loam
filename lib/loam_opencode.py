@@ -1402,6 +1402,8 @@ class Translator:
         self._last_text: str = ""
         self._error: str | None = None
         self._aborted: bool = False
+        self._stale_idle_kind: str | None = None
+        self._saw_turn_activity: bool = False
 
     def reset_turn(self, model: str | None = None) -> list[dict]:
         """Begin a new root turn on the same OpenCode session."""
@@ -1409,6 +1411,7 @@ class Translator:
             self.model = model
         self.done = False
         self.turn_started = True
+        self._saw_turn_activity = False
         self._started_at = time.monotonic()
         self._init_emitted = True
         self._part_text.clear()
@@ -1498,6 +1501,13 @@ class Translator:
             return []
 
         if not self.turn_started or self.done:
+            if kind == "session.idle" and props.get("sessionID") == self.root_session_id:
+                if self._stale_idle_kind == "session.idle":
+                    self._stale_idle_kind = None
+            elif kind == "session.status" and props.get("sessionID") == self.root_session_id:
+                status = props.get("status") if isinstance(props.get("status"), dict) else {}
+                if status.get("type") == "idle" and self._stale_idle_kind == "session.status":
+                    self._stale_idle_kind = None
             return []
 
         if kind == "message.updated":
@@ -1505,6 +1515,8 @@ class Translator:
             sid = info.get("sessionID") or props.get("sessionID")
             if not self._belongs_to_tree(sid):
                 return []
+            self._saw_turn_activity = True
+            self._stale_idle_kind = None
             mid = info.get("id")
             role = info.get("role")
             if isinstance(mid, str) and isinstance(role, str):
@@ -1531,6 +1543,8 @@ class Translator:
             sid = props.get("sessionID")
             if sid != self.root_session_id:
                 return []
+            self._saw_turn_activity = True
+            self._stale_idle_kind = None
             mid = props.get("messageID")
             if mid and self._msg_roles.get(mid) == "user":
                 return []
@@ -1562,6 +1576,8 @@ class Translator:
             sid = part.get("sessionID") or props.get("sessionID")
             if not self._belongs_to_tree(sid):
                 return []
+            self._saw_turn_activity = True
+            self._stale_idle_kind = None
             mid = part.get("messageID")
             if mid and self._msg_roles.get(mid) == "user":
                 return []
@@ -1675,6 +1691,8 @@ class Translator:
             sid = props.get("sessionID")
             if sid and sid != self.root_session_id:
                 return []
+            self._saw_turn_activity = True
+            self._stale_idle_kind = None
             err = props.get("error") if isinstance(props.get("error"), dict) else {}
             name = str(err.get("name") or "")
             data = err.get("data") if isinstance(err.get("data"), dict) else {}
@@ -1688,14 +1706,25 @@ class Translator:
         if kind == "session.idle":
             sid = props.get("sessionID")
             if sid == self.root_session_id:
+                if self._stale_idle_kind == "session.idle" and not self._saw_turn_activity:
+                    self._stale_idle_kind = None
+                    return []
+                self._stale_idle_kind = "session.status"
                 return self.finish()
             return []
 
         if kind == "session.status":
             sid = props.get("sessionID")
             status = props.get("status") if isinstance(props.get("status"), dict) else {}
-            if sid == self.root_session_id and status.get("type") == "idle":
-                return self.finish()
+            if sid == self.root_session_id:
+                if status.get("type") == "idle":
+                    if self._stale_idle_kind == "session.status" and not self._saw_turn_activity:
+                        self._stale_idle_kind = None
+                        return []
+                    self._stale_idle_kind = "session.idle"
+                    return self.finish()
+                self._saw_turn_activity = True
+                self._stale_idle_kind = None
             return []
 
         return []

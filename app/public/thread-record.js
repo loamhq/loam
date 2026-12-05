@@ -327,6 +327,7 @@ export function withMarks(messages, marks) {
       ...(mark.resets_at ? { resets_at: mark.resets_at } : {}),
       ...(mark.error ? { error: mark.error } : {}),
       ...(mark.message_id ? { message_id: mark.message_id } : {}),
+      ...(mark.source ? { failureSource: mark.source } : {}),
       ...(mark.retryable ? { retryable: true } : {}),
     })
   }
