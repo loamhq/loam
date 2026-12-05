@@ -202,3 +202,72 @@ test('providerLimitNotice shows a quiet pre-send line only while an account limi
   }
   assert.equal(providerLimitNotice(agyBucketOnly, { now }), null)
 })
+
+test('non-owner failure marks (background job receipts and internal wakeups) never claim the owner message failed', () => {
+  const providers = [
+    { id: 'antigravity', name: 'Gemini', connected: true, sign_in: { label: 'Sign in with Google' } },
+  ]
+  const o = open()
+  o.messages = [{ id: 'm1', author: 'owner', kind: 'message', text: 'Earlier message', at: '2026-12-04T19:50:00Z' }]
+  applyThreadEvent(o, {
+    type: 'turn.mark',
+    persona: 'ada',
+    text: "Ada's background job update failed: upstream protocol error",
+    at: '2026-12-04T19:56:18Z',
+    kind: 'provider_error',
+    source: 'job',
+    provider: 'antigravity',
+    error: 'upstream protocol error',
+  })
+  const drawn = withMarks(o.messages, o.marks)
+  assert.equal(drawn[1].failureSource, 'job')
+
+  const jobErr = failedTurnInfo(drawn[1], { agentName: () => 'Ada', providers })
+  assert.equal(jobErr.kind, 'failed')
+  assert.equal(jobErr.summary, 'Ada couldn’t process a background job update on Gemini.')
+  assert.doesNotMatch(jobErr.note, /Your message is saved|Send your message again/i)
+  assert.match(jobErr.note, /Your messages aren’t affected/)
+  assert.equal(jobErr.retryable, false)
+
+  const bgLimit = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'limit', failureSource: 'background', engine: 'antigravity',
+    resets_at: '2026-12-05T10:34:10Z',
+    text: "Ada's background update failed: usage limit reached",
+    error: 'usage limit reached',
+  }, {
+    agentName: () => 'Ada',
+    providers,
+    now: Date.parse('2026-12-05T06:48:05Z'),
+    timeContext: { locale: 'en-US', timeZone: 'America/New_York' },
+  })
+  assert.equal(bgLimit.kind, 'limit')
+  assert.doesNotMatch(bgLimit.note, /Your message is saved/i)
+  assert.match(bgLimit.note, /Your messages aren’t affected/)
+  assert.equal(bgLimit.retryable, false)
+
+  const bgOverload = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'provider_error', failureSource: 'job', engine: 'antigravity',
+    text: "Ada's background job update failed: HTTP 529 overloaded",
+    error: 'HTTP 529 overloaded',
+  }, { agentName: () => 'Ada', providers })
+  assert.match(bgOverload.summary, /background job update/)
+  assert.doesNotMatch(bgOverload.note, /Your message is saved/i)
+
+  const bgFallback = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    text: "Ada's background job update failed: process crashed",
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(bgFallback.summary, 'Ada’s background job update didn’t finish.')
+  assert.doesNotMatch(bgFallback.note, /Send your message again|Your message is saved/i)
+  assert.equal(bgFallback.retryable, false)
+
+  const mentionErr = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'provider_error', failureSource: 'mention', engine: 'antigravity',
+    text: "Ada's turn failed: upstream error",
+    error: 'upstream error',
+  }, { agentName: () => 'Ada', providers })
+  assert.doesNotMatch(mentionErr.note, /Your message is saved/i)
+})

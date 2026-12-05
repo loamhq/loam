@@ -847,11 +847,19 @@ class Session:
                        *, steer: bool = False) -> int | None:
         """Repeat callers join the same write, even if its first caller left."""
         task = self._dispatches.get(dispatch_id)
+        if task is not None and task.done() and (task.cancelled() or task.exception() is not None):
+            self._dispatches.pop(dispatch_id, None)
+            task = None
         if task is None:
             send = self.steer if steer else self.send_message
             task = asyncio.create_task(send(text, attachments, dispatch_id=dispatch_id))
             self._dispatches[dispatch_id] = task
-        return await asyncio.shield(task)
+        try:
+            return await asyncio.shield(task)
+        except BaseException:
+            if task.done() and self._dispatches.get(dispatch_id) is task:
+                self._dispatches.pop(dispatch_id, None)
+            raise
 
     def _not_running_error(self) -> BrokerError:
         if self._stop_reason in RECLAIM_REASONS:
@@ -1577,10 +1585,11 @@ class Session:
     # usage can include models that did not answer.
     _turn_model: str | None = None
 
-    async def _pump_stderr(self) -> None:
-        assert self.proc is not None and self.proc.stderr is not None
+    async def _pump_stderr(self, proc=None) -> None:
+        proc = proc or self.proc
+        assert proc is not None and proc.stderr is not None
         while True:
-            line = await self.proc.stderr.readline()
+            line = await proc.stderr.readline()
             if not line:
                 break
             text = line.decode("utf-8", "replace").rstrip()
@@ -2732,6 +2741,11 @@ class CodexSession(Session):
         sentence, so the page shows the refusal where the answer would be."""
         if self.proc is None or self.state != "running" or self._stop_requested:
             raise self._not_running_error()
+        if self._turn_active or self._root_turn_active:
+            raise BrokerError(409, f"session {self.id} has a turn in flight",
+                              {"in_flight": True})
+        self._turn_active = True
+        self._root_turn_active = True
         attachments = attachments or []
         event = {"type": "broker.user_message", "session_id": self.id,
                  "text": text}
@@ -2739,7 +2753,12 @@ class CodexSession(Session):
             event["dispatch_id"] = dispatch_id
         if attachments:
             event["attachments"] = attachments
-        await self.emit(event)
+        try:
+            await self.emit(event)
+        except (OSError, asyncio.CancelledError):
+            self._turn_active = False
+            self._root_turn_active = False
+            raise
         lines = [self._timed(text)] if text or self.tell_time else []
         images = []
         if attachments:
@@ -2760,8 +2779,6 @@ class CodexSession(Session):
         self.last_activity = time.time()
         self._reset_hold_state()
         self._active_subagents.clear()
-        self._turn_active = True
-        self._root_turn_active = True
         if self.title is None:
             self.title = first_words(
                 text or (f"Attached {attachments[0]['name']}"
@@ -2889,10 +2906,13 @@ class AntigravitySession(Session):
     has no resident process.
     """
 
+    TURN_EXIT_GRACE_S = 5.0
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.provider = "antigravity"
         self._agy = agy.Translator(self.id)
+        self._turn_task: asyncio.Task | None = None
 
     def is_live(self) -> bool:
         return (self.state == "running" and not self._stop_requested
@@ -2915,6 +2935,7 @@ class AntigravitySession(Session):
         self._stop_reason = None
         self._stopping_event = None
         self._turn_active = False
+        self._turn_task = None
         self._clear_background()
         self.last_activity = time.time()
         self._process_cost = None
@@ -2936,8 +2957,11 @@ class AntigravitySession(Session):
                            dispatch_id: str | None = None) -> int:
         if self.state != "running" or self._stop_requested:
             raise self._not_running_error()
-        if self._turn_active or (self.proc is not None and self.proc.returncode is None):
-            raise BrokerError(409, f"session {self.id} has a turn in flight")
+        if (self._turn_active
+                or (self.proc is not None and self.proc.returncode is None)
+                or (self._turn_task is not None and not self._turn_task.done())):
+            raise BrokerError(409, f"session {self.id} has a turn in flight",
+                              {"in_flight": True})
         self._turn_active = True
         attachments = attachments or []
         event = {"type": "broker.user_message", "session_id": self.id,
@@ -3013,13 +3037,17 @@ class AntigravitySession(Session):
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env=env, start_new_session=True, limit=16 * 1024 * 1024)
         except OSError as exc:
+            self.proc = None
             if previews is not None:
                 previews.cleanup()
             await Session._handle(self, self._agy.result(
                 {"status": "ERROR", "error": f"Antigravity could not start its turn: {exc}"}))
             return event["seq"]
-        asyncio.create_task(self._pump_turn(previews))
-        asyncio.create_task(self._pump_stderr())
+        proc = self.proc
+        translator = self._agy
+        self._turn_task = asyncio.create_task(self._pump_turn(proc, translator, previews))
+        self.stdout_task = self._turn_task
+        asyncio.create_task(self._pump_stderr(proc))
         return event["seq"]
 
     def _conversation_poisoned(self, conversation: str | None) -> bool:
@@ -3035,10 +3063,54 @@ class AntigravitySession(Session):
                 return True
         return False
 
-    async def _pump_turn(self, previews) -> None:
+    async def _pump_turn(self, proc, translator, previews) -> None:
+        pending_result = None
         try:
-            await self._pump_stdout()
+            assert proc.stdout is not None
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text:
+                    continue
+                try:
+                    obj = json.loads(text)
+                except json.JSONDecodeError:
+                    await self.emit({"type": "broker.exit",
+                                     "error": "unparsable line from the CLI",
+                                     "raw": text[:2000]})
+                    continue
+                try:
+                    if obj.get("type") == "broker.exit":
+                        await Session._handle(self, obj)
+                        continue
+                    for event in translator.feed(obj):
+                        if event.get("type") == "result":
+                            if (translator.conversation_id
+                                    and self.thread_id != translator.conversation_id):
+                                self.thread_id = translator.conversation_id
+                            pending_result = event
+                            break
+                        await Session._handle(self, event)
+                except OSError as exc:
+                    print(f"pump: {self.id[:8]}: {exc}", file=sys.stderr,
+                          flush=True)
+                    if self._unsaved is None:
+                        self._unsaved = _not_saved_reason(exc)
+                if pending_result is not None:
+                    break
+            await self._reap_turn(proc, translator, pending_result)
         finally:
+            if self.proc is proc:
+                self.proc = None
+            cur = asyncio.current_task()
+            if self._turn_task is cur:
+                self._turn_task = None
+            if self.stdout_task is cur:
+                self.stdout_task = None
+            if self._agy is translator and self._turn_active:
+                self._turn_active = False
             if previews is not None:
                 previews.cleanup()
 
@@ -3052,24 +3124,56 @@ class AntigravitySession(Session):
                 self.thread_id = self._agy.conversation_id
             await Session._handle(self, event)
 
-    async def _reap(self) -> None:
-        """A turn's process ended. The session does not: the next message
-        is the next process. A process that ended with no ``result`` closes
-        the turn as a failed one."""
-        assert self.proc is not None
-        pid = getattr(self.proc, "pid", None)
-        code = await self.proc.wait()
+    async def _reap_turn(self, proc, translator, pending_result: dict | None) -> None:
+        """Wait for a turn's process to exit before emitting its ``result``.
+
+        Holding ``result`` until ``proc`` exits and ``self.proc`` is cleared
+        guarantees the session is idle and ready for a back-to-back queued
+        turn the instant subscribers receive ``result``."""
+        pid = getattr(proc, "pid", None)
+        if pending_result is not None:
+            try:
+                async with asyncio.timeout(self.TURN_EXIT_GRACE_S):
+                    code = await proc.wait()
+            except TimeoutError:
+                if proc.returncode is None:
+                    codex.kill_group(proc.pid, signal.SIGTERM)
+                    try:
+                        async with asyncio.timeout(5.0):
+                            code = await proc.wait()
+                    except TimeoutError:
+                        if proc.returncode is None:
+                            codex.kill_group(proc.pid)
+                        code = await proc.wait()
+                else:
+                    code = proc.returncode
+        else:
+            code = await proc.wait()
         if not self._stop_requested and self.on_unexpected_exit is not None:
             try:
                 self.on_unexpected_exit(self, code, pid)
             except Exception:  # noqa: BLE001
                 pass
-        if not self._agy.done:
-            await Session._handle(self, self._agy.result(
+        if self.proc is proc:
+            self.proc = None
+        cur = asyncio.current_task()
+        if self._turn_task is cur:
+            self._turn_task = None
+        if self.stdout_task is cur:
+            self.stdout_task = None
+        final_result = pending_result
+        if final_result is None and not translator.done:
+            final_result = translator.result(
                 {"status": "INTERRUPTED" if self._stop_requested else "ERROR",
-                 "error": f"agy exited {code} before its result"}))
-        self._turn_active = False
-        self.save()
+                 "error": f"agy exited {code} before its result"})
+        if final_result is not None:
+            if (translator.conversation_id
+                    and self.thread_id != translator.conversation_id):
+                self.thread_id = translator.conversation_id
+            await Session._handle(self, final_result)
+        else:
+            self._turn_active = False
+            self.save()
 
     async def stop(self, reason: str | None = None) -> None:
         if self._stopping_event is not None:
@@ -3081,13 +3185,21 @@ class AntigravitySession(Session):
         self._stop_reason = reason
         self._stopping_event = asyncio.Event()
         try:
-            if self.proc is not None and self.proc.returncode is None:
-                codex.kill_group(self.proc.pid, signal.SIGTERM)
+            proc = self.proc
+            if proc is not None and proc.returncode is None:
+                codex.kill_group(proc.pid, signal.SIGTERM)
                 try:
                     async with asyncio.timeout(10):   # not wait_for: gh-86296
-                        await self.proc.wait()
+                        await proc.wait()
                 except TimeoutError:
-                    codex.kill_group(self.proc.pid)
+                    codex.kill_group(proc.pid)
+            turn_task = self._turn_task
+            if turn_task is not None and not turn_task.done():
+                try:
+                    async with asyncio.timeout(5):
+                        await turn_task
+                except (TimeoutError, asyncio.CancelledError):
+                    pass
             await self.close_pending("ended")
             self.state = "exited"
             self._clear_background()
@@ -3455,9 +3567,9 @@ class OpenCodeSession(Session):
                 return
 
         for event in self._oc.feed(obj):
+            model = self._oc.model or ""
             await Session._handle(self, event)
             if event.get("type") == "result":
-                model = self._oc.model or ""
                 if model.startswith("fireworks-ai/") and event.get("usage"):
                     try:
                         await asyncio.to_thread(
@@ -3511,7 +3623,9 @@ class OpenCodeSession(Session):
         if self.proc is None or self.state != "running" or self._stop_requested:
             raise self._not_running_error()
         if self._turn_active:
-            raise BrokerError(409, f"session {self.id} has a turn in flight")
+            raise BrokerError(409, f"session {self.id} has a turn in flight",
+                              {"in_flight": True})
+        self._turn_active = True
         attachments = attachments or []
         event = {"type": "broker.user_message", "session_id": self.id,
                  "text": text}
@@ -3519,36 +3633,39 @@ class OpenCodeSession(Session):
             event["dispatch_id"] = dispatch_id
         if attachments:
             event["attachments"] = attachments
-        await self.emit(event)
+        try:
+            await self.emit(event)
 
-        lines = [self._timed(text)] if text or self.tell_time else []
-        file_parts: list[dict] = []
-        if attachments:
-            lines.append("Attached to this message (files on disk):")
-            for item in attachments:
-                lines.append(f"- {item['path']} ({item['type']}, "
-                             f"{human_size(item['size'])})")
-                if (item["type"] in cfg.INLINE_IMAGE_TYPES
-                        and item["size"] <= cfg.INLINE_IMAGE_MAX_BYTES):
-                    try:
-                        raw = await asyncio.to_thread(Path(item["path"]).read_bytes)
-                        b64 = base64.b64encode(raw).decode("ascii")
-                        file_parts.append({
-                            "type": "file",
-                            "mime": item["type"],
-                            "filename": item.get("name") or Path(item["path"]).name,
-                            "url": f"data:{item['type']};base64,{b64}",
-                        })
-                    except OSError:
-                        pass
+            lines = [self._timed(text)] if text or self.tell_time else []
+            file_parts: list[dict] = []
+            if attachments:
+                lines.append("Attached to this message (files on disk):")
+                for item in attachments:
+                    lines.append(f"- {item['path']} ({item['type']}, "
+                                 f"{human_size(item['size'])})")
+                    if (item["type"] in cfg.INLINE_IMAGE_TYPES
+                            and item["size"] <= cfg.INLINE_IMAGE_MAX_BYTES):
+                        try:
+                            raw = await asyncio.to_thread(Path(item["path"]).read_bytes)
+                            b64 = base64.b64encode(raw).decode("ascii")
+                            file_parts.append({
+                                "type": "file",
+                                "mime": item["type"],
+                                "filename": item.get("name") or Path(item["path"]).name,
+                                "url": f"data:{item['type']};base64,{b64}",
+                            })
+                        except OSError:
+                            pass
 
-        self.last_activity = time.time()
-        self._turn_active = True
-        if self.title is None:
-            self.title = first_words(
-                text or (f"Attached {attachments[0]['name']}"
-                         if attachments else ""))
-        self.save()
+            self.last_activity = time.time()
+            if self.title is None:
+                self.title = first_words(
+                    text or (f"Attached {attachments[0]['name']}"
+                             if attachments else ""))
+            self.save()
+        except BaseException:
+            self._turn_active = False
+            raise
 
         split = opencode.split_model(self.model)
         if split is None:
@@ -3576,6 +3693,9 @@ class OpenCodeSession(Session):
         except BrokerError as exc:
             for ev in self._oc.finish(error=exc.message):
                 await Session._handle(self, ev)
+        except BaseException:
+            self._turn_active = False
+            raise
         return event["seq"]
 
     async def set_choices(self, changes: dict) -> list[str]:

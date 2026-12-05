@@ -180,6 +180,8 @@ def step_label(block: dict) -> str:
 # raced an arriving turn before any reply or tool step ran.
 RECLAIM_RETRIES = 3
 FRESH_RETRIES = 1
+IN_FLIGHT_DELAYS = (0.25, 0.5, 1.0, 1.5, 2.0, 2.0)
+SILENT_REPLY_TOKEN = "NO_REPLY"
 
 
 class _Reclaimed(Exception):
@@ -193,6 +195,15 @@ class _Reclaimed(Exception):
 class _RetryFresh(Exception):
     """A provider turn failed on a stale/broken conversation before replying;
     retry once on a fresh session carrying the thread summary and recent window."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _TurnInFlight(Exception):
+    """The session host reported a transient in-flight turn during back-to-back
+    queued dispatch; keep the durable input and retry after a short pause."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -240,6 +251,7 @@ class Turn:
         self.reclaim_recorded = False
         self.fresh_retries = 0
         self.force_fresh = False
+        self.in_flight_retries = 0
         # Words for this persona alone, after the thread in its prompt
         # (2026-11-12): a job's receipt the persona is to read
         # (`ThreadEngine.deliver_job`). Never posted in the thread.
@@ -451,6 +463,29 @@ def _turn_message_id(reason: str | None) -> str | None:
     return None
 
 
+def _turn_failure_source(reason: str | None) -> str | None:
+    """Classify non-owner turn triggers so failure marks stay honest about what failed."""
+    raw = str(reason or "")
+    if raw.startswith("job:"):
+        return "job"
+    if raw == "notification" or raw.startswith("unkept-image:"):
+        return "background"
+    if raw in ("mention", "post"):
+        return "mention"
+    return None
+
+
+def _is_in_flight_error(exc: Exception) -> bool:
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict) and detail.get("in_flight") is True:
+        return True
+    if getattr(exc, "status", None) == 409:
+        msg = str(getattr(exc, "message", None) or exc).lower()
+        if "has a turn in flight" in msg:
+            return True
+    return False
+
+
 def _status_is_limited(status) -> bool:
     if not isinstance(status, str):
         return False
@@ -604,6 +639,7 @@ def classify_turn_failure(
     stored_usage: dict | None = None,
     message_id: str | None = None,
     retryable: bool = False,
+    source: str | None = None,
     now: float | None = None,
 ) -> dict:
     """Classify a failed turn into structured mark metadata plus a plain fallback line."""
@@ -627,6 +663,10 @@ def classify_turn_failure(
             resets_at = _pick_reset_iso(stored_usage, now=at_now, require_future=True)
         plan = _plan_from_usage(rate_limit) or _plan_from_usage(stored_usage)
 
+    # Background wakeups (job receipts, internal follow-ups) have no owner
+    # thread message to resend through /retry.
+    effective_retryable = retryable and (source not in ("job", "background") or bool(message_id))
+
     extra: dict = {
         "kind": kind,
         "provider": engine,
@@ -634,16 +674,33 @@ def classify_turn_failure(
         "plan": plan,
         "resets_at": resets_at,
         "message_id": message_id,
-        "retryable": True if retryable else None,
+        "source": source,
+        "retryable": True if effective_retryable else None,
     }
     extra = {k: v for k, v in extra.items() if v is not None}
-    text = f"{threads.display(persona)}'s turn failed: {raw}"
+    who = threads.display(persona)
+    if source == "job":
+        text = f"{who}'s background job update failed: {raw}"
+    elif source == "background":
+        text = f"{who}'s background update failed: {raw}"
+    else:
+        text = f"{who}'s turn failed: {raw}"
     return {"kind": kind, "text": text, "error": raw, "extra": extra}
 
 
 def quiet_turn(turn: "Turn") -> bool:
     """A silent turn triggered by a job result has no thread message to post."""
     return str(getattr(turn, "reason", "")).startswith("job:")
+
+
+def is_silent_reply(turn: "Turn", text: str) -> bool:
+    """True when a quiet turn used the explicit no-reply sentinel instead of empty output."""
+    return quiet_turn(turn) and text.strip() == SILENT_REPLY_TOKEN
+
+
+def _spoken_for_turn(turn: "Turn", reply: "Reply") -> str:
+    text = reply.spoken()
+    return "" if is_silent_reply(turn, text) else text
 
 
 def working_now(session) -> bool:
@@ -1882,6 +1939,39 @@ class ThreadEngine:
                 retry_turns.append(t)
             if retry_turns and not getattr(self.broker, "stopping", False):
                 self._unclaim(key, retry_turns)
+        except _TurnInFlight as exc:
+            # The session host was still clearing the previous turn's teardown.
+            # Keep the durable input(s) at the head of the queue and retry once
+            # the host finishes settling instead of dropping the queued input.
+            turn.settle = False
+            attempt = turn.in_flight_retries + 1
+            delay = IN_FLIGHT_DELAYS[min(turn.in_flight_retries, len(IN_FLIGHT_DELAYS) - 1)]
+            steps.log(f"{thread_id} {turn.persona}: session still finishing previous "
+                      f"turn ({exc.reason}); retrying dispatch ({attempt}/{len(IN_FLIGHT_DELAYS)})")
+            if not getattr(self.broker, "stopping", False):
+                await asyncio.sleep(delay)
+            retry_turns: list[Turn] = []
+            if turn.input_id:
+                ids = [turn.input_id, *turn.carried]
+                inputs.keep(thread_id, turn.persona, ids)
+                by_id = {e["id"]: e for e in inputs.items(*key)}
+                for idx, iid in enumerate(ids):
+                    item = by_id.get(iid)
+                    if item is not None:
+                        t = Turn.of_entry(*key, item)
+                        t.held = turn.held
+                        t.in_flight_retries = attempt
+                        retry_turns.append(t)
+            else:
+                t = Turn(turn.thread_id, turn.persona, turn.chain, turn.reason,
+                         model=turn.model, attachments=list(turn.attachments),
+                         note=turn.note, briefed_at=turn.briefed_at,
+                         auto_title=turn.auto_title)
+                t.held = turn.held
+                t.in_flight_retries = attempt
+                retry_turns.append(t)
+            if retry_turns and not getattr(self.broker, "stopping", False):
+                self._unclaim(key, retry_turns)
         except OSError as exc:
             if not turn.dispatch and not getattr(self.broker, "remote", False):
                 self._record_turn_retried(turn, "failed")
@@ -1892,6 +1982,7 @@ class ThreadEngine:
                     stored_usage=_stored_provider_usage(active_engine),
                     message_id=_turn_message_id(turn.reason),
                     retryable=not turn.posted,
+                    source=_turn_failure_source(turn.reason),
                 )
                 self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
                 return
@@ -1930,6 +2021,7 @@ class ThreadEngine:
                     stored_usage=_stored_provider_usage(active_engine),
                     message_id=_turn_message_id(turn.reason),
                     retryable=not turn.posted,
+                    source=_turn_failure_source(turn.reason),
                 )
                 self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
         finally:
@@ -2467,7 +2559,7 @@ class ThreadEngine:
             on to the reply that does say something, or, when none comes,
             into the full record alone (the end of ``run_turn``)."""
             nonlocal reply, has_real_output
-            if not reply.spoken():
+            if not _spoken_for_turn(turn, reply):
                 if reply.did and more:
                     steps.COUNTS["carried"] += 1
                     steps.log(f"{turn.thread_id} {turn.persona}: a harness turn said "
@@ -2513,6 +2605,10 @@ class ThreadEngine:
                         raise _Reclaimed(reclaimed) from exc
                     self._record_turn_retried(turn, "exhausted", session=session,
                                               provider=engine, reason=reclaimed)
+                if (_is_in_flight_error(exc)
+                        and not getattr(self.broker, "stopping", False)
+                        and turn.in_flight_retries < len(IN_FLIGHT_DELAYS)):
+                    raise _TurnInFlight(str(getattr(exc, "message", None) or exc)) from exc
                 raise
             # The once-only mark, with no await between the send and it.
             turn.sent = True
@@ -2765,7 +2861,7 @@ class ThreadEngine:
         failure = None
         if not ended_by and (
             result_error is not None
-            or (provider_error and not posted and not reply.spoken())
+            or (provider_error and not posted and not _spoken_for_turn(turn, reply))
             or (synthetic_error and not posted and not has_real_output)
         ):
             failure = classify_turn_failure(
@@ -2778,12 +2874,13 @@ class ThreadEngine:
                 synthetic_text=synthetic_text,
                 stored_usage=_stored_provider_usage(engine),
                 message_id=_turn_message_id(turn.reason),
-                retryable=not posted and not reply.spoken(),
+                retryable=not posted and not _spoken_for_turn(turn, reply),
+                source=_turn_failure_source(turn.reason),
             )
         through = turn.read_through or through
         seen = through
         if (ended in ("exit", "closed") or failure is not None) \
-                and not posted and not reply.spoken() \
+                and not posted and not _spoken_for_turn(turn, reply) \
                 and not ended_by:
             seen = (kept or {}).get("through") or "m0"
             if (ended == "exit" and exit_reason in RECLAIM_REASONS
@@ -2817,7 +2914,7 @@ class ThreadEngine:
             # Its words were posted at its `result`; what it waits on is the
             # next turn's to hear, on the same session (2026-11-10). No
             # system line, no after-result watch: the next turn is starting.
-            if reply.spoken():
+            if _spoken_for_turn(turn, reply):
                 posted.append(self.post_reply(turn, session, reply, engine, model,
                                               "handed", effort=effort))
             elif reply.did:
@@ -2838,7 +2935,7 @@ class ThreadEngine:
             # Ended from the app (2026-11-10): what it said stays, nothing
             # pretends it was a reply, no mention in it starts a turn, and
             # one quiet line says who ended it.
-            if reply.spoken():
+            if _spoken_for_turn(turn, reply):
                 self.post_reply(turn, session, reply, engine, model, "ended",
                                 mentions=False, effort=effort)
             else:
@@ -2849,7 +2946,7 @@ class ThreadEngine:
             return None
         if ended in ("exit", "closed") and getattr(self.broker, "stopping", False):
             ended = "stopping"
-        if reply.spoken():
+        if _spoken_for_turn(turn, reply):
             posted.append(self.post_reply(turn, session, reply, engine, model,
                                           ended or "result", effort=effort))
         else:
@@ -3504,8 +3601,14 @@ class ThreadEngine:
         return text, extra, did, found
 
     def shown_draft(self, turn: Turn, reply: "Reply") -> dict | None:
-        """Withhold an incomplete leading title tag or reply marker. Stream a valid target as reply_to and only the newly visible text as the delta."""
+        """Withhold an incomplete leading title tag, reply marker, or quiet-turn NO_REPLY sentinel. Stream a valid target as reply_to and only the newly visible text as the delta."""
         draft = reply.draft
+        if quiet_turn(turn):
+            stripped = draft.lstrip()
+            if (not stripped
+                    or SILENT_REPLY_TOKEN.startswith(stripped)
+                    or stripped.rstrip() == SILENT_REPLY_TOKEN):
+                return None
         if turn.auto_title:
             draft, holding = threads.streamed_without_title(draft)
             if (holding and not draft) or (not draft and not reply.shown):

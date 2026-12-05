@@ -401,5 +401,5 @@ def handoff_text(record: dict, title: str | None = None) -> str:
             f"{verdict_line(result)}. Landing: {status_words(result)}. "
             f"Read the receipt if you need it. Tell {lc.OWNER_NAME} only what they "
             f"need to hear, in your own words and without the receipt's ids or "
-            f"paths; if nothing, end your turn without writing anything and "
-            f"nothing is posted.]")
+            f"paths; if nothing, end your turn without writing anything (or reply "
+            f"with only NO_REPLY) and nothing is posted.]")

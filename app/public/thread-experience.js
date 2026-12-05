@@ -290,14 +290,19 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   if (!message || message.streaming) return null
   let agent, raw, engine = message.engine ?? null
   const explicitKind = message.failureKind ?? null
+  let source = message.failureSource ?? null
   if (message.kind === 'system') {
     if (message.text === 'Connect a provider in Settings › Connections to start a reply.') {
       return { kind: 'setup', summary: message.text, note: null, raw: message.text, action: 'providers', canSwitchModel: false, retryable: false }
     }
-    const m = /^(.+?)['’]s turn failed:\s*([\s\S]+)$/.exec(String(message.text ?? '').trim())
+    const m = /^(.+?)['’]s (turn|background job update|background update) failed:\s*([\s\S]+)$/.exec(String(message.text ?? '').trim())
     if (!m && !explicitKind) return null
     agent = m ? m[1].trim() : (message.persona ? agentName(message.persona) : 'The agent')
-    raw = (typeof message.error === 'string' && message.error.trim()) || (m ? m[2].trim() : String(message.text ?? '').trim())
+    if (!source && m) {
+      if (m[2] === 'background job update') source = 'job'
+      else if (m[2] === 'background update') source = 'background'
+    }
+    raw = (typeof message.error === 'string' && message.error.trim()) || (m ? m[3].trim() : String(message.text ?? '').trim())
     engine ??= engineOf(agent)
   } else {
     const text = String(message.text ?? '').trim()
@@ -320,7 +325,9 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     : loginPlan
   const plan = prettyPlan(message.plan ?? providerRow?.usage?.planType ?? providerRow?.usage?.subscription_type ?? usableLoginPlan ?? null, provider)
   const hasOtherProvider = providers.some((p) => p.connected && p.id && p.id !== engine)
-  const retryable = Boolean(message.retryable && message.persona)
+  const isBackground = source === 'job' || source === 'background'
+  const what = source === 'job' ? 'background job update' : 'background update'
+  const retryable = Boolean(message.retryable && message.persona && !isBackground)
   const reach = provider ? `${agent} couldn’t reach ${provider}.` : `${agent} couldn’t reach their AI provider.`
 
   if (explicitKind === 'signin' || (!explicitKind && AUTH_ERROR_RE.test(raw))) {
@@ -336,15 +343,25 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     const summary = `You’ve reached the usage limit on ${target}.`
     let note
     if (reset?.passed) {
-      note = 'The limit should have reset — you can try again now.'
+      note = isBackground
+        ? 'The limit should have reset — you can continue now.'
+        : 'The limit should have reset — you can try again now.'
     } else if (reset?.text) {
       note = hasOtherProvider
         ? `Resets ${reset.text}. Wait until then, or choose another model for this chat to continue now.`
-        : `Resets ${reset.text}. Your message is saved — try again once it resets.`
+        : isBackground
+          ? `Resets ${reset.text}. Your messages aren’t affected — nothing needs resending.`
+          : source === 'mention'
+            ? `Resets ${reset.text}. Wait until then to continue.`
+            : `Resets ${reset.text}. Your message is saved — try again once it resets.`
     } else {
       note = hasOtherProvider
         ? 'Wait for your quota to reset, or choose another model for this chat to continue now.'
-        : 'Your message is saved — try again once your quota resets, or check Settings › Connections.'
+        : isBackground
+          ? 'Your messages aren’t affected — wait for your quota to reset, or check Settings › Connections.'
+          : source === 'mention'
+            ? 'Wait for your quota to reset, or check Settings › Connections.'
+            : 'Your message is saved — try again once your quota resets, or check Settings › Connections.'
     }
     return {
       kind: 'limit', agent, engine, provider, plan, resetsAt: message.resets_at ?? null, raw,
@@ -355,35 +372,77 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   if (OVERLOAD_ERROR_RE.test(raw)) {
     return {
       kind: 'failed', agent, engine, provider, raw,
-      summary: `${provider ?? 'The provider'} is temporarily unavailable.`,
-      note: hasOtherProvider
-        ? 'Your message is saved — try again in a moment, or choose another model for this chat.'
-        : 'Your message is saved — try again in a moment.',
+      summary: isBackground
+        ? `${provider ?? 'The provider'} was temporarily unavailable during a ${what}.`
+        : `${provider ?? 'The provider'} is temporarily unavailable.`,
+      note: isBackground
+        ? (hasOtherProvider
+          ? 'Your messages aren’t affected — nothing needs resending, or you can choose another model for this chat.'
+          : 'Your messages aren’t affected — nothing needs resending.')
+        : source === 'mention'
+          ? (hasOtherProvider
+            ? 'Try again in a moment, or choose another model for this chat.'
+            : 'Try again in a moment.')
+          : (hasOtherProvider
+            ? 'Your message is saved — try again in a moment, or choose another model for this chat.'
+            : 'Your message is saved — try again in a moment.'),
       action: hasOtherProvider ? 'model' : null, canSwitchModel: hasOtherProvider, retryable,
     }
   }
   if (NETWORK_ERROR_RE.test(raw)) {
     return {
       kind: 'failed', agent, engine, provider, raw,
-      summary: `${agent} couldn’t reach ${provider ?? 'the provider'}.`,
-      note: 'Your message is saved — try again in a moment.',
+      summary: isBackground
+        ? `${agent} couldn’t reach ${provider ?? 'the provider'} for a ${what}.`
+        : `${agent} couldn’t reach ${provider ?? 'the provider'}.`,
+      note: isBackground
+        ? 'Your messages aren’t affected — nothing needs resending.'
+        : source === 'mention'
+          ? 'Open Details to see what happened.'
+          : 'Your message is saved — try again in a moment.',
       action: null, canSwitchModel: false, retryable,
     }
   }
   if (CONTEXT_ERROR_RE.test(raw)) {
     return {
       kind: 'failed', agent, engine, provider, raw,
-      summary: `This message is too long for ${provider ?? 'this model'}’s current context.`,
-      note: 'Try a shorter message, or start a new chat.',
+      summary: isBackground
+        ? `A ${what} was too long for ${provider ?? 'this model'}’s current context.`
+        : `This message is too long for ${provider ?? 'this model'}’s current context.`,
+      note: isBackground
+        ? 'Your messages aren’t affected — nothing needs resending.'
+        : 'Try a shorter message, or start a new chat.',
       action: null, canSwitchModel: false, retryable: false,
     }
   }
   if (explicitKind === 'provider_error') {
     return {
       kind: 'failed', agent, engine, provider, raw,
-      summary: `${agent}’s turn failed${provider ? ` on ${provider}` : ''}.`,
-      note: 'Your message is saved — try again, or open Details to see what the provider reported.',
+      summary: isBackground
+        ? `${agent} couldn’t process a ${what}${provider ? ` on ${provider}` : ''}.`
+        : `${agent}’s turn failed${provider ? ` on ${provider}` : ''}.`,
+      note: isBackground
+        ? 'Your messages aren’t affected — nothing needs resending. Open Details to see what happened.'
+        : source === 'mention'
+          ? 'Open Details to see what the provider reported.'
+          : 'Your message is saved — try again, or open Details to see what the provider reported.',
       action: null, canSwitchModel: hasOtherProvider, retryable,
+    }
+  }
+  if (isBackground) {
+    return {
+      kind: 'failed', agent, engine, provider, raw,
+      summary: `${agent}’s ${what} didn’t finish.`,
+      note: 'Your messages aren’t affected — nothing needs resending. Open Details to see what happened.',
+      action: null, canSwitchModel: false, retryable: false,
+    }
+  }
+  if (source === 'mention') {
+    return {
+      kind: 'failed', agent, engine, provider, raw,
+      summary: `${agent}’s turn didn’t finish.`,
+      note: 'Open Details to see what happened.',
+      action: null, canSwitchModel: false, retryable,
     }
   }
   return { kind: 'failed', agent, engine, provider, raw, summary: `${agent}’s turn didn’t finish. Send your message again, or ask another agent.`, note: null, action: null, canSwitchModel: false, retryable }
