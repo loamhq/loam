@@ -4613,6 +4613,32 @@ class Server:
         answered 202 with the run started as its own unit, or 409 with the
         refusal. docs/update.md."""
         nocache = "Cache-Control: no-store\r\n"
+        if len(tail) == 3 and tail[0] == "releases" and tail[1] == "image":
+            if method not in ("GET", "HEAD"):
+                writer.write(response(405, {"error": "use GET or HEAD here"}, nocache))
+                await writer.drain()
+                return
+            resolved = await asyncio.to_thread(
+                loam_update.loam_release_notes.resolve_image,
+                loam_update.runtime(),
+                unquote(tail[2]),
+            )
+            if not resolved:
+                writer.write(response(404, {"error": "no such release image"}, nocache))
+                await writer.drain()
+                return
+            img_path, ctype = resolved
+            data = await asyncio.to_thread(img_path.read_bytes)
+            head = (
+                f"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\n"
+                f"Content-Length: {len(data)}\r\n"
+                f"Cache-Control: private, max-age=86400\r\n"
+                f"X-Content-Type-Options: nosniff\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode()
+            writer.write(head + (b"" if method == "HEAD" else data))
+            await writer.drain()
+            return
         routes = {((), "GET"), ((), "PATCH"), (("progress",), "GET"), (("check",), "POST"),
                   (("apply",), "POST"), (("rollback",), "POST"),
                   (("releases",), "GET"), (("releases", "seen"), "POST")}

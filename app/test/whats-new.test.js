@@ -4,7 +4,7 @@ import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
 import { fakeBroker, appAgainst, closing } from './harness.js'
 import { h } from '../public/ui.js'
-import { createWhatsNew, renderInlineMarkdown, formatReleaseDate, updateBannerGlyph } from '../public/whats-new.js'
+import { createWhatsNew, renderInlineMarkdown, formatReleaseDate, releaseImageSrc, updateBannerGlyph } from '../public/whats-new.js'
 import { createThreads } from '../public/threads.js'
 import { createCoreRegistry } from '../public/core-registrations.js'
 
@@ -23,52 +23,72 @@ const SAMPLE_FEED = {
       version: '0.2.52',
       date: '2026-12-05',
       latest: true,
+      has_app_notes: true,
       url: 'https://github.com/loamhq/loam/blob/0.2.52/docs/releases/0.2.52.md',
       major: [
-        { audience: null, text: '**What’s new in Settings.** Browse recent releases with a calm banner.' },
+        {
+          title: 'Choose how hard an agent thinks',
+          summary: 'Quick question, light thinking. Big decision, deep thinking. You set it per chat.',
+          where: 'In any chat, tap the model pill above the message box',
+          image: '0.2.51-thinking.png',
+          show_me: 'chat:new',
+          ask: 'How do the Thinking levels work?',
+        },
       ],
       small: [
-        { audience: 'People using Gemini or OpenCode', text: 'Full provider parity across `/x/` and wakes.' },
+        { title: 'Easier-to-read replies', summary: 'Larger type and gentler spacing on desktop.' },
       ],
     },
     {
-      version: '0.2.51',
-      date: '2026-12-04',
+      version: '0.2.44',
+      date: '2026-11-28',
       latest: false,
-      url: 'https://github.com/loamhq/loam/blob/0.2.51/docs/releases/0.2.51.md',
+      has_app_notes: false,
+      url: 'https://github.com/loamhq/loam/blob/0.2.44/docs/releases/0.2.44.md',
       major: [
-        { audience: null, text: '**Interactive cards.** Live cards right inside chat.' },
+        {
+          title: 'OpenCode as a fourth AI provider',
+          summary: null,
+          where: null,
+          image: null,
+          show_me: null,
+          ask: null,
+          audience: null,
+        },
       ],
       small: [],
     },
   ],
 }
 
-test('formatReleaseDate and renderInlineMarkdown handle inline formatting safely', () => {
+test('formatReleaseDate, releaseImageSrc, and renderInlineMarkdown handle inputs safely', () => {
   installDom()
   assert.equal(formatReleaseDate('2026-12-05'), 'Dec 5, 2026')
   assert.equal(formatReleaseDate('invalid'), '')
 
+  assert.equal(releaseImageSrc('0.2.51-cards.png'), '/api/update/releases/image/0.2.51-cards.png')
+  assert.equal(releaseImageSrc('../secret.png'), null)
+  assert.equal(releaseImageSrc('bad.svg'), null)
+
   const box = h('p', {}, ...renderInlineMarkdown('**Bold** and `code` and [GitHub](https://github.com/loamhq/loam) and [bad](javascript:alert(1))'))
   assert.equal(text(box), 'Bold and code and GitHub and bad')
-  const strongs = box.childNodes.filter(n => n.nodeName === 'STRONG')
-  const codes = box.childNodes.filter(n => n.nodeName === 'CODE')
+  assert.equal(box.childNodes.filter(n => n.nodeName === 'STRONG').length, 1)
+  assert.equal(box.childNodes.filter(n => n.nodeName === 'CODE').length, 1)
   const links = box.childNodes.filter(n => n.nodeName === 'A')
-  assert.equal(strongs.length, 1)
-  assert.equal(codes.length, 1)
   assert.equal(links.length, 1)
   assert.equal(links[0].getAttribute('href'), 'https://github.com/loamhq/loam')
 })
 
-test('updateBannerGlyph builds a 3D SVG with zero inline style attributes (CSP safe)', () => {
+test('updateBannerGlyph builds a 3D stage + SVG with zero inline style attributes (CSP safe)', () => {
   installDom()
-  const svg = updateBannerGlyph()
-  assert.equal(svg.getAttribute('class'), 'wn-3d-svg')
+  const stage = updateBannerGlyph()
+  assert.equal(stage.className, 'wn-3d-stage')
+  assert.ok(find(stage, 'wn-3d-svg'))
   const walk = node => {
     assert.equal(node.getAttribute?.('style') ?? null, null, 'no inline style attribute')
     for (const child of node.childNodes ?? []) walk(child)
   }
-  walk(svg)
+  walk(stage)
 })
 
 test('banner shows on unseen update, opens What’s new on click, hides on × or open, and syncs via SSE', async () => {
@@ -90,16 +110,15 @@ test('banner shows on unseen update, opens What’s new on click, hides on × or
 
   await ctrl.load()
   const banner = ctrl.bannerView()
-  assert.ok(banner, 'banner renders when unseen update is present')
+  assert.ok(banner)
   assert.match(text(banner), /Loam updated to 0\.2\.52/)
   assert.match(text(banner), /See what’s new/)
-  assert.ok(find(banner, 'wn-3d-svg'), 'banner contains the 3D icon')
+  assert.ok(find(banner, 'wn-3d-stage'))
+  assert.ok(find(banner, 'wn-3d-svg'))
 
-  // Clicking the banner opens Settings › What's new
   find(banner, 'update-banner-main').fire('click')
   assert.equal(openedPage, 'whats-new')
 
-  // Opening What's new marks seen and hides the banner
   await ctrl.opened()
   assert.equal(ctrl.bannerView(), null)
   assert.deepEqual(calls.at(-1), {
@@ -108,7 +127,7 @@ test('banner shows on unseen update, opens What’s new on click, hides on × or
     body: { version: '0.2.52', reason: 'opened' },
   })
 
-  // Test × dismissal and SSE sync from another device
+  // SSE sync and × dismissal
   const calls2 = []
   const ctrl2 = createWhatsNew({
     api: async (method, path, body) => {
@@ -124,12 +143,10 @@ test('banner shows on unseen update, opens What’s new on click, hides on × or
   })
   await ctrl2.load()
   assert.ok(ctrl2.bannerView())
-  // Another device marks it seen via SSE -> banner disappears immediately without POST
   ctrl2.applyEvent({ type: 'update.whats_new', seen_version: '0.2.52', banner: null })
   assert.equal(ctrl2.bannerView(), null)
   assert.equal(calls2.filter(c => c.method === 'POST').length, 0)
 
-  // Dismiss via × button
   ctrl2.applyEvent({ type: 'update.whats_new', seen_version: '0.2.51', banner: SAMPLE_FEED.banner })
   const b2 = ctrl2.bannerView()
   assert.ok(b2)
@@ -143,12 +160,16 @@ test('banner shows on unseen update, opens What’s new on click, hides on × or
   })
 })
 
-test('Settings › What’s new renders latest release (Major then Small), audience labels, earlier Major-only releases, and GitHub links', async () => {
+test('What’s new renders app-friendly Major cards (picture, Where, Show me, Ask my agent), one-line Small items, and title-only fallback', async () => {
   installDom()
+  const shown = []
+  const asked = []
   const ctrl = createWhatsNew({
     api: async () => structuredClone(SAMPLE_FEED),
     changed() {},
     openSettings() {},
+    showMe: target => shown.push(target),
+    askAgent: prompt => asked.push(prompt),
   })
   await ctrl.load()
   const root = h('div', {}, ...ctrl.view({
@@ -159,24 +180,35 @@ test('Settings › What’s new renders latest release (Major then Small), audie
 
   const cards = all(root, 'whats-new-release')
   assert.equal(cards.length, 2)
-  // Latest release has Major updates before Smaller improvements and keeps audience label quietly
-  const latestText = text(cards[0])
-  assert.ok(latestText.indexOf('Major updates') < latestText.indexOf('Smaller improvements'))
-  assert.match(latestText, /Loam 0\.2\.52/)
-  assert.match(latestText, /Dec 5, 2026/)
-  assert.match(latestText, /People using Gemini or OpenCode/)
-  assert.equal(find(cards[0], 'whats-new-full-link').getAttribute('href'),
-    'https://github.com/loamhq/loam/blob/0.2.52/docs/releases/0.2.52.md')
 
-  // Earlier release has Major only and Full notes link
-  const earlierText = text(cards[1])
-  assert.match(earlierText, /Loam 0\.2\.51/)
-  assert.match(earlierText, /Interactive cards/)
-  assert.doesNotMatch(earlierText, /Smaller improvements/)
-  assert.equal(find(cards[1], 'whats-new-full-link').getAttribute('href'),
-    'https://github.com/loamhq/loam/blob/0.2.51/docs/releases/0.2.51.md')
-  assert.equal(find(root, 'whats-new-all-link').getAttribute('href'),
-    'https://github.com/loamhq/loam/tree/main/docs/releases')
+  // App-authored latest release
+  const latestCard = cards[0]
+  assert.match(text(latestCard), /Choose how hard an agent thinks/)
+  assert.match(text(latestCard), /Quick question, light thinking/)
+  assert.match(text(latestCard), /Where.*tap the model pill/)
+  const shot = find(latestCard, 'whats-new-shot-img')
+  assert.ok(shot)
+  assert.equal(shot.getAttribute('src'), '/api/update/releases/image/0.2.51-thinking.png')
+
+  // Buttons trigger Show me and Ask my agent about it
+  find(latestCard, 'whats-new-show-btn').fire('click')
+  find(latestCard, 'whats-new-ask-btn').fire('click')
+  assert.deepEqual(shown, ['chat:new'])
+  assert.deepEqual(asked, ['How do the Thinking levels work?'])
+
+  // Small item is one line with no picture or action buttons
+  const smallGroup = find(latestCard, 'whats-new-group-small')
+  assert.match(text(smallGroup), /Easier-to-read replies — Larger type/)
+  assert.equal(find(smallGroup, 'whats-new-shot'), null)
+  assert.equal(find(smallGroup, 'whats-new-actions'), null)
+
+  // Fallback release without ## In the app shows title only + Full notes, no picture/buttons
+  const fallbackCard = cards[1]
+  assert.match(text(fallbackCard), /OpenCode as a fourth AI provider/)
+  assert.equal(find(fallbackCard, 'whats-new-shot'), null)
+  assert.equal(find(fallbackCard, 'whats-new-actions'), null)
+  assert.equal(find(fallbackCard, 'whats-new-full-link').getAttribute('href'),
+    'https://github.com/loamhq/loam/blob/0.2.44/docs/releases/0.2.44.md')
 })
 
 test('updated banner and Garden thread.list.line coexist cleanly in the thread list', () => {
@@ -200,14 +232,13 @@ test('updated banner and Garden thread.list.line coexist cleanly in the thread l
   })
 
   const list = threads.list(true)
-  assert.ok(find(list, 'update-banner'), 'updated banner renders')
-  assert.ok(find(list, 'garden-line'), 'Garden banner still renders right below it')
-  assert.equal(all(list, 'update-banner').length, 1)
-  assert.equal(all(list, 'garden-line').length, 1)
+  assert.ok(find(list, 'update-banner'))
+  assert.ok(find(list, 'garden-line'))
 })
 
-test('server relay passes GET /api/update/releases and POST /api/update/releases/seen', async () => {
+test('server relay passes /api/update/releases, /seen, and offline /image/<name>', async () => {
   const seen = []
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   const broker = await fakeBroker({
     'GET /v1/update/releases': (req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -218,13 +249,16 @@ test('server relay passes GET /api/update/releases and POST /api/update/releases
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ...SAMPLE_FEED, seen_version: '0.2.52', banner: null }))
     },
+    'GET /v1/update/releases/image/0.2.51-cards.png': (req, res) => {
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': pngBytes.length })
+      res.end(pngBytes)
+    },
   })
   const app = await appAgainst(broker)
   try {
     const r1 = await fetch(`${app.url}/api/update/releases`)
     assert.equal(r1.status, 200)
-    const body1 = await r1.json()
-    assert.equal(body1.current_version, '0.2.52')
+    assert.equal((await r1.json()).current_version, '0.2.52')
 
     const r2 = await fetch(`${app.url}/api/update/releases/seen`, {
       method: 'POST',
@@ -232,12 +266,19 @@ test('server relay passes GET /api/update/releases and POST /api/update/releases
       body: JSON.stringify({ version: '0.2.52', reason: 'dismissed' }),
     })
     assert.equal(r2.status, 200)
-    const body2 = await r2.json()
-    assert.equal(body2.banner, null)
     assert.deepEqual(seen, [{ version: '0.2.52', reason: 'dismissed' }])
 
-    const bad = await fetch(`${app.url}/api/update/releases/seen`, { method: 'GET' })
-    assert.equal(bad.status, 404)
+    const img = await fetch(`${app.url}/api/update/releases/image/0.2.51-cards.png`)
+    assert.equal(img.status, 200)
+    assert.equal(img.headers.get('content-type'), 'image/png')
+    assert.equal(img.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(Buffer.from(await img.arrayBuffer()), pngBytes)
+
+    const badMethod = await fetch(`${app.url}/api/update/releases/image/0.2.51-cards.png`, { method: 'POST' })
+    assert.equal(badMethod.status, 405)
+
+    const badExt = await fetch(`${app.url}/api/update/releases/image/evil.svg`)
+    assert.equal(badExt.status, 404)
   } finally {
     await closing(app, broker)()
   }

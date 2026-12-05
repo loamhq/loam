@@ -911,6 +911,8 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "rest === '/update/progress'": "a read: the running update's steps",
     "rest === '/update/releases'": "a read: local release notes feed and synced updated-banner state for Settings › What's new",
     "rest === '/update/releases/seen'": "mark the current Loam release as seen or dismissed across devices (not a setting)",
+    "/^\\/update\\/releases\\/image\\/([A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.(?:png|webp|jpe?g))$/":
+        "a read: bundled offline release screenshot under docs/releases/images/ for Settings › What's new",
     "rest === '/system/reviewer/instructions'": "a read",
     "rest === '/system/reviewer'": ["reviewer.schedule", "reviewer.provider",
                                     "reviewer.model", "reviewer.effort"],

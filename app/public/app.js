@@ -299,6 +299,39 @@ const whatsNew = createWhatsNew({
   api,
   changed: () => schedule(),
   openSettings: target => goSettings(target),
+  showMe: target => {
+    if (typeof target !== 'string') return
+    if (target.startsWith('settings:')) {
+      const section = target.slice('settings:'.length)
+      if (section) goSettings(section)
+      return
+    }
+    if (target === 'chat:new') {
+      closeSheet()
+      state.screen = 'threads'
+      threads.create(null)
+      schedule()
+      return
+    }
+    if (target === 'files' || target === 'apps') {
+      closeSheet()
+      openPlace(target)
+      schedule()
+      return
+    }
+    if (target === 'market') {
+      closeSheet()
+      page.openMarket({ back: null })
+      schedule()
+    }
+  },
+  askAgent: prompt => {
+    if (typeof prompt !== 'string' || !prompt.trim()) return
+    closeSheet()
+    state.screen = 'threads'
+    threads.create(null, { draft: prompt.trim() })
+    schedule()
+  },
 })
 const shell = Object.defineProperties({}, {
   sendKeys: { get: () => sendKeys },

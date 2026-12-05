@@ -782,6 +782,24 @@ export function createApp({
     if (rest === '/update' && method === 'PATCH') return await relayJson(res, 'PATCH', '/v1/update', await readBody(req))
     if (['/update/check', '/update/apply', '/update/rollback'].includes(rest) && method === 'POST') return await relayJson(res, 'POST', `/v1${rest}`, await readBody(req))
     if (rest === '/update/releases/seen' && method === 'POST') return await relayJson(res, 'POST', '/v1/update/releases/seen', await readBody(req))
+    const releaseImage = /^\/update\/releases\/image\/([A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:png|webp|jpe?g))$/.exec(rest)
+    if (releaseImage) {
+      if (!['GET', 'HEAD'].includes(method)) return sendJson(res, 405, { error: 'Use GET for release images.' })
+      const out = await broker.file(`/v1/update/releases/image/${encodeURIComponent(releaseImage[1])}`, { method, signal: AbortSignal.timeout(15000) })
+      const type = out.status === 200 && /^image\/(?:png|webp|jpeg)$/.test(out.contentType ?? '') ? out.contentType : 'application/json'
+      res.writeHead(out.status, {
+        'content-type': type,
+        'cache-control': out.status === 200 ? 'private, max-age=86400' : 'no-store',
+        'x-content-type-options': 'nosniff',
+      })
+      if (method === 'HEAD' || !out.stream) { out.stream?.destroy(); return res.end() }
+      return await new Promise((resolve, reject) => {
+        out.stream.on('error', reject)
+        res.on('close', () => { out.stream.destroy(); resolve() })
+        out.stream.pipe(res)
+        res.on('finish', resolve)
+      })
+    }
 
     if (rest === '/providers' && method === 'GET') {
       return await relayJson(res, 'GET', '/v1/providers')

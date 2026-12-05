@@ -397,7 +397,12 @@ try:
         return bool(git(REL, "ls-remote", "origin", f"refs/tags/{tag}"))
 
     def agent_notes(version: str) -> dict:
-        return {f"docs/releases/{version}.md": "# Loam\n\n## For your agent\n\nA change.\n"}
+        return {
+            f"docs/releases/{version}.md": (
+                "# Loam\n\n## For your agent\n\nA change.\n\n"
+                "## In the app\n\n### Small\n\n- **A change** — Short app note.\n"
+            ),
+        }
 
     res = landed("1.5.0")
     out = wt.cut_release(REL, res, "1.5.0", require_notes=True)

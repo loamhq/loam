@@ -7,7 +7,9 @@ import subprocess
 from pathlib import Path
 
 DIRECTORY = "docs/releases"
+IMAGES_SUBDIR = "images"
 AGENT_HEADING = "## For your agent"
+APP_HEADING = "## In the app"
 DEFAULT_REPO = "loamhq/loam"
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
@@ -15,6 +17,16 @@ _TAG_LINE_RE = re.compile(
     r"^\*\*(Major|Small|Behind the scenes)(?:\s*[·•]\s*([^*]+?))?\.?\*\*(?:\.)?\s*(.*)$",
     re.I,
 )
+_IMAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:png|webp|jpe?g)$", re.I)
+_SHOW_ME_RE = re.compile(r"^(?:settings:[a-z0-9-]+|chat:new|files|apps|market)$")
+_FIELD_RE = re.compile(r"^-\s+\*\*([A-Za-z ]+):?\*\*:?\s*(.+)$")
+_SMALL_TITLE_RE = re.compile(r"^\*\*([^*]+?)\*\*\s*(?:[—–-]\s*|\.\s*)(.*)$")
+_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
 
 
 def bare(version: str | None) -> str:
@@ -40,14 +52,138 @@ def all_releases_url(repo: str = DEFAULT_REPO) -> str:
     return f"https://github.com/{repo}/tree/main/{DIRECTORY}"
 
 
-def for_agent(text: str) -> str:
-    """Read the agent section up to the next level-two heading."""
+def _section(text: str, heading_title: str) -> str:
+    """Read one level-two section up to the next level-two heading."""
     sections = re.split(r"^##[ \t]+", text, flags=re.M)
     for section in sections[1:]:
         heading, _, body = section.partition("\n")
-        if f"## {heading.strip()}" == AGENT_HEADING:
+        if f"## {heading.strip()}" == heading_title:
             return re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
     return ""
+
+
+def for_agent(text: str) -> str:
+    """Read the agent section up to the next level-two heading."""
+    return _section(text, AGENT_HEADING)
+
+
+def for_app(text: str) -> str:
+    """Read the app-facing release notes section up to the next level-two heading."""
+    return _section(text, APP_HEADING)
+
+
+def resolve_image(root: Path, filename: str) -> tuple[Path, str] | None:
+    """Safely resolve a bundled release screenshot under ``docs/releases/images/``."""
+    name = str(filename or "").strip()
+    if not _IMAGE_NAME_RE.match(name):
+        return None
+    base = (Path(root) / DIRECTORY / IMAGES_SUBDIR).resolve()
+    target = (base / name).resolve()
+    if target.parent != base or not target.is_file():
+        return None
+    ctype = _IMAGE_TYPES.get(target.suffix.lower())
+    return (target, ctype) if ctype else None
+
+
+def parse_app_notes(text: str, *, images_dir: Path | None = None) -> dict[str, list[dict]] | None:
+    """Parse ``## In the app`` into concise Major and Small items for Settings › What's new."""
+    body = for_app(text)
+    if not body:
+        return None
+
+    major: list[dict] = []
+    small: list[dict] = []
+
+    sub_parts = re.split(r"^###[ \t]+", body, flags=re.M)
+    for part in sub_parts[1:]:
+        sub_head, _, sub_body = part.partition("\n")
+        kind = sub_head.strip().lower()
+        if kind == "major":
+            item_parts = re.split(r"^####[ \t]+", sub_body, flags=re.M)
+            for item_raw in item_parts[1:]:
+                title_line, _, rest = item_raw.partition("\n")
+                title = title_line.strip()
+                if not title:
+                    continue
+                summary_lines: list[str] = []
+                where: str | None = None
+                image: str | None = None
+                show_me: str | None = None
+                ask: str | None = None
+                for raw_line in rest.splitlines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    field = _FIELD_RE.match(line)
+                    if field:
+                        key = field.group(1).strip().lower()
+                        val = field.group(2).strip()
+                        if key == "where" and val:
+                            where = val
+                        elif key == "image" and _IMAGE_NAME_RE.match(val):
+                            if images_dir is None or (images_dir / val).is_file():
+                                image = val
+                        elif key == "show me" and _SHOW_ME_RE.match(val):
+                            show_me = val
+                        elif key == "ask" and val:
+                            ask = val
+                    elif not line.startswith("- "):
+                        summary_lines.append(line)
+                major.append({
+                    "title": title,
+                    "summary": " ".join(summary_lines).strip() or None,
+                    "where": where,
+                    "image": image,
+                    "show_me": show_me,
+                    "ask": ask,
+                })
+        elif kind == "small":
+            cur: str | None = None
+            bullets: list[str] = []
+            for raw_line in sub_body.splitlines():
+                if re.match(r"^-\s+", raw_line):
+                    if cur is not None:
+                        bullets.append(cur)
+                    cur = re.sub(r"^-\s+", "", raw_line).strip()
+                elif not raw_line.strip():
+                    if cur is not None:
+                        bullets.append(cur)
+                        cur = None
+                elif cur is not None and not raw_line.lstrip().startswith("#"):
+                    cur = f"{cur} {raw_line.strip()}"
+            if cur is not None:
+                bullets.append(cur)
+            for bullet in bullets:
+                m = _SMALL_TITLE_RE.match(bullet)
+                if m:
+                    small.append({
+                        "title": m.group(1).strip().rstrip("."),
+                        "summary": m.group(2).strip() or None,
+                    })
+                elif bullet.strip():
+                    small.append({"title": None, "summary": bullet.strip()})
+
+    if not major and not small:
+        return None
+    return {"major": major, "small": small}
+
+
+def _fallback_title(text: str) -> str:
+    """Extract a short title-only line when a release lacks ``## In the app``."""
+    raw = str(text or "").strip()
+    lead = re.match(r"^\*\*([^*]+?)\*\*(?:\s|$)", raw)
+    if lead:
+        title = lead.group(1).strip().rstrip(".")
+        if len(title) >= 12:
+            return title
+    plain = re.sub(r"\*\*([^*]+?)\*\*", r"\1", raw)
+    plain = re.sub(r"`([^`]+?)`", r"\1", plain)
+    plain = re.sub(r"\[([^\]]+?)\]\([^)]+\)", r"\1", plain)
+    first_sentence = re.split(r"(?<=[.!?])\s+", plain, maxsplit=1)[0].strip().rstrip(".")
+    if len(first_sentence) <= 96:
+        return first_sentence
+    cut = first_sentence[:93].rsplit(" ", 1)[0].rstrip(",;:—–-")
+    return f"{cut}…"
 
 
 def parse_notes(text: str) -> dict[str, list[dict[str, str | None]]]:
@@ -146,6 +282,7 @@ def build_feed(
     candidates.sort(key=lambda row: row[0], reverse=True)
 
     dates = tag_dates(Path(root)) if candidates else {}
+    images_dir = notes_dir / IMAGES_SUBDIR
     releases: list[dict] = []
     past_added = 0
 
@@ -154,25 +291,54 @@ def build_feed(
             raw = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
-        parsed = parse_notes(raw)
+        app_parsed = parse_app_notes(raw, images_dir=images_dir)
+        if app_parsed is not None:
+            has_app_notes = True
+            major_items = app_parsed["major"]
+            small_items = app_parsed["small"]
+        else:
+            has_app_notes = False
+            agent_parsed = parse_notes(raw)
+            major_items = [
+                {
+                    "title": _fallback_title(item["text"]),
+                    "summary": None,
+                    "where": None,
+                    "image": None,
+                    "show_me": None,
+                    "ask": None,
+                    "audience": item["audience"],
+                }
+                for item in agent_parsed["major"]
+            ]
+            small_items = [
+                {
+                    "title": _fallback_title(item["text"]),
+                    "summary": None,
+                    "audience": item["audience"],
+                }
+                for item in agent_parsed["small"]
+            ]
         if idx == 0:
             releases.append({
                 "version": ver,
                 "date": dates.get(ver),
                 "latest": True,
+                "has_app_notes": has_app_notes,
                 "url": release_url(ver, repo),
-                "major": parsed["major"],
-                "small": parsed["small"],
+                "major": major_items,
+                "small": small_items,
             })
         else:
-            if not parsed["major"]:
+            if not major_items:
                 continue
             releases.append({
                 "version": ver,
                 "date": dates.get(ver),
                 "latest": False,
+                "has_app_notes": has_app_notes,
                 "url": release_url(ver, repo),
-                "major": parsed["major"],
+                "major": major_items,
                 "small": [],
             })
             past_added += 1
@@ -187,7 +353,7 @@ def build_feed(
 
 
 def requirement(repo: Path, commit: str, version: str) -> str | None:
-    """A tag refusal message, or None when the commit carries agent notes."""
+    """A tag refusal message, or None when the commit carries agent and app notes."""
     path = f"{DIRECTORY}/{version}.md"
     notes = subprocess.run(
         ["git", "-C", str(repo), "show", f"{commit}:{path}"],
@@ -195,4 +361,6 @@ def requirement(repo: Path, commit: str, version: str) -> str | None:
     )
     if notes.returncode or not for_agent(notes.stdout):
         return f"add {path} with a nonempty '{AGENT_HEADING}' section (CONTRIBUTING.md)"
+    if not parse_app_notes(notes.stdout):
+        return f"add a nonempty '{APP_HEADING}' section to {path} (CONTRIBUTING.md)"
     return None

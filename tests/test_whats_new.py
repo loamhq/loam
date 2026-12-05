@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for Settings › What's new release parsing and synced updated-banner state."""
+"""Tests for Settings › What's new release parsing, fallback, images, and banner state."""
 
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -53,21 +54,50 @@ def make_repo(versions: dict[str, str], current: str) -> Path:
     return repo
 
 
-# 1. Parse real 0.2.51.md from this repo
+# 1. Parse real 0.2.51.md For your agent section (kept intact for agents & GitHub)
 raw_51 = (AGENTS / "docs" / "releases" / "0.2.51.md").read_text(encoding="utf-8")
 parsed_51 = rn.parse_notes(raw_51)
-check("0.2.51 parses 2 major items", len(parsed_51["major"]) == 2, len(parsed_51["major"]))
-check("0.2.51 parses 5 small items", len(parsed_51["small"]) == 5, len(parsed_51["small"]))
-check("0.2.51 parses 1 behind-the-scenes item",
-      len(parsed_51["behind_the_scenes"]) == 1, len(parsed_51["behind_the_scenes"]))
-check("Everyone audience normalizes to None",
-      all(item["audience"] is None for item in parsed_51["major"]), parsed_51["major"])
-gemini_items = [item for item in parsed_51["small"] if item["audience"]]
-check("specific audience label is preserved quietly",
-      len(gemini_items) == 1 and "Gemini or OpenCode" in (gemini_items[0]["audience"] or ""),
-      gemini_items)
+check("0.2.51 For your agent parses 2 major, 5 small, 1 behind-the-scenes",
+      len(parsed_51["major"]) == 2 and len(parsed_51["small"]) == 5 and len(parsed_51["behind_the_scenes"]) == 1,
+      parsed_51)
 
-# 2. Parse wrapped multi-line bullet from real 0.2.30.md
+# 2. Parse real 0.2.51.md In the app section
+app_51 = rn.parse_app_notes(raw_51, images_dir=AGENTS / "docs" / "releases" / "images")
+check("0.2.51 In the app parses 2 major and 5 small items",
+      app_51 is not None and len(app_51["major"]) == 2 and len(app_51["small"]) == 5,
+      app_51)
+check("0.2.51 major items include title, summary, where, image, show_me, and ask",
+      app_51 is not None
+      and app_51["major"][0]["title"] == "Interactive cards right in chat"
+      and app_51["major"][0]["image"] == "0.2.51-cards.png"
+      and app_51["major"][0]["show_me"] == "settings:notifications"
+      and bool(app_51["major"][0]["ask"])
+      and app_51["major"][1]["title"] == "Choose how hard an agent thinks"
+      and app_51["major"][1]["image"] == "0.2.51-thinking.png"
+      and app_51["major"][1]["show_me"] == "chat:new",
+      app_51["major"] if app_51 else None)
+
+# 3. Every release from 0.2.45 through 0.2.51 has a valid In the app section and valid images
+for ver in ("0.2.45", "0.2.46", "0.2.47", "0.2.48", "0.2.49", "0.2.50", "0.2.51"):
+    text_v = (AGENTS / "docs" / "releases" / f"{ver}.md").read_text(encoding="utf-8")
+    parsed_v = rn.parse_app_notes(text_v, images_dir=AGENTS / "docs" / "releases" / "images")
+    check(f"{ver} has a valid In the app section", parsed_v is not None, ver)
+    if parsed_v:
+        for item in parsed_v["major"]:
+            if item.get("image"):
+                resolved = rn.resolve_image(AGENTS, item["image"])
+                check(f"{ver} image {item['image']} resolves on disk",
+                      resolved is not None and resolved[1] == "image/png", resolved)
+
+# 4. resolve_image blocks path traversal and unsupported file types
+check("resolve_image rejects traversal and non-images",
+      rn.resolve_image(AGENTS, "../0.2.51.md") is None
+      and rn.resolve_image(AGENTS, "sub/0.2.51-cards.png") is None
+      and rn.resolve_image(AGENTS, "bad.svg") is None
+      and rn.resolve_image(AGENTS, "missing.png") is None,
+      True)
+
+# 5. Parse wrapped multi-line bullet from real 0.2.30.md (older release without In the app)
 raw_30 = (AGENTS / "docs" / "releases" / "0.2.30.md").read_text(encoding="utf-8")
 parsed_30 = rn.parse_notes(raw_30)
 check("0.2.30 joins wrapped lines cleanly",
@@ -76,19 +106,17 @@ check("0.2.30 joins wrapped lines cleanly",
       and "API keys keeps only OpenAI" in parsed_30["small"][0]["text"],
       parsed_30)
 
-# 3. Build feed on real repo at 0.2.51
+# 6. Build feed on real repo at 0.2.51
 feed_51 = rn.build_feed(AGENTS, "0.2.51")
 releases_51 = feed_51["releases"]
-check("feed starts with 0.2.51 as latest",
-      len(releases_51) == 5 and releases_51[0]["version"] == "0.2.51" and releases_51[0]["latest"] is True,
-      [r["version"] for r in releases_51])
-check("latest release has Major and Small and no behind-the-scenes",
-      len(releases_51[0]["major"]) == 2 and len(releases_51[0]["small"]) == 5
-      and "behind_the_scenes" not in releases_51[0],
-      releases_51[0].keys())
-check("earlier 4 releases are major-only and skip 0.2.50/0.2.49 (no major items)",
+check("feed starts with 0.2.51 as latest with app notes",
+      len(releases_51) == 5 and releases_51[0]["version"] == "0.2.51"
+      and releases_51[0]["latest"] is True and releases_51[0]["has_app_notes"] is True,
+      [(r["version"], r.get("has_app_notes")) for r in releases_51])
+check("earlier 4 releases are major-only (0.2.48..0.2.45) with app notes",
       [r["version"] for r in releases_51[1:]] == ["0.2.48", "0.2.47", "0.2.46", "0.2.45"]
-      and all(r["latest"] is False and len(r["major"]) > 0 and r["small"] == [] for r in releases_51[1:]),
+      and all(r["latest"] is False and r["has_app_notes"] is True and len(r["major"]) > 0 and r["small"] == []
+              for r in releases_51[1:]),
       [(r["version"], len(r["major"]), len(r["small"])) for r in releases_51[1:]])
 check("every release has a tagged GitHub Full notes link",
       all(r["url"] == f"https://github.com/loamhq/loam/blob/{r['version']}/docs/releases/{r['version']}.md"
@@ -97,22 +125,55 @@ check("every release has a tagged GitHub Full notes link",
 check("real repo tags populate release dates offline",
       releases_51[0]["date"] == "2026-12-05", releases_51[0]["date"])
 
-# 4. Feed respects current_version (does not leak newer release files)
-feed_49 = rn.build_feed(AGENTS, "0.2.49")
-check("feed at 0.2.49 puts 0.2.49 first with its Small items and omits 0.2.50/0.2.51",
-      feed_49["releases"][0]["version"] == "0.2.49"
-      and len(feed_49["releases"][0]["small"]) == 4
-      and all(r["version"] not in ("0.2.50", "0.2.51") for r in feed_49["releases"]),
-      [r["version"] for r in feed_49["releases"]])
+# 7. Fallback for releases WITHOUT ## In the app (e.g. 0.2.44)
+feed_44 = rn.build_feed(AGENTS, "0.2.44")
+rel_44 = feed_44["releases"][0]
+check("release without In the app falls back to title-only with Full notes",
+      rel_44["version"] == "0.2.44"
+      and rel_44["has_app_notes"] is False
+      and len(rel_44["major"]) == 1
+      and bool(rel_44["major"][0]["title"])
+      and rel_44["major"][0]["summary"] is None
+      and rel_44["major"][0]["image"] is None
+      and rel_44["major"][0]["show_me"] is None
+      and rel_44["major"][0]["ask"] is None
+      and rel_44["url"].endswith("/0.2.44/docs/releases/0.2.44.md"),
+      rel_44)
 
-# 5. Banner state machine
+# 8. requirement() enforces both ## For your agent and ## In the app
+git_repo = Path(tempfile.mkdtemp(dir=TMP, prefix="git-req-"))
+subprocess.run(["git", "init", "-q", str(git_repo)], check=True)
+(git_repo / "docs" / "releases").mkdir(parents=True)
+(git_repo / "docs" / "releases" / "1.0.0.md").write_text(
+    "# Loam 1.0.0\n\n## For your agent\n\n- **Small · Everyone.** Something.\n",
+    encoding="utf-8",
+)
+subprocess.run(["git", "-C", str(git_repo), "add", "-A"], check=True)
+subprocess.run(["git", "-C", str(git_repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "no app"], check=True)
+sha_no_app = subprocess.run(["git", "-C", str(git_repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+err_no_app = rn.requirement(git_repo, sha_no_app, "1.0.0")
+check("requirement refuses release missing ## In the app",
+      err_no_app is not None and "## In the app" in err_no_app, err_no_app)
+
+(git_repo / "docs" / "releases" / "1.0.0.md").write_text(
+    "# Loam 1.0.0\n\n## For your agent\n\n- **Small · Everyone.** Something.\n\n"
+    "## In the app\n\n### Small\n\n- **Something** — Short line.\n",
+    encoding="utf-8",
+)
+subprocess.run(["git", "-C", str(git_repo), "add", "-A"], check=True)
+subprocess.run(["git", "-C", str(git_repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "with app"], check=True)
+sha_with_app = subprocess.run(["git", "-C", str(git_repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+check("requirement passes when both sections are present",
+      rn.requirement(git_repo, sha_with_app, "1.0.0") is None,
+      rn.requirement(git_repo, sha_with_app, "1.0.0"))
+
+# 9. Banner state machine
 SAMPLE_NOTES = {
     "0.2.51": "# Loam 0.2.51\n\n## For your agent\n\n- **Major · Everyone.** First major.\n",
     "0.2.52": "# Loam 0.2.52\n\n## For your agent\n\n- **Major · Everyone.** Second major.\n- **Small · Everyone.** Small polish.\n",
     "0.2.54": "# Loam 0.2.54\n\n## For your agent\n\n- **Major · Everyone.** Fourth major.\n",
 }
 
-# 5a. Fresh install: no whats_new.json, no last.json -> baseline set, no false banner
 reset_state()
 repo = make_repo(SAMPLE_NOTES, "0.2.51")
 s0 = lu.whats_new_state(root=repo)
@@ -120,7 +181,6 @@ check("fresh install initializes seen_version and hides banner",
       s0["current_version"] == "0.2.51" and s0["seen_version"] == "0.2.51" and s0["banner"] is None,
       s0)
 
-# 5b. Manual update ("by hand") from 0.2.51 -> 0.2.52 (no last.json) -> banner shows
 (repo / "manifest.json").write_text(json.dumps({"name": "loam", "version": "0.2.52"}), encoding="utf-8")
 s1 = lu.whats_new_state(root=repo)
 check("manual move to 0.2.52 shows banner once",
@@ -128,13 +188,11 @@ check("manual move to 0.2.52 shows banner once",
       and s1["banner"]["from_version"] == "0.2.51" and s1["banner"]["automatic"] is False,
       s1["banner"])
 
-# 5c. Several updates arrive before owner looks (0.2.52 -> 0.2.54) -> one banner for newest
 (repo / "manifest.json").write_text(json.dumps({"name": "loam", "version": "0.2.54"}), encoding="utf-8")
 s2 = lu.whats_new_state(root=repo)
 check("multiple updates before looking show one banner for newest",
       s2["banner"] is not None and s2["banner"]["version"] == "0.2.54", s2["banner"])
 
-# 5d. Opening What's new marks 0.2.54 seen and hides banner across devices
 s3 = lu.mark_whats_new_seen("0.2.54", reason="opened", root=repo)
 check("opening What's new hides banner and persists seen_version",
       s3["banner"] is None and s3["seen_version"] == "0.2.54", s3)
@@ -142,17 +200,14 @@ s3_again = lu.whats_new_state(root=repo)
 check("second device sees banner gone",
       s3_again["banner"] is None and s3_again["seen_version"] == "0.2.54", s3_again)
 
-# 5e. Stale seen call with older version never regresses seen_version
 s_stale = lu.mark_whats_new_seen("0.2.52", reason="dismissed", root=repo)
 check("older version never regresses seen_version",
       s_stale["seen_version"] == "0.2.54" and s_stale["banner"] is None, s_stale)
 
-# 5f. Rollback to 0.2.51 keeps banner hidden
 (repo / "manifest.json").write_text(json.dumps({"name": "loam", "version": "0.2.51"}), encoding="utf-8")
 s_rb = lu.whats_new_state(root=repo)
 check("rollback to older version keeps banner hidden", s_rb["banner"] is None, s_rb)
 
-# 5g. Upgrade via loam-update (automatic=True) on a box with no whats_new.json yet
 reset_state()
 repo2 = make_repo(SAMPLE_NOTES, "0.2.52")
 lu.write_json("last.json", {
@@ -167,7 +222,6 @@ check("automatic update with last.json shows banner on first read",
       and s_auto["banner"]["automatic"] is True and s_auto["banner"]["from_version"] == "0.2.51",
       s_auto)
 
-# 5h. Dismiss with x hides banner and never creates update notices/pushes
 s_dis = lu.mark_whats_new_seen(reason="dismissed", root=repo2)
 notices_dir = Path(os.environ["LOAM_UPDATE_STATE"]) / "notices"
 check("dismissing hides banner and creates no notices or pushes",

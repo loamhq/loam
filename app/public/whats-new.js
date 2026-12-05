@@ -26,6 +26,15 @@ function safeExternalHref(raw) {
   }
 }
 
+const IMAGE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:png|webp|jpe?g)$/i
+
+export function releaseImageSrc(name) {
+  if (typeof name !== 'string') return null
+  const clean = name.trim()
+  if (!IMAGE_NAME_RE.test(clean)) return null
+  return `/api/update/releases/image/${encodeURIComponent(clean)}`
+}
+
 // Render inline Markdown (**bold**, `code`, [label](https://...)) into safe DOM
 // nodes without innerHTML.
 export function renderInlineMarkdown(text) {
@@ -72,46 +81,52 @@ function svgEl(tag, attrs = {}, children = []) {
   return node
 }
 
-// A small 3D isometric release parcel styled purely with Loam's active theme
-// tokens (zero inline styles so CSP stays strict). Plays a calm float + lift +
-// glint sequence on arrival and rests quietly; stops under reduced motion.
+// A 3D isometric release parcel styled purely with Loam's active theme tokens
+// (zero inline styles so CSP stays strict). Runs a continuous, calm 4-second
+// 3D float, lid lift, specular sheen, and twin glint loop until dismissed;
+// stops cleanly under prefers-reduced-motion.
 export function updateBannerGlyph() {
-  return svgEl('svg', {
+  const svg = svgEl('svg', {
     class: 'wn-3d-svg',
-    viewBox: '0 0 40 40',
-    width: '36',
-    height: '36',
+    viewBox: '0 0 44 44',
+    width: '46',
+    height: '46',
     'aria-hidden': 'true',
     focusable: 'false',
   }, [
-    svgEl('ellipse', { class: 'wn-3d-shadow', cx: '20', cy: '35.2', rx: '10.8', ry: '2.3' }),
+    svgEl('ellipse', { class: 'wn-3d-shadow', cx: '22', cy: '39.4', rx: '12.5', ry: '2.6' }),
     svgEl('g', { class: 'wn-3d-body' }, [
       svgEl('g', { class: 'wn-3d-base' }, [
-        svgEl('path', { class: 'wn-3d-inner-glow', d: 'M10.4 18.6 L20 13.6 L29.6 18.6 L20 23.6 Z' }),
-        svgEl('path', { class: 'wn-3d-face-left', d: 'M8.5 19.2 L20 25.3 L20 33.4 L8.5 27.3 Z' }),
-        svgEl('path', { class: 'wn-3d-face-right', d: 'M31.5 19.2 L20 25.3 L20 33.4 L31.5 27.3 Z' }),
-        svgEl('path', { class: 'wn-3d-ribbon-left', d: 'M13.2 21.7 L15.8 23.1 L15.8 31.2 L13.2 29.8 Z' }),
-        svgEl('path', { class: 'wn-3d-ribbon-right', d: 'M26.8 21.7 L24.2 23.1 L24.2 31.2 L26.8 29.8 Z' }),
-        svgEl('path', { class: 'wn-3d-edge', d: 'M20 25.3 L20 33.4' }),
+        svgEl('path', { class: 'wn-3d-inner-glow', d: 'M10.8 20.6 L22 14.8 L33.2 20.6 L22 26.4 Z' }),
+        svgEl('path', { class: 'wn-3d-face-left', d: 'M9 21.4 L22 28.4 L22 37.6 L9 30.6 Z' }),
+        svgEl('path', { class: 'wn-3d-face-right', d: 'M35 21.4 L22 28.4 L22 37.6 L35 30.6 Z' }),
+        svgEl('path', { class: 'wn-3d-ribbon-left', d: 'M14.2 24.2 L17.3 25.9 L17.3 35.1 L14.2 33.4 Z' }),
+        svgEl('path', { class: 'wn-3d-ribbon-right', d: 'M29.8 24.2 L26.7 25.9 L26.7 35.1 L29.8 33.4 Z' }),
+        svgEl('path', { class: 'wn-3d-edge', d: 'M22 28.4 L22 37.6' }),
       ]),
+      svgEl('circle', { class: 'wn-3d-spark', cx: '22', cy: '20.5', r: '1.8' }),
       svgEl('g', { class: 'wn-3d-cap' }, [
-        svgEl('path', { class: 'wn-3d-cap-left', d: 'M7.4 16.5 L20 23.1 L20 25.5 L7.4 18.9 Z' }),
-        svgEl('path', { class: 'wn-3d-cap-right', d: 'M32.6 16.5 L20 23.1 L20 25.5 L32.6 18.9 Z' }),
-        svgEl('path', { class: 'wn-3d-cap-top', d: 'M20 9.9 L32.6 16.5 L20 23.1 L7.4 16.5 Z' }),
-        svgEl('path', { class: 'wn-3d-cap-facet', d: 'M20 11.7 L29.2 16.5 L20 21.3 L10.8 16.5 Z' }),
-        svgEl('path', { class: 'wn-3d-sheen', d: 'M15.4 12.3 L18.4 10.7 L24.8 20.6 L21.8 22.2 Z' }),
-        svgEl('path', { class: 'wn-3d-specular', d: 'M8.1 16.5 L20 22.7 L31.9 16.5' }),
+        svgEl('path', { class: 'wn-3d-cap-left', d: 'M7.8 18.4 L22 25.8 L22 28.6 L7.8 21.2 Z' }),
+        svgEl('path', { class: 'wn-3d-cap-right', d: 'M36.2 18.4 L22 25.8 L22 28.6 L36.2 21.2 Z' }),
+        svgEl('path', { class: 'wn-3d-cap-top', d: 'M22 10.9 L36.2 18.4 L22 25.8 L7.8 18.4 Z' }),
+        svgEl('path', { class: 'wn-3d-cap-facet', d: 'M22 13 L32.2 18.4 L22 23.7 L11.8 18.4 Z' }),
+        svgEl('path', { class: 'wn-3d-sheen', d: 'M16.5 13.7 L20 11.9 L27.5 23 L24 24.8 Z' }),
+        svgEl('path', { class: 'wn-3d-specular', d: 'M8.6 18.4 L22 25.4 L35.4 18.4' }),
       ]),
     ]),
     svgEl('path', {
       class: 'wn-3d-glint',
-      d: 'M31.6 4.8 L32.4 7.7 L35.3 8.5 L32.4 9.3 L31.6 12.2 L30.8 9.3 L27.9 8.5 L30.8 7.7 Z',
+      d: 'M35.5 4.4 L36.5 7.9 L40 8.9 L36.5 9.9 L35.5 13.4 L34.5 9.9 L31 8.9 L34.5 7.9 Z',
     }),
-    svgEl('circle', { class: 'wn-3d-dot', cx: '9.4', cy: '9.6', r: '1.25' }),
+    svgEl('path', {
+      class: 'wn-3d-glint-sm',
+      d: 'M9 7.8 L9.6 9.8 L11.6 10.4 L9.6 11 L9 13 L8.4 11 L6.4 10.4 L8.4 9.8 Z',
+    }),
   ])
+  return h('span', { class: 'wn-3d-stage', 'aria-hidden': 'true' }, svg)
 }
 
-export function createWhatsNew({ api, changed, openSettings }) {
+export function createWhatsNew({ api, changed, openSettings, showMe = null, askAgent = null }) {
   const st = {
     data: null,
     loading: false,
@@ -230,7 +245,7 @@ export function createWhatsNew({ api, changed, openSettings }) {
         h('span', { class: 'update-banner-copy' },
           h('span', { class: 'update-banner-title', text: `Loam updated to ${banner.version}` }),
           h('span', { class: 'update-banner-sub', text: 'See what’s new' })),
-        h('span', { class: 'update-banner-chevron', 'aria-hidden': 'true' }, icon.chevronRight(11))),
+        h('span', { class: 'update-banner-chevron', 'aria-hidden': 'true' }, icon.chevronRight(12))),
       h('button', {
         type: 'button',
         class: 'update-banner-close',
@@ -240,19 +255,65 @@ export function createWhatsNew({ api, changed, openSettings }) {
       }))
   }
 
-  function renderItem(item, idx) {
-    return h('li', { class: 'whats-new-item', key: `item:${idx}` },
-      item.audience ? h('div', { class: 'whats-new-audience', text: item.audience }) : null,
-      h('p', { class: 'whats-new-text' }, ...renderInlineMarkdown(item.text)))
+  function renderMajorItem(item, idx, hasAppNotes) {
+    if (!hasAppNotes) {
+      return h('li', { class: 'whats-new-item whats-new-fallback-item', key: `fb:${idx}` },
+        item.audience ? h('div', { class: 'whats-new-audience', text: item.audience }) : null,
+        h('p', { class: 'whats-new-fallback-title', text: item.title || item.text || '' }))
+    }
+    const imgSrc = releaseImageSrc(item.image)
+    const canShow = Boolean(item.show_me && showMe)
+    const canAsk = Boolean(item.ask && askAgent)
+    return h('li', { class: 'whats-new-major-item', key: `major:${idx}` },
+      h('h5', { class: 'whats-new-item-title', text: item.title || '' }),
+      item.summary ? h('p', { class: 'whats-new-item-summary' }, ...renderInlineMarkdown(item.summary)) : null,
+      item.where ? h('p', { class: 'whats-new-where' },
+        h('span', { class: 'whats-new-where-label', text: 'Where' }),
+        h('span', { class: 'whats-new-where-text', text: item.where })) : null,
+      imgSrc ? h('figure', { class: 'whats-new-shot' },
+        h('img', {
+          class: 'whats-new-shot-img',
+          src: imgSrc,
+          alt: item.title || 'Feature preview',
+          loading: 'lazy',
+          decoding: 'async',
+        })) : null,
+      (canShow || canAsk) ? h('div', { class: 'whats-new-actions' },
+        canShow ? h('button', {
+          type: 'button',
+          class: 'pillbtn account-action whats-new-action-btn whats-new-show-btn',
+          text: 'Show me',
+          onclick: () => showMe(item.show_me),
+        }) : null,
+        canAsk ? h('button', {
+          type: 'button',
+          class: 'pillbtn account-action whats-new-action-btn whats-new-ask-btn',
+          text: 'Ask my agent about it',
+          onclick: () => askAgent(item.ask),
+        }) : null) : null)
+  }
+
+  function renderSmallItem(item, idx, hasAppNotes) {
+    if (!hasAppNotes) {
+      return h('li', { class: 'whats-new-item whats-new-fallback-item', key: `sfb:${idx}` },
+        item.audience ? h('div', { class: 'whats-new-audience', text: item.audience }) : null,
+        h('p', { class: 'whats-new-text', text: item.title || item.text || '' }))
+    }
+    return h('li', { class: 'whats-new-item whats-new-small-item', key: `small:${idx}` },
+      h('p', { class: 'whats-new-text' },
+        item.title ? h('strong', { text: item.title }) : null,
+        item.title && item.summary ? ' — ' : null,
+        item.summary ? renderInlineMarkdown(item.summary) : null))
   }
 
   function renderRelease(release) {
     const dateText = formatReleaseDate(release.date)
+    const hasAppNotes = release.has_app_notes !== false
     const major = Array.isArray(release.major) ? release.major : []
     const small = release.latest && Array.isArray(release.small) ? release.small : []
     const fullHref = safeExternalHref(release.url)
     return h('article', {
-      class: `card whats-new-release${release.latest ? ' whats-new-latest' : ' whats-new-earlier'}`,
+      class: `card whats-new-release${release.latest ? ' whats-new-latest' : ' whats-new-earlier'}${hasAppNotes ? '' : ' whats-new-fallback'}`,
       key: `release:${release.version}`,
     },
       h('header', { class: 'whats-new-release-head' },
@@ -273,10 +334,12 @@ export function createWhatsNew({ api, changed, openSettings }) {
         }, 'Full notes', icon.external(13)) : null),
       major.length ? h('div', { class: 'whats-new-group whats-new-group-major' },
         release.latest ? h('h4', { class: 'kicker whats-new-group-label', text: 'Major updates' }) : null,
-        h('ul', { class: 'whats-new-list whats-new-major' }, ...major.map(renderItem))) : null,
+        h('ul', {
+          class: hasAppNotes ? 'whats-new-major-list' : 'whats-new-list whats-new-fallback-list',
+        }, ...major.map((item, i) => renderMajorItem(item, i, hasAppNotes)))) : null,
       small.length ? h('div', { class: `whats-new-group whats-new-group-small${major.length ? ' has-divider' : ''}` },
         h('h4', { class: 'kicker whats-new-group-label', text: 'Smaller improvements' }),
-        h('ul', { class: 'whats-new-list whats-new-small' }, ...small.map(renderItem))) : null,
+        h('ul', { class: 'whats-new-list whats-new-small' }, ...small.map((item, i) => renderSmallItem(item, i, hasAppNotes)))) : null,
       !major.length && !small.length
         ? h('p', { class: 'note whats-new-empty-release', text: 'Maintenance and behind-the-scenes improvements.' })
         : null)
