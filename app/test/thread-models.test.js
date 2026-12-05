@@ -87,3 +87,28 @@ test('older records still show their default value and explain why model editing
   assert.match(text(details), /Model settings need a runtime update/)
   f.threads.pause()
 })
+test('Codex choice note shows in thread provider picker without dropping a provider reason', () => {
+  installDom(); globalThis.innerWidth = 390
+  const record = { id: 'one', title: 'A thread', default: 'sprout', members: [
+    { persona: 'sprout', engine: 'claude-code', model: null },
+  ] }
+  for (const [connected, reason, expected] of [
+    [true, null, /^ChatGPTAnswers briefly; suits building more than learning or long explanations\.$/],
+    [true, 'Rate limited', /Rate limited · Answers briefly; suits building more than learning or long explanations\./],
+    [false, 'no login on the box', /no login on the box · Answers briefly; suits building more than learning or long explanations\./],
+  ]) {
+    const threads = createThreads({ redraw() {}, agents: () => [{ id: 'sprout', name: 'Sprout' }],
+      providers: () => [
+        { id: 'claude-code', name: 'Claude', connected: true },
+        { id: 'codex', name: 'ChatGPT', connected, reason },
+      ],
+      compose: {}, nav: () => null, api: async () => structuredClone(record) })
+    threads.st.manage = true
+    threads.st.open = { thread: structuredClone(record), messages: [], typing: new Set(), permissions: new Map() }
+    const btn = all(threads.view(false), 'modelbtn').find((n) => n.getAttribute('aria-label') === 'Provider for Sprout')
+    btn.fire('click')
+    const codexRow = all(find(threads.view(false), 'tt-configuration-options'), 'setrow').find((n) => n.getAttribute('data-value') === 'codex')
+    assert.match(text(codexRow), expected)
+    threads.pause()
+  }
+})

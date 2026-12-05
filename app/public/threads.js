@@ -2408,9 +2408,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (field === 'engine') {
       options = catalog.map((p) => {
         const note = PROVIDER_CHOICE_NOTE[p.id] ?? null
-        const sub = p.connected === true
-          ? (note || p.reason)
-          : ([p.reason, note].filter(Boolean).join(' · ') || undefined)
+        const sub = [p.reason, note].filter(Boolean).join(' · ') || undefined
         return { ...p, name: p.name ?? p.id, reason: sub, disabled: p.connected !== true }
       })
       if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: 'Agent’s default' })
