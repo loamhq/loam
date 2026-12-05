@@ -29,7 +29,7 @@ import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
 import { agentLook, createAgents, when, providerGlyph } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelsOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, modelCarriesEffort, providerDisplayName } from './providers.js'
+import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
@@ -1812,8 +1812,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       const prov = providerCatalog().find((p) => p.id === m.engine)
       const provName = providerDisplayName(m.engine, providerCatalog())
       const named = /^<.*>$/.test(m.model ?? '') ? null : m.model
-      const modelFull = named ? modelLabel(prov, named).fullName : null
-      const eff = m.effort && !modelCarriesEffort(prov, named, modelFull) ? m.effort : null
+      const { modelName: modelFull, effort: eff } = named
+        ? splitTurnModelAndEffort(prov, named, m.effort, (id) => modelLabel(prov, id).fullName)
+        : { modelName: null, effort: m.effort || null }
       if (modelFull || eff) {
         const bits = []
         if (provName && (!modelFull || !modelFull.toLowerCase().startsWith(provName.toLowerCase()))) bits.push(provName)
@@ -2241,7 +2242,15 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   const engineOverride = (member) => member && Object.hasOwn(member, 'engine_override') ? member.engine_override : member?.engine
   const providerName = (member) => providerDisplayName(member.engine, providerCatalog()) ?? 'Connect a provider'
   const modelName = (member) => modelLabel(providerCatalog().find((p) => p.id === member.engine), member.model).name ?? 'Agent’s default'
-  const modelTitle = (member) => modelTooltip(providerCatalog().find((p) => p.id === member.engine), member.model) || 'Agent’s default'
+  const modelTitle = (member) => {
+    const prov = providerCatalog().find((p) => p.id === member.engine)
+    if (!member.model) return 'Agent’s default'
+    if (prov?.id === 'antigravity' && isVariantModel(prov, member.model)) {
+      const resolved = resolveVariantModel(prov, member.model, member.effort) || member.model
+      return `${stripEffortTag(listedModelName(prov, resolved)) || modelLabel(prov, resolved).name || resolved} · ${resolved}`
+    }
+    return modelTooltip(prov, member.model) || 'Agent’s default'
+  }
   const effectiveModel = (member) => {
     const prov = providerCatalog().find((p) => p.id === member.engine)
     return member.model ?? member.default_model ?? defaultsOf(prov).model ?? null
@@ -2252,9 +2261,16 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   const memberDefaultEffort = (member) => {
     const prov = providerCatalog().find((p) => p.id === member.engine)
-    const raw = member.default_effort ?? defaultsOf(prov).effort ?? null
-    if (!raw) return null
-    return memberEfforts(member).some((e) => e.id === raw) ? raw : null
+    const effModel = effectiveModel(member)
+    const offered = memberEfforts(member)
+    const fits = (lvl) => Boolean(lvl) && offered.some((e) => e.id === lvl)
+    if (fits(member.default_effort)) return member.default_effort
+    if (prov?.id === 'antigravity' && effModel) {
+      const parsed = parseModelEffort(effModel, listedModelName(prov, effModel))
+      if (parsed.encoded && parsed.level && (fits(parsed.level) || !offered.length)) return parsed.level
+    }
+    const provDef = defaultsOf(prov).effort
+    return fits(provDef) ? provDef : null
   }
   const defaultEffortLabel = (member) => {
     const eff = memberDefaultEffort(member)
@@ -2305,14 +2321,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const label = `${kind} for ${name(member.persona)}`
     if (o.choice !== `${field}:${member.persona}`) return null
     const catalog = providerCatalog()
+    const prov = catalog.find((p) => p.id === member.engine)
     let options
     if (field === 'engine') {
       options = catalog.map((p) => ({ ...p, name: p.name ?? p.id, disabled: p.connected !== true }))
       if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: 'Agent’s default' })
       if (member.engine && !options.some((p) => p.id === member.engine)) options.push({ id: member.engine, name: member.engine, reason: 'Unavailable', disabled: true })
     } else if (field === 'model') {
-      const prov = catalog.find((p) => p.id === member.engine)
-      const listed = modelsOf(prov)
+      const listed = modelChoicesOf(prov)
       const multiSource = new Set(listed.map((m) => m.source).filter(Boolean)).size > 1
       options = [
         { id: '', name: 'Agent’s default' },
@@ -2321,7 +2337,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           reason: m.source && (multiSource || prov?.id === 'opencode') ? m.source : undefined,
         })),
       ]
-      if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: modelName(member), reason: 'Saved model' })
+      const savedBase = baseModelId(prov, member.model)
+      if (savedBase && !options.some((m) => m.id === savedBase)) options.push({ id: savedBase, name: modelName(member), reason: 'Saved model' })
     } else {
       const listed = memberEfforts(member)
       options = [
@@ -2330,7 +2347,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       ]
       if (member.effort && !options.some((e) => e.id === member.effort)) options.push({ id: member.effort, name: member.effort, reason: 'Saved level' })
     }
-    const selected = field === 'engine' ? engineOverride(member) : member[field]
+    const selected = field === 'engine' ? engineOverride(member) : field === 'model' ? baseModelId(prov, member.model) : member[field]
     const close = () => { o.choice = null; o.configurationFocus = label; redraw() }
     return menuSurface(h('div', { class: 'tt-configuration-options', id: elementId(`tt-${field}-${member.persona}-options`), role: 'listbox' }, ...options.map((option) => settingsRow({ title: option.name, sub: option.reason,
         lead: field === 'engine' ? providerMark(option.id, 18) : null,
@@ -2340,10 +2357,18 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           const value = option.id || null
           if (value !== selected) {
             o.configurationSaved = false
-            const body = { [field]: { [member.persona]: value } }
+            let nextValue = value
+            if (field === 'model' && value && prov?.id === 'antigravity' && isVariantModel(prov, value)) {
+              const currentEff = member.effort
+              const defLevel = memberDefaultEffort({ ...member, model: null })
+              const targetLevel = (currentEff && effortFits(prov, value, currentEff))
+                ? (defLevel ?? currentEff)
+                : (currentEff ?? memberDefaultEffort(member) ?? null)
+              nextValue = resolveVariantModel(prov, value, targetLevel)
+            }
+            const body = { [field]: { [member.persona]: nextValue } }
             if (field === 'model' && member.effort) {
-              const prov = catalog.find((p) => p.id === member.engine)
-              const nextModel = value ?? member.default_model ?? defaultsOf(prov).model ?? null
+              const nextModel = nextValue ?? member.default_model ?? defaultsOf(prov).model ?? null
               if (!effortFits(prov, nextModel, member.effort)) body.effort = { [member.persona]: null }
             }
             const ok = await patch(body)
@@ -2352,7 +2377,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           if (st.open === o) { o.configurationFocus = label; redraw() }
         }, props: { class: `setrow${(option.id ?? '') === (selected ?? '') ? ' on' : ''}`, role: 'option',
           'aria-selected': String((option.id ?? '') === (selected ?? '')), 'aria-disabled': String(Boolean(option.disabled)), tabindex: '-1', 'data-value': option.id ?? '', disabled: option.disabled,
-          title: field === 'model' ? modelTooltip(catalog.find((p) => p.id === member.engine), option.id) : option.name } }))),
+          title: field === 'model' ? (option.isVariant ? option.name : modelTooltip(prov, option.id)) : option.name } }))),
       { title: label, close, heading: false, anchored: true, initialFocus: 'selected', width: 320,
         anchor: `[id=${JSON.stringify(elementId(`tt-${field}-${member.persona}`))}]` })
   }
@@ -2535,7 +2560,16 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         round('Thread actions', icon.dots(20), () => { const next = !o.headerMenu; clearMenus(); o.headerMenu = next; redraw() }, { class: 'iconbtn ghost', 'aria-expanded': String(Boolean(o.headerMenu)) }),
         sidePanel ? side().controls().at(-1) : null] })
     const chosenModel = defaultMember?.engine && composerModel(defaultMember, o.messages, providerCatalog())
-    const composerModelTip = defaultMember?.engine ? (modelTooltip(providerCatalog().find((p) => p.id === defaultMember.engine), defaultMember.model ?? defaultMember.default_model) || 'Agent’s default') : ''
+    const composerProv = defaultMember?.engine ? providerCatalog().find((p) => p.id === defaultMember.engine) : null
+    const composerRawModel = defaultMember?.model ?? defaultMember?.default_model ?? null
+    const composerResolved = composerProv?.id === 'antigravity' && isVariantModel(composerProv, composerRawModel)
+      ? (resolveVariantModel(composerProv, composerRawModel, chosenModel?.effort) || composerRawModel)
+      : composerRawModel
+    const composerModelTip = defaultMember?.engine
+      ? (composerProv?.id === 'antigravity' && isVariantModel(composerProv, composerResolved)
+        ? `${stripEffortTag(listedModelName(composerProv, composerResolved)) || modelLabel(composerProv, composerResolved).name || composerResolved} · ${composerResolved}`
+        : (modelTooltip(composerProv, composerResolved) || 'Agent’s default'))
+      : ''
     const composerTitle = defaultMember?.engine
       ? chosenModel.title ?? `${name(defaultMember.persona)} · ${providerName(defaultMember)} · ${composerModelTip}${chosenModel.effort ? ` · Thinking: ${chosenModel.effort}` : ''} · Settings for this thread`
       : 'Providers & models'

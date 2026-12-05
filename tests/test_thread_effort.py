@@ -57,7 +57,24 @@ CODEX_MODELS = [
 ]
 AGY_MODELS = [
     {"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
+    {"id": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"},
+    {"id": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},
+    {"id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"},
+    {"id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"},
+    {"id": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)"},
+    {"id": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)"},
+    {"id": "gemini-4-hydrogen-xhigh", "name": "Gemini 4 Hydrogen (XHigh)"},
+    {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)"},
+    {"id": "gemini-4-hydrogen-low", "name": "Gemini 4 Hydrogen (Low)"},
     {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+    {"id": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+    {"id": "claude-opus-5-5-low", "name": "Claude Opus 5.5 (Low)"},
+    {"id": "claude-opus-5-5-medium", "name": "Claude Opus 5.5 (Medium)"},
+    {"id": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)"},
+    {"id": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)"},
+    {"id": "claude-sonnet-5-5-medium", "name": "Claude Sonnet 5.5 (Medium)"},
+    {"id": "claude-sonnet-5-5-high", "name": "Claude Sonnet 5.5 (High)"},
 ]
 OC_MODELS = [
     {"id": "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro", "name": "Kimi K3.1 Pro",
@@ -259,33 +276,116 @@ async def main():
           (code1, bryn1["effort"], code2, bryn2["effort"], code3),
           (200, "ultra", 200, None, 400))
 
-    # 8. Antigravity: Orchestrator accepts effort; switching to Gemini 4 Neon clears it;
-    #    setting effort directly on Gemini 4 Neon is refused (400); turn on Neon records no effort
-    await call("PATCH", f"/v1/threads/{tid}", {"add": ["cleo"]})
-    code_neon, _ = await call("PATCH", f"/v1/threads/{tid}", {"effort": {"cleo": "high"}})
-    code_orch, r_orch = await call("PATCH", f"/v1/threads/{tid}", {
-        "model": {"cleo": "gemini-pro-orchestrator-neon"},
-        "effort": {"cleo": "xhigh"},
-    })
-    cleo_orch = next(m for m in r_orch["members"] if m["persona"] == "cleo")
-    code_back, r_back = await call("PATCH", f"/v1/threads/{tid}", {
-        "model": {"cleo": "gemini-4-neon-high"},
-    })
-    cleo_back = next(m for m in r_back["members"] if m["persona"] == "cleo")
-    check("Antigravity refuses effort on Neon, allows on Orchestrator, clears on switch back",
-          (code_neon, code_orch, cleo_orch["effort"], code_back, cleo_back["effort"]),
-          (400, 200, "xhigh", 200, None))
+    # 8. Antigravity: generic parsing, variant resolution, thread effort override & inheritance
+    agy_mod = broker_mod.agy
+    check("agy.split_model parses level-encoded IDs and leaves non-suffixed IDs intact",
+          (agy_mod.split_model("gemini-4-neon-xhigh"),
+           agy_mod.split_model("claude-opus-5-5-medium"),
+           agy_mod.split_model("gemini-pro-orchestrator-neon")),
+          (("gemini-4-neon", "xhigh"), ("claude-opus-5-5", "medium"),
+           ("gemini-pro-orchestrator-neon", None)))
+    check("agy.efforts_for returns sorted per-family levels and EFFORTS for orchestrator",
+          (agy_mod.efforts_for("gemini-4-neon-high", AGY_MODELS),
+           agy_mod.efforts_for("gemini-4-carbon-medium", AGY_MODELS),
+           agy_mod.efforts_for("claude-opus-5-5-low", AGY_MODELS),
+           agy_mod.efforts_for("gemini-pro-orchestrator-neon", AGY_MODELS)),
+          (["low", "medium", "high", "xhigh"],
+           ["low", "medium", "high"],
+           ["low", "medium", "high"],
+           list(agy_mod.EFFORTS)))
+    check("agy.resolve_variant maps (variant/base, effort) to concrete ID with cli_effort=None",
+          (agy_mod.resolve_variant("gemini-4-neon-high", "xhigh", AGY_MODELS),
+           agy_mod.resolve_variant("gemini-4-neon", "low", AGY_MODELS),
+           agy_mod.resolve_variant("gemini-pro-orchestrator-neon", "xhigh", AGY_MODELS)),
+          (("gemini-4-neon-xhigh", None),
+           ("gemini-4-neon-low", None),
+           ("gemini-pro-orchestrator-neon", "xhigh")))
+    check("agy.argv resolves level-encoded variant and omits --effort, keeps --effort on orchestrator",
+          ("--model" in agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh"),
+           agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh")[
+               agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh").index("--model") + 1],
+           "--effort" in agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh"),
+           "--effort" in agy_mod.argv("hi", None, "gemini-pro-orchestrator-neon", "xhigh")),
+          (True, "gemini-4-neon-xhigh", False, True))
 
-    # Even if Cleo's profile had an effort, a Gemini 4 Neon turn never passes or records it
-    (TMP / "ai-labs" / "cleo" / "agent.json").write_text(json.dumps({
-        "name": "Cleo", "provider": "antigravity", "model": "gemini-4-neon-high", "effort": "high"}))
-    await call("POST", f"/v1/threads/{tid}/messages", {"text": "@cleo hello"})
+    await call("PATCH", f"/v1/threads/{tid}", {"add": ["cleo"]})
+    # Cleo's profile is gemini-4-neon-high; overriding ONLY Thinking to xhigh keeps model=None
+    # and runs gemini-4-neon-xhigh (with session effort=None) while recording effort=xhigh on reply.
+    code_neon_x, r_neon_x = await call("PATCH", f"/v1/threads/{tid}", {"effort": {"cleo": "xhigh"}})
+    cleo_neon_x = next(m for m in r_neon_x["members"] if m["persona"] == "cleo")
+    code_neon_bad, _ = await call("PATCH", f"/v1/threads/{tid}", {"effort": {"cleo": "max"}})
+    await call("POST", f"/v1/threads/{tid}/messages", {"text": "@cleo hello at xhigh"})
     await settle(tid)
     _, got4 = await call("GET", f"/v1/threads/{tid}")
-    cleo_reply = [m for m in got4["messages"] if m["author"] == "cleo"][-1]
-    check("Gemini 4 Neon turn ignores incompatible effort and records no effort on reply",
-          (broker.start_calls[-1]["effort"], cleo_reply.get("effort")),
-          (None, None))
+    cleo_reply1 = [m for m in got4["messages"] if m["author"] == "cleo"][-1]
+    cleo_steps1 = thread_steps.read(tid, cleo_reply1["id"])
+    check("Antigravity Neon thread effort override runs concrete variant and records effort",
+          (code_neon_x, cleo_neon_x["model"], cleo_neon_x["effort"], code_neon_bad,
+           broker.start_calls[-1]["model"], broker.start_calls[-1]["effort"],
+           cleo_reply1.get("model"), cleo_reply1.get("effort"),
+           cleo_steps1[cleo_reply1["id"]].get("effort")),
+          (200, None, "xhigh", 400,
+           "gemini-4-neon-xhigh", None,
+           "gemini-4-neon-xhigh", "xhigh", "xhigh"))
+
+    # Switching from Neon (at xhigh) to Carbon (low/medium/high) clears incompatible xhigh automatically
+    code_carbon, r_carbon = await call("PATCH", f"/v1/threads/{tid}", {
+        "model": {"cleo": "gemini-4-carbon-high"},
+    })
+    cleo_carbon = next(m for m in r_carbon["members"] if m["persona"] == "cleo")
+    code_carbon_xhigh, _ = await call("PATCH", f"/v1/threads/{tid}", {"effort": {"cleo": "xhigh"}})
+    code_carbon_low, r_carbon_low = await call("PATCH", f"/v1/threads/{tid}", {"effort": {"cleo": "low"}})
+    cleo_carbon_low = next(m for m in r_carbon_low["members"] if m["persona"] == "cleo")
+    await call("POST", f"/v1/threads/{tid}/messages", {"text": "@cleo carbon low"})
+    await settle(tid)
+    _, got5 = await call("GET", f"/v1/threads/{tid}")
+    cleo_reply2 = [m for m in got5["messages"] if m["author"] == "cleo"][-1]
+    check("Antigravity switch Neon xhigh -> Carbon clears xhigh, refuses xhigh, runs Carbon low",
+          (code_carbon, cleo_carbon["effort"], code_carbon_xhigh,
+           code_carbon_low, cleo_carbon_low["effort"],
+           cleo_reply2.get("model"), cleo_reply2.get("effort")),
+          (200, None, 400, 200, "low", "gemini-4-carbon-low", "low"))
+
+    # Clearing model & effort back to None restores Cleo's profile inheritance (gemini-4-neon-high)
+    code_reset, r_reset = await call("PATCH", f"/v1/threads/{tid}", {
+        "model": {"cleo": None}, "effort": {"cleo": None},
+    })
+    cleo_reset = next(m for m in r_reset["members"] if m["persona"] == "cleo")
+    await call("POST", f"/v1/threads/{tid}/messages", {"text": "@cleo back to default"})
+    await settle(tid)
+    _, got6 = await call("GET", f"/v1/threads/{tid}")
+    cleo_reply3 = [m for m in got6["messages"] if m["author"] == "cleo"][-1]
+    check("clearing Antigravity overrides restores profile default variant and recorded effort",
+          (code_reset, cleo_reset["model"], cleo_reset["effort"],
+           cleo_reply3.get("model"), cleo_reply3.get("effort")),
+          (200, None, None, "gemini-4-neon-high", "high"))
+
+    # Non-suffixed Antigravity model (Orchestrator) still accepts separate effort up to max
+    code_orch, r_orch = await call("PATCH", f"/v1/threads/{tid}", {
+        "model": {"cleo": "gemini-pro-orchestrator-neon"},
+        "effort": {"cleo": "max"},
+    })
+    cleo_orch = next(m for m in r_orch["members"] if m["persona"] == "cleo")
+    await call("POST", f"/v1/threads/{tid}/messages", {"text": "@cleo orchestrator max"})
+    await settle(tid)
+    _, got7 = await call("GET", f"/v1/threads/{tid}")
+    cleo_reply4 = [m for m in got7["messages"] if m["author"] == "cleo"][-1]
+    check("Antigravity Orchestrator accepts separate effort max and runs with it",
+          (code_orch, cleo_orch["model"], cleo_orch["effort"],
+           cleo_reply4.get("model"), cleo_reply4.get("effort")),
+          (200, "gemini-pro-orchestrator-neon", "max",
+           "gemini-pro-orchestrator-neon", "max"))
+
+    # Antigravity Claude variants behave identically (low/medium/high; xhigh refused)
+    code_ac, r_ac = await call("PATCH", f"/v1/threads/{tid}", {
+        "model": {"cleo": "claude-opus-5-5-high"},
+    })
+    cleo_ac = next(m for m in r_ac["members"] if m["persona"] == "cleo")
+    code_ac_bad, _ = await call("PATCH", f"/v1/threads/{tid}", {"effort": {"cleo": "xhigh"}})
+    code_ac_med, _ = await call("PATCH", f"/v1/threads/{tid}", {"effort": {"cleo": "medium"}})
+    check("Antigravity Claude Opus 5.5 clears incompatible max, refuses xhigh, accepts medium",
+          (code_ac, cleo_ac["effort"], code_ac_bad, code_ac_med),
+          (200, None, 400, 200))
 
     # 9. Engine switch clears effort too
     await call("PATCH", f"/v1/threads/{tid}", {"effort": {"ada": "high"}})

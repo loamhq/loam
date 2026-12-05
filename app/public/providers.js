@@ -136,17 +136,173 @@ export function choicesOf(entries) {
   return out
 }
 
+const LEVEL_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+const EFFORT_TAG = /\s*\((minimal|low|medium|high|xhigh|extra[\s-]*high|max|ultra)\)\s*$/i
+const EFFORT_ID_SUFFIX = /-(minimal|low|medium|high|xhigh|max|ultra)$/i
+
+function normalizeLevel(value) {
+  if (typeof value !== 'string') return null
+  const clean = value.trim().toLowerCase().replace(/[\s_-]+/g, ' ')
+  if (!clean) return null
+  if (clean === 'extra high') return 'xhigh'
+  return LEVEL_ORDER.includes(clean) ? clean : null
+}
+
+function levelRank(level) {
+  const index = LEVEL_ORDER.indexOf(level)
+  return index === -1 ? LEVEL_ORDER.length : index
+}
+
+export function stripEffortTag(name) {
+  return typeof name === 'string' ? name.replace(EFFORT_TAG, '').trim() : name
+}
+
+// Parse a level-encoded model ID/name (e.g. `gemini-4-neon-high` /
+// `Gemini 4 Neon (High)` or `Gemini 4 Neon (Extra High)`) into its base model
+// and normalized thinking level. Models without a thinking-level suffix (e.g.
+// `gemini-pro-orchestrator-neon` / `Orchestrator (Neon)`) return encoded: false.
+export function parseModelEffort(modelId, modelName = null) {
+  const id = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : null
+  const idMatch = id ? EFFORT_ID_SUFFIX.exec(id) : null
+  const nameMatch = typeof modelName === 'string' ? EFFORT_TAG.exec(modelName) : null
+  const level = normalizeLevel(idMatch?.[1]) ?? normalizeLevel(nameMatch?.[1])
+  const baseId = idMatch && id ? id.slice(0, idMatch.index) : id
+  const baseName = typeof modelName === 'string' && modelName.trim() ? stripEffortTag(modelName) : null
+  return { baseId, baseName, level, encoded: Boolean(level) }
+}
+
+function antigravityGroups(provider) {
+  if (provider?.id !== 'antigravity' || !Array.isArray(provider.models)) return null
+  const raw = choicesOf(provider.models)
+  const groups = []
+  const byBase = new Map()
+  const byConcrete = new Map()
+  for (const entry of raw) {
+    const parsed = parseModelEffort(entry.id, entry.name)
+    if (parsed.encoded && parsed.baseId) {
+      let group = byBase.get(parsed.baseId)
+      if (!group) {
+        group = {
+          id: parsed.baseId,
+          name: parsed.baseName || parsed.baseId,
+          isVariant: true,
+          variants: new Map(),
+          order: [],
+          default: false,
+        }
+        if (entry.source) group.source = entry.source
+        if (entry.backend) group.backend = entry.backend
+        byBase.set(parsed.baseId, group)
+        groups.push(group)
+      }
+      if (!group.variants.has(parsed.level)) {
+        group.variants.set(parsed.level, entry.id)
+        group.order.push(parsed.level)
+      }
+      if (entry.default) group.default = true
+      byConcrete.set(entry.id, group)
+    } else {
+      const single = { ...entry, isVariant: false, variants: null }
+      byBase.set(entry.id, single)
+      byConcrete.set(entry.id, single)
+      groups.push(single)
+    }
+  }
+  for (const group of groups) {
+    if (!group.isVariant) continue
+    group.efforts = [...group.variants.keys()].sort((a, b) => levelRank(a) - levelRank(b))
+    group.defaultLevel = group.variants.has('high')
+      ? 'high'
+      : group.variants.has('medium')
+        ? 'medium'
+        : group.order[0]
+    group.defaultVariant = group.variants.get(group.defaultLevel)
+  }
+  return { groups, byBase, byConcrete }
+}
+
 export function modelsOf(provider) {
   return provider?.connected ? choicesOf(provider.models) : []
 }
 
+// Model choices for UI pickers. On Antigravity (Gemini), level-suffixed
+// variants (e.g. `gemini-4-neon-{low,medium,high,xhigh}`) are deduplicated into
+// one base model entry each so Model and Thinking are chosen separately.
+export function modelChoicesOf(provider) {
+  if (!provider?.connected) return []
+  if (provider.id !== 'antigravity') return modelsOf(provider)
+  const catalog = antigravityGroups(provider)
+  if (!catalog) return []
+  return catalog.groups.map((group) => {
+    const item = { id: group.id, name: group.name }
+    if (group.source) item.source = group.source
+    if (group.backend) item.backend = group.backend
+    if (group.default) item.default = true
+    if (group.isVariant) {
+      item.isVariant = true
+      item.efforts = group.efforts
+      item.defaultVariant = group.defaultVariant
+    }
+    return item
+  })
+}
+
+export function baseModelId(provider, modelId) {
+  if (typeof modelId !== 'string' || modelId === '') return null
+  if (provider?.id !== 'antigravity') return modelId
+  const catalog = antigravityGroups(provider)
+  const group = catalog?.byConcrete.get(modelId) ?? catalog?.byBase.get(modelId)
+  if (group) return group.id
+  const parsed = parseModelEffort(modelId)
+  return parsed.encoded ? parsed.baseId : modelId
+}
+
+export function isVariantModel(provider, modelId) {
+  if (provider?.id !== 'antigravity' || typeof modelId !== 'string' || modelId === '') return false
+  const catalog = antigravityGroups(provider)
+  const group = catalog?.byConcrete.get(modelId) ?? catalog?.byBase.get(modelId)
+  if (group) return Boolean(group.isVariant)
+  return parseModelEffort(modelId).encoded
+}
+
+// Resolve a base (or concrete) Antigravity model ID + desired thinking level
+// back to a concrete variant ID listed by the provider. When the desired level
+// is unavailable on the target base model (e.g. switching Neon `xhigh` ->
+// Carbon `low|medium|high`), pick the closest lower available level.
+export function resolveVariantModel(provider, modelId, preferredEffort = null) {
+  if (typeof modelId !== 'string' || modelId === '') return null
+  if (provider?.id !== 'antigravity') return modelId
+  const catalog = antigravityGroups(provider)
+  const group = catalog?.byBase.get(modelId) ?? catalog?.byConcrete.get(modelId)
+  if (!group) return modelId
+  if (!group.isVariant) return group.id
+  const norm = normalizeLevel(preferredEffort)
+  if (norm && group.variants.has(norm)) return group.variants.get(norm)
+  if (norm) {
+    const targetRank = levelRank(norm)
+    const lower = group.efforts.filter((lvl) => levelRank(lvl) <= targetRank)
+    const chosen = lower.length ? lower.at(-1) : group.efforts[0]
+    if (chosen && group.variants.has(chosen)) return group.variants.get(chosen)
+  }
+  return group.defaultVariant
+}
+
 // The efforts a chat can be set to. **Efforts are per model** where the host
 // says so — Codex's `models[].efforts`, where one model goes to `ultra` and the
-// next stops at `max` — and the row's own `efforts`, which is their union, is
-// what a model that names none of its own offers. So the effort list is asked
-// about a model, and a model the row does not list is asked about the union.
+// next stops at `max`, or Antigravity's level-encoded variant families — and
+// the row's own `efforts`, which is their union, is what a model that names
+// none of its own offers.
 export function effortsOf(provider, model = null) {
   if (!provider?.connected) return []
+  if (provider.id === 'antigravity' && typeof model === 'string' && model !== '') {
+    const catalog = antigravityGroups(provider)
+    const group = catalog?.byConcrete.get(model) ?? catalog?.byBase.get(model)
+    if (group?.isVariant) return choicesOf(group.efforts)
+    if (!group) {
+      const parsed = parseModelEffort(model)
+      if (parsed.encoded) return choicesOf([parsed.level])
+    }
+  }
   const own = modelEntry(provider, model)?.efforts
   return choicesOf(Array.isArray(own) ? own : provider.efforts)
 }
@@ -160,7 +316,30 @@ export function listedModelName(provider, id) {
   return entry && typeof entry.name === 'string' && entry.name !== '' ? entry.name : null
 }
 
-const EFFORT_TAG = /\s*\((?:low|medium|high|xhigh|max|ultra)\)\s*$/i
+// Split a recorded reply/turn's model and effort into clean separate display
+// values (`{ modelName, effort }`). For level-encoded Antigravity models (both
+// new replies and historical records that stored `gemini-4-neon-high` with no
+// separate `effort`), strips `(High)` from the model name and surfaces `high`
+// as `effort` without ever duplicating the level.
+export function splitTurnModelAndEffort(provider, modelId, recordedEffort = null, fallbackName = null) {
+  const listed = listedModelName(provider, modelId)
+  const rawName = listed ?? (typeof fallbackName === 'function' ? fallbackName(modelId) : null)
+  const parsed = parseModelEffort(modelId, rawName)
+  const isAgyVariant = parsed.encoded && (!provider || provider.id === 'antigravity')
+  let modelName = rawName
+  if (isAgyVariant) {
+    modelName = listed ? stripEffortTag(listed) : (modelLabel(provider, modelId).name ?? rawName)
+  }
+  const entry = modelEntry(provider, modelId)
+  const explicitlyNoEffort = provider?.id !== 'antigravity'
+    && entry && Array.isArray(entry.efforts) && entry.efforts.length === 0
+  let effort = null
+  if (!explicitlyNoEffort) {
+    const rec = typeof recordedEffort === 'string' && recordedEffort.trim() ? recordedEffort.trim() : null
+    effort = isAgyVariant ? (parsed.level ?? rec) : rec
+  }
+  return { modelName, effort }
+}
 
 // Replies can name a concrete Claude version while the catalog lists aliases.
 // Resolve that version for display only; the recorded ID and saved preferences
@@ -179,7 +358,7 @@ export function modelLabel(provider, id) {
         : alias.split('-').map((part) => part[0].toUpperCase() + part.slice(1)).join(' ')
       fullName = `${family} ${major}${minor === undefined ? '' : `.${minor}`}`
     } else {
-      const gemini = /^gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*)(?:-(?:low|medium|high|xhigh|max|ultra))?$/i.exec(id)
+      const gemini = /^gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*)(?:-(?:minimal|low|medium|high|xhigh|max|ultra))?$/i.exec(id)
       const gpt = /^gpt-(\d+(?:\.\d+)*)(?=$|[-:])/i.exec(id)
       const alias = provider?.id === 'claude-code' && choicesOf(provider.models).some((entry) => entry.id === id) && /^[a-z]+$/i.test(id)
       fullName = gemini
@@ -218,11 +397,9 @@ function modelEntry(provider, id) {
   return provider.models.find((m) => m && typeof m === 'object' && m.id === id) ?? null
 }
 
-const EFFORT_ID_SUFFIX = /-(?:low|medium|high|xhigh|max|ultra)$/i
-
 // Whether a model already encodes its thinking level in its own name/id or
 // explicitly takes no separate thinking levels (e.g. Gemini 4 Neon (High) or
-// OpenCode models with efforts: []), so a separate effort label is never duplicated.
+// OpenCode models with efforts: []).
 export function modelCarriesEffort(provider, modelId, modelName = null) {
   if (typeof modelName === 'string' && EFFORT_TAG.test(modelName)) return true
   if (typeof modelId === 'string' && EFFORT_ID_SUFFIX.test(modelId)) return true

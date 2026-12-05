@@ -5,7 +5,7 @@ import { emptyState } from './empty-state.js'
 import { settingsRow } from './chat-ui.js'
 import { agentLook } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelsOf, effortsOf, effortFits, defaultsOf, providerDisplayName } from './providers.js'
+import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, providerDisplayName } from './providers.js'
 import { askAgentButton, errorActions } from './error-handoff.js'
 import { formatDate } from './time.js'
 
@@ -255,33 +255,119 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       { id: '', name: automaticProvider ? `${inherited} · ${providerName(automaticProvider)}` : 'No provider connected' },
       ...allowed.map(id => ({ id, name: providerName(id), disabled: !host.state.providers.find(p => p.id === id)?.connected })),
     ]
-    const models = modelsOf(provider)
+    const models = modelChoicesOf(provider)
     const activeModel = effective.model || (effective.provider === 'opencode' ? defaultsOf(provider).model : null)
+    const isAgy = effective.provider === 'antigravity'
+    const activeVariant = isAgy && isVariantModel(provider, activeModel)
+    const ownBaseModel = own.model ? baseModelId(provider, own.model) : null
+    const activeBaseModel = activeModel ? baseModelId(provider, activeModel) : null
+    const activeBaseName = activeBaseModel
+      ? (models.find(m => m.id === activeBaseModel)?.name || modelLabel(provider, activeModel).name || activeModel)
+      : null
+    const activeParsed = isAgy && activeModel ? parseModelEffort(activeModel, listedModelName(provider, activeModel)) : { encoded: false, level: null }
     const efforts = effortsOf(provider, activeModel)
-    const showThinking = effective.provider
-      && (kind === 'agent' || effective.provider !== 'antigravity')
-      && (effective.provider !== 'opencode' || efforts.length > 0 || Boolean(own.effort))
-    const automatic = [{ id: '', name: `Default${(!own.model || fallback) && activeModel ? ` · ${models.find(m => m.id === activeModel)?.name || activeModel}` : ''}` }]
+    const showThinking = Boolean(effective.provider) && (efforts.length > 0 || Boolean(own.effort))
+    const automatic = [{ id: '', name: `Default${(!own.model || fallback) && activeBaseName ? ` · ${activeBaseName}` : ''}` }]
     const choices = [...automatic, ...models]
-    if (own.model && !models.some(m => m.id === own.model)) choices.push({ id: own.model, name: own.model, disabled: true })
-    const levels = [{ id: '', name: `Default${!own.effort && effective.effort ? ` · ${effective.effort}` : ''}` }, ...efforts]
-    if (own.effort && !efforts.some(e => e.id === own.effort)) levels.push({ id: own.effort, name: own.effort, disabled: true })
+    if (ownBaseModel && !models.some(m => m.id === ownBaseModel)) {
+      choices.push({ id: ownBaseModel, name: modelLabel(provider, own.model).name || own.model, disabled: true })
+    }
+    let levels, selectedEffort
+    if (activeVariant) {
+      const activeLevel = activeParsed.level
+      if (own.model && !fallback) {
+        selectedEffort = own.effort || activeLevel || null
+        levels = [...efforts]
+        if (selectedEffort && !levels.some(e => e.id === selectedEffort)) {
+          levels.push({ id: selectedEffort, name: selectedEffort, disabled: true })
+        }
+      } else {
+        selectedEffort = fallback ? null : (own.effort || null)
+        levels = [{ id: '', name: `Default${activeLevel ? ` · ${activeLevel}` : ''}` }, ...efforts]
+      }
+    } else {
+      selectedEffort = fallback ? null : own.effort
+      levels = [{ id: '', name: `Default${!own.effort && effective.effort ? ` · ${effective.effort}` : ''}` }, ...efforts]
+      if (own.effort && !efforts.some(e => e.id === own.effort)) levels.push({ id: own.effort, name: own.effort, disabled: true })
+    }
+    const chooseModel = value => {
+      if (!value) {
+        c.patch({ model: null, ...(own.effort && !effortFits(provider, null, own.effort) ? { effort: null } : {}) })
+        return
+      }
+      if (isAgy && isVariantModel(provider, value)) {
+        const currentLevel = own.effort || activeParsed.level || effective.effort || null
+        const concrete = resolveVariantModel(provider, value, currentLevel)
+        c.patch({ model: concrete, ...(own.effort ? { effort: null } : {}) })
+        return
+      }
+      c.patch({ model: value, ...(!effortFits(provider, value, own.effort) ? { effort: null } : {}) })
+    }
+    const chooseEffort = value => {
+      if (activeVariant) {
+        if (!value) {
+          if (own.effort) c.patch({ effort: null })
+          return
+        }
+        const concrete = resolveVariantModel(provider, activeBaseModel, value)
+        c.patch({ model: concrete, ...(own.effort ? { effort: null } : {}) })
+        return
+      }
+      c.patch({ effort: value })
+    }
     const applies = kind === 'agent' ? 'The default for new threads, wakes and scheduled runs. Any thread can still choose its own.'
       : kind === 'engineer' ? 'Applies to the next job. Running jobs keep their settings.' : 'Applies to the next run.'
     return group('Runs on', [
       select('Provider', configured, providerOptions, value => c.patch({ provider: value }),
         { hint: providerHint, hintId: providerHint ? 'reviewer-provider-hint' : null }),
-      effective.provider ? select('Model', fallback ? null : own.model, choices, value => c.patch({ model: value, ...(!effortFits(provider, value, own.effort) ? { effort: null } : {}) }), { disabled: fallback }) : null,
-      kind === 'engineer' && effective.provider ? ['quick', 'standard', 'hard'].map(tier => {
-        const setting = effective.tiers?.[tier], value = setting?.from === 'tier' ? setting.model : null
+      effective.provider ? select('Model', fallback ? null : ownBaseModel, choices, chooseModel, { disabled: fallback }) : null,
+      showThinking ? select('Thinking', selectedEffort, levels, chooseEffort, { disabled: fallback }) : null,
+      kind === 'engineer' && effective.provider ? ['quick', 'standard', 'hard'].flatMap(tier => {
+        const setting = effective.tiers?.[tier], rawValue = setting?.from === 'tier' ? setting.model : null
         const fallbackModel = setting?.model || activeModel
-        const options = [{ id: '', name: `Default${setting?.from === 'model' && fallbackModel ? ` · ${models.find(m => m.id === fallbackModel)?.name || fallbackModel}` : ''}` }, ...models]
-        if (value && !models.some(m => m.id === value)) options.push({ id: value, name: value, disabled: true })
-        return select(tier[0].toUpperCase() + tier.slice(1), value, options, model => c.patch({ tiers: { [tier]: model } }), {
+        const tierModel = rawValue || fallbackModel
+        const tierBaseValue = rawValue ? baseModelId(provider, rawValue) : null
+        const fallbackBase = fallbackModel ? baseModelId(provider, fallbackModel) : null
+        const fallbackBaseName = fallbackBase
+          ? (models.find(m => m.id === fallbackBase)?.name || modelLabel(provider, fallbackModel).name || fallbackBase)
+          : null
+        const options = [{ id: '', name: `Default${setting?.from === 'model' && fallbackBaseName ? ` · ${fallbackBaseName}` : ''}` }, ...models]
+        if (tierBaseValue && !models.some(m => m.id === tierBaseValue)) {
+          options.push({ id: tierBaseValue, name: modelLabel(provider, rawValue).name || rawValue, disabled: true })
+        }
+        const tierLabel = tier[0].toUpperCase() + tier.slice(1)
+        const modelRow = select(tierLabel, tierBaseValue, options, nextBase => {
+          if (!nextBase) {
+            c.patch({ tiers: { [tier]: null } })
+            return
+          }
+          if (isAgy && isVariantModel(provider, nextBase)) {
+            const prevLevel = parseModelEffort(tierModel, listedModelName(provider, tierModel)).level
+            c.patch({ tiers: { [tier]: resolveVariantModel(provider, nextBase, prevLevel) } })
+            return
+          }
+          c.patch({ tiers: { [tier]: nextBase } })
+        }, {
           hint: { quick: 'Small mechanical jobs', standard: 'Most work', hard: 'Design-heavy and subtle work' }[tier], hintId: `engineer-tier-${tier}-hint`,
         })
+        if (isAgy && tierModel && isVariantModel(provider, tierModel)) {
+          const tierEfforts = effortsOf(provider, tierModel)
+          const tierLevel = parseModelEffort(tierModel, listedModelName(provider, tierModel)).level
+          const tierBase = baseModelId(provider, tierModel)
+          const tierLevels = rawValue
+            ? [...tierEfforts, ...(tierLevel && !tierEfforts.some(e => e.id === tierLevel) ? [{ id: tierLevel, name: tierLevel, disabled: true }] : [])]
+            : [{ id: '', name: `Default${tierLevel ? ` · ${tierLevel}` : ''}` }, ...tierEfforts]
+          const effortRow = select(`${tierLabel} thinking`, rawValue ? tierLevel : null, tierLevels, nextLevel => {
+            if (!nextLevel) {
+              c.patch({ tiers: { [tier]: null } })
+              return
+            }
+            c.patch({ tiers: { [tier]: resolveVariantModel(provider, tierBase, nextLevel) } })
+          })
+          return [modelRow, effortRow]
+        }
+        return [modelRow]
       }) : null,
-      showThinking ? select('Thinking', fallback ? null : own.effort, levels, value => c.patch({ effort: value }), { disabled: fallback }) : null,
       kind === 'engineer' && data.own && data.project !== 'default' ? settingsRow({ title: data.platform ? 'Use the built-in settings' : 'Use the default engineer settings', onclick: () => c.patch({ provider: null }) }) : null,
     ], applies, defaults.not_honoured?.[0] ?? null)
   }

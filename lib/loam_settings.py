@@ -394,15 +394,18 @@ ENTRIES: list[Entry] = [
                "on their character, values and name with the person in "
                "conversation first; once they say you are there, write the "
                "draft here (name, soul and first understanding page) to record "
-               "what was agreed; the face is the theme's until they upload "
-               "one (agent.face). Then introduce them briefly in conversation "
-               "(no sample reply; offer the full soul, and show it when asked); "
-               "change the draft with agent.revise on their word and show it "
-               "again, and once they say yes to the version shown, "
-               "agent.confirm with that revision and the id of their yes "
-               "message. A yes given before a revision does not make it. The "
-               "answer's `problems` say what still stands in the way. Their "
-               "files are theirs from the moment they are made."),
+               "what was agreed. Calling agent.draft (or agent.revise) renders "
+               "Loam's draft card below your reply (drawn face from the theme "
+               "until they upload one via agent.face, summary, Read the whole "
+               "thing, Create, and Ask for changes). Introduce them briefly in "
+               "conversation (no sample reply, no inline card block, and no "
+               "offer to paste the full soul); change the draft with "
+               "agent.revise on their word and show it again, and once they "
+               "say yes to the version shown, agent.confirm with that revision "
+               "and the id of their yes message. A yes given before a revision "
+               "does not make it. The answer's `problems` say what still "
+               "stands in the way. Their files are theirs from the moment they "
+               "are made."),
     Entry("agent.revise", "action", "Change a draft on the person's word",
           "PATCH /api/agents/drafts/{draft}", route="PATCH /v1/agents/drafts/{draft}",
           target="draft id (d-...)", unattended=False,

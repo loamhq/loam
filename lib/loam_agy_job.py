@@ -202,6 +202,7 @@ def argv(*, prompt: str, job_dir: Path, conversation: str | None,
          model: str | None = eng.AGY_ENGINEER_MODEL, effort: str | None = None,
          extra_dirs: list[Path] = ()) -> list[str]:
     """The ``agy`` command line, started in the work directory."""
+    model, effort = agy.resolve_variant(model, effort)
     out = [agy.AGY, f"--print={prompt}", "--output-format", "stream-json",
            "--dangerously-skip-permissions", "--disable-slash-commands"]
     if model:

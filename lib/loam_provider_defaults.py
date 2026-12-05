@@ -72,9 +72,7 @@ def efforts_for(provider: str | None, model: str | None = None) -> list[str]:
                 return list(entry.get("efforts") or ())
         return list(codex.efforts())
     if provider == "antigravity":
-        if antigravity.carries_level(model):
-            return []
-        return list(antigravity.EFFORTS)
+        return antigravity.efforts_for(model)
     if provider == "opencode":
         target = model or opencode.default_model()
         return list(opencode.efforts_for(target))

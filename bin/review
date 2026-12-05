@@ -331,8 +331,11 @@ def agy_argv(run_dir: Path, prompt: str) -> list[str]:
     line = [agy.AGY, f"--print={agy_job.prompt_arg(run_dir, text)}",
             "--output-format", "stream-json", "--dangerously-skip-permissions",
             "--disable-slash-commands", "--agent", AGY_AGENT, "--settings", str(settings)]
-    if MODEL:
-        line += ["--model", MODEL]
+    concrete_model, cli_effort = agy.resolve_variant(MODEL, EFFORT)
+    if concrete_model:
+        line += ["--model", concrete_model]
+    if cli_effort and not agy.carries_level(concrete_model):
+        line += ["--effort", cli_effort]
     for d in (AI_LABS, VAULT, STATE):
         line += ["--add-dir", str(d)]
     return line
