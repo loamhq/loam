@@ -39,17 +39,6 @@ async function post(route, body) {
   return { ok: res.ok, status: res.status, data }
 }
 
-async function del(route) {
-  const res = await fetch(`${P}/${route}`, {
-    method: 'DELETE',
-    credentials: 'same-origin',
-    headers: { ...SHARE },
-  })
-  let data = null
-  try { data = await res.json() } catch { data = null }
-  return { ok: res.ok, status: res.status, data }
-}
-
 function made() {
   if (!HOME) return h('span', { class: 'sh-made' }, h('i'), 'Made with Loam')
   return h('a', { class: 'sh-made', href: HOME, target: '_blank', rel: 'noopener noreferrer' }, h('i'), 'Made with Loam')
@@ -400,33 +389,6 @@ function renderFileContent(info) {
 
 // -- Connect my agent dialog --------------------------------------------------
 
-function readSavedConns(activeKeys) {
-  const raw = store.get('agent_conns', [])
-  const list = Array.isArray(raw)
-    ? raw.filter(c => c && typeof c.id === 'string' && typeof c.key === 'string' && typeof c.url === 'string')
-    : []
-  if (!Array.isArray(activeKeys)) return list
-  const activeIds = new Set(activeKeys.map(k => k.id))
-  const pruned = list.filter(c => activeIds.has(c.id))
-  if (pruned.length !== list.length) {
-    if (pruned.length) store.set('agent_conns', pruned)
-    else store.del('agent_conns')
-  }
-  return pruned
-}
-
-function rememberConn(conn) {
-  const list = readSavedConns().filter(c => c.id !== conn.id)
-  list.unshift(conn)
-  store.set('agent_conns', list.slice(0, 10))
-}
-
-function forgetSavedConn(id) {
-  const list = readSavedConns().filter(c => c.id !== id)
-  if (list.length) store.set('agent_conns', list)
-  else store.del('agent_conns')
-}
-
 function agentPromptText(k) {
   return [
     'I’d like your help with a shared file.',
@@ -439,7 +401,7 @@ function agentPromptText(k) {
 
 function formatCreated(iso) {
   const t = Date.parse(iso)
-  if (!Number.isFinite(t)) return 'Created earlier'
+  if (!Number.isFinite(t)) return ''
   const d = new Date(t)
   const now = new Date()
   if (d.toDateString() === now.toDateString()) {
@@ -463,6 +425,7 @@ function formatUsed(iso) {
 let agentDialog = null
 async function openAgent(name, info) {
   if (agentDialog) return
+  store.del('agent_conns')
   const body = h('div', { class: 'sh-agentbody' }, h('p', { class: 'sh-quiet', text: '…' }))
   const scrim = h('div', { class: 'sh-dlg-scrim', onclick: (e) => { if (e.target === scrim) close() } })
   const canDesc = info.collab
@@ -495,213 +458,139 @@ async function openAgent(name, info) {
   requestAnimationFrame(() => scrim.classList.add('on'))
   document.addEventListener('keydown', onEsc)
 
-  let keys = []
-  let confirmId = null
+  let conn = { state: 'none', made: null, last_used: null }
+  let confirming = false
   let busy = false
   let notice = null
 
-  async function createConnection() {
+  async function requestConnection(replace) {
     if (busy) return
     busy = true
-    confirmId = null
     notice = null
     render()
-    const r = await post('api/agent-key', {})
+    const r = await post('api/agent-key', replace ? { replace: true } : {})
     busy = false
     if (closed) return
     if (!r.ok) {
-      notice = { kind: 'bad', title: 'Could not create connection.', detail: r.data?.error || 'Please try again.' }
+      notice = {
+        kind: 'bad',
+        title: replace ? 'Could not replace connection.' : 'Could not create connection.',
+        detail: r.data?.error || 'Please try again.',
+      }
       render()
       return
     }
-    const k = r.data
-    rememberConn({
-      id: k.id,
-      key: k.key,
-      url: k.url,
-      guide: k.guide,
-      as: k.as,
-      created: k.created,
-    })
-    keys = Array.isArray(k.keys)
-      ? k.keys
-      : [{ id: k.id, created: k.created, last_used: null }, ...keys]
-    if (k.evicted) {
+    confirming = false
+    conn = r.data
+    if (replace) {
       notice = {
         kind: 'ok',
-        title: 'New connection ready.',
-        detail: 'Your oldest unused connection was removed to stay within the connection limit.',
+        title: 'Connection replaced.',
+        detail: 'Your previous connection no longer works — paste this new one into any agents that need access.',
       }
     }
     render()
   }
 
-  async function disconnectConnection(id) {
-    if (busy) return
-    busy = true
-    notice = null
-    render()
-    const r = await del(`api/agent-key/${encodeURIComponent(id)}`)
-    busy = false
-    confirmId = null
-    if (closed) return
-    if (!r.ok) {
-      notice = { kind: 'bad', title: 'Could not disconnect.', detail: r.data?.error || 'Please try again.' }
-      render()
-      return
-    }
-    forgetSavedConn(id)
-    keys = Array.isArray(r.data?.keys) ? r.data.keys : keys.filter(k => k.id !== id)
-    if (keys.length === 0) {
-      notice = {
-        kind: 'ok',
-        title: 'Agent disconnected.',
-        detail: 'It can no longer reach this file.',
-      }
-    } else if (keys.length === 1) {
-      notice = {
-        kind: 'ok',
-        title: 'Agent disconnected.',
-        detail: 'Your other connection still works.',
-      }
-    } else {
-      notice = {
-        kind: 'ok',
-        title: 'Agent disconnected.',
-        detail: `Your other ${keys.length} connections still work.`,
-      }
-    }
-    render()
-  }
-
-  function renderConnectionsList(savedById, showAddAction) {
-    return h('div', { class: 'sh-agentsec' },
-      h('div', { class: 'sh-agentsechead' },
-        h('span', { class: 'sh-agentsectitle', text: 'Your connections' }),
-        showAddAction
-          ? h('button', {
-              class: 'sh-agentadd',
-              type: 'button',
-              disabled: busy,
-              title: 'Add another connection without disconnecting existing ones',
-              onclick: createConnection,
-            }, icon('plus', 13), 'Get a new connection')
-          : null),
-      h('div', { class: 'sh-agentlist' },
-        keys.map((k) => {
-          const isHere = savedById.has(k.id)
-          if (confirmId === k.id) {
-            return h('div', { class: 'sh-agentitem confirming', dataset: { keyId: k.id } },
-              h('div', { class: 'sh-agentconfirm' },
-                h('b', { text: 'Disconnect this agent?' }),
-                h('p', { text: 'It will stop working on this file right away.' }),
-                h('div', { class: 'sh-agentconfirm-btns' },
-                  h('button', {
-                    class: 'sh-agentkeep', type: 'button', disabled: busy,
-                    onclick: () => { confirmId = null; render() },
-                  }, 'Keep'),
-                  h('button', {
-                    class: 'sh-agentdel', type: 'button', disabled: busy,
-                    onclick: () => disconnectConnection(k.id),
-                  }, busy ? 'Disconnecting…' : 'Disconnect'))))
-          }
-          return h('div', { class: 'sh-agentitem', dataset: { keyId: k.id } },
-            h('div', { class: 'sh-agentmeta' },
-              h('div', { class: 'sh-agentwhen' },
-                h('span', { text: formatCreated(k.created) }),
-                isHere ? h('span', { class: 'sh-agenttag', text: 'This browser' }) : null),
-              h('div', { class: 'sh-agentused', text: formatUsed(k.last_used) })),
-            h('button', {
-              class: 'sh-agentdisc', type: 'button', disabled: busy,
-              onclick: () => { confirmId = k.id; notice = null; render() },
-            }, 'Disconnect'))
-        })))
+  function confirmCard() {
+    return h('div', { class: 'sh-agentconfirm' },
+      h('b', { text: 'Replace this connection?' }),
+      h('p', { text: 'Your current connection will stop working right away. Any agents already using it will need the new connection.' }),
+      h('div', { class: 'sh-agentconfirm-btns' },
+        h('button', {
+          class: 'sh-agentkeep', type: 'button', disabled: busy,
+          onclick: () => { confirming = false; render() },
+        }, 'Keep current'),
+        h('button', {
+          class: 'sh-agentdel', type: 'button', disabled: busy,
+          onclick: () => requestConnection(true),
+        }, busy ? 'Replacing…' : 'Replace connection')))
   }
 
   function render() {
     if (closed) return
-    const saved = readSavedConns(keys)
-    const savedById = new Map(saved.map(c => [c.id, c]))
-    const shown = saved[0] || null
-    const anyUsed = keys.some(k => Boolean(k.last_used))
-
     const noticeNode = notice
       ? h('div', { class: `sh-agentnotice${notice.kind === 'bad' ? ' bad' : ''}`, role: 'status' },
           h('b', { text: notice.title }),
           notice.detail ? h('span', { text: ` ${notice.detail}` }) : null)
       : null
 
-    // State A: No connections yet (or all disconnected)
-    if (keys.length === 0) {
-      const statusText = notice?.kind === 'ok'
-        ? 'No agent is connected for you on this link.'
-        : 'No agent is connected for you on this link yet.'
+    // State 1: No connection yet
+    if (conn.state === 'none') {
       put(body,
         noticeNode,
         h('div', { class: 'sh-agentstatus' },
           h('span', { class: 'sh-agentdot', 'aria-hidden': 'true' }),
           h('div', { class: 'sh-agentstatustext' },
-            h('b', { text: statusText }))),
+            h('b', { text: 'No agent is connected for you on this link yet.' }))),
         h('button', {
           class: 'sh-gate-go', type: 'button', disabled: busy,
-          onclick: createConnection,
+          onclick: () => requestConnection(false),
         }, icon('robot', 17), busy ? 'Creating connection…' : 'Get a connection'),
         h('p', { class: 'sh-agentfoot', text: 'Your agent uses this connection to reach this file, with the same access you have.' }))
       return
     }
 
-    // State B: Active connection(s), and this browser remembers one to copy
-    if (shown) {
-      const statusTitle = keys.length === 1
-        ? (anyUsed ? 'Your agent is connected on this link.' : 'A connection is ready for your agent on this link.')
-        : `${keys.length} agent connections are active on this link.`
-      const statusSub = keys.length === 1
-        ? 'Opening this dialog again won’t disconnect it.'
-        : 'Opening this dialog again won’t disconnect any of them.'
+    const metaParts = [formatCreated(conn.made), formatUsed(conn.last_used)].filter(Boolean).join(' · ')
 
-      const text = agentPromptText(shown)
-      const copyBtn = h('button', { class: 'sh-gate-go', type: 'button', disabled: busy }, icon('file', 15), 'Copy for my agent')
-      copyBtn.addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(text) } catch { /* shown above */ }
-        put(copyBtn, icon('check', 15), 'Copied')
-        setTimeout(() => { if (!closed) put(copyBtn, icon('file', 15), 'Copy for my agent') }, 1600)
-      })
-
+    // State 2: Pre-change hashed-only connection (works, cannot be shown again)
+    if (conn.state === 'legacy') {
+      const title = conn.last_used
+        ? 'Your agent is connected on this link.'
+        : 'You already have an agent connection on this link.'
       put(body,
         noticeNode,
         h('div', { class: 'sh-agentstatus is-on' },
           h('span', { class: 'sh-agentdot on', 'aria-hidden': 'true' }),
           h('div', { class: 'sh-agentstatustext' },
-            h('b', { text: statusTitle }),
-            h('span', { text: statusSub }))),
-        h('div', { class: 'sh-agentblock' },
-          agentRow('File', shown.url),
-          agentRow('Key', shown.key),
-          agentRow('Guide', shown.guide)),
-        copyBtn,
-        h('p', { class: 'sh-agentfoot', text: 'Paste this into any agent. It stops working if this link is turned off.' }),
-        renderConnectionsList(savedById, true))
+            h('b', { text: title }),
+            h('span', { text: 'This connection was created earlier and can’t be shown again. Opening this again won’t disconnect it — replace it only if you need a new copy to paste.' }),
+            metaParts ? h('small', { class: 'sh-agentmeta', text: metaParts }) : null)),
+        confirming
+          ? confirmCard()
+          : [
+              h('button', {
+                class: 'sh-gate-go', type: 'button', disabled: busy,
+                onclick: () => { confirming = true; notice = null; render() },
+              }, 'Replace connection'),
+              h('p', { class: 'sh-agentfoot', text: 'Replacing stops the old connection and gives you a new one you can copy.' }),
+            ])
       return
     }
 
-    // State C: Active connection(s) exist, fresh browser (no local copy stored)
-    const freshTitle = keys.length === 1
-      ? (anyUsed ? 'Your agent is already connected on this link.' : 'You already have an agent connection on this link.')
-      : `You already have ${keys.length} agent connections on this link.`
+    // State 3: Active connection (shown identically on every browser)
+    const statusTitle = conn.last_used
+      ? 'Your agent is connected on this link.'
+      : 'Your connection is ready on this link.'
+    const text = agentPromptText(conn)
+    const copyBtn = h('button', { class: 'sh-gate-go', type: 'button', disabled: busy }, icon('file', 15), 'Copy for my agent')
+    copyBtn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(text) } catch { /* shown above */ }
+      put(copyBtn, icon('check', 15), 'Copied')
+      setTimeout(() => { if (!closed) put(copyBtn, icon('file', 15), 'Copy for my agent') }, 1600)
+    })
 
     put(body,
       noticeNode,
       h('div', { class: 'sh-agentstatus is-on' },
         h('span', { class: 'sh-agentdot on', 'aria-hidden': 'true' }),
         h('div', { class: 'sh-agentstatustext' },
-          h('b', { text: freshTitle }),
-          h('span', { text: 'For safety, keys are only kept on the browser that created them. Getting a new connection here won’t disconnect an agent that is already connected.' }))),
-      h('button', {
-        class: 'sh-gate-go', type: 'button', disabled: busy,
-        onclick: createConnection,
-      }, icon('plus', 16), busy ? 'Creating connection…' : 'Get a new connection'),
-      h('p', { class: 'sh-agentfoot', text: 'Adds another connection you can copy here, while keeping existing ones working.' }),
-      renderConnectionsList(savedById, false))
+          h('b', { text: statusTitle }),
+          h('span', { text: 'Opening this again won’t disconnect it. You can use this same connection in more than one agent.' }),
+          metaParts ? h('small', { class: 'sh-agentmeta', text: metaParts }) : null)),
+      h('div', { class: 'sh-agentblock' },
+        agentRow('File', conn.url),
+        agentRow('Key', conn.key),
+        agentRow('Guide', conn.guide)),
+      copyBtn,
+      h('p', { class: 'sh-agentfoot', text: 'Paste this into any agent. It stops working if this link is turned off.' }),
+      h('div', { class: 'sh-agentfootrow' },
+        confirming
+          ? confirmCard()
+          : h('button', {
+              class: 'sh-agentreplace', type: 'button', disabled: busy,
+              onclick: () => { confirming = true; notice = null; render() },
+            }, 'Replace connection')))
   }
 
   try {
@@ -709,10 +598,10 @@ async function openAgent(name, info) {
     if (closed) return
     if (res.status === 401 || res.status === 404) { close(); location.reload(); return }
     const st0 = await res.json().catch(() => ({}))
-    keys = Array.isArray(st0?.keys) ? st0.keys : []
+    if (st0 && typeof st0.state === 'string') conn = st0
   } catch {
     if (closed) return
-    notice = { kind: 'bad', title: 'Could not check agent connections.', detail: 'Please try again.' }
+    notice = { kind: 'bad', title: 'Could not check agent connection.', detail: 'Please try again.' }
   }
   render()
 }

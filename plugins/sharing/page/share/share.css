@@ -178,6 +178,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .sh-agentstatustext { display: grid; gap: 3px; min-width: 0; }
 .sh-agentstatustext b { font-size: 13.5px; font-weight: 600; color: var(--paper-ink); line-height: 1.38; }
 .sh-agentstatustext span { font-size: 12.5px; color: var(--paper-ink-2); line-height: 1.45; }
+.sh-agentmeta { font-size: 11.5px; color: var(--paper-ink-3); line-height: 1.35; margin-top: 2px; }
 .sh-agentnotice { background: var(--paper-card); border-radius: var(--radius-md); padding: 10px 13px; font-size: 13px; line-height: 1.45; color: var(--paper-ink); }
 .sh-agentnotice.bad { color: var(--danger); background: var(--paper-raised); box-shadow: inset 0 0 0 1px var(--danger); }
 .sh-agentblock { background: var(--paper-raised); border-radius: var(--radius-lg); box-shadow: 0 0 0 1px var(--paper-rule); padding: 12px 14px; display: grid; gap: 4px; }
@@ -185,30 +186,19 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .sh-agentk { color: var(--paper-ink-3); }
 .sh-agentrow code { font: inherit; color: var(--paper-ink); overflow-wrap: anywhere; user-select: all; }
 .sh-agentfoot { margin: 0; text-align: center; font-size: 12px; color: var(--paper-ink-3); line-height: 1.45; }
-.sh-agentsec { margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--paper-rule); display: grid; gap: 8px; }
-.sh-agentsechead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.sh-agentsectitle { font-size: 11.5px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--paper-ink-3); }
-.sh-agentadd { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--latte-coffee-2); padding: 5px 11px; border-radius: var(--radius-pill); background: var(--paper-card); transition: background .15s; }
-.sh-agentadd:hover:not(:disabled) { background: var(--paper-hover); }
-.sh-agentlist { display: grid; gap: 8px; }
-.sh-agentitem { background: var(--paper-raised); border-radius: var(--radius-md); box-shadow: 0 0 0 1px var(--paper-rule); padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.sh-agentitem.confirming { display: block; box-shadow: 0 0 0 1px var(--paper-rule-strong); }
-.sh-agentmeta { min-width: 0; flex: 1 1 auto; display: grid; gap: 2px; }
-.sh-agentwhen { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; font-weight: 600; color: var(--paper-ink); line-height: 1.35; }
-.sh-agenttag { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: var(--radius-pill); background: var(--latte-foam); color: var(--latte-foam-ink); white-space: nowrap; }
-.sh-agentused { font-size: 12px; color: var(--paper-ink-3); line-height: 1.35; }
-.sh-agentdisc { flex: none; padding: 6px 11px; border-radius: var(--radius-pill); font-size: 12.5px; font-weight: 600; color: var(--danger); box-shadow: inset 0 0 0 1px var(--paper-rule); transition: background .15s; }
-.sh-agentdisc:hover:not(:disabled) { background: var(--paper-hover); }
-.sh-agentconfirm { display: grid; gap: 5px; }
+.sh-agentfootrow { margin-top: 2px; padding-top: 12px; border-top: 1px solid var(--paper-rule); display: grid; justify-items: center; }
+.sh-agentreplace { padding: 6px 14px; border-radius: var(--radius-pill); font-size: 12.5px; font-weight: 600; color: var(--paper-ink-2); box-shadow: inset 0 0 0 1px var(--paper-rule); transition: background .15s, color .15s; }
+.sh-agentreplace:hover:not(:disabled) { background: var(--paper-hover); color: var(--paper-ink); }
+.sh-agentconfirm { width: 100%; box-sizing: border-box; background: var(--paper-raised); border-radius: var(--radius-md); box-shadow: 0 0 0 1px var(--paper-rule-strong); padding: 12px 14px; display: grid; gap: 5px; text-align: left; }
 .sh-agentconfirm b { font-size: 13.5px; font-weight: 650; color: var(--paper-ink); }
-.sh-agentconfirm p { margin: 0; font-size: 12.5px; color: var(--paper-ink-2); line-height: 1.4; }
-.sh-agentconfirm-btns { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 5px; }
+.sh-agentconfirm p { margin: 0; font-size: 12.5px; color: var(--paper-ink-2); line-height: 1.45; }
+.sh-agentconfirm-btns { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
 .sh-agentkeep { height: 34px; padding: 0 14px; border-radius: var(--radius-pill); font-size: 13px; font-weight: 600; background: var(--paper-card); color: var(--paper-ink); transition: background .15s; }
 .sh-agentkeep:hover:not(:disabled) { background: var(--paper-hover); }
 .sh-agentdel { height: 34px; padding: 0 14px; border-radius: var(--radius-pill); font-size: 13px; font-weight: 600; background: var(--surface-danger); color: var(--text-inverse); transition: opacity .15s; }
 .sh-agentdel:hover:not(:disabled) { opacity: .9; }
-.sh-agentadd:disabled, .sh-agentdisc:disabled, .sh-agentkeep:disabled, .sh-agentdel:disabled { opacity: .55; cursor: default; }
-.sh-agentadd:focus-visible, .sh-agentdisc:focus-visible, .sh-agentkeep:focus-visible, .sh-agentdel:focus-visible { outline: 2px solid var(--paper-ink); outline-offset: 2px; }
+.sh-agentreplace:disabled, .sh-agentkeep:disabled, .sh-agentdel:disabled { opacity: .55; cursor: default; }
+.sh-agentreplace:focus-visible, .sh-agentkeep:focus-visible, .sh-agentdel:focus-visible { outline: 2px solid var(--paper-ink); outline-offset: 2px; }
 .sh-quiet { margin: 0; text-align: center; font-size: 13.5px; color: var(--paper-ink-3); }
 
 /* Markdown collab header integration */

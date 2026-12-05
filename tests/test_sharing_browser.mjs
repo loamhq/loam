@@ -599,7 +599,7 @@ try {
     await ctx.close()
   }
 
-  console.log('\n2e. Connect my agent dialog: non-destructive reopen, fresh browser, confirmed disconnect, Forget this browser')
+  console.log('\n2e. Connect my agent dialog: one synced connection per visitor, non-destructive reopen, explicit replace')
   {
     const tok = ready.links['named-md'].token
     const pw = ready.links['named-md'].password
@@ -633,78 +633,67 @@ try {
     await page1.locator('.sh-agentdlg').getByRole('button', { name: 'Get a connection' }).click()
     await page1.locator('.sh-agentblock').waitFor()
     const key1 = (await page1.locator('.sh-agentrow', { hasText: 'Key' }).locator('code').textContent()).trim()
-    ok('Clicking "Get a connection" mints a lak_ key and shows Copy for my agent',
+    ok('Clicking "Get a connection" creates a lak_ key and shows Copy for my agent',
       key1.startsWith('lak_') && agentPosts === 1 && (await page1.locator('.sh-agentdlg').getByRole('button', { name: 'Copy for my agent' }).count()) === 1)
     ok('First agent key reads the file (200)', (await readWithKey(key1)) === 200)
     await page1.locator('.sh-agentdlg .sh-dlg-x').click()
     await page1.locator('.sh-agentdlg').waitFor({ state: 'detached' })
 
-    // Re-open 2nd and 3rd time in the SAME browser: shows same key, mints nothing, first key still reads!
+    // Re-open 2nd and 3rd time in the SAME browser: exact same key, zero POSTs, first key still reads!
     for (const nth of [2, 3]) {
       await page1.locator('button[aria-label="Connect my agent"]').click()
       await page1.locator('.sh-agentblock').waitFor()
       const shownKey = (await page1.locator('.sh-agentrow', { hasText: 'Key' }).locator('code').textContent()).trim()
       const dlgText = await page1.locator('.sh-agentdlg').textContent()
-      ok(`Re-open #${nth} in same browser keeps same key without POSTing and shows connected state`,
-        shownKey === key1 && agentPosts === 1 && dlgText.includes('Your agent is connected on this link.') && dlgText.includes('This browser'),
+      ok(`Re-open #${nth} in same browser shows same key without POSTing`,
+        shownKey === key1 && agentPosts === 1 && dlgText.includes('Your agent is connected on this link.') && dlgText.includes('Opening this again won’t disconnect it.'),
         `posts=${agentPosts} same=${shownKey === key1}`)
       ok(`First key still reads the file after re-open #${nth} (200)`, (await readWithKey(key1)) === 200)
       await page1.locator('.sh-agentdlg .sh-dlg-x').click()
       await page1.locator('.sh-agentdlg').waitFor({ state: 'detached' })
     }
-    ok('Zero page errors in browser 1', errs1.length === 0, JSON.stringify(errs1))
-    await ctx1.close()
 
-    // Re-open in a FRESH browser: shows active connection without revealing key1, allows adding key2 beside key1
+    // Re-open in a SECOND fresh browser session: shows the EXACT SAME key, ready to copy, zero POSTs!
     const ctx2 = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     const page2 = await ctx2.newPage()
     const errs2 = []
     page2.on('pageerror', e => errs2.push(e.message))
+    let agentPosts2 = 0
+    page2.on('request', req => {
+      if (req.method() === 'POST' && req.url().endsWith('/api/agent-key')) agentPosts2++
+    })
 
     await openShare(page2, tok, pw)
     await page2.locator('.cm-content').waitFor()
     await page2.locator('button[aria-label="Connect my agent"]').click()
-    await page2.locator('.sh-agentdlg').getByText('Your agent is already connected on this link.').waitFor()
-    const freshText = await page2.locator('.sh-agentdlg').textContent()
-    ok('Fresh browser reports existing connection without exposing key1',
-      !freshText.includes(key1) && (await page2.locator('.sh-agentitem').count()) === 1)
-    ok('First key still reads the file after fresh browser opens dialog (200)', (await readWithKey(key1)) === 200)
-
-    // Add a second connection from fresh browser -> key1 MUST keep working!
-    await page2.locator('.sh-agentdlg').getByRole('button', { name: 'Get a new connection' }).click()
     await page2.locator('.sh-agentblock').waitFor()
+    const freshKey = (await page2.locator('.sh-agentrow', { hasText: 'Key' }).locator('code').textContent()).trim()
+    ok('Second browser session shows the exact same synced key without minting',
+      freshKey === key1 && agentPosts2 === 0, `same=${freshKey === key1} posts=${agentPosts2}`)
+    ok('First key still reads the file after second browser opens dialog (200)', (await readWithKey(key1)) === 200)
+
+    // Click "Replace connection" -> click "Keep current" -> key1 stays working!
+    await page2.locator('.sh-agentdlg').getByRole('button', { name: 'Replace connection' }).click()
+    await page2.locator('.sh-agentconfirm').getByText('Replace this connection?').waitFor()
+    await page2.locator('.sh-agentconfirm').getByRole('button', { name: 'Keep current' }).click()
+    ok('Cancelling Replace with "Keep current" keeps key1 working (200)', (await readWithKey(key1)) === 200)
+
+    // Confirm Replace -> old key1 cut off (401), new key2 works (200), notice shown!
+    await page2.locator('.sh-agentdlg').getByRole('button', { name: 'Replace connection' }).click()
+    await page2.locator('.sh-agentconfirm').getByRole('button', { name: 'Replace connection' }).click()
+    await page2.locator('.sh-agentnotice').getByText('Connection replaced.').waitFor()
     const key2 = (await page2.locator('.sh-agentrow', { hasText: 'Key' }).locator('code').textContent()).trim()
-    ok('Fresh browser "Get a new connection" adds a distinct second key (2 connections listed)',
-      key2.startsWith('lak_') && key2 !== key1 && (await page2.locator('.sh-agentitem').count()) === 2)
-    ok('Both key1 and key2 read the file after adding key2 (200, 200)',
-      (await readWithKey(key1)) === 200 && (await readWithKey(key2)) === 200)
+    ok('Confirmed Replace cuts off key1 (401) and activates new key2 (200)',
+      key2.startsWith('lak_') && key2 !== key1 && (await readWithKey(key1)) === 401 && (await readWithKey(key2)) === 200)
 
-    // Click Disconnect on key1 (second row, older) -> click Keep first -> key1 still works!
-    const oldRow = page2.locator('.sh-agentitem').nth(1)
-    await oldRow.getByRole('button', { name: 'Disconnect' }).click()
-    await page2.locator('.sh-agentitem.confirming').getByText('Disconnect this agent?').waitFor()
-    await page2.locator('.sh-agentitem.confirming').getByRole('button', { name: 'Keep' }).click()
-    ok('Cancelling disconnect with Keep leaves key1 working (200)', (await readWithKey(key1)) === 200)
+    // Browser 1 reopening now immediately sees key2 in sync!
+    await page1.locator('button[aria-label="Connect my agent"]').click()
+    await page1.locator('.sh-agentblock').waitFor()
+    const syncedKey1 = (await page1.locator('.sh-agentrow', { hasText: 'Key' }).locator('code').textContent()).trim()
+    ok('First browser immediately sees replaced key2 on reopen', syncedKey1 === key2)
+    await page1.locator('.sh-agentdlg .sh-dlg-x').click()
 
-    // Now confirm Disconnect on key1 -> cuts off key1 while key2 keeps working!
-    await page2.locator('.sh-agentitem').nth(1).getByRole('button', { name: 'Disconnect' }).click()
-    await page2.locator('.sh-agentitem.confirming').getByRole('button', { name: 'Disconnect' }).click()
-    await page2.locator('.sh-agentnotice').getByText('Agent disconnected.').waitFor()
-    ok('Confirmed Disconnect cuts off key1 (401) while key2 stays active (200)',
-      (await readWithKey(key1)) === 401 && (await readWithKey(key2)) === 200)
-
-    // Disconnect key2 as well -> returns to empty state and clears localStorage
-    await page2.locator('.sh-agentitem').first().getByRole('button', { name: 'Disconnect' }).click()
-    await page2.locator('.sh-agentitem.confirming').getByRole('button', { name: 'Disconnect' }).click()
-    await page2.locator('.sh-agentdlg').getByText('No agent is connected for you on this link.').waitFor()
-    const lsAfterDisc = await page2.evaluate((p) => localStorage.getItem(`sh:${p}:agent_conns`), `/s/${tok}`)
-    ok('Disconnecting last connection cuts off key2 (401) and clears localStorage copy',
-      (await readWithKey(key2)) === 401 && lsAfterDisc === null)
-
-    // Forget this browser clears localStorage copy while keeping server-side key working!
-    await page2.locator('.sh-agentdlg').getByRole('button', { name: 'Get a connection' }).click()
-    await page2.locator('.sh-agentblock').waitFor()
-    const key3 = (await page2.locator('.sh-agentrow', { hasText: 'Key' }).locator('code').textContent()).trim()
+    // Forget this browser still works cleanly and leaves key2 working on server
     await page2.locator('.sh-agentdlg .sh-dlg-x').click()
     await page2.locator('.sh-agentdlg').waitFor({ state: 'detached' })
     await page2.locator('.sh-mebtn').click()
@@ -712,10 +701,10 @@ try {
       page2.waitForNavigation({ waitUntil: 'networkidle' }),
       page2.locator('.sh-menu').getByText('Forget this browser').click(),
     ])
-    const lsAfterForget = await page2.evaluate((p) => localStorage.getItem(`sh:${p}:agent_conns`), `/s/${tok}`)
-    ok('Forget this browser clears locally saved agent key while keeping key3 active on server',
-      lsAfterForget === null && (await readWithKey(key3)) === 200)
-    ok('Zero page errors in browser 2', errs2.length === 0, JSON.stringify(errs2))
+    ok('Forget this browser returns to password gate while key2 stays active on server',
+      (await page2.locator('.sh-gate-in').count()) === 1 && (await readWithKey(key2)) === 200)
+    ok('Zero page errors in browser 1 and browser 2', errs1.length === 0 && errs2.length === 0, JSON.stringify([...errs1, ...errs2]))
+    await ctx1.close()
     await ctx2.close()
   }
 

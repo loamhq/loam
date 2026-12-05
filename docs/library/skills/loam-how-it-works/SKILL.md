@@ -337,12 +337,11 @@ file, plus anchored comments, suggestions, accept/reject, and history on
 Markdown — usable privately between the owner and agents even with Sharing
 off. When both are on, Share offers comment (and on Markdown, edit) modes and
 shows comments on the share page; turning either off leaves the other clean
-with no dead controls. On a share page, visitors can open **Connect my agent**
-any number of times without disconnecting an agent that is already connected:
-the browser remembers the connection it created, another browser can add a
-separate connection alongside existing ones (keys stay hashed on the server),
-and each connection is removed only via its confirmed **Disconnect** action.
-Notes and share links follow files across renames,
+with no dead controls. On a share page, each visitor has one agent connection
+per link (which they can paste into as many agents as they like): opening
+**Connect my agent** again from any browser shows the same connection without
+disconnecting it, and only the explicit, confirmed **Replace connection**
+action revokes it and issues a new one. Notes and share links follow files across renames,
 moves, deletes and restores. Agents use `share_*` / `shared_*` when Sharing is
 on and `file_*` / `doc_*` / `comments_appear` when Comments & suggestions is
 on. `plugin.comments.appear` controls whether agent names appear to outside

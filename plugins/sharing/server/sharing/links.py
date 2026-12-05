@@ -4,7 +4,8 @@ Stored in ``LOAM_PLUGIN_PRIVATE/links.json`` (0700 folder, 0600 file), never in
 the vault or any repository. Passwords are always required (PBKDF2-SHA256,
 200,000 rounds with per-link salt), wrong tries are slowed and blocked, browser
 sessions use HMAC-SHA256 signed cookies scoped to ``/s/<token>``, and visitor
-agent keys are stored as SHA-256 digests.
+agent keys are authenticated by SHA-256 digest and encrypted at rest under the
+install's secret so the same visitor sees the same connection on every browser.
 """
 
 from __future__ import annotations
@@ -38,7 +39,6 @@ LINK_LOCK_FOR = 3600
 
 WRITES_PER_HOUR = 120
 WRITES_PER_DAY = 600
-MAX_AGENT_KEYS_PER_VISITOR = 10
 MAX_AGENT_KEYS_PER_LINK = 200
 AGENT_TOUCH_INTERVAL = 60
 
@@ -71,10 +71,52 @@ def _key_hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def _agent_key_id(entry: dict) -> str:
-    if isinstance(entry.get("id"), str) and entry["id"]:
-        return entry["id"]
-    return "ak-" + hashlib.sha256(("loam-ak-id:" + entry["hash"]).encode()).hexdigest()[:10]
+def _scope_of(entry: dict) -> str:
+    return entry.get("scope") or "visitor"
+
+
+def _pick_primary(entries: list[dict]) -> dict:
+    return max(
+        entries,
+        key=lambda a: (bool(a.get("last_used")), a.get("last_used") or "", a.get("created") or ""),
+    )
+
+
+def _encrypt_key(secret: bytes, lid: str, visitor: str, key: str) -> str:
+    enc_key = hmac.new(secret, b"loam-sharing:agent-key-enc:v1", hashlib.sha256).digest()
+    mac_key = hmac.new(secret, b"loam-sharing:agent-key-mac:v1", hashlib.sha256).digest()
+    nonce = secrets.token_bytes(16)
+    pt = key.encode("utf-8")
+    blocks = (len(pt) + 31) // 32
+    ks = b"".join(hmac.new(enc_key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest() for i in range(blocks))
+    ct = bytes(a ^ b for a, b in zip(pt, ks))
+    aad = f"{lid}:{visitor}".encode("utf-8")
+    tag = hmac.new(mac_key, nonce + aad + ct, hashlib.sha256).digest()
+    return "v1:" + _b64(nonce + ct + tag)
+
+
+def _decrypt_key(secret: bytes, lid: str, visitor: str, token: str | None) -> str | None:
+    if not isinstance(token, str) or not token.startswith("v1:"):
+        return None
+    try:
+        raw = _unb64(token[3:])
+    except ValueError:
+        return None
+    if len(raw) < 49:
+        return None
+    nonce, ct, tag = raw[:16], raw[16:-32], raw[-32:]
+    mac_key = hmac.new(secret, b"loam-sharing:agent-key-mac:v1", hashlib.sha256).digest()
+    aad = f"{lid}:{visitor}".encode("utf-8")
+    want = hmac.new(mac_key, nonce + aad + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, want):
+        return None
+    enc_key = hmac.new(secret, b"loam-sharing:agent-key-enc:v1", hashlib.sha256).digest()
+    blocks = (len(ct) + 31) // 32
+    ks = b"".join(hmac.new(enc_key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest() for i in range(blocks))
+    try:
+        return bytes(a ^ b for a, b in zip(ct, ks)).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def _b64(b: bytes) -> str:
@@ -326,96 +368,148 @@ class Links:
                 link["people"] = link["people"][-200:]
         self._mutate(fn)
 
-    def agent_keys_for(self, lid: str, vkey: str) -> list[dict]:
-        link = self.get(lid) or {}
-        mine = [
-            {
-                "id": _agent_key_id(a),
-                "created": a.get("created"),
-                "last_used": a.get("last_used"),
-            }
-            for a in link.get("agents", [])
-            if a.get("visitor") == vkey
-        ]
-        mine.reverse()
-        return mine
-
-    def agent_key_made(self, lid: str, vkey: str) -> str | None:
-        keys = self.agent_keys_for(lid, vkey)
-        return keys[0].get("created") if keys else None
-
-    def add_agent_key(self, lid: str, visitor: str, name: str | None = None) -> tuple[str, dict, bool]:
-        key = "lak_" + secrets.token_urlsafe(32)
-        entry = {
-            "id": "ak-" + secrets.token_hex(5),
-            "hash": _key_hash(key),
-            "visitor": visitor,
-            "name": name or visitor,
-            "created": now_iso(),
-            "last_used": None,
-        }
-        evicted = [False]
-
-        def fn(d):
-            link = d["links"][lid]
-            agents = list(link.get("agents", []))
-            mine = [(i, a) for i, a in enumerate(agents) if a.get("visitor") == visitor]
-            if len(mine) >= MAX_AGENT_KEYS_PER_VISITOR:
-                unused = [(i, a) for i, a in mine if not a.get("last_used")]
-                if not unused:
-                    raise ShareError(
-                        409,
-                        f"You already have {MAX_AGENT_KEYS_PER_VISITOR} active agent connections on this link. "
-                        "Disconnect one you no longer use to add another.",
-                    )
+    def _trim_agents(self, lid: str, agents: list[dict], keep_entry: dict | None = None) -> list[dict]:
+        while len(agents) > MAX_AGENT_KEYS_PER_LINK:
+            unused = [(i, a) for i, a in enumerate(agents) if not a.get("last_used") and a is not keep_entry]
+            if unused:
                 drop_idx = min(unused, key=lambda pair: (pair[1].get("created") or "", pair[0]))[0]
-                dropped = agents.pop(drop_idx)
-                self._last_touch.pop((lid, dropped.get("hash", "")), None)
-                evicted[0] = True
-            agents.append(entry)
-            while len(agents) > MAX_AGENT_KEYS_PER_LINK:
-                unused_all = [(i, a) for i, a in enumerate(agents) if not a.get("last_used") and a is not entry]
-                if unused_all:
-                    drop_idx = min(unused_all, key=lambda pair: (pair[1].get("created") or "", pair[0]))[0]
+            else:
+                others = [(i, a) for i, a in enumerate(agents) if a is not keep_entry]
+                drop_idx = min(
+                    others,
+                    key=lambda pair: (pair[1].get("last_used") or pair[1].get("created") or "", pair[0]),
+                )[0]
+            dropped = agents.pop(drop_idx)
+            self._last_touch.pop((lid, dropped.get("hash", "")), None)
+        return agents
+
+    def _collapse_visitor_duplicates(self, lid: str, visitor: str, link: dict) -> tuple[dict | None, bool]:
+        agents = list(link.get("agents", []))
+        mine = [a for a in agents if a.get("visitor") == visitor and _scope_of(a) == "visitor"]
+        if not mine:
+            return None, False
+        if len(mine) == 1:
+            return mine[0], False
+        chosen = _pick_primary(mine)
+        kept = []
+        for a in agents:
+            if a.get("visitor") == visitor and _scope_of(a) == "visitor":
+                if a is chosen:
+                    kept.append(a)
                 else:
-                    others = [(i, a) for i, a in enumerate(agents) if a is not entry]
-                    drop_idx = min(
-                        others,
-                        key=lambda pair: (pair[1].get("last_used") or pair[1].get("created") or "", pair[0]),
-                    )[0]
-                dropped = agents.pop(drop_idx)
-                self._last_touch.pop((lid, dropped.get("hash", "")), None)
-            link["agents"] = agents
+                    self._last_touch.pop((lid, a.get("hash", "")), None)
+            else:
+                kept.append(a)
+        link["agents"] = kept
+        return chosen, True
 
-        self._mutate(fn)
-        meta = {"id": entry["id"], "created": entry["created"], "last_used": None}
-        return key, meta, evicted[0]
-
-    def new_agent_key(self, lid: str, visitor: str, name: str | None = None) -> str:
-        key, _meta, _evicted = self.add_agent_key(lid, visitor, name)
-        return key
-
-    def revoke_agent_key(self, lid: str, visitor: str, key_id: str) -> bool:
-        if not isinstance(key_id, str) or not key_id or len(key_id) > 64:
-            return False
+    def get_visitor_agent_key(self, lid: str, visitor: str) -> dict:
         with self._lock:
             data = self._read()
             link = data["links"].get(lid)
             if not link:
-                return False
-            agents = list(link.get("agents", []))
-            target_idx = None
-            for i, a in enumerate(agents):
-                if a.get("visitor") == visitor and hmac.compare_digest(_agent_key_id(a), key_id):
-                    target_idx = i
-                    break
-            if target_idx is None:
-                return False
-            removed = agents.pop(target_idx)
-            link["agents"] = agents
+                return {"state": "none", "made": None, "last_used": None, "key": None}
+            chosen, changed = self._collapse_visitor_duplicates(lid, visitor, link)
+            if changed:
+                self._write(data)
+            if not chosen:
+                return {"state": "none", "made": None, "last_used": None, "key": None}
+            secret = bytes.fromhex(data["secret"])
+            plaintext = _decrypt_key(secret, lid, visitor, chosen.get("enc")) if chosen.get("enc") else None
+            if plaintext:
+                return {
+                    "state": "active",
+                    "made": chosen.get("created"),
+                    "last_used": chosen.get("last_used"),
+                    "key": plaintext,
+                }
+            return {
+                "state": "legacy",
+                "made": chosen.get("created"),
+                "last_used": chosen.get("last_used"),
+                "key": None,
+            }
+
+    def agent_key_made(self, lid: str, vkey: str) -> str | None:
+        return self.get_visitor_agent_key(lid, vkey).get("made")
+
+    def ensure_visitor_agent_key(
+        self,
+        lid: str,
+        visitor: str,
+        name: str | None = None,
+        *,
+        replace: bool = False,
+    ) -> tuple[str, dict, bool]:
+        with self._lock:
+            data = self._read()
+            link = data["links"].get(lid)
+            if not link:
+                raise ShareError(404, "no such link")
+            secret = bytes.fromhex(data["secret"])
+            chosen, changed = self._collapse_visitor_duplicates(lid, visitor, link)
+            if not replace and chosen is not None:
+                if changed:
+                    self._write(data)
+                plaintext = _decrypt_key(secret, lid, visitor, chosen.get("enc")) if chosen.get("enc") else None
+                if plaintext:
+                    return plaintext, {"made": chosen.get("created"), "last_used": chosen.get("last_used")}, False
+                raise ShareError(
+                    409,
+                    "A connection already exists for you on this link. Confirm replacing it to get a new one.",
+                )
+
+            had_existing = chosen is not None
+            key = "lak_" + secrets.token_urlsafe(32)
+            created = now_iso()
+            entry = {
+                "hash": _key_hash(key),
+                "enc": _encrypt_key(secret, lid, visitor, key),
+                "visitor": visitor,
+                "name": name or visitor,
+                "scope": "visitor",
+                "created": created,
+                "last_used": None,
+            }
+            agents = []
+            for a in link.get("agents", []):
+                if a.get("visitor") == visitor and _scope_of(a) == "visitor":
+                    self._last_touch.pop((lid, a.get("hash", "")), None)
+                else:
+                    agents.append(a)
+            agents.append(entry)
+            link["agents"] = self._trim_agents(lid, agents, keep_entry=entry)
             self._write(data)
-            self._last_touch.pop((lid, removed.get("hash", "")), None)
-            return True
+            return key, {"made": created, "last_used": None}, had_existing
+
+    def set_loam_agent_key(self, lid: str, visitor: str, name: str | None = None) -> str:
+        key = "lak_" + secrets.token_urlsafe(32)
+        entry = {
+            "hash": _key_hash(key),
+            "visitor": visitor,
+            "name": name or visitor,
+            "scope": "loam",
+            "created": now_iso(),
+            "last_used": None,
+        }
+
+        def fn(d):
+            link = d["links"][lid]
+            agents = []
+            for a in link.get("agents", []):
+                if a.get("visitor") == visitor and _scope_of(a) == "loam":
+                    self._last_touch.pop((lid, a.get("hash", "")), None)
+                else:
+                    agents.append(a)
+            agents.append(entry)
+            link["agents"] = self._trim_agents(lid, agents, keep_entry=entry)
+
+        self._mutate(fn)
+        return key
+
+    def new_agent_key(self, lid: str, visitor: str, name: str | None = None) -> str:
+        key, _meta, _replaced = self.ensure_visitor_agent_key(lid, visitor, name, replace=True)
+        return key
 
     def _touch_agent(self, lid: str, key_hash: str) -> None:
         now = self.clock()

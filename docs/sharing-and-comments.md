@@ -96,19 +96,23 @@ Visitor identity on `/s/<token>`:
 
 Visitor agent connections on `/s/<token>`:
 
-- Opening **Connect my agent** (`GET /api/agent-key`) is read-only and never
-  disconnects an already-connected agent.
-- The server stores only SHA-256 digests of `lak_…` keys (plus per-key ID,
-  `created`, and debounced `last_used` timestamps). A visitor's browser
-  remembers connections it created in `localStorage` (cleared on **Disconnect**
-  or **Forget this browser**), while a fresh browser can **Get a new
-  connection** (`POST /api/agent-key`) alongside existing ones without revoking
-  them.
-- Each connection can be revoked individually via confirmed **Disconnect**
-  (`DELETE /api/agent-key/<id>`, visitor-scoped and blocked for agent bearer
-  tokens). Up to 10 connections per visitor per link are kept; when full, only
-  the oldest unused connection is evicted, and if all 10 are in use the server
-  returns `409` instead of silently disconnecting an active agent.
+- Each visitor has **one** agent connection per share link (which they can share
+  with as many agents as they like). Opening **Connect my agent**
+  (`GET /api/agent-key`) is read-only and never disconnects an already-connected
+  agent.
+- Visitor keys (`lak_…`) are authenticated by SHA-256 digest and encrypted at
+  rest in `LOAM_PLUGIN_PRIVATE/links.json` (`0600`) under keys derived from the
+  install secret with per-link/visitor associated data, so the same visitor sees
+  the same copyable connection on any browser or phone without storing plaintext
+  keys on disk.
+- Only an explicit, confirmed **Replace connection** (`POST /api/agent-key` with
+  `{"replace": true}`, CSRF-checked and blocked for agent keys) revokes the old
+  connection and mints a new one. Pre-change hashed-only keys remain valid and
+  display an honest connected state with **Replace connection** as the path to a
+  new copyable key.
+- **Shared with me** from another Loam (`User-Agent: Loam-sharing/…`) uses its
+  own `scope: "loam"` key slot outside the visitor's browser connection, so
+  neither one silently breaks the other.
 
 ---
 

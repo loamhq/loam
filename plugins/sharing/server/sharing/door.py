@@ -255,38 +255,51 @@ class Door:
         api = rest[len("/api/"):].strip("/").split("/")
 
         if api == ["agent-key"] and method == "GET" and not agent_visitor:
-            keys = self.links.agent_keys_for(link["id"], _vkey(link, session))
-            return _json(200, {
-                "made": keys[0].get("created") if keys else None,
-                "keys": keys,
-                "limit": links_mod.MAX_AGENT_KEYS_PER_VISITOR,
-            })
-        if api == ["agent-key"] and method == "POST" and not agent_visitor:
-            self.links.count_write(link["id"])
-            vkey = _vkey(link, session)
-            key, meta, evicted = self.links.add_agent_key(link["id"], vkey, who["name"])
-            return _json(201, {
-                "id": meta["id"],
-                "key": key,
-                "created": meta["created"],
+            got = self.links.get_visitor_agent_key(link["id"], _vkey(link, session))
+            out = {
+                "state": got["state"],
+                "made": got["made"],
+                "last_used": got["last_used"],
                 "url": _origin(headers) + prefix,
                 "doc": _origin(headers) + prefix,
                 "guide": _origin(headers) + prefix + "/agent.md",
                 "as": f"{who['name']}'s agent",
                 "mode": eff_mode,
                 "collab": bool(caps),
-                "evicted": evicted,
-                "keys": self.links.agent_keys_for(link["id"], vkey),
-            })
-        if len(api) == 2 and api[0] == "agent-key" and method == "DELETE" and not agent_visitor:
+            }
+            if got["key"]:
+                out["key"] = got["key"]
+            return _json(200, out)
+        if api == ["agent-key"] and method == "POST" and not agent_visitor:
             self.links.count_write(link["id"])
             vkey = _vkey(link, session)
-            if not self.links.revoke_agent_key(link["id"], vkey, api[1]):
-                return _json(404, {"error": "No such agent connection."})
-            return _json(200, {
-                "ok": True,
-                "removed": api[1],
-                "keys": self.links.agent_keys_for(link["id"], vkey),
+            if (headers.get("user-agent") or "").startswith("Loam-sharing/"):
+                key = self.links.set_loam_agent_key(link["id"], vkey, who["name"])
+                return _json(201, {
+                    "key": key,
+                    "url": _origin(headers) + prefix,
+                    "doc": _origin(headers) + prefix,
+                    "guide": _origin(headers) + prefix + "/agent.md",
+                    "as": f"{who['name']}'s agent",
+                    "mode": eff_mode,
+                    "collab": bool(caps),
+                })
+            replace = bool(_body(body).get("replace"))
+            key, meta, replaced = self.links.ensure_visitor_agent_key(
+                link["id"], vkey, who["name"], replace=replace
+            )
+            return _json(201, {
+                "state": "active",
+                "key": key,
+                "made": meta["made"],
+                "last_used": meta["last_used"],
+                "replaced": replaced,
+                "url": _origin(headers) + prefix,
+                "doc": _origin(headers) + prefix,
+                "guide": _origin(headers) + prefix + "/agent.md",
+                "as": f"{who['name']}'s agent",
+                "mode": eff_mode,
+                "collab": bool(caps),
             })
         if api == ["me"] and method == "GET":
             return _json(200, {"me": who, "mode": eff_mode, "link": link["id"], "collab": bool(caps)})

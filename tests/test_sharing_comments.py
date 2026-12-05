@@ -863,7 +863,7 @@ def test_security_and_containment(env: TestEnv):
 
 
 def test_agent_connections(env: TestEnv):
-    print("\n5. Visitor agent connections: non-destructive reopen, multi-key, explicit disconnect, cap & legacy")
+    print("\n5. Visitor agent connection: one synced connection per visitor, explicit replace, legacy & Shared-with-me")
     env.comments_on = True
 
     # Named link for Simin (comment mode on spec.md)
@@ -879,107 +879,150 @@ def test_agent_connections(env: TestEnv):
     check("Simin opens link in browser 1", st, 200)
     h_b1 = {"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={cookie1}", "X-Loam-Share": "1"}
 
-    # Initial GET /api/agent-key is read-only and empty
+    # Initial GET /api/agent-key is read-only and reports state=none
     st, _, _, g0 = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b1)
-    check("initial GET /api/agent-key returns empty keys list", (st, g0["keys"], g0["made"]), (200, [], None))
+    check("initial GET /api/agent-key returns state=none", (st, g0["state"], g0["made"], "key" in g0), (200, "none", None, False))
 
-    # Create first connection k1
+    # Create connection k1
     st, _, _, c1 = http_req(env.s_port, "POST", f"/door/{tok}/api/agent-key", headers=h_b1, body={})
-    check("create first agent connection (201)", (st, c1["key"].startswith("lak_"), c1["id"].startswith("ak-"), len(c1["keys"])), (201, True, True, 1))
-    k1, k1_id = c1["key"], c1["id"]
+    check("create visitor connection k1 (201)", (st, c1["state"], c1["key"].startswith("lak_"), c1["replaced"]), (201, "active", True, False))
+    k1 = c1["key"]
 
-    # Server never stores plaintext key on disk (only SHA-256 digest)
+    # Plaintext key is NEVER written to links.json (stored encrypted + hashed)
     raw_links = (env.s_priv / "links.json").read_text(encoding="utf-8")
     check("links.json does not store plaintext agent key", k1 not in raw_links, True)
-
-    # Opening dialog again (2nd and 3rd GET) never mints or revokes k1
-    for n in (2, 3):
-        st, _, _, gn = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b1)
-        check(f"re-open #{n} GET /api/agent-key keeps 1 key without minting", (st, len(gn["keys"]), gn["keys"][0]["id"]), (200, 1, k1_id))
 
     # First agent reads the file with k1 -> succeeds and records last_used
     st, _, _, f1 = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
                             headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k1}"})
     check("k1 reads file (200)", (st, f1["me"]["name"]), (200, "Simin's agent"))
-    st, _, _, g_used = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b1)
-    check("k1 last_used recorded after first use", bool(g_used["keys"][0]["last_used"]), True)
 
-    # Fresh browser 2 opens same named link -> sees active connection, adds k2 beside k1
+    # Opening dialog 3 times returns the exact same key and k1 still reads the file
+    for n in (1, 2, 3):
+        st, _, _, gn = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b1)
+        check(f"re-open #{n} returns exact same key k1 and records last_used",
+              (st, gn["state"], gn.get("key") == k1, bool(gn.get("last_used"))), (200, "active", True, True))
+
+    # Re-POST without replace=true is idempotent and does NOT revoke k1
+    st, _, _, c1_again = http_req(env.s_port, "POST", f"/door/{tok}/api/agent-key", headers=h_b1, body={})
+    check("POST without replace=true returns existing k1 without replacing", (st, c1_again["key"] == k1, c1_again["replaced"]), (201, True, False))
+
+    # Second browser session of the same named visitor sees the EXACT SAME key k1!
     st, cookie2, _ = door_open(env.s_port, tok, pw)
     h_b2 = {"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={cookie2}", "X-Loam-Share": "1"}
     st, _, _, g_b2 = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b2)
-    check("fresh browser sees Simin's existing connection", (st, len(g_b2["keys"]), g_b2["keys"][0]["id"]), (200, 1, k1_id))
+    check("second browser session sees exact same key k1", (st, g_b2["state"], g_b2.get("key") == k1), (200, "active", True))
+    st, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
+                           headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k1}"})
+    check("k1 still reads file after opening in second browser (200)", st, 200)
 
-    st, _, _, c2 = http_req(env.s_port, "POST", f"/door/{tok}/api/agent-key", headers=h_b2, body={})
-    k2, k2_id = c2["key"], c2["id"]
-    check("fresh browser adds second connection beside k1 (201, 2 total)", (st, len(c2["keys"]), k2 != k1), (201, 2, True))
-
-    # CRITICAL: k1 STILL reads the file after k2 was created!
-    st1, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
-                            headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k1}"})
-    st2, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
-                            headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k2}"})
-    check("both k1 and k2 read file after adding second connection", (st1, st2), (200, 200))
-
-    # Agent using Bearer key cannot list, mint, or delete keys
+    # Agent Bearer key cannot read or replace /api/agent-key
     h_ag = {"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k1}"}
     st_ag_get, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_ag)
-    st_ag_post, _, _, _ = http_req(env.s_port, "POST", f"/door/{tok}/api/agent-key", headers=h_ag, body={})
-    st_ag_del, _, _, _ = http_req(env.s_port, "DELETE", f"/door/{tok}/api/agent-key/{k1_id}", headers=h_ag)
-    check("agent Bearer token cannot list, mint, or delete keys (404)", (st_ag_get, st_ag_post, st_ag_del), (404, 404, 404))
+    st_ag_post, _, _, _ = http_req(env.s_port, "POST", f"/door/{tok}/api/agent-key", headers=h_ag, body={"replace": True})
+    check("agent Bearer token cannot GET or POST /api/agent-key (404)", (st_ag_get, st_ag_post), (404, 404))
 
-    # Shared-with-me coexistence: adding this named link and reading via remote agent does NOT break k1 or k2
+    # CSRF header X-Loam-Share: 1 still required on POST /api/agent-key
+    st_csrf, _, _, _ = http_req(env.s_port, "POST", f"/door/{tok}/api/agent-key",
+                                headers={"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={cookie1}"},
+                                body={"replace": True})
+    check("POST /api/agent-key without X-Loam-Share refused (403)", st_csrf, 403)
+
+    # Shared-with-me alongside browser connection: BOTH work and neither breaks the other!
     st, _, _, wm = http_req(env.s_port, "POST", "/withme", body={"link": f"https://loam.example/s/{tok}", "password": pw})
     check("add Simin's link to Shared with me (201)", st, 201)
     wid = wm["item"]["id"]
-    st, _, _, wmf = http_req(env.s_port, "GET", f"/withme/{wid}/file", headers={"X-Loam-Agent": "ada"})
+    st, _, _, _ = http_req(env.s_port, "GET", f"/withme/{wid}/file", headers={"X-Loam-Agent": "ada"})
     check("Shared with me agent reads file (200)", st, 200)
     st1, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file", headers=h_ag)
-    check("k1 still works after Shared with me minted its own key", st1, 200)
+    st_g, _, _, g_after_wm = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b1)
+    check("Shared with me does NOT break or alter visitor browser connection k1", (st1, st_g, g_after_wm.get("key") == k1), (200, 200, True))
 
-    # Explicit DELETE requires X-Loam-Share: 1
-    st, _, _, _ = http_req(env.s_port, "DELETE", f"/door/{tok}/api/agent-key/{k1_id}",
-                           headers={"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={cookie1}"})
-    check("DELETE /api/agent-key/<id> without X-Loam-Share refused (403)", st, 403)
+    # Explicit Replace cuts off k1, issues k2, syncs to browser 2, AND leaves Shared with me working!
+    st, _, _, c2 = http_req(env.s_port, "POST", f"/door/{tok}/api/agent-key", headers=h_b1, body={"replace": True})
+    k2 = c2["key"]
+    check("explicit Replace issues new key k2 (201, replaced=True)", (st, k2.startswith("lak_"), k2 != k1, c2["replaced"]), (201, True, True, True))
+    st_old, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
+                               headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k1}"})
+    st_new, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
+                               headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k2}"})
+    check("Replace cuts off k1 (401) and k2 reads file (200)", (st_old, st_new), (401, 200))
+    st_b2, _, _, g_b2_new = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b2)
+    check("second browser immediately sees replaced key k2", (st_b2, g_b2_new.get("key") == k2), (200, True))
+    st_wm2, _, _, _ = http_req(env.s_port, "GET", f"/withme/{wid}/file", headers={"X-Loam-Agent": "ada"})
+    check("Shared with me STILL works after visitor replaces browser connection (200)", st_wm2, 200)
 
-    # Explicit DELETE disconnects ONLY k1; k2 stays working
-    st, _, _, d1 = http_req(env.s_port, "DELETE", f"/door/{tok}/api/agent-key/{k1_id}", headers=h_b1)
-    check("explicit DELETE disconnects k1 (200)", (st, d1["ok"], d1["removed"]), (200, True, k1_id))
-    st1, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file", headers=h_ag)
-    st2, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
-                            headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k2}"})
-    check("disconnected k1 gets 401 while k2 still gets 200", (st1, st2), (401, 200))
-
-    # Legacy pre-change key (no `id` or `last_used` in links.json) still works and can be explicitly disconnected
-    legacy_key = "lak_legacy_pre_change_token_0123456789abcdef"
+    # Pre-change hashed-only key (no `enc` field) still reads the file, reports state=legacy, and requires explicit replace
     import hashlib
+    st, _, _, leglink = http_req(env.s_port, "POST", "/file/links",
+                                 body={"root": "vault", "path": "notes/spec.md", "mode": "view", "name": "Nadia"})
+    ltok, lpw, llid = leglink["link"]["url_path"].split("/")[-1], leglink["password"], leglink["link"]["id"]
+    _, lck, _ = door_open(env.s_port, ltok, lpw)
+    h_leg = {"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={lck}", "X-Loam-Share": "1"}
+    legacy_key = "lak_legacy_pre_change_token_0123456789abcdef"
     links_doc = json.loads((env.s_priv / "links.json").read_text(encoding="utf-8"))
-    links_doc["links"][lid]["agents"].append({
+    links_doc["links"][llid]["agents"].append({
         "hash": hashlib.sha256(legacy_key.encode()).hexdigest(),
-        "visitor": "simin",
-        "name": "Simin",
+        "visitor": "nadia",
+        "name": "Nadia",
         "created": "2026-11-22T12:00:00Z",
     })
     (env.s_priv / "links.json").write_text(json.dumps(links_doc, indent=1), encoding="utf-8")
-    st, _, _, lf = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
+    st, _, _, lf = http_req(env.s_port, "GET", f"/door/{ltok}/api/file",
                             headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {legacy_key}"})
-    check("legacy pre-change key still reads file (200)", (st, lf["me"]["name"]), (200, "Simin's agent"))
-    st, _, _, gl = http_req(env.s_port, "GET", f"/door/{tok}/api/agent-key", headers=h_b1)
-    legacy_entry = next((x for x in gl["keys"] if x["created"] == "2026-11-22T12:00:00Z"), None)
-    check("legacy key listed with deterministic ak- id", bool(legacy_entry and legacy_entry["id"].startswith("ak-")), True)
-    st, _, _, _ = http_req(env.s_port, "DELETE", f"/door/{tok}/api/agent-key/{legacy_entry['id']}", headers=h_b1)
-    st_after, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
-                                 headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {legacy_key}"})
-    check("legacy key can be explicitly disconnected", (st, st_after), (200, 401))
+    check("pre-change hashed-only key still reads file (200)", (st, lf["me"]["name"]), (200, "Nadia's agent"))
+    st, _, _, gl = http_req(env.s_port, "GET", f"/door/{ltok}/api/agent-key", headers=h_leg)
+    check("pre-change key reports honest state=legacy with no plaintext key", (st, gl["state"], "key" in gl, bool(gl["last_used"])), (200, "legacy", False, True))
+    st_no_rep, _, _, _ = http_req(env.s_port, "POST", f"/door/{ltok}/api/agent-key", headers=h_leg, body={})
+    check("POST without replace=true refuses to silently wipe legacy key (409)", st_no_rep, 409)
+    st_rep, _, _, lnew = http_req(env.s_port, "POST", f"/door/{ltok}/api/agent-key", headers=h_leg, body={"replace": True})
+    st_leg_dead, _, _, _ = http_req(env.s_port, "GET", f"/door/{ltok}/api/file",
+                                    headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {legacy_key}"})
+    st_new_ok, _, _, _ = http_req(env.s_port, "GET", f"/door/{ltok}/api/file",
+                                  headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {lnew['key']}"})
+    check("explicit replace on legacy key cuts off old (401) and activates new recoverable key (200)",
+          (st_rep, st_leg_dead, st_new_ok), (201, 401, 200))
+
+    # Multi-key deduplication from earlier build: keeps the most recently used key!
+    st, _, _, mlink = http_req(env.s_port, "POST", "/file/links",
+                               body={"root": "vault", "path": "notes/spec.md", "mode": "view", "name": "Devon"})
+    mtok, mpw, mlid = mlink["link"]["url_path"].split("/")[-1], mlink["password"], mlink["link"]["id"]
+    _, mck, _ = door_open(env.s_port, mtok, mpw)
+    h_dev = {"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={mck}", "X-Loam-Share": "1"}
+    k_older_used = "lak_devon_older_but_most_recently_used_123456"
+    k_newer_unused = "lak_devon_newer_unused_key_9876543210abcdef"
+    links_doc = json.loads((env.s_priv / "links.json").read_text(encoding="utf-8"))
+    links_doc["links"][mlid]["agents"].extend([
+        {
+            "id": "ak-1111111111",
+            "hash": hashlib.sha256(k_older_used.encode()).hexdigest(),
+            "visitor": "devon",
+            "name": "Devon",
+            "created": "2026-12-05T18:00:00Z",
+            "last_used": "2026-12-05T18:30:00Z",
+        },
+        {
+            "id": "ak-2222222222",
+            "hash": hashlib.sha256(k_newer_unused.encode()).hexdigest(),
+            "visitor": "devon",
+            "name": "Devon",
+            "created": "2026-12-05T18:20:00Z",
+            "last_used": None,
+        },
+    ])
+    (env.s_priv / "links.json").write_text(json.dumps(links_doc, indent=1), encoding="utf-8")
+    st, _, _, gdev = http_req(env.s_port, "GET", f"/door/{mtok}/api/agent-key", headers=h_dev)
+    st_used_ok, _, _, _ = http_req(env.s_port, "GET", f"/door/{mtok}/api/file",
+                                   headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k_older_used}"})
+    st_unused_dead, _, _, _ = http_req(env.s_port, "GET", f"/door/{mtok}/api/file",
+                                       headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k_newer_unused}"})
+    check("multiple keys from earlier build collapse to the most recently used key",
+          (st, gdev["made"], st_used_ok, st_unused_dead), (200, "2026-12-05T18:00:00Z", 200, 401))
 
     # Cross-visitor isolation on an unnamed group link
     st, _, _, glink = http_req(env.s_port, "POST", "/file/links",
                                body={"root": "vault", "path": "notes/spec.md", "mode": "comment"})
     gtok, gpw = glink["link"]["url_path"].split("/")[-1], glink["password"]
-    _, gc_a, _ = door_open(env.s_port, gtok, gpw)
-    _, _, _, _ = http_req(env.s_port, "POST", f"/door/{gtok}/api/name",
-                          headers={"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={gc_a}", "X-Loam-Share": "1"},
-                          body={"name": "Alex"})
     st, hdr_a, _, _ = http_req(env.s_port, "POST", f"/door/{gtok}/open",
                                headers={"X-Loam-Door": "1", "Host": "loam.example"},
                                body={"password": gpw, "name": "Morgan"})
@@ -991,57 +1034,19 @@ def test_agent_connections(env: TestEnv):
     h_m = {"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={m_ck}", "X-Loam-Share": "1"}
     h_q = {"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={q_ck}", "X-Loam-Share": "1"}
     _, _, _, mk = http_req(env.s_port, "POST", f"/door/{gtok}/api/agent-key", headers=h_m, body={})
-    _, _, _, qlist = http_req(env.s_port, "GET", f"/door/{gtok}/api/agent-key", headers=h_q)
-    st_qdel, _, _, _ = http_req(env.s_port, "DELETE", f"/door/{gtok}/api/agent-key/{mk['id']}", headers=h_q)
+    _, _, _, qg = http_req(env.s_port, "GET", f"/door/{gtok}/api/agent-key", headers=h_q)
+    _, _, _, qk = http_req(env.s_port, "POST", f"/door/{gtok}/api/agent-key", headers=h_q, body={"replace": True})
     st_mfile, _, _, _ = http_req(env.s_port, "GET", f"/door/{gtok}/api/file",
                                  headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {mk['key']}"})
-    check("visitor B cannot see or disconnect visitor A's agent key", (qlist["keys"], st_qdel, st_mfile), ([], 404, 200))
+    check("visitor B on group link cannot see or replace visitor A's key", (qg["state"], qk["key"] != mk["key"], st_mfile), ("none", True, 200))
 
-    # Per-visitor cap (10): evicts oldest unused, NEVER silently evicts an in-use key
-    st, _, _, caplink = http_req(env.s_port, "POST", "/file/links",
-                                 body={"root": "vault", "path": "notes/spec.md", "mode": "view", "name": "Nadia"})
-    ctok, cpw = caplink["link"]["url_path"].split("/")[-1], caplink["password"]
-    _, cck, _ = door_open(env.s_port, ctok, cpw)
-    h_cap = {"X-Loam-Door": "1", "Host": "loam.example", "Cookie": f"loam_share={cck}", "X-Loam-Share": "1"}
-    created_keys = []
-    for _ in range(10):
-        st, _, _, ck = http_req(env.s_port, "POST", f"/door/{ctok}/api/agent-key", headers=h_cap, body={})
-        assert st == 201
-        created_keys.append(ck)
-    # Use ONLY the very first key so it is "in use", leaving #2..#10 unused
-    st, _, _, _ = http_req(env.s_port, "GET", f"/door/{ctok}/api/file",
-                           headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {created_keys[0]['key']}"})
-    check("cap test: first key marked in-use (200)", st, 200)
-    # 11th key evicts #2 (oldest unused), NOT #1 (in-use)
-    st, _, _, k11 = http_req(env.s_port, "POST", f"/door/{ctok}/api/agent-key", headers=h_cap, body={})
-    check("11th key succeeds with evicted=True", (st, k11["evicted"], len(k11["keys"])), (201, True, 10))
-    st_first, _, _, _ = http_req(env.s_port, "GET", f"/door/{ctok}/api/file",
-                                 headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {created_keys[0]['key']}"})
-    st_second, _, _, _ = http_req(env.s_port, "GET", f"/door/{ctok}/api/file",
-                                  headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {created_keys[1]['key']}"})
-    check("in-use key #1 survives cap eviction while oldest unused #2 is evicted", (st_first, st_second), (200, 401))
-
-    # Now use all 10 remaining keys -> 12th key MUST be refused (409) instead of silently evicting an in-use key
-    active_ten = [created_keys[0]] + created_keys[2:] + [k11]
-    for ak in active_ten:
-        st, _, _, _ = http_req(env.s_port, "GET", f"/door/{ctok}/api/file",
-                               headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {ak['key']}"})
-        assert st == 200
-    st12, _, _, r12 = http_req(env.s_port, "POST", f"/door/{ctok}/api/agent-key", headers=h_cap, body={})
-    check("when all 10 keys are in use, adding an 11th refuses with 409 instead of silently evicting", (st12, "Disconnect" in r12.get("error", "")), (409, True))
-    st_all_ok = all(
-        http_req(env.s_port, "GET", f"/door/{ctok}/api/file",
-                 headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {ak['key']}"})[0] == 200
-        for ak in active_ten
-    )
-    check("all 10 in-use keys still work after 409 refusal", st_all_ok, True)
-
-    # Turning the link off immediately refuses all agent keys (404)
+    # Turning the link off immediately refuses both visitor and Shared-with-me keys (404)
     st, _, _, _ = http_req(env.s_port, "PATCH", f"/file/links/{lid}",
                            body={"root": "vault", "path": "notes/spec.md", "on": False})
     st_off, _, _, _ = http_req(env.s_port, "GET", f"/door/{tok}/api/file",
                                headers={"X-Loam-Door": "1", "Host": "loam.example", "Authorization": f"Bearer {k2}"})
-    check("turning link off immediately refuses active agent key (404)", (st, st_off), (200, 404))
+    st_wm_off, _, _, _ = http_req(env.s_port, "GET", f"/withme/{wid}/file", headers={"X-Loam-Agent": "ada"})
+    check("turning link off immediately refuses visitor key (404) and Shared with me (410)", (st, st_off, st_wm_off), (200, 404, 410))
 
 
 def main() -> int:

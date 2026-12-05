@@ -244,6 +244,7 @@ class Own:
     def call(self, link: dict, method: str, rest: str, headers: dict, body: bytes | None, *, max_bytes: int = JSON_MAX) -> Answer:
         hdrs = {k.lower(): v for k, v in headers.items()}
         hdrs["host"] = link["host"]
+        hdrs.setdefault("user-agent", UA)
         ans = self.door.handle(method, f"/door/{link['token']}{rest}", hdrs, body or b"", "loam-self")
         return Answer(ans.status, ans.body, ans.ctype, _cookie_of(ans.headers), {k.lower(): v for k, v in ans.headers})
 
