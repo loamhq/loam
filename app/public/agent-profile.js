@@ -5,7 +5,7 @@ import { emptyState } from './empty-state.js'
 import { settingsRow } from './chat-ui.js'
 import { agentLook } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, providerDisplayName } from './providers.js'
+import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, providerDisplayName, PROVIDER_CHOICE_NOTE } from './providers.js'
 import { askAgentButton, errorActions } from './error-handoff.js'
 import { formatDate } from './time.js'
 
@@ -250,7 +250,10 @@ export function mountProfile(host, { controller = host.profiles, activity = host
     const fallback = reviewer?.fallback
     const providerHint = fallback
       ? `${providerName(configured)} is disconnected. ${automaticProvider ? 'Using Automatic until it reconnects.' : 'Connect a provider to resume reviews.'}`
-      : !configured ? ({ only_connected: 'Your only connected provider.', different: 'A different provider from your agents.', fewest: 'The provider used by the fewest agents.' })[reviewer?.reason] : null
+      : !configured && reviewer ? ({ only_connected: 'Your only connected provider.', different: 'A different provider from your agents.', fewest: 'The provider used by the fewest agents.' })[reviewer?.reason]
+      : kind === 'agent' ? (PROVIDER_CHOICE_NOTE[effective.provider] ?? null)
+      : null
+    const providerHintId = providerHint ? (kind === 'reviewer' ? 'reviewer-provider-hint' : 'agent-provider-hint') : null
     const providerOptions = [
       { id: '', name: automaticProvider ? `${inherited} · ${providerName(automaticProvider)}` : 'No provider connected' },
       ...allowed.map(id => ({ id, name: providerName(id), disabled: !host.state.providers.find(p => p.id === id)?.connected })),
@@ -319,7 +322,7 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       : kind === 'engineer' ? 'Applies to the next job. Running jobs keep their settings.' : 'Applies to the next run.'
     return group('Runs on', [
       select('Provider', configured, providerOptions, value => c.patch({ provider: value }),
-        { hint: providerHint, hintId: providerHint ? 'reviewer-provider-hint' : null }),
+        { hint: providerHint, hintId: providerHintId }),
       effective.provider ? select('Model', fallback ? null : ownBaseModel, choices, chooseModel, { disabled: fallback }) : null,
       showThinking ? select('Thinking', selectedEffort, levels, chooseEffort, { disabled: fallback }) : null,
       kind === 'engineer' && effective.provider ? ['quick', 'standard', 'hard'].flatMap(tier => {

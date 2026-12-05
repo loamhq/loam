@@ -3,7 +3,7 @@
 import { h, icon, kept } from './ui.js'
 import { providerMark } from './marks.js'
 import { providerGlyph } from './sessions.js'
-import { loginView } from './providers.js'
+import { loginView, PROVIDER_CHOICE_NOTE } from './providers.js'
 
 export function signInRoute(route) {
   if (typeof route !== 'string' || !/^\/v1\/providers\/[^/?#]+\/(?:login(?:\/code)?|logout)$/.test(route)) return null
@@ -259,6 +259,7 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
     const device = descriptor.kind === 'device-code'
     const url = webURL(flow?.url)
     const view = loginView(provider)
+    const choiceNote = onboarding ? PROVIDER_CHOICE_NOTE[provider.id] ?? null : null
     const button = (text, onclick, primary = false) => h('button', { class: primary ? 'primary' : 'quietlink content-mark', type: 'button', text,
       disabled: Boolean(run?.busy), onclick })
     const startButton = () => button(run?.busy ? 'Starting…' : error || flow?.state === 'idle' ? 'Try again' : descriptor.label || 'Sign in', () => start(provider), true)
@@ -269,6 +270,7 @@ export function createProviderSignIn({ api, changed, update, refresh, copy, open
       h('div', { class: 'signline', 'aria-live': 'polite', text: signedIn
         ? provider.login?.account ? `Signed in as ${provider.login.account}` : 'Signed in'
         : 'Not signed in' }),
+      choiceNote ? h('p', { class: 'note sign-in-note', text: choiceNote }) : null,
       signedIn && view?.expiresAt ? h('div', { class: `note signline ${view.level}`, text: view.line }) : null,
       pending || (run?.busy && !run.signingOut) ? h('form', { class: `loginflow${device ? ' device' : ''}`, onsubmit: submit },
         url ? h('div', { class: 'sign-in-links' },

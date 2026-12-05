@@ -38,9 +38,13 @@ export const PROVIDER_NAMES = Object.freeze({
   opencode: 'OpenCode',
 })
 
+export const PROVIDER_CHOICE_NOTE = Object.freeze({
+  codex: 'Answers briefly; suits building more than learning or long explanations.',
+})
+
 export const PROVIDER_ABOUT = Object.freeze({
   'claude-code': 'Loam talks to Claude through Claude Code, Anthropic’s coding agent.',
-  codex: 'Loam talks to ChatGPT through Codex, OpenAI’s coding agent.',
+  codex: 'Loam talks to ChatGPT through Codex, OpenAI’s coding agent. Answers briefly; suits building more than learning or long explanations.',
   antigravity: 'Loam talks to Gemini through Antigravity, Google’s coding agent. A Gemini subscription also includes some access to models from other makers through Antigravity.',
   opencode: 'Loam connects to open-weight models through OpenCode, using your Fireworks AI or OpenCode Go key.',
 })

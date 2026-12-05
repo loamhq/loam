@@ -145,7 +145,7 @@ DIFF_LINES = 400
 TRIGGERS = {
     "units": {"script": "bin/gen-units", "dirs": ["systemd/"],
               "skip": ["systemd/system/"]},
-    "agents": {"script": "bin/provision", "dirs": ["engineer-template/", "engineer/install/"]},
+    "agents": {"script": "bin/provision", "dirs": ["docs/persona/", "engineer-template/", "engineer/install/"]},
     # The provider CLIs at the new release's pin (lib/loam_pins.py,
     # 2026-11-19): a moved pin installs its builds and moves the links, and
     # then the memory pins and the broker follow, so new sessions run them.

@@ -1248,6 +1248,13 @@ def main() -> int:
 
         compare(findings, f"{name} empty output style",
                 ws / ".claude" / "output-styles" / "none.md", prov.NONE_STYLE)
+        legacy_conv = ws / ".claude" / "output-styles" / "conversation.md"
+        if legacy_conv.is_symlink() and (
+                os.readlink(legacy_conv) == "../../_active.md" or not legacy_conv.exists()):
+            findings.append((
+                f"{name} retired output style symlink", str(legacy_conv),
+                f"retired symlink -> {os.readlink(legacy_conv)}. Run bin/provision {name}.",
+            ))
 
         # The daily wake's service and timer are its reflection record's,
         # compared with every other record's in check_crons (2026-11-19).

@@ -464,6 +464,7 @@ test('provider display names and detail about lines come from one table with hos
   assert.equal(providerDisplayName('antigravity', [{ id: 'antigravity', name: 'Gemini' }]), 'Gemini')
   assert.equal(providerDisplayName('custom', []), 'custom')
   assert.match(providerDetail({ id: 'codex', name: 'ChatGPT', connected: false }).about, /Codex/)
+  assert.match(providerDetail({ id: 'codex', name: 'ChatGPT', connected: false }).about, /Answers briefly; suits building more than learning or long explanations\./)
   assert.match(providerDetail({ id: 'antigravity', name: 'Gemini', connected: false }).about, /Antigravity/)
   assert.equal(providerDetail({ id: 'codex', name: 'ChatGPT', about: 'Custom line.', connected: false }).about, 'Custom line.')
   assert.equal(providerDetail({ id: 'unknown', name: 'Unknown', connected: false }).about, null)

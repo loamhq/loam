@@ -65,7 +65,9 @@ rule cap and refreshed before every turn, including resumed conversations) and
 reads `.agents/skills/` with the shared skill shelves passed via `--add-dir`;
 OpenCode loads rendered instructions and MCP servers through
 `.opencode/opencode.json` and shared plus personal skills through
-`.agents/skills/`.
+`.agents/skills/`. Persona runs on OpenCode use a custom neutral persona agent
+prompt in `.opencode/opencode.json` (replacing OpenCode's built-in coding
+prompt), while engineer jobs keep OpenCode's coding prompt.
 
 **Threads.** The owner talks with agents in threads. Loam writes each
 thread's record into the vault as it happens (never edit one). A message
@@ -222,7 +224,9 @@ schedule is a file under its `crons/` saying when it runs (or once, at a set
 time) and what it is told. Every agent wakes once a day by its daily wake,
 `reflection.md`: told by default to keep learning from the owner's life and
 what is happening, keep its workspace up and do what might need doing, or
-nothing, with what changed in the vault since its last wake. The agent moves
+nothing, and to reread the day's conversations to see how its answers landed
+and update `understanding.md`, with what changed in the vault since its last
+wake. The agent moves
 its time and changes what it says; only the owner turns it off, and
 archiving an agent stops it. Its other schedules are crons. A file is live
 while it says `enabled: true`, and a change to it takes effect within a

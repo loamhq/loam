@@ -59,6 +59,16 @@ PROVIDER_LINE = (
     "Grep, Agent, ToolSearch and Skill are not here under those names."
 )
 
+# Custom primary agent declared in each persona's `.opencode/opencode.json` so
+# persona conversations, wakes and crons run under a short neutral base prompt
+# plus Loam's loaded instructions instead of OpenCode's built-in CLI coding
+# prompt. Engineer jobs disable project config and keep OpenCode's coding prompt.
+PERSONA_AGENT = "loam-persona"
+PERSONA_PROMPT = (
+    "You are an AI persona running in Loam. Follow your loaded instructions "
+    "and use the tools available to you to help the user."
+)
+
 # Foreign LLM keys that OpenCode auto-detects from the process environment.
 # Stripped before launching OpenCode so a persona only sees the backends the
 # owner explicitly connected for OpenCode.

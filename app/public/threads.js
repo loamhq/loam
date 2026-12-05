@@ -29,7 +29,7 @@ import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
 import { agentLook, createAgents, when, providerGlyph } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName } from './providers.js'
+import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName, PROVIDER_CHOICE_NOTE } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
@@ -2406,7 +2406,13 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const prov = catalog.find((p) => p.id === member.engine)
     let options
     if (field === 'engine') {
-      options = catalog.map((p) => ({ ...p, name: p.name ?? p.id, disabled: p.connected !== true }))
+      options = catalog.map((p) => {
+        const note = PROVIDER_CHOICE_NOTE[p.id] ?? null
+        const sub = p.connected === true
+          ? (note || p.reason)
+          : ([p.reason, note].filter(Boolean).join(' · ') || undefined)
+        return { ...p, name: p.name ?? p.id, reason: sub, disabled: p.connected !== true }
+      })
       if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: 'Agent’s default' })
       if (member.engine && !options.some((p) => p.id === member.engine)) options.push({ id: member.engine, name: member.engine, reason: 'Unavailable', disabled: true })
     } else if (field === 'model') {
