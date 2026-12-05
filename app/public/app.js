@@ -1640,8 +1640,23 @@ configureErrorHandoff({
     const panelName = spec.panel === 'side' ? 'side' : 'main'
     const ctrl = panelName === 'side' ? sidePanel?.threads : threads
     const open = ctrl?.st?.open ?? null
+    const hasRealThread = Boolean(open?.thread?.id && !open.creating && !open.createFailed && open.thread.id !== 'new-thread')
     const deleted = open?.error === 'This thread was deleted.'
-    const threadUsable = Boolean(open?.thread?.id && !open.creating && !open.createFailed && !open.readFailed && !deleted)
+    const threadUsable = Boolean(hasRealThread && !open.readFailed && !deleted)
+    const screenIsThreads = panelName === 'side' ? sidePanel?.host?.state?.screen === 'threads' : state.screen === 'threads'
+    const envInThread = Boolean(!state.sheet && screenIsThreads && open)
+    const fromThread = Boolean(spec.inThread ?? envInThread)
+    const isThreadPage = fromThread || /^thread\b/i.test(String(spec.page || ''))
+    const sourceThread = spec.thread ?? (isThreadPage ? open?.thread : null) ?? null
+    const sourceThreadReal = Boolean(
+      sourceThread?.id
+      && sourceThread.id !== 'new-thread'
+      && (!open || sourceThread.id !== open.thread?.id || (!open.creating && !open.createFailed)),
+    )
+    const threadTitle = isThreadPage && sourceThreadReal ? (sourceThread.title || '') : ''
+    const route = isThreadPage && sourceThreadReal
+      ? `/threads/${encodeURIComponent(sourceThread.id)}`
+      : (globalThis.location?.pathname ?? '/')
     const agentsList = state.agents.list.length ? state.agents.list : (threads.catalog?.() ?? [])
     return {
       online: typeof globalThis.navigator?.onLine === 'boolean' ? globalThis.navigator.onLine : true,
@@ -1656,35 +1671,23 @@ configureErrorHandoff({
       providers: state.providers,
       attentionPersona: state.attentionPersona,
       version: state.loamVersion,
-      inThread: Boolean(!state.sheet && (panelName === 'side' ? sidePanel?.host?.state?.screen === 'threads' : state.screen === 'threads') && open),
+      inThread: envInThread,
       thread: open?.thread ?? null,
+      threadTitle,
       threadUsable,
       page: currentErrorPage(spec),
-      route: globalThis.location?.pathname ?? '/',
+      route,
     }
   },
-  async send({ text, error_handoff, submission_id, target, panel }) {
+  async send({ text, error_handoff, submission_id, target, sourceThreadTitle }) {
     for (const dlg of document.querySelectorAll?.('dialog[open]') ?? []) {
       try { dlg.close() } catch {}
     }
     closeVisualView()
     closeImageView()
-    if (target.inThread && target.threadId) {
-      const answer = await api('PUT', `/threads/${encodeURIComponent(target.threadId)}/messages`, {
-        text,
-        submission_id,
-        error_handoff,
-      })
-      const msg = answer?.message
-      const ctrl = panel === 'side' ? sidePanel?.threads : threads
-      if (msg) ctrl?.acceptExternalMessage?.(target.threadId, msg)
-      if (state.sheet?.kind === 'picker') page.closeSheet()
-      if (state.editor) page.closeEditor()
-      return answer
-    }
     const created = await api('POST', '/threads', {
       persona: target.agent.id,
-      title: errorThreadTitle(error_handoff?.page),
+      title: errorThreadTitle(error_handoff?.page, sourceThreadTitle),
     })
     const threadId = created?.id ?? created?.thread?.id
     if (!threadId) throw new Error('Could not open a thread for your agent.')

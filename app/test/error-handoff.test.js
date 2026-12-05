@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 
 // Minimal DOM shim matching app/public/ui.js requirements for pure Node tests.
 function makeNode(nodeType, tagOrText) {
@@ -91,6 +93,7 @@ const {
   errorBanner,
   askAgentButton,
   formatErrorHandoffRows,
+  formatThreadErrorPage,
   isUnreachableError,
   pickTargetAgent,
   redactRequestPath,
@@ -287,31 +290,44 @@ test('isUnreachableError and canOfferErrorHandoff suppress handoff when server c
   assert.equal(canOfferErrorHandoff({ message: 'Not sent yet' }, baseHost), null)
 })
 
-test('pickTargetAgent uses thread default in thread, attention agent outside, and avoids broken provider when requested', () => {
+test('pickTargetAgent always starts a new thread while preserving agent choice and avoidEngine', () => {
   const thread = { id: 't-1', default: 'iris', members: [{ persona: 'iris', engine: 'claude-code' }, { persona: 'juno', engine: 'codex' }] }
-  assert.deepEqual(
-    pickTargetAgent({ inThread: true, thread, agents: AGENTS, attentionPersona: 'juno' })?.agent.id,
-    'iris',
-  )
-  assert.equal(
-    pickTargetAgent({ inThread: false, thread, agents: AGENTS, attentionPersona: 'juno' })?.agent.id,
-    'juno',
-  )
+  const inThreadPick = pickTargetAgent({ inThread: true, thread, agents: AGENTS, attentionPersona: 'juno' })
+  assert.equal(inThreadPick?.agent.id, 'iris')
+  assert.equal(inThreadPick?.inThread, false)
+  assert.equal(inThreadPick?.threadId, null)
+  assert.equal(inThreadPick?.sourceThreadId, 't-1')
+
+  const outsidePick = pickTargetAgent({ inThread: false, thread, agents: AGENTS, attentionPersona: 'juno' })
+  assert.equal(outsidePick?.agent.id, 'juno')
+  assert.equal(outsidePick?.inThread, false)
+  assert.equal(outsidePick?.threadId, null)
+  assert.equal(outsidePick?.sourceThreadId, null)
+
   assert.equal(
     pickTargetAgent({ inThread: false, agents: AGENTS, attentionPersona: null })?.agent.id,
     'iris',
   )
-  // Thread unusable (deleted / createFailed / readFailed) routes outside to attention agent
+  // Thread unusable (deleted / createFailed / readFailed) routes to attention agent in a new thread
   const outside = pickTargetAgent({ inThread: true, thread, threadUsable: false, agents: AGENTS, attentionPersona: 'juno' })
   assert.equal(outside?.inThread, false)
   assert.equal(outside?.threadId, null)
   assert.equal(outside?.agent.id, 'juno')
 
-  // Unaddressed thread prefers attention agent if member, else stays in thread
+  // Unaddressed note thread with a member prefers attention agent if member, still in a new thread
   const noteThread = { id: 't-2', default: null, members: [{ persona: 'juno' }] }
   const pickedNote = pickTargetAgent({ inThread: true, thread: noteThread, agents: AGENTS, attentionPersona: 'juno' })
-  assert.equal(pickedNote?.threadId, 't-2')
+  assert.equal(pickedNote?.inThread, false)
+  assert.equal(pickedNote?.threadId, null)
+  assert.equal(pickedNote?.sourceThreadId, 't-2')
   assert.equal(pickedNote?.agent.id, 'juno')
+
+  // Empty unaddressed note thread falls back to attention agent in a new thread
+  const emptyNote = { id: 't-empty', default: null, members: [] }
+  const pickedEmpty = pickTargetAgent({ inThread: true, thread: emptyNote, agents: AGENTS, attentionPersona: 'juno' })
+  assert.equal(pickedEmpty?.inThread, false)
+  assert.equal(pickedEmpty?.threadId, null)
+  assert.equal(pickedEmpty?.agent.id, 'juno')
 
   // Failed turn on claude-code limit switches target to codex agent if available
   const alt = pickTargetAgent({
@@ -323,6 +339,21 @@ test('pickTargetAgent uses thread default in thread, attention agent outside, an
     providers: [{ id: 'claude-code', connected: true }, { id: 'codex', connected: true }],
   })
   assert.equal(alt?.agent.id, 'juno')
+  assert.equal(alt?.inThread, false)
+  assert.equal(alt?.threadId, null)
+
+  // Avoid checks the agent's default engine (which a new thread uses), even if old thread overrode member.engine
+  const overriddenThread = { id: 't-ovr', default: 'iris', members: [{ persona: 'iris', engine: 'codex' }, { persona: 'juno', engine: 'codex' }] }
+  const altOverridden = pickTargetAgent({
+    inThread: true,
+    thread: overriddenThread,
+    agents: AGENTS,
+    attentionPersona: 'juno',
+    avoidEngine: 'claude-code',
+    providers: [{ id: 'claude-code', connected: true }, { id: 'codex', connected: true }],
+  })
+  assert.equal(altOverridden?.agent.id, 'juno')
+
   // Returns null if every awake agent uses the unavailable provider
   const none = pickTargetAgent({
     inThread: true,
@@ -331,8 +362,45 @@ test('pickTargetAgent uses thread default in thread, attention agent outside, an
     avoidEngine: 'claude-code',
   })
   assert.equal(none, null)
+})
+
+test('formatThreadErrorPage and errorThreadTitle carry source thread titles and cap cleanly', () => {
+  assert.equal(formatThreadErrorPage('Thread', 'Release Checklist'), 'Thread — Release Checklist')
+  assert.equal(formatThreadErrorPage('Thread › Providers & models', 'Release Checklist'), 'Thread — Release Checklist › Providers & models')
+  assert.equal(formatThreadErrorPage('Thread › Details', 'Release Checklist'), 'Thread — Release Checklist › Details')
+  assert.equal(formatThreadErrorPage('Thread', 'New thread'), 'Thread')
+  assert.equal(formatThreadErrorPage('Thread', 'Opening…'), 'Thread')
+  assert.equal(formatThreadErrorPage('Files', 'Release Checklist'), 'Files')
+
   assert.equal(errorThreadTitle('Settings › Plugins'), 'Error in Settings')
   assert.equal(errorThreadTitle('Files'), 'Error in Files')
+  assert.equal(errorThreadTitle('Thread'), 'Error in Loam')
+  assert.equal(errorThreadTitle('Thread — Release Checklist'), 'Error in Release Checklist')
+  assert.equal(errorThreadTitle('Thread — Release Checklist › Providers & models'), 'Error in Release Checklist')
+  assert.equal(errorThreadTitle('Thread — Release (v2)'), 'Error in Release (v2)')
+  assert.equal(errorThreadTitle('Thread — Error in Release Checklist'), 'Error in Release Checklist')
+  assert.equal(errorThreadTitle('Thread — New thread'), 'Error in Loam')
+  assert.equal(errorThreadTitle('Thread › Details', 'Settings › Alerts'), 'Error in Settings › Alerts')
+
+  const longTitle = 'A very long conversation title about debugging deployment pipelines and browser state across views'
+  const capped = errorThreadTitle(`Thread — ${longTitle}`)
+  assert.equal(capped.startsWith('Error in '), true)
+  assert.equal(capped.endsWith('…'), true)
+  assert.equal(capped.length <= 57, true)
+
+  const built = buildErrorHandoff({
+    message: 'Something broke.',
+    surface: 'thread-banner',
+    page: 'Thread',
+    route: '/threads/t-1234abcd',
+  }, {
+    threadTitle: 'Release Checklist',
+    version: '0.2.50',
+    agent: { id: 'iris', name: 'Iris' },
+  })
+  assert.equal(built.error_handoff.page, 'Thread — Release Checklist')
+  const rows = formatErrorHandoffRows(built.error_handoff)
+  assert.equal(rows.some(r => r.label === 'Where' && r.value === 'Thread — Release Checklist (/threads/t-1234abcd)'), true)
 })
 
 test('detectPluginGatewayError detects plain-text gateway failures and ignores HTML apps', () => {
@@ -373,7 +441,8 @@ test('shared errorBanner puts existing action first and ui.js auto-attaches to r
       attentionPersona: 'juno',
       version: '0.2.50',
       inThread: true,
-      thread: { id: 't-demo', default: 'iris', members: [{ persona: 'iris' }] },
+      thread: { id: 't-demo', title: 'Demo Chat', default: 'iris', members: [{ persona: 'iris' }] },
+      threadTitle: 'Demo Chat',
       threadUsable: true,
       page: 'Thread',
       route: '/threads/t-demo',
@@ -396,8 +465,13 @@ test('shared errorBanner puts existing action first and ui.js auto-attaches to r
     await new Promise(r => setTimeout(r, 10))
     assert.equal(sent.length, 1)
     assert.equal(sent[0].text, 'You asked Iris about an error')
-    assert.equal(sent[0].target.threadId, 't-demo')
+    assert.equal(sent[0].target.inThread, false)
+    assert.equal(sent[0].target.threadId, null)
+    assert.equal(sent[0].target.sourceThreadId, 't-demo')
+    assert.equal(sent[0].sourceThreadTitle, 'Demo Chat')
     assert.equal(sent[0].error_handoff.message, '/x/foo/ failed.')
+    assert.equal(sent[0].error_handoff.page, 'Thread — Demo Chat')
+    assert.equal(sent[0].error_handoff.route, '/threads/t-demo')
     assert.equal(sent[0].error_handoff.version, '0.2.50')
 
     // Automatic role="alert" attachment via h()
@@ -412,4 +486,10 @@ test('shared errorBanner puts existing action first and ui.js auto-attaches to r
     configureErrorHandoff(null)
   }
   assert.equal(askAgentButton({ message: 'No host configured' }), null)
+})
+
+test('in-thread and outside-thread error handoffs always open a new dedicated thread in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
+  const { stdout } = await promisify(execFile)(process.execPath, ['test/error-handoff-browser.mjs'], { timeout: 80000 })
+  assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
+  t.diagnostic(stdout.trim())
 })

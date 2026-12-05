@@ -13,12 +13,17 @@ also be fixed here.
 ## Errors the owner sends you from the app
 
 Errors shown in the Loam app carry a one-tap control letting the owner hand
-that error to an agent (inside the current thread, or in a fresh thread with
-the chosen attention agent). When you receive one, the message carries an
-`[App error handed over by the owner]` block with the exact words the owner
-saw, the page and surface, the action or failed request and status, when it
-happened, the Loam version, and how many times it occurred in that session.
-Nothing from the owner's notes or other threads is attached.
+that error to an agent. Tapping it always starts a fresh dedicated thread for
+that issue (leaving the original thread untouched), addressed to the thread's
+agent when it came from a thread or to the chosen attention agent from
+elsewhere (switching to an awake agent on another connected provider when a
+provider-specific limit or sign-in failure occurred). When you receive one, the
+message carries an `[App error handed over by the owner]` block with the exact
+words the owner saw, the page and route (including the source thread's title
+and `/threads/<id>` route when it came from a thread), the surface, the action
+or failed request and status, when it happened, the Loam version, and how many
+times it occurred in that session. Nothing from the owner's notes or other
+threads is attached.
 
 Answer the owner's real worry first — whether anything was lost and how to
 carry on — then use your judgment: explain what happened, fix it here
