@@ -328,6 +328,24 @@ try:
     check("  adopt_default: the body is Loam's default, the header as it was",
           text == head + loam_cron.reflection_default(), text)
     check("  ...and a second run does nothing", ls.adopt_default(OTHER, systemd=SD) is None)
+    # Previous unmodified stock default also advances on update, while custom text stays put.
+    prev_default = ls.PREVIOUS_REFLECTION_DEFAULTS[0].format(owner=loam_cron.lc.OWNER_NAME)
+    ls.change(OTHER, "reflection", head + prev_default + "\n", actor="engineer",
+              lane="engineer", reason="seed previous stock default", systemd=SD)
+    ls.adopt_default(OTHER, systemd=SD)
+    text = (LABS / OTHER / "crons" / "reflection.md").read_text()
+    check("  adopt_default: previous stock default advances to current default",
+          text == head + loam_cron.reflection_default()
+          and "how your answers landed" in text, text)
+    custom = "My own nightly checklist.\n"
+    ls.change(OTHER, "reflection", head + custom, actor=OTHER,
+              lane="conversation", reason="personal wake note", systemd=SD)
+    check("  adopt_default: custom body is left untouched",
+          ls.adopt_default(OTHER, systemd=SD) is None
+          and (LABS / OTHER / "crons" / "reflection.md").read_text() == head + custom)
+    # Restore current default so downstream checks see the default record.
+    ls.change(OTHER, "reflection", head + loam_cron.reflection_default(), actor="engineer",
+              lane="engineer", reason="restore default", systemd=SD)
     check("  wake_time reads the record", ls.wake_time(OTHER) == "02:00",
           ls.wake_time(OTHER))
 

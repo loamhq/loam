@@ -609,6 +609,17 @@ def opencode_config(name: str, workspace: Path) -> str:
     doc = {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
+        "default_agent": loam_opencode.PERSONA_AGENT,
+        "agent": {
+            loam_opencode.PERSONA_AGENT: {
+                "description": (
+                    "Loam persona running with Loam's loaded instructions "
+                    "and tools."
+                ),
+                "mode": "primary",
+                "prompt": loam_opencode.PERSONA_PROMPT,
+            },
+        },
         "instructions": [str(loam_opencode.instructions_path(name))],
         "mcp": mcp_out,
         "permission": "allow",
@@ -822,6 +833,11 @@ def render_persona_loading(workspace: Path, display: str) -> None:
     write_if_changed(workspace / ".claude" / "settings.json",
                      json.dumps(settings(workspace), indent=2) + "\n")
     write_if_changed(styles / "none.md", NONE_STYLE)
+    legacy_conv = styles / "conversation.md"
+    if legacy_conv.is_symlink() and (
+            os.readlink(legacy_conv) == "../../_active.md" or not legacy_conv.exists()):
+        legacy_conv.unlink()
+        print(f"  removed {legacy_conv} (retired conversation output-style symlink)")
 
 
 # Platform engineer provisioning

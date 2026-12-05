@@ -358,7 +358,10 @@ def provider_capabilities(provider: str) -> dict:
 # without meeting tool names in lists or onboarding.
 PROVIDER_ABOUT = {
     "claude-code": "Loam talks to Claude through Claude Code, Anthropic’s coding agent.",
-    "codex": "Loam talks to ChatGPT through Codex, OpenAI’s coding agent.",
+    "codex": (
+        "Loam talks to ChatGPT through Codex, OpenAI’s coding agent. "
+        "Answers briefly; suits building more than learning or long explanations."
+    ),
     "antigravity": (
         "Loam talks to Gemini through Antigravity, Google’s coding agent. "
         "A Gemini subscription also includes some access to models from other "

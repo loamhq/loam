@@ -105,7 +105,7 @@ const PROVIDERS = [
   {
     id: 'codex',
     name: 'ChatGPT',
-    about: 'Loam talks to ChatGPT through Codex, OpenAI’s coding agent.',
+    about: 'Loam talks to ChatGPT through Codex, OpenAI’s coding agent. Answers briefly; suits building more than learning or long explanations.',
     sign_in: { kind: 'device-code', label: 'Sign in with ChatGPT', start: '/v1/providers/codex/login', status: '/v1/providers/codex/login', cancel: '/v1/providers/codex/login', code: null, sign_out: null },
     connected: false,
     reason: 'no login on the box',

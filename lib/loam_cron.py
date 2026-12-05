@@ -114,7 +114,9 @@ def reflection_default() -> str:
     return (f"This is your daily wake. Use it to keep learning from "
             f"{lc.OWNER_NAME}'s life and what is happening, to keep your "
             f"workspace up, and to do what might need doing; or do nothing, "
-            f"which is a real use of it too. You have what a conversation "
+            f"which is a real use of it too. Reread the day's conversations, "
+            f"ask how your answers landed, and let what you notice change "
+            f"`understanding.md`. You have what a conversation "
             f"has: the whole box, subagents and the engineer included.\n")
 
 

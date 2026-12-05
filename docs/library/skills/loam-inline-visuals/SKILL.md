@@ -1,11 +1,11 @@
 ---
 name: loam-inline-visuals
-description: Draw inline HTML and SVG visuals inside thread replies — comparisons, charts, diagrams, or compact cards that inherit the owner's active Loam theme and mode. Use when a visual carries what prose cannot.
+description: Draw inline HTML and SVG visuals inside thread replies — diagrams, flows, comparisons, charts, or compact cards that inherit the owner's active Loam theme and mode. Use when the subject has a structure worth drawing.
 ---
 
 # Inline visuals in replies
 
-Use a visual when it carries what prose cannot — a side-by-side comparison, a quantity or trend, a shape, a tradeoff. Otherwise write prose. When the owner should *answer* or *act* in place (a choice, ranking, approval, saved secret key, or endpoint send), use a live `card` block instead (`loam-inline-cards`).
+When the subject has a structure — parts and how they connect, a sequence, a comparison, a quantity or trend — draw it: the diagram is often the mental model. Skip visuals that only decorate. When the owner should *answer* or *act* in place (a choice, ranking, approval, saved secret key, or endpoint send), use a live `card` block instead (`loam-inline-cards`).
 
 ## How to write one
 

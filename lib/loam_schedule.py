@@ -833,24 +833,46 @@ REFLECTION_PLACEHOLDERS = (
     "runs and whether it is on.",
 )
 
+# Stock reflection defaults shipped in earlier releases (parametrized by owner
+# name). Unmodified records matching one of these advance to the current
+# reflection_default() on provision/update; records edited by an owner or agent
+# are left untouched.
+PREVIOUS_REFLECTION_DEFAULTS = (
+    "This is your daily wake. Use it to keep learning from {owner}'s life and "
+    "what is happening, to keep your workspace up, and to do what might need "
+    "doing; or do nothing, which is a real use of it too. You have what a "
+    "conversation has: the whole box, subagents and the engineer included.",
+)
+
+
+def _stock_reflection_bodies() -> set[str]:
+    owners = {lc.OWNER_NAME, "the owner"}
+    return {
+        *REFLECTION_PLACEHOLDERS,
+        *(tpl.format(owner=owner) for tpl in PREVIOUS_REFLECTION_DEFAULTS for owner in owners),
+    }
+
 
 def adopt_default(agent: str, systemd: "Systemd | None" = None) -> dict | None:
-    """A reflection record whose body is still a placeholder from when the
-    record held only a time and a switch is given Loam's default as its body,
-    the rest of it byte for byte as it was; through change(), as the runtime.
-    None when there is nothing to do. bin/provision runs it, so every install
-    has it on its next update."""
+    """A reflection record whose body is still a legacy placeholder or an
+    earlier unmodified Loam default is updated to the current reflection_default(),
+    leaving its header byte for byte as it was and leaving any custom body
+    untouched; through change(), as the runtime. None when there is nothing to
+    do. bin/provision runs it, so every install has it on its next update."""
     text = read_text(record_path(agent, REFLECTION))
     if text is None:
         return None
     body = loam_cron.strip_frontmatter(text).strip()
-    if body not in REFLECTION_PLACEHOLDERS:
+    if body not in _stock_reflection_bodies():
+        return None
+    target = loam_cron.reflection_default()
+    if body == target.strip():
         return None
     head = text[:len(text) - len(loam_cron.strip_frontmatter(text))]
-    return change(agent, REFLECTION, head + loam_cron.reflection_default(),
+    return change(agent, REFLECTION, head + target,
                   actor="loam", lane="engineer", systemd=systemd,
                   reason="the daily reflection's instruction is Loam's default "
-                         "(2026-11-19)")
+                         "(2026-12-05)")
 
 
 def migrate(names: list[str] | None = None, systemd: Systemd | None = None,

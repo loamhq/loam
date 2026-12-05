@@ -551,6 +551,11 @@ check(".opencode/opencode.json points at rendered instructions (never AGENTS.md)
        and oc.instructions_path("iris").is_file()
        and "You are Iris." in oc.instructions_path("iris").read_text(encoding="utf-8")),
       True)
+check(".opencode/opencode.json sets custom neutral persona agent prompt",
+      (oc_cfg.get("default_agent") == oc.PERSONA_AGENT
+       and oc_cfg.get("agent", {}).get(oc.PERSONA_AGENT, {}).get("mode") == "primary"
+       and oc_cfg.get("agent", {}).get(oc.PERSONA_AGENT, {}).get("prompt") == oc.PERSONA_PROMPT),
+      True)
 
 oc_pin = pins.OpenCode()
 check("loam_pins.OpenCode pin & version_of work cleanly",
