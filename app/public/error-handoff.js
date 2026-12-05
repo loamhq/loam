@@ -148,6 +148,28 @@ function agentCanAnswer(agent, { avoidEngine = null, providers = [] } = {}) {
   return true
 }
 
+const PLACEHOLDER_THREAD_TITLE_RE = /^(?:new thread|opening…|opening\.\.\.|untitled thread)$/i
+
+function capTitleSegment(value, max = 48) {
+  const clean = cleanInline(value, 200)
+  if (!clean || clean.length <= max) return clean
+  const slice = clean.slice(0, max - 1)
+  const lastSpace = slice.lastIndexOf(' ')
+  const cut = lastSpace >= Math.floor(max * 0.5) ? slice.slice(0, lastSpace) : slice
+  return `${cut.replace(/[,;:—–\-\s]+$/, '')}…`
+}
+
+export function formatThreadErrorPage(page = '', threadTitle = '') {
+  const cleanPage = cleanInline(page, 300)
+  const cleanTitle = cleanInline(threadTitle, 120)
+  if (!cleanPage || !cleanTitle || PLACEHOLDER_THREAD_TITLE_RE.test(cleanTitle)) return cleanPage
+  if (/^thread\s+[—–-]\s+/i.test(cleanPage)) return cleanPage
+  if (/^thread$/i.test(cleanPage)) return cleanInline(`Thread — ${cleanTitle}`, 300)
+  const sub = cleanPage.match(/^thread\s*›\s*(.+)$/i)
+  if (sub) return cleanInline(`Thread — ${cleanTitle} › ${sub[1]}`, 300)
+  return cleanPage
+}
+
 export function pickTargetAgent({
   inThread = false,
   thread = null,
@@ -163,7 +185,9 @@ export function pickTargetAgent({
   const canUse = (agent, member = null) => {
     if (!agent) return false
     if (!avoidEngine) return true
-    const engine = member?.engine ?? agent.engine ?? null
+    // New dedicated error threads run on the agent's own configured engine,
+    // not a per-thread override from the source thread.
+    const engine = agent.engine ?? member?.engine ?? null
     if (engine === avoidEngine) return false
     if (engine && Array.isArray(providers) && providers.length) {
       const p = providers.find(row => row.id === engine)
@@ -172,13 +196,15 @@ export function pickTargetAgent({
     return true
   }
 
+  const sourceThreadId = (inThread && thread?.id && thread.id !== 'new-thread') ? thread.id : null
+
   if (inThread && thread?.id && threadUsable) {
     const members = Array.isArray(thread.members) ? thread.members : []
     if (thread.default && byId.has(thread.default)) {
       const defAgent = byId.get(thread.default)
       const defMember = members.find(m => m.persona === thread.default)
       if (canUse(defAgent, defMember)) {
-        return { agent: defAgent, threadId: thread.id, inThread: true }
+        return { agent: defAgent, threadId: null, inThread: false, sourceThreadId }
       }
     }
     const awakeMembers = members
@@ -187,24 +213,40 @@ export function pickTargetAgent({
     if (awakeMembers.length) {
       const preferred = (attentionPersona && awakeMembers.find(m => m.persona === attentionPersona))
         ?? [...awakeMembers].sort((a, b) => String(b.last_spoke_at ?? '').localeCompare(String(a.last_spoke_at ?? '')))[0]
-      return { agent: byId.get(preferred.persona), threadId: thread.id, inThread: true }
+      return { agent: byId.get(preferred.persona), threadId: null, inThread: false, sourceThreadId }
     }
     const fallback = pickDefaultAgent(awake, attentionPersona, { avoidEngine, providers })
     if (!fallback) return null
-    return { agent: fallback, threadId: thread.id, inThread: true }
+    return { agent: fallback, threadId: null, inThread: false, sourceThreadId }
   }
 
   const chosen = pickDefaultAgent(awake, attentionPersona, { avoidEngine, providers })
   if (!chosen) return null
-  return { agent: chosen, threadId: null, inThread: false }
+  return { agent: chosen, threadId: null, inThread: false, sourceThreadId }
 }
 
-export function errorThreadTitle(page = '') {
-  const clean = cleanInline(page, 80)
+export function errorThreadTitle(page = '', threadTitle = '') {
+  const explicit = cleanInline(typeof threadTitle === 'string' ? threadTitle : (threadTitle?.threadTitle ?? ''), 200)
+  if (explicit && !PLACEHOLDER_THREAD_TITLE_RE.test(explicit)) {
+    const stripped = explicit.replace(/^error in\s+/i, '').trim()
+    if (stripped && !/^loam$/i.test(stripped) && !/^thread$/i.test(stripped)) {
+      return `Error in ${capTitleSegment(stripped)}`
+    }
+  }
+  const clean = cleanInline(page, 300)
   if (!clean) return 'Error in Loam'
-  const top = clean.split('›')[0].split('(')[0].trim()
-  if (!top || /^loam$/i.test(top) || /^thread$/i.test(top)) return 'Error in Loam'
-  return `Error in ${top}`
+  const top = clean.split('›')[0].trim()
+  const threadMatch = top.match(/^thread\s+[—–-]\s*(.+)$/i)
+  if (threadMatch) {
+    const inner = threadMatch[1].replace(/\s*\(\/threads\/[^)]+\)\s*$/i, '').replace(/^error in\s+/i, '').trim()
+    if (inner && !PLACEHOLDER_THREAD_TITLE_RE.test(inner) && !/^loam$/i.test(inner) && !/^thread$/i.test(inner)) {
+      return `Error in ${capTitleSegment(inner)}`
+    }
+    return 'Error in Loam'
+  }
+  const place = top.split('(')[0].trim()
+  if (!place || /^loam$/i.test(place) || /^thread$/i.test(place)) return 'Error in Loam'
+  return `Error in ${capTitleSegment(place)}`
 }
 
 export function buttonLabel(agentName, { compact = false, sending = false, sent = false } = {}) {
@@ -529,7 +571,9 @@ export function buildErrorHandoff(spec = {}, ctx = {}) {
   const message = cleanBlock(spec.message ?? '', 1500)
   const trackerInfo = ctx.tracker ? ctx.tracker.lookup(message, nowTs) : null
   const surface = cleanInline(spec.surface || '', 80)
-  const page = cleanInline(spec.page || ctx.page || '', 300)
+  const rawPage = cleanInline(spec.page || ctx.page || '', 300)
+  const threadTitle = cleanInline(spec.threadTitle || ctx.threadTitle || '', 120)
+  const page = formatThreadErrorPage(rawPage, threadTitle)
   const route = redactRequestPath(spec.route ?? ctx.route ?? globalThis.location?.pathname ?? '/', 300).split('?')[0]
   const action = cleanInline(spec.action || trackerInfo?.action || '', 240)
   const rawReq = spec.request ?? trackerInfo?.request ?? null
@@ -664,7 +708,7 @@ export function askAgentButton(spec = {}, { host = activeHost, make = h } = {}) 
   const { message, env, target, tracker } = ready
   const surface = cleanInline(spec.surface || env.surface || 'app', 80)
   if (!spec.skipObserve) tracker?.observeVisible(message, surface)
-  const key = `${target.threadId ?? 'new'}|${normalizeFingerprint(message, surface)}`
+  const key = `${target.sourceThreadId ?? 'new'}|${normalizeFingerprint(message, surface)}`
   const sending = IN_FLIGHT.has(key)
   const sentAt = RECENT_SENT.get(key)
   const sent = Boolean(sentAt && Date.now() - sentAt < 6000)
@@ -694,10 +738,12 @@ export function askAgentButton(spec = {}, { host = activeHost, make = h } = {}) 
       return
     }
     SEND_FAILURES.delete(key)
+    const sourceThreadTitle = freshSpec.threadTitle || fresh.env.threadTitle || ''
     const payload = buildErrorHandoff(freshSpec, {
       tracker: fresh.tracker,
       page: freshSpec.page || fresh.env.page,
       route: freshSpec.route || fresh.env.route,
+      threadTitle: sourceThreadTitle,
       version: fresh.env.version,
       agent: fresh.target.agent,
     })
@@ -707,6 +753,7 @@ export function askAgentButton(spec = {}, { host = activeHost, make = h } = {}) 
           ...payload,
           submission_id: newSubmissionId(),
           target: fresh.target,
+          sourceThreadTitle,
           panel: clickedPanel,
           spec: freshSpec,
         })

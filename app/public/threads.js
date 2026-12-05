@@ -2411,7 +2411,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
             inThread: !o.creating && !o.createFailed && !o.readFailed && o.error !== 'This thread was deleted.',
             thread: o.thread,
             panel: sidePanel ? 'side' : 'main',
-            onSent: () => { o.error = ''; o.deleteBlocked = null; closeConfiguration() },
+            onSent: () => { o.error = ''; o.deleteBlocked = null; if (st.open === o) closeConfiguration() },
           }) : null),
         h('div', { class: 'tt-configuration-foot' }, h('span', { role: 'status', text: o.patching ? 'Saving…' : o.configurationSaved ? 'Saved to this thread' : 'Each agent uses their own settings' }), button('Done', closeConfiguration))), { title: 'Providers & models', width: 480, heading: false, anchor: `button[aria-label=${JSON.stringify(conf.returnLabel)}]`, close: closeConfiguration }) ]
   }
@@ -2494,7 +2494,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           inThread: !o.creating && !o.createFailed && !o.readFailed && o.error !== 'This thread was deleted.',
           thread: o.thread,
           panel: sidePanel ? 'side' : 'main',
-          onSent: () => { o.error = ''; o.deleteBlocked = null; chooseView(null) },
+          onSent: () => { o.error = ''; o.deleteBlocked = null; if (st.open === o) chooseView(null) },
         }) : null)))
   }
   function emptyThread() {
