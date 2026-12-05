@@ -78,7 +78,8 @@ own `thread.*` rows cover the same things.
 | `thread.model` | A member's model in a thread | PATCH /api/threads/{id} | persona | no |
 | `thread.pinned` | Pinned | PATCH /api/threads/{id} | persona | no |
 | `thread.archived` | Archived | PATCH /api/threads/{id} | persona | no |
-| `thread.seen` | Marked read (the page: opening it) | GET /api/threads/{id} | persona | no |
+| `thread.seen` | Marked seen (opening it or Mark as seen in row menu) | GET/PATCH /api/threads/{id} | persona | no |
+| `threads.seen` | Mark every unread thread seen (Thread list actions › Mark all as seen) | POST /api/threads/seen | persona | no |
 | `thread.create` | Start a thread | POST /api/threads | persona | no |
 | `thread.delete` | Delete a thread and its active contributed files | DELETE /api/threads/{id} | persona, conversation only | no |
 | `session.end` | Running now: End | DELETE /api/sessions/{id} | persona, conversation only | no |

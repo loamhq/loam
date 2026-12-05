@@ -171,12 +171,16 @@ ENTRIES: list[Entry] = [
           target="thread id", values="true or false",
           body=lambda v, m: {"archived": v}, read=THREAD_READ,
           pick=lambda a, m: _thread(a).get("archived")),
-    Entry("thread.seen", "action", "Mark a thread read",
-          "GET /api/threads/{thread} (opening it)", route="PATCH /v1/threads/{thread}",
+    Entry("thread.seen", "action", "Mark a thread seen",
+          "GET /api/threads/{thread} (opening it) or PATCH /api/threads/{thread}",
+          route="PATCH /v1/threads/{thread}",
           target="thread id", values="true",
           body=lambda v, m: {"seen": True},
-          note="The page marks a thread read by opening it; there is no unread "
-               "for a thread."),
+          note="The page marks a thread seen on opening or via Mark as seen; "
+               "there is no unread for a thread."),
+    Entry("threads.seen", "action", "Mark every thread seen",
+          "POST /api/threads/seen", route="POST /v1/threads/seen",
+          values="true", body=lambda v, m: {}),
     Entry("thread.create", "action", "Start a thread",
           "POST /api/threads", route="POST /v1/threads",
           values='{"title": ..., "persona": <default or null>}, or a title',
@@ -800,6 +804,7 @@ PAGE_RELAY: dict[str, list[str] | str] = {
         "thread.pinned", "thread.archived", "thread.seen",
         "thread.create", "thread.delete"],
     r"/^\/threads\/([a-zA-Z0-9_-]+)\/files\/([a-z0-9-]+)$/": "read or edit a contributed Markdown document",
+    "rest === '/threads/seen'": ["threads.seen"],
     "rest === '/threads/events'": "a stream",
     "rest === '/threads/imported'": "a read: which thread a classic chat was "
                                     "imported as (2026-11-11)",

@@ -434,8 +434,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       const place = { anchor: readingAnchor(pane) ?? o.readingPosition, atEnd: o.atEnd !== false }
       if (o.visitId != null) readingPlaces.set(o.visitId, { id, ...place })
       visits.delete(id)
+      const keptUnread = Number(o.thread?.unread ?? 0) > 0 ? o.openingUnread : 0
       visits.set(id, { messages: o.messages.filter((m) => !m.streaming).map(({ steps, ...message }) => message), has_more: o.has_more, thread: o.thread,
-        ...place, unread: o.openingUnread, firstUnseen: o.firstUnseen, proseCache: o.prose?.cache })
+        ...place, unread: keptUnread, firstUnseen: keptUnread > 0 ? o.firstUnseen : null, proseCache: o.prose?.cache })
     } else if (!o.readFailed && !o.loading) visits.delete(id)
     o.replySteps?.stop()
     o.readingObserver?.disconnect()
@@ -509,7 +510,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         redraw()
       }
       const body = readThreadRecord(await transport('GET', `${path(id)}?limit=${OPENING_MESSAGES}`), id)
-      if (ticket !== generation) return
+      if (ticket !== generation) {
+        if (body.thread && st.threads.some((t) => t.id === id)) { updateRow(body.thread); redraw() }
+        return
+      }
       retryOpening = null
       cancelRemoval(id)
       const previous = o.messages, known = new Map(previous.map((m) => [m.id, m])), first = body.messages.findIndex((m) => known.has(m.id))
@@ -545,7 +549,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       }
       o.firstUnseen = body.first_unseen_message_id ?? o.firstUnseen
       updateOpening(o)
-      if (st.open.latestSummary) { st.open.thread = st.open.latestSummary; delete st.open.latestSummary }
+      if (st.open.latestSummary) {
+        const latest = st.open.latestSummary
+        delete st.open.latestSummary
+        if (body.thread.unread === 0 && latest.unread > 0 && latest.last?.at === body.thread.last?.at) updateRow(body.thread)
+        else st.open.thread = latest
+      } else {
+        updateRow(body.thread)
+      }
       applyThreadEvent(o, { type: 'thread.snapshot', turns: threadTurns(body), card_states: body.card_states, pending_cards: body.pending_cards })
       for (const p of body.pending_permissions ?? []) applyThreadEvent(st.open, { ...p, type: 'broker.permission_request' })
       // The broker replays completions after this ID, including a reply that
@@ -978,11 +989,24 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   async function markRead(o) {
     if (!visible()) { o.readOnShow = true; return }
-    if (o.marking || o.readFailed || o.loading || o.creating || o.createFailed) return
+    if (o.readFailed || o.loading || o.creating || o.createFailed) return
+    if (o.marking) { o.markAgain = true; return }
     o.marking = true
-    try { await transport('PATCH', path(o.thread.id), { seen: true }); refreshList() }
-    catch { /* Reading must never block the conversation; retry on reaching its end. */ }
-    finally { o.marking = false }
+    try {
+      const answer = await transport('PATCH', path(o.thread.id), { seen: true })
+      if (answer && typeof answer === 'object' && answer.id === o.thread.id) {
+        updateRow(readThreadSummary(answer))
+        redraw()
+      }
+      refreshList()
+    } catch { /* Reading must never block the conversation; retry on reaching its end. */ }
+    finally {
+      o.marking = false
+      if (o.markAgain) {
+        o.markAgain = false
+        if (st.open === o && o.atEnd !== false) markRead(o)
+      }
+    }
   }
   async function earlier({ context = false } = {}) {
     const o = st.open
@@ -1218,6 +1242,47 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     } catch (error) { st.error = error.message }
     finally { pinRequests.delete(t.id); redraw() }
   }
+  const seenRequests = new Set()
+  let markingAllSeen = false
+  async function markRowSeen(t) {
+    if (!(Number(t?.unread) > 0) || seenRequests.has(t.id)) return
+    seenRequests.add(t.id); st.rowMenu = null; redraw()
+    try {
+      const row = readThreadSummary(await transport('PATCH', path(t.id), { seen: true }))
+      if (row.id !== t.id) throw new Error('The runtime answered for a different thread.')
+      listingRequest++; updateRow(row)
+      if (visits.has(t.id)) {
+        const saved = visits.get(t.id)
+        visits.set(t.id, { ...saved, thread: row, unread: 0, firstUnseen: null })
+      }
+      if (st.open?.thread.id === t.id) {
+        st.open.openingUnread = 0
+        st.open.firstUnseen = null
+      }
+    } catch (error) { st.error = error.message }
+    finally { seenRequests.delete(t.id); redraw() }
+  }
+  async function markAllSeen() {
+    if (markingAllSeen || !st.threads.some((t) => Number(t.unread) > 0)) return
+    markingAllSeen = true; st.listMenu = false; redraw()
+    try {
+      await transport('POST', '/threads/seen', {})
+      listingRequest++
+      st.threads = st.threads.map((t) => Number(t.unread) > 0 ? { ...t, unread: 0 } : t)
+      for (const [id, saved] of visits.entries()) {
+        if (saved.unread || saved.firstUnseen || Number(saved.thread?.unread) > 0) {
+          visits.set(id, { ...saved, thread: saved.thread ? { ...saved.thread, unread: 0 } : saved.thread, unread: 0, firstUnseen: null })
+        }
+      }
+      if (st.open) {
+        if (st.open.thread && Number(st.open.thread.unread) > 0) st.open.thread = { ...st.open.thread, unread: 0 }
+        st.open.openingUnread = 0
+        st.open.firstUnseen = null
+      }
+      refreshList()
+    } catch (error) { st.error = error.message }
+    finally { markingAllSeen = false; redraw() }
+  }
   function threadRow(t, { unread = true, inGroup = null, nested = false } = {}) {
     if (!unread) t = { ...t, unread: 0 }
     const options = activityOptions(t), activity = threadActivity(t, options)
@@ -1227,11 +1292,12 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const current = st.wide && st.open?.thread.id === t.id
     const selected = current || (!st.wide && st.returning === t.id)
     const canPin = canPinThread(t, inGroup)
+    const canMarkSeen = unread && Number(t.unread) > 0
     const pinLabel = t.pinned ? 'Unpin thread' : 'Pin thread'
     const anchor = `[data-thread-row="${escapeAttr(t.id)}"] .tt-row`
     const closeRowMenu = () => { if (st.rowMenu === t.id) { st.rowMenu = null; redraw() } }
-    const hasMenu = () => canPin || threadMenuItems(t, 'row', { scope: 'list', anchor, close: closeRowMenu, group: inGroup }).length > 0
-    const mayHaveMenu = canPin || registry.entries('thread.menu.item', {
+    const hasMenu = () => canMarkSeen || canPin || threadMenuItems(t, 'row', { scope: 'list', anchor, close: closeRowMenu, group: inGroup }).length > 0
+    const mayHaveMenu = canMarkSeen || canPin || registry.entries('thread.menu.item', {
       thread: t, source: 'row', panel: sidePanel ? 'side' : 'main', wide: st.wide, archived: Boolean(t.archived), group: groupSummary(inGroup),
     }).some(entry => !entry.component)
     const actions = () => {
@@ -1270,6 +1336,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (st.rowMenu === t.id) {
       const pluginRows = threadMenuItems(t, 'row', { scope: 'list', anchor, close: closeRowMenu, group: inGroup })
       const menuRows = [
+        canMarkSeen ? settingsRow({ key: 'core:seen', title: 'Mark as seen', lead: icon.check(18), onclick: () => markRowSeen(t), props: { type: 'button', role: 'menuitem', disabled: seenRequests.has(t.id) } }) : null,
         canPin ? settingsRow({ key: 'core:pin', title: pinLabel, lead: icon.pin(18), onclick: () => pinRow(t), props: { type: 'button', role: 'menuitem', disabled: pinRequests.has(t.id) } }) : null,
         ...pluginRows,
       ].filter(Boolean)
@@ -1564,7 +1631,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         !st.archived ? round('Thread list actions', icon.dots(18), () => { const next = !st.listMenu; clearMenus(); st.listMenu = next; redraw() }, { 'aria-haspopup': 'menu', 'aria-expanded': String(Boolean(st.listMenu)) }) : null,
         st.wide && !st.archived ? round('Hide sidebar for a focused view', icon.panelLeft(18), () => collapse(true)) : null] }),
 
-      st.listMenu ? menuSurface(h('div', { class: 'tt-list-menu popover', key: 'thread-list-menu', role: 'menu' }, settingsRow({ title: st.personasHidden ? 'Show agents' : 'Hide agents', lead: icon.users(18), onclick: () => { st.personasHidden = !st.personasHidden; st.listMenu = false; redraw() } }), settingsRow({ title: 'New thread', lead: icon.pencil(18), onclick: () => { st.listMenu = false; create() } }),
+      st.listMenu ? menuSurface(h('div', { class: 'tt-list-menu popover', key: 'thread-list-menu', role: 'menu' },
+        settingsRow({ title: st.personasHidden ? 'Show agents' : 'Hide agents', lead: icon.users(18), onclick: () => { st.personasHidden = !st.personasHidden; st.listMenu = false; redraw() } }),
+        settingsRow({ title: 'New thread', lead: icon.pencil(18), onclick: () => { st.listMenu = false; create() } }),
+        settingsRow({ title: 'Mark all as seen', lead: icon.checkDouble(18), onclick: () => markAllSeen(), props: { type: 'button', disabled: markingAllSeen || !st.threads.some((t) => Number(t.unread) > 0) } }),
         settingsRow({ title: 'Archived threads', lead: icon.folder(18), right: h('span', { class: 'muted', text: String(st.threads.filter(t => t.archived).length) }), onclick: () => { if (!archiveAddress(true)) showArchived(true) } })), { title: 'Thread list actions', anchor: '[aria-label="Thread list actions"]', close: () => { st.listMenu = false; redraw() } }) : null,
       renderPluginSurface('list'),
       st.fixture ? h('div', { class: 'tt-fixture' }, 'Design preview · sample threads', button('Exit', exitPreview, { class: 'quietlink tt-preview-exit' })) : null,
@@ -2847,7 +2917,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         o.atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 2
         o.openingBoundary = o.atEnd ? null : o.landAt
         o.replyAnchor = null; o.landAt = null; o.landing = false
-        if (o.atEnd) follow.pin(pane); else follow.release()
+        if (o.atEnd) {
+          follow.pin(pane)
+          if (o.readOnShow || Number(o.thread?.unread) > 0) { o.readOnShow = false; markRead(o) }
+        } else follow.release()
       }
     }
     else if (pane && o?.openingBoundary && placeBoundary(o.openingBoundary)) { o.replyAnchor = null; follow.release() }

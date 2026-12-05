@@ -3210,6 +3210,19 @@ class Server:
                 writer.write(response(200, {"imported": mapping}))
             await writer.drain()
             return
+        if tail == ["seen"]:
+            if method != "POST":
+                raise BrokerError(405, f"no route for {method} /v1/threads/seen")
+            marked = threads_rec.mark_all_seen()
+            for tid in marked:
+                try:
+                    summary = engine.summary(tid)
+                    engine.publish(tid, {"type": "thread.changed", "summary": summary})
+                except (threads_rec.ThreadError, OSError, KeyError):
+                    pass
+            writer.write(response(200, {"marked": len(marked), "threads": marked}))
+            await writer.drain()
+            return
         thread_id, rest = tail[0], tail[1:]
         if len(rest) == 2 and rest[0] == "files" and method in ("GET", "PUT"):
             import loam_thread_files
@@ -3224,13 +3237,17 @@ class Server:
             meta = got["meta"]
             messages = got["messages"]
             # Reading the newest page marks it seen unless the caller opts out with seen=0.
+            marked = False
             if messages and not params.get("before") \
                     and truthy(params.get("seen", "1")):
-                threads_rec.mark_seen(thread_id, messages[-1]["id"])
+                marked = threads_rec.mark_seen(
+                    thread_id, messages[-1]["id"], advance_only=True)
             if params.get("steps") == "full":
                 messages = with_steps(thread_id, messages)
             # Include active jobs and recently finished jobs briefed from this thread.
             summary = engine.summary(thread_id)
+            if marked:
+                engine.publish_row(thread_id)
             try:
                 summary["jobs"] = await asyncio.to_thread(
                     activity.thread_jobs, thread_id)
@@ -3334,12 +3351,21 @@ class Server:
                 changes["default"] = payload["default"] or None
             if "icon" in payload:
                 changes["icon"] = payload["icon"]
-            threads_rec.update(thread_id, title=payload.get("title"),
-                               add=payload.get("add"), remove=payload.get("remove"),
-                               engines=engines, models=models, efforts=efforts,
-                               pinned=payload.get("pinned"),
-                               archived=payload.get("archived"), **changes)
-            after = threads_rec.read(thread_id)[0]
+            has_meta_changes = (
+                bool(changes)
+                or any(payload.get(k) is not None for k in (
+                    "title", "add", "remove", "pinned", "archived"))
+                or bool(engines) or bool(models) or bool(efforts)
+            )
+            if has_meta_changes:
+                threads_rec.update(thread_id, title=payload.get("title"),
+                                   add=payload.get("add"), remove=payload.get("remove"),
+                                   engines=engines, models=models, efforts=efforts,
+                                   pinned=payload.get("pinned"),
+                                   archived=payload.get("archived"), **changes)
+                after = threads_rec.read(thread_id)[0]
+            else:
+                after = before
             for persona in before["members"]:
                 if (after["engines"].get(persona) != before["engines"].get(persona)
                         or (after.get("archived") and not before.get("archived"))):
@@ -3379,7 +3405,8 @@ class Server:
             if payload.get("seen"):
                 msgs = threads_rec.read(thread_id)[1]
                 if msgs:
-                    threads_rec.mark_seen(thread_id, msgs[-1]["id"])
+                    threads_rec.mark_seen(
+                        thread_id, msgs[-1]["id"], advance_only=True)
             summary = engine.summary(thread_id)
             engine.publish(thread_id, {"type": "thread.changed", "summary": summary})
             writer.write(response(200, summary))

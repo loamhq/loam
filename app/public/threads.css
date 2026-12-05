@@ -402,6 +402,9 @@
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 :is(.tt-row-menu, .tt-group-menu) .setrow:not(.tt-menu-drill) > svg:last-child { display: none; }
+:is(.tt-row-menu, .tt-group-menu, .tt-list-menu) .setrow:disabled { opacity: .45; cursor: default; }
+@media (hover: hover) { :is(.tt-row-menu, .tt-group-menu, .tt-list-menu) .setrow:disabled:hover { background: transparent; } }
+:is(.tt-row-menu, .tt-group-menu, .tt-list-menu) .setrow:disabled:active { background: transparent; }
 .tt-group { display: flex; flex-direction: column; }
 .tt-group-tile { width: 52px; height: 52px; border-radius: 50%; background: var(--paper-card); color: var(--paper-ink-2); border: 1px solid var(--paper-rule); }
 .tt-group-row.tt-group-has-current { background: color-mix(in srgb, var(--paper-card) 60%, transparent); }

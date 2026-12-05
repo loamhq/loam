@@ -74,7 +74,7 @@ agent a turn. Starting from an agent gives the thread that agent. The plain
 **New thread** starts without one. Your first individual tag sets the default,
 with **Undo** beside the message. An unaddressed message stays as a note.
 Pick an agent beneath it to have that agent answer the saved message and
-future messages. Pin a thread by right-clicking its row (hold on a phone, `Shift+F10` or the context-menu key on a keyboard), from its `⋯` menu, or from its details. Hovering or focusing a row on desktop shows only **Open to the side**.
+future messages. Opening an unread thread marks it seen across devices; right-clicking an unread row (hold on a phone, `Shift+F10` or the context-menu key on a keyboard) also offers **Mark as seen** without opening it, and **Thread list actions** (`⋯`) offers **Mark all as seen**. Pin a thread from that same row menu, from its `⋯` menu, or from its details. Hovering or focusing a row on desktop shows only **Open to the side**.
 A new thread takes its opening title from the owner's first message. When the
 owner sends a second message that triggers a reply — and the title is still
 automatic — Loam asks the replying agent (the default answerer when several

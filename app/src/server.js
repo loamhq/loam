@@ -432,6 +432,10 @@ export function createApp({
     }
 
     // Threads use the same authenticated /v1 relay as sessions.
+    if (rest === '/threads/seen') {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST to mark all threads as seen.' })
+      return await relayJson(res, 'POST', '/v1/threads/seen', {})
+    }
     if (rest === '/threads/events') {
       if (method !== 'GET') return sendJson(res, 405, { error: 'This operation is not available for threads.' })
       const query = url.searchParams.has('archived') ? `?archived=${encodeURIComponent(url.searchParams.get('archived'))}` : ''

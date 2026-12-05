@@ -1939,11 +1939,48 @@ def finish_watch(thread_id, persona, session_id):
             save_state("sessions.json", data)
 
 
-def mark_seen(thread_id: str, msg_id: str) -> None:
+def mark_seen(thread_id: str, msg_id: str, *, advance_only: bool = False) -> bool:
     with locked(VAULT):
         data = load_state("threads.json")
+        cur = data.get(thread_id, {}).get("seen")
+        if advance_only and _num(msg_id) <= _num(cur):
+            return False
+        if cur == msg_id:
+            return False
         data.setdefault(thread_id, {})["seen"] = msg_id
         save_state("threads.json", data)
+        return True
+
+
+def mark_all_seen() -> list[str]:
+    """Mark every thread with unseen messages as seen through its latest
+    message (including pinned, grouped, and archived threads). Returns the
+    IDs of threads whose seen mark advanced."""
+    changed: list[str] = []
+    with locked(VAULT):
+        data = load_state("threads.json")
+        dirty = False
+        for thread_id in list(index()):
+            try:
+                _, msgs, _ = read(thread_id)
+            except (ThreadError, OSError, KeyError):
+                continue
+            if not msgs:
+                continue
+            last_id = msgs[-1]["id"]
+            cur = data.get(thread_id, {}).get("seen")
+            cur_num = _num(cur)
+            had_unread = any(
+                _num(m.get("id")) > cur_num and not lc.is_owner(m.get("author"))
+                for m in msgs
+            )
+            if had_unread and _num(last_id) > cur_num:
+                data.setdefault(thread_id, {})["seen"] = last_id
+                changed.append(thread_id)
+                dirty = True
+        if dirty:
+            save_state("threads.json", data)
+    return changed
 
 
 def is_message_id(reason) -> bool:

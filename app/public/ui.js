@@ -501,6 +501,7 @@ export const icon = {
   chevronRight: (s = 10) => svg(s, [['path', { d: 'M9 6l6 6-6 6' }]], { stroke: 3 }),
   chevronDown: (s = 12) => svg(s, [['path', { d: 'M6 9l6 6 6-6' }]]),
   check: (s = 14) => svg(s, [['path', { d: 'M5 12l5 5L20 7' }]], { stroke: 3 }),
+  checkDouble: (s = 18) => svg(s, [['path', { d: 'M2 12.5l4.2 4.2L15.5 7.5M10.5 16.7l2 2L22 9.2' }]], { stroke: 2.2 }),
   external: (s = 18) => svg(s, [['path', { d: 'M14 3h7v7M21 3L10 14M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5' }]]),
   link: (s = 18) => svg(s, [['path', { d: 'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2' }]]),
   send: (s = 16) => svg(s, [['path', { d: 'M12 19V5M5 12l7-7 7 7' }]], { stroke: 3 }),

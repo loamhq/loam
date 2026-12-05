@@ -42,6 +42,17 @@ export function createThreadFixture({ modern = true } = {}) {
       if (method === 'GET') return { threads: [...records.values()].map((r) => copy(r.thread)).filter((t) => !t.archived || path.includes('archived=1')), agents: copy(agents) }
       return create(body.persona ?? null)
     }
+    if (path.split('?')[0] === '/threads/seen' && method === 'POST') {
+      const marked = []
+      for (const rec of records.values()) {
+        if (rec.thread.unread > 0) {
+          rec.thread.unread = 0
+          marked.push(rec.thread.id)
+          emit(rec.thread.id, { type: 'thread.changed', summary: copy(rec.thread) })
+        }
+      }
+      return { marked: marked.length, threads: marked }
+    }
     // Sample replies keep no full steps; a 404 is how a runtime says so, and the page shows each reply's `did` instead.
     if (/^\/threads\/[^/?]+\/steps\b/.test(path)) throw Object.assign(new Error('Sample threads keep no steps.'), { status: 404 })
     const match = /^\/threads\/([^/?]+)(?:\/(messages|attachments|branch))?/.exec(path)
@@ -124,7 +135,11 @@ export function createThreadFixture({ modern = true } = {}) {
     const params = new URL(path, 'http://fixture').searchParams
     const before = params.get('before'), limit = Number(params.get('limit') ?? 50)
     const end = before ? r.messages.findIndex((m) => m.id === before) : r.messages.length
-    if (!before) r.thread.unread = 0
+    const wantSeen = !before && !['0', 'false'].includes(String(params.get('seen') ?? '1').toLowerCase())
+    if (wantSeen && r.thread.unread > 0) {
+      r.thread.unread = 0
+      emit(id, { type: 'thread.changed', summary: copy(r.thread) })
+    }
     return { ...copy(r), messages: copy(r.messages.slice(Math.max(0, end - limit), end)), has_more: end > limit }
   }
   return { api, agents, providers, subscribeList: modern ? (fn) => {
