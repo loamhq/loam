@@ -18,8 +18,8 @@ import bpy
 from mathutils import Euler, Vector
 
 
-ARRIVAL_FRAMES = 30  # 1.5 s at 20 fps
-LOOP_FRAMES = 80     # 4.0 s at 20 fps
+ARRIVAL_FRAMES = 30  # 1.5 s at 20 fps (arrival unchanged; arrival_ms stays 1500)
+LOOP_FRAMES = 120    # 6.0 s at 20 fps (steam rises 33% slower, strictly seamless)
 FPS = 20
 
 
@@ -509,13 +509,13 @@ def make_steam_material(name="SteamMat", base_alpha=0.50):
     transp = nt.nodes.new("ShaderNodeBsdfTransparent")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
 
-    # Warm cream lit mist with gentle latte-taupe tonal softness so it reads on
-    # BOTH light newsprint (#F4F1EC) and dark roast (#2E2C28)!
-    bsdf.inputs["Base Color"].default_value = hex_rgba("#E8DDD0")
+    # Warm cream lit mist with slightly richer latte-taupe body so thicker steam reads
+    # clearly on BOTH light newsprint/milk-foam (#FAF8F4 / #F4F1EC) and dark roast (#2E2C28)!
+    bsdf.inputs["Base Color"].default_value = hex_rgba("#DBD0C2")
     bsdf.inputs["Roughness"].default_value = 0.72
     bsdf.inputs["Specular IOR Level"].default_value = 0.12
-    bsdf.inputs["Emission Color"].default_value = hex_rgba("#FFF7EC")
-    bsdf.inputs["Emission Strength"].default_value = 0.24
+    bsdf.inputs["Emission Color"].default_value = hex_rgba("#FFF6EA")
+    bsdf.inputs["Emission Strength"].default_value = 0.20
 
     uv = nt.nodes.new("ShaderNodeUVMap")
     uv.uv_map = "UVMap"
@@ -525,13 +525,13 @@ def make_steam_material(name="SteamMat", base_alpha=0.50):
 
     fade_in = nt.nodes.new("ShaderNodeMapRange")
     fade_in.inputs["From Min"].default_value = 0.0
-    fade_in.inputs["From Max"].default_value = 0.32
+    fade_in.inputs["From Max"].default_value = 0.26
     fade_in.interpolation_type = "SMOOTHSTEP"
     fade_in.clamp = True
     nt.links.new(sep.outputs["X"], fade_in.inputs["Value"])
 
     fade_out = nt.nodes.new("ShaderNodeMapRange")
-    fade_out.inputs["From Min"].default_value = 0.56
+    fade_out.inputs["From Min"].default_value = 0.62
     fade_out.inputs["From Max"].default_value = 1.0
     fade_out.inputs["To Min"].default_value = 1.0
     fade_out.inputs["To Max"].default_value = 0.0
@@ -544,9 +544,9 @@ def make_steam_material(name="SteamMat", base_alpha=0.50):
     nt.links.new(fade_in.outputs["Result"], vert_env.inputs[0])
     nt.links.new(fade_out.outputs["Result"], vert_env.inputs[1])
 
-    # Soft silhouette feathering using Layer Weight (center thicker, edge 0)
+    # Soft silhouette feathering using Layer Weight (fuller plume core, dissolved edges)
     lw = nt.nodes.new("ShaderNodeLayerWeight")
-    lw.inputs["Blend"].default_value = 0.45
+    lw.inputs["Blend"].default_value = 0.42
     inv_f = nt.nodes.new("ShaderNodeMath")
     inv_f.operation = "SUBTRACT"
     inv_f.inputs[0].default_value = 1.0
@@ -554,7 +554,7 @@ def make_steam_material(name="SteamMat", base_alpha=0.50):
 
     edge_pow = nt.nodes.new("ShaderNodeMath")
     edge_pow.operation = "POWER"
-    edge_pow.inputs[1].default_value = 1.35
+    edge_pow.inputs[1].default_value = 1.25
     nt.links.new(inv_f.outputs["Value"], edge_pow.inputs[0])
 
     # Global opacity node (animated during arrival fade-in)
@@ -1023,11 +1023,12 @@ def build_scene():
     coffee.rotation_euler = Euler((0.0, 0.0, math.radians(-4.0)), "XYZ")
 
     # 3 graceful stylized curling steam plumes rising cleanly from behind the crowning heart
+    # (slightly thicker & more opaque so steam reads clearly on the light newsprint theme)
     # (x0, y0, z0, height, base_r, amp_x, amp_y, waves, phi, drift_x)
     steam_specs = [
-        ("SteamMain",  (-0.04,  0.22, 1.25, 1.24, 0.098, 0.17, 0.05, 1.15, 0.3,  0.07), 0.56),
-        ("SteamLeft",  (-0.34,  0.16, 1.24, 0.98, 0.074, 0.13, 0.05, 1.10, 2.3, -0.05), 0.44),
-        ("SteamRight", ( 0.28,  0.20, 1.25, 1.02, 0.070, 0.13, 0.05, 1.20, 4.4,  0.09), 0.42),
+        ("SteamMain",  (-0.04,  0.22, 1.25, 1.24, 0.118, 0.17, 0.05, 1.15, 0.3,  0.07), 0.68),
+        ("SteamLeft",  (-0.34,  0.16, 1.24, 0.98, 0.092, 0.13, 0.05, 1.10, 2.3, -0.05), 0.56),
+        ("SteamRight", ( 0.28,  0.20, 1.25, 1.02, 0.088, 0.13, 0.05, 1.20, 4.4,  0.09), 0.54),
     ]
     steams = []
     for sname, spec, alpha in steam_specs:
@@ -1180,11 +1181,11 @@ def apply_arrival_pose(handles, u):
     # Tiny gentle swirl rotation on coffee surface settling straight to -4 deg
     handles["coffee"].rotation_euler = Euler((0.0, 0.0, math.radians(-4.0 + 7.5 * (1.0 - ease_out_cubic(clamp(u / 0.88))))), "XYZ")
 
-    # Steam drifts at the EXACT same upward speed as the loop (-0.375 -> 0.0 mod 1)
+    # Steam drifts at the EXACT same upward speed as the loop (-0.25 -> 0.0 mod 1)
     # so phase_t hits 0.0 seamlessly at u = 1.0 with continuous velocity!
-    loop_ratio = ARRIVAL_FRAMES / float(LOOP_FRAMES)  # 30 / 80 = 0.375
+    loop_ratio = ARRIVAL_FRAMES / float(LOOP_FRAMES)  # 30 / 120 = 0.25
     steam_phase = (u - 1.0) * loop_ratio
-    steam_wake = smoothstep(0.42, 0.98, u)
+    steam_wake = smoothstep(0.42, 0.96, u)
     for pinfo, spec, op_val, base_alpha in handles["steams"]:
         update_steam_plume(pinfo, spec, steam_phase)
         target_at_zero = base_alpha * (0.93 + 0.07 * math.cos(spec[8]))

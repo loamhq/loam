@@ -27,7 +27,7 @@ REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 SPROUT_DEST = os.path.join(REPO_ROOT, "app", "public", "assets", "update-icon")
 LATTE_DEST = os.path.join(REPO_ROOT, "app", "public", "themes", "latte")
 
-FRAME_MS = 50  # 20 fps -> arrival 30 frames = 1.5 s, loop 80 frames = 4.0 s
+FRAME_MS = 50  # 20 fps -> sprout: 50 arrival (2.5 s), 120 loop (6.0 s); latte: 30 arrival (1.5 s), 120 loop (6.0 s)
 
 
 def run(cmd):
