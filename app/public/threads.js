@@ -36,7 +36,7 @@ import { readField, caretPoint, setMarkdown } from './compose.js'
 import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, messageNumber, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
 
 const button = (text, onclick, props = {}) => h('button', { class: 'pillbtn', type: 'button', onclick, ...props }, text)
-export function createThreads({ registry = createCoreRegistry(), linePending = () => false, headerActionPending = () => false, api, redraw, agents, changedAgent = () => {}, agentsReady = () => false, loadAgents = () => {}, providers = () => [], rail, nav, enter, leave, compose, openProfile, openSettings = null, openRef, address = () => {}, viewAddress = () => {}, archiveAddress = () => false, historyButton = () => null, visitId = () => null, messageState = createMessageState(), sidebar = null, renderText = markdown, marketCards = null, fixture = false, running = null, stepUI = null, dom = document, navigate = null, side = () => null, sidePanel = false, visible = () => true, listIsMain = () => true, missing = () => {} }) {
+export function createThreads({ registry = createCoreRegistry(), linePending = () => false, updateBanner = () => null, headerActionPending = () => false, api, redraw, agents, changedAgent = () => {}, agentsReady = () => false, loadAgents = () => {}, providers = () => [], rail, nav, enter, leave, compose, openProfile, openSettings = null, openRef, address = () => {}, viewAddress = () => {}, archiveAddress = () => false, historyButton = () => null, visitId = () => null, messageState = createMessageState(), sidebar = null, renderText = markdown, marketCards = null, fixture = false, running = null, stepUI = null, dom = document, navigate = null, side = () => null, sidePanel = false, visible = () => true, listIsMain = () => true, missing = () => {} }) {
 
   // When a trailing review card sits below the messages inside `.msgcol`,
   // pinning to raw `scrollHeight` can push the newest message above the top of
@@ -356,6 +356,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         redraw()
       }
       registry.emit('card.updated', e)
+      return
+    }
+    else if (e.type === 'update.whats_new') {
+      registry.emit('update.whats_new', e)
       return
     }
     else if (e.type === 'thread.removed') {
@@ -1570,6 +1574,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       st.fixture ? h('div', { class: 'tt-fixture' }, 'Design preview · sample threads', button('Exit', exitPreview, { class: 'quietlink tt-preview-exit' })) : null,
       !st.wide ? registry.draw('app.overlay', { slot: 'player' }) : null,
       h('div', { class: 'scroll', key: 'thread-list-scroll' },
+        st.archived ? null : updateBanner?.(),
         st.archived ? null : listLine(),
         !st.archived && !st.personasHidden ? personaGrid({ agents: catalog(), loading: fixtureAgents === null && runtimeAgents === null && !agentsReady(), wide: st.wide, look, disabled: st.creating,
           onclick: (a) => { const next = st.personaMenu === a.id ? null : a.id; clearMenus(); st.personaMenu = next; redraw() }, label: (a) => `${a.name} menu`,

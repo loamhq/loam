@@ -168,6 +168,19 @@
       "runtimeRequired": "Define a host settings route and register file preferences; preserve existing shortcuts during migration."
     },
     {
+      "id": "whats-new",
+      "label": "What’s new",
+      "views": [
+        "releases"
+      ],
+      "routes": [
+        "/v1/update/releases",
+        "/v1/update/releases/seen"
+      ],
+      "fields": [],
+      "note": "Offline release notes feed parsed from the install's own docs/releases/<version>.md (newest release with Major + Small items, earlier 4 releases with Major items only, and GitHub Full notes links) plus synced dismissal for the post-update Chats banner."
+    },
+    {
       "id": "about",
       "label": "About Loam",
       "views": [
@@ -205,6 +218,8 @@
     "integrations": "connections",
     "accounts": "connections (with a provider: connections/api-key)",
     "signin": "account",
-    "update": "about"
+    "update": "about",
+    "releases": "whats-new",
+    "changelog": "whats-new"
   }
 }

@@ -11,12 +11,13 @@ import { rootsAnswer } from './fixtures/files-contract.js'
 import { readFile } from 'node:fs/promises'
 
 test('removed settings destinations resolve to the current settings catalog', () => {
-  assert.deepEqual(SETTINGS_SECTIONS.map(item => item.label), ['Account', 'Appearance', 'Notifications', 'Chats', 'Agents', 'Connections', 'Plugins', 'Files', 'About Loam'])
+  assert.deepEqual(SETTINGS_SECTIONS.map(item => item.label), ['Account', 'Appearance', 'Notifications', 'Chats', 'Agents', 'Connections', 'Plugins', 'Files', 'What’s new', 'About Loam'])
   assert.ok(SETTINGS_SECTIONS.every(item => !/accounts/i.test(`${item.id} ${item.label}`)), 'the word is kept for the Loam account')
   for (const page of ['providers', 'integrations', 'accounts']) assert.equal(settingsHome(page), 'connections')
   assert.equal(settingsHome('accounts', 'openai'), 'api-key')
   assert.equal(settingsHome('signin'), 'account')
   assert.equal(settingsHome('update'), 'about')
+  for (const page of ['releases', 'changelog', 'whatsnew']) assert.equal(settingsHome(page), 'whats-new')
   for (const page of ['voice', 'dictation', 'read-aloud']) assert.equal(settingsHome(page), 'plugins')
   assert.equal(settingsHome('provider'), 'provider')
 })

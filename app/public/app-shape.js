@@ -11,6 +11,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'connections', label: 'Connections', icon: 'link' },
   { id: 'plugins', label: 'Plugins', icon: 'puzzle' },
   { id: 'files', label: 'Files', icon: 'folder' },
+  { id: 'whats-new', label: 'What’s new', icon: 'list' },
   { id: 'about', label: 'About Loam', icon: 'info' },
 ]
 // Every id a link, a plugin or an agent may still hold, and where it lives
@@ -18,7 +19,8 @@ export const SETTINGS_SECTIONS = [
 const MOVED = { voice: 'plugins', dictation: 'plugins', 'read-aloud': 'plugins',
   backup: 'plugins', 'git-backup': 'plugins',
   providers: 'connections', integrations: 'connections', accounts: 'connections', keys: 'connections', 'api-keys': 'connections',
-  signin: 'account', 'sign-in': 'account', update: 'about' }
+  signin: 'account', 'sign-in': 'account', update: 'about',
+  releases: 'whats-new', changelog: 'whats-new', whatsnew: 'whats-new' }
 // The group of Connections an old id named, so the page can open there.
 export const CONNECTIONS_GROUP = { providers: 'providers', integrations: 'services', accounts: 'api-keys', keys: 'api-keys', 'api-keys': 'api-keys' }
 export function settingsHome(page, provider = null) {

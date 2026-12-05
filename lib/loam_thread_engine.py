@@ -1139,6 +1139,12 @@ class ThreadEngine:
         for queue in list(getattr(self, "list_listeners", None) or ()):
             queue.put_nowait(event)
 
+    def publish_whats_new(self, detail: dict | None = None) -> None:
+        """Broadcast What's new banner state to every open thread list stream."""
+        event = {"type": "update.whats_new", **(detail or {})}
+        for queue in list(getattr(self, "list_listeners", None) or ()):
+            queue.put_nowait(event)
+
     def on_agent_renamed(self, old: str, new: str) -> list[str]:
         """Synchronize in-memory thread engine state after ``old`` was renamed to ``new``."""
         if not old or not new or old == new:

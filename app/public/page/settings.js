@@ -66,7 +66,7 @@ export function serverRows(facts, address = globalThis.location?.host ?? '') {
 export function mount(host) {
 const failedThemeImages = new Set()
 const settingsEvents = host.registry?.scope?.({ id: '@core' })?.events
-const updates = createUpdate({ api: (...args) => host.api(...args), changed: () => host.schedule() })
+const updates = createUpdate({ api: (...args) => host.api(...args), changed: () => host.schedule(), onWhatsNew: () => goSettings('whats-new') })
 const passkey = createPasskey({ changed: () => host.schedule() })
 const makersCopy = { copied: false, failed: false, timer: null, ticket: 0 }
 function resetMakersCopy() {
@@ -98,7 +98,12 @@ async function copyMakersEmail() {
     makersCopy.timer.unref?.()
   }
 }
-settingsEvents?.on('settings.opened', ({ opening, page }) => { if (opening || page === 'about') updates.check() })
+settingsEvents?.on('settings.opened', ({ opening, page }) => {
+  const home = settingsHome(page)
+  if (opening || home === 'about') updates.check()
+  if (home === 'whats-new') host.whatsNew?.opened?.()
+  else if (opening || home === 'root') host.whatsNew?.load?.({ quiet: true })
+})
 settingsEvents?.on('sheet.changing', ({ sheet }) => { if (sheet?.kind !== 'settings' || sheet.page !== 'account') { passkey.stop(); resetMakersCopy() } })
 settingsEvents?.on('page.leaving', () => { updates.stop(); passkey.stop(); resetMakersCopy() })
 
@@ -270,6 +275,12 @@ async function loadServer() {
   catch { server.failed = true }
   finally { server.loading = false; host.schedule() }
 }
+function settingsWhatsNew({ back = true } = {}) {
+  if (host.whatsNew && !host.whatsNew.st.loaded && !host.whatsNew.st.loading) host.whatsNew.opened()
+  return host.whatsNew?.view({ back, settingsBack, settingsHead })
+    ?? [back ? settingsBack('Settings', 'root') : null, settingsHead('What’s new')]
+}
+
 function settingsAbout({ back = true } = {}) {
   if (!server.data && !server.loading && !server.failed) loadServer()
   const rows = serverRows(server.data)
@@ -519,6 +530,7 @@ function settingsRoot() {
     chats: 'Message shortcuts', agents: `${host.state.agents.list.length} agents`,
     connections: [providerCount(), ...services, apiKeys.st.list ? apiKeys.summary() : null].filter(Boolean).join(' · ') || 'AI providers, services and API keys',
     files: 'Pinned, quick actions and exports', plugins: 'Themes and extensions',
+    'whats-new': host.whatsNew?.summary?.() ?? 'Release notes',
     about: updates.st.data?.check?.available ? `Loam ${updates.st.data.check.latest?.version} is ready` : version ? `Version ${version}` : 'Version and updates' }
   const jobs = host.activity.st.now
   const working = host.running.rows().filter(row => row.state === 'working').length
@@ -1195,6 +1207,7 @@ return Object.defineProperties({}, {
     settingsApiKey: { enumerable: true, get: () => settingsApiKey },
     settingsAccount: { enumerable: true, get: () => settingsAccount },
     settingsConnections: { enumerable: true, get: () => settingsConnections },
+    settingsWhatsNew: { enumerable: true, get: () => settingsWhatsNew },
     settingsAbout: { enumerable: true, get: () => settingsAbout },
     apiKeys: { enumerable: true, get: () => apiKeys },
     settingsProvider: { enumerable: true, get: () => settingsProvider },

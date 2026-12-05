@@ -665,6 +665,121 @@ def set_auto_update(enabled, by: str | None = None) -> dict:
     return status()
 
 
+WHATS_NEW_FILE = "whats_new.json"
+
+
+def read_whats_new() -> dict | None:
+    """The owner's synced What's new banner state under ``STATE`` (on the data
+    disk when ``--data-dir`` is used)."""
+    raw = read_json(WHATS_NEW_FILE)
+    return raw if isinstance(raw, dict) else None
+
+
+def _running_version_safe(root: Path | None = None) -> str | None:
+    if root is not None:
+        try:
+            data = json.loads((Path(root) / VERSION_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        ver = data.get("version") if isinstance(data, dict) else None
+        return bare(ver) if isinstance(ver, str) and version_key(ver) else None
+    try:
+        ver = running_version()
+    except (Refusal, RuntimeError, OSError):
+        return None
+    return bare(ver) if isinstance(ver, str) and version_key(ver) else None
+
+
+def whats_new_state(*, root: Path | None = None, current_ver: str | None = None,
+                    init: bool = True) -> dict:
+    """Return the local release notes feed and synced updated-banner state.
+
+    First observation on an install with no ``whats_new.json`` sets a baseline:
+    if ``last.json`` proves an update just landed on ``current_ver``, the banner
+    shows for ``current_ver``; otherwise (e.g. a fresh install), ``seen_version``
+    initializes to ``current_ver`` so no false banner shows, and any later move
+    to a newer version (by automatic update or by hand) displays the banner once.
+    """
+    repo = Path(root) if root is not None else runtime()
+    cur_ver = bare(current_ver) if current_ver is not None else _running_version_safe(root)
+    cur_vk = version_key(cur_ver)
+    last = read_json("last.json")
+    record = read_whats_new()
+
+    if record is None and cur_vk:
+        last_to = bare(last.get("to_version")) if isinstance(last, dict) else ""
+        last_from = bare(last.get("from_version")) if isinstance(last, dict) else ""
+        if last_to == cur_ver and last_from != cur_ver:
+            record = {
+                "seen_version": last_from if version_key(last_from) else None,
+                "seen_at": None,
+                "reason": "pre-update",
+            }
+        else:
+            record = {
+                "seen_version": cur_ver,
+                "seen_at": now_iso(),
+                "reason": "initial",
+            }
+        if init:
+            try:
+                write_json(WHATS_NEW_FILE, record)
+            except OSError:
+                pass
+
+    seen_raw = record.get("seen_version") if isinstance(record, dict) else None
+    seen_ver = bare(seen_raw) if isinstance(seen_raw, str) and version_key(seen_raw) else None
+    seen_vk = version_key(seen_ver)
+
+    show_banner = bool(cur_vk and (seen_vk is None or cur_vk > seen_vk))
+    banner = None
+    if show_banner:
+        matches_last = isinstance(last, dict) and bare(last.get("to_version")) == cur_ver
+        banner = {
+            "version": cur_ver,
+            "from_version": (bare(last.get("from_version")) or None) if matches_last else seen_ver,
+            "at": last.get("at") if matches_last and isinstance(last.get("at"), str) else None,
+            "automatic": bool(last.get("automatic")) if matches_last else False,
+        }
+
+    feed = loam_release_notes.build_feed(repo, cur_ver if cur_vk else None)
+    return {
+        "current_version": cur_ver if cur_vk else feed["current_version"],
+        "seen_version": seen_ver,
+        "banner": banner,
+        "releases": feed["releases"],
+        "all_url": feed["all_url"],
+    }
+
+
+def mark_whats_new_seen(version: str | None = None, *, reason: str = "opened",
+                        by: str | None = None, root: Path | None = None) -> dict:
+    """Persist that the owner saw or dismissed the updated banner for ``version``."""
+    reason_clean = reason if reason in ("opened", "dismissed") else "opened"
+    cur_ver = _running_version_safe(root)
+    req_ver = bare(version) if version is not None else None
+    if version is not None and not version_key(req_ver):
+        raise ValueError("`version` must be a release number like \"0.2.52\".")
+    target = req_ver or cur_ver
+    target_vk = version_key(target)
+    existing = read_whats_new() or {}
+    existing_ver = bare(existing.get("seen_version")) if isinstance(existing.get("seen_version"), str) else None
+    existing_vk = version_key(existing_ver)
+
+    next_ver = (
+        target if (target_vk and (not existing_vk or target_vk >= existing_vk))
+        else (existing_ver if existing_vk else None)
+    )
+    if next_ver:
+        write_json(WHATS_NEW_FILE, {
+            "seen_version": next_ver,
+            "seen_at": now_iso(),
+            "reason": reason_clean,
+            "by": by or lc.OWNER_ID,
+        })
+    return whats_new_state(root=root, current_ver=cur_ver, init=True)
+
+
 def read_auto() -> dict:
     """The automatic updater's durable state: last check/apply, active deferral,
     and any paused-tag latch."""
