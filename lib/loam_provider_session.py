@@ -413,6 +413,9 @@ class Session:
         self.forked_from: str | None = None
         # Codex resumes by provider thread ID. Claude Code normally uses the record ID.
         self.thread_id: str | None = None
+        # The Loam thread id (e.g. ``t-153f9c43``) this session serves, exposed
+        # to provider processes and stdio MCP servers as ``LOAM_THREAD_ID``.
+        self.loam_thread_id: str | None = None
         # What status() reads. A turn is in flight from the moment a person's
         # message goes in -- or the CLI writes the `system`/`init` that opens
         # one -- until its result comes back out.
@@ -523,6 +526,7 @@ class Session:
             self.cli_session_id = prior.get("cli_session_id") or None
             self.forked_from = prior.get("forked_from") or None
             self.thread_id = prior.get("thread_id") or None
+            self.loam_thread_id = prior.get("loam_thread_id") or None
             # Restore activity time so a metadata edit cannot move an old session to the top
             # of the list.
             self.last_activity = parse_iso(prior.get("last_activity"),
@@ -599,6 +603,7 @@ class Session:
             "cli_session_id": self.cli_session_id,
             "forked_from": self.forked_from,
             "thread_id": self.thread_id,
+            "loam_thread_id": self.loam_thread_id,
             "workspace": str(self.workspace),
             "created": self.created,
             "last_activity": datetime.fromtimestamp(
@@ -746,6 +751,20 @@ class Session:
             argv += ["--session-id", self.id]
         return argv
 
+    def _apply_thread_env(self, env: dict[str, str]) -> None:
+        """Set session, persona, and active Loam thread context identically
+        across all four providers (Claude Code, Codex, Antigravity, OpenCode).
+        Clears ``LOAM_THREAD_ID`` when this session is not bound to a thread."""
+        env[loam_waiters.SESSION_ENV] = self.id
+        if self.agent:
+            env["LOAM_AGENT"] = self.agent
+        tid = (self.loam_thread_id or "").strip() or loam_waiters.thread_of(self.id, self.agent)
+        if tid:
+            self.loam_thread_id = tid
+            env[loam_waiters.THREAD_ENV] = tid
+        else:
+            env.pop(loam_waiters.THREAD_ENV, None)
+
     async def start(self, resume: bool = False) -> None:
         if not (self.workspace / "agent.json").is_file():
             raise BrokerError(404, f"no agent named {self.agent!r}")
@@ -776,8 +795,9 @@ class Session:
         # Use the provider’s automatic compaction policy. Leave LOAM_WAKE unset so capture
         # treats this as a conversation.
         env.pop("LOAM_WAKE", None)
-        # Tools use the broker session ID to associate their work with the initiating thread.
-        env[loam_waiters.SESSION_ENV] = self.id
+        # Tools use the broker session ID and Loam thread ID to associate their
+        # work with the initiating thread across all providers.
+        self._apply_thread_env(env)
         # Which surface this conversation is being held on, for the transcript
         # the writer files. Nothing in the session file says: a broker session
         # is the same CLI in the same workspace under the same hooks as a
@@ -2023,7 +2043,7 @@ class CodexSession(Session):
             raise BrokerError(404, f"no agent named {self.agent!r}")
         env = codex.env()
         env.pop("LOAM_WAKE", None)
-        env[loam_waiters.SESSION_ENV] = self.id
+        self._apply_thread_env(env)
         # What the Claude session's hooks are given, for the same hooks: the
         # guard and the transcript writer find the persona by the project
         # directory, and the writer files the surface the broker states.
@@ -2992,7 +3012,7 @@ class AntigravitySession(Session):
         env = agy.env()
         env["CLAUDE_PROJECT_DIR"] = str(self.workspace)
         env.pop("LOAM_WAKE", None)
-        env[loam_waiters.SESSION_ENV] = self.id
+        self._apply_thread_env(env)
         env[loam_transcript.SURFACE_ENV_VAR] = loam_transcript.SURFACE_LOAM_UI
         self._agy = agy.Translator(self.id, started_at=time.monotonic())
         self._agy.model = self.model
@@ -3290,7 +3310,7 @@ class OpenCodeSession(Session):
         env = opencode.env(extra_config={"permission": "allow"})
         env["CLAUDE_PROJECT_DIR"] = str(self.workspace)
         env.pop("LOAM_WAKE", None)
-        env[loam_waiters.SESSION_ENV] = self.id
+        self._apply_thread_env(env)
         env[loam_transcript.SURFACE_ENV_VAR] = loam_transcript.SURFACE_LOAM_UI
         env["OPENCODE_SERVER_PASSWORD"] = password
 

@@ -21,6 +21,7 @@ THREADS_STATE = Path(os.environ.get("LOAM_THREADS_STATE") or lc.STATE / "threads
 PROC = Path("/proc")
 SESSION_ENV = "LOAM_SESSION_ID"
 SESSION_FILE_ENV = "LOAM_SESSION_FILE"
+THREAD_ENV = "LOAM_THREAD_ID"
 JOB_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4,16}$")
 
 # The one vocabulary of "what kind of run is this", shared by the session

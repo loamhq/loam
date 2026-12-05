@@ -392,6 +392,8 @@ def _main() -> int:
     # and `cron:<name>` qualifies without that hook needing to learn anything.
     os.environ["LOAM_WAKE"] = lane
     os.environ["CLAUDE_PROJECT_DIR"] = str(project)
+    os.environ.pop(loam_waiters.THREAD_ENV, None)
+    os.environ.pop(loam_waiters.SESSION_ENV, None)
 
     started = now_iso()
     CRASH["started"] = started
@@ -1255,6 +1257,8 @@ def deliver_attention(project: Path, agent: str, vault: Path) -> str:
     import loam_attention as la  # noqa: PLC0415
     lane = la.LANE
     os.environ["LOAM_WAKE"] = lane
+    os.environ.pop(loam_waiters.THREAD_ENV, None)
+    os.environ.pop(loam_waiters.SESSION_ENV, None)
     started = now_iso()
     CRASH.update(lane=lane, started=started, at="lock", launched=False)
     try:
@@ -1377,6 +1381,8 @@ def deliver_result(project: Path, agent: str, vault: Path, record: dict) -> str:
     # The asker's lane, so a brief made in this run is answered the same way
     # and the transcript hook keeps it out of the conversations.
     os.environ["LOAM_WAKE"] = asker if asker and asker != "conversation" else lane
+    os.environ.pop(loam_waiters.THREAD_ENV, None)
+    os.environ.pop(loam_waiters.SESSION_ENV, None)
     started = now_iso()
     CRASH.update(lane=lane, started=started, at="lock", launched=False)
     waiting_since = time.monotonic()

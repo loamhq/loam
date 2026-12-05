@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -299,7 +300,19 @@ def briefed_epoch(record: dict) -> float | None:
 
 
 def is_result(turn: "Turn") -> bool:
-    return str(getattr(turn, "reason", "")).startswith("job:")
+    reason = str(getattr(turn, "reason", ""))
+    return reason.startswith(("job:", "card:"))
+
+
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD or p.name == name
+        for p in params
+    )
 
 
 def held_line(turn: "Turn") -> str | None:
@@ -313,11 +326,15 @@ def held_line(turn: "Turn") -> str | None:
 
 
 def result_steer_text(turn: "Turn") -> str:
-    """A job's result steered into the turn that briefed it."""
-    head = (f"[Loam: a result for work you briefed in this turn came in while "
-            f"you were working, delivered at this step. It is not from "
-            f"{lc.OWNER_NAME}, and nothing is posted for it. Take it into what "
-            f"you are doing.]")
+    """A job's result or resolved card continuation steered into the turn in flight."""
+    if str(getattr(turn, "reason", "")).startswith("card:"):
+        head = (f"[Loam: a pending card in this thread was resolved while you were "
+                f"working. Continue with the action now.]")
+    else:
+        head = (f"[Loam: a result for work you briefed in this turn came in while "
+                f"you were working, delivered at this step. It is not from "
+                f"{lc.OWNER_NAME}, and nothing is posted for it. Take it into what "
+                f"you are doing.]")
     return "\n".join(x for x in (head, held_line(turn), turn.note or "") if x)
 
 
@@ -642,8 +659,8 @@ def classify_turn_failure(
 
 
 def quiet_turn(turn: "Turn") -> bool:
-    """A silent turn triggered by a job result has no thread message to post."""
-    return str(getattr(turn, "reason", "")).startswith("job:")
+    """A silent turn triggered by a job result or card continuation has no required thread message."""
+    return str(getattr(turn, "reason", "")).startswith(("job:", "card:"))
 
 
 def working_now(session) -> bool:
@@ -1118,6 +1135,7 @@ class ThreadEngine:
                     card_receipt: dict | None = None,
                     card_data: object = None,
                     has_card_data: bool = False,
+                    card_note: str | None = None,
                     target_persona: str | None = None) -> dict:
         """Store the message and attachments before scheduling its recipients. Mentions
         take precedence over the default member. A thread with neither retains the
@@ -1132,12 +1150,19 @@ class ThreadEngine:
         self.finish_pending_submission(thread_id)
         meta, msgs, _ = threads.read(thread_id)
         awake = threads.roster()
-        named = threads.mentions(text) if handoff is None else []
         target = (target_persona or "").strip().lower() if handoff is None else ""
         if target and (threads.is_owner(target) or target not in awake):
             target = ""
-        recipients = named or ([target] if target else ([meta["default"]] if meta.get("default") else []))
-        fanout = threads.mentions_all(text) if handoff is None else False
+        # A card receipt explicitly bound to a persona must not be hijacked or
+        # fanned out by accidental @text (e.g. an email or title) in its summary.
+        if card_receipt is not None and target:
+            named = []
+            fanout = False
+            recipients = [target]
+        else:
+            named = threads.mentions(text) if handoff is None else []
+            recipients = named or ([target] if target else ([meta["default"]] if meta.get("default") else []))
+            fanout = threads.mentions_all(text) if handoff is None else False
         if fanout:
             pool = dict.fromkeys([*named, *meta["members"], meta.get("default")])
             recipients = [p for p in pool if p and not threads.is_owner(p)]
@@ -1160,6 +1185,8 @@ class ThreadEngine:
             default = meta.get("default")
             auto_title_for = default if default in recipients else recipients[0]
         join_members = named if handoff is None else [p for p in recipients if p in awake]
+        if card_receipt is not None and target and target not in meta["members"]:
+            join_members = [target]
         request = {"thread": thread_id, "text": text, "model": model, "reply_to": reply_to,
                    "attachments": attachments, "submission_id": submission_id, "named": join_members,
                    "recipients": recipients, "fanout": fanout,
@@ -1167,6 +1194,7 @@ class ThreadEngine:
                    **({"error_handoff": handoff} if handoff is not None else {}),
                    **({"card_receipt": card_receipt} if card_receipt else {}),
                    **({"card_data": card_data, "has_card_data": True} if has_card_data else {}),
+                   **({"card_note": card_note.strip()} if isinstance(card_note, str) and card_note.strip() else {}),
                    **({"auto_title_for": auto_title_for} if auto_title_for else {})}
         if handoff is None and not meta.get("default") and named and not any(m.get("first_tag") for m in msgs):
             request["first_tag"] = named[0]
@@ -1320,6 +1348,10 @@ class ThreadEngine:
             import loam_cards  # noqa: PLC0415
             cid = str((request.get("card_receipt") or {}).get("card_id") or "")
             loam_cards.save_submission_data(thread_id, msg["id"], cid, request.get("card_data"))
+        elif request.get("card_note"):
+            import loam_cards  # noqa: PLC0415
+            cid = str((request.get("card_receipt") or {}).get("card_id") or "")
+            loam_cards.save_card_note(thread_id, msg["id"], cid, request["card_note"])
         meta = threads.read(thread_id)[0]
         self.publish(thread_id, {"type": "message.done", "message": msg})
         self.clear_mark(thread_id, "")
@@ -2078,13 +2110,18 @@ class ThreadEngine:
         try:
             while True:
                 try:
+                    start_kw = {}
+                    if getattr(self.broker, "remote", False):
+                        start_kw["start_key"] = start_key
+                    if model:
+                        start_kw["model"] = model
+                    if effort:
+                        start_kw["effort"] = effort
+                    if _accepts_kwarg(self.broker.start_session, "loam_thread_id"):
+                        start_kw["loam_thread_id"] = turn.thread_id
                     session = await self.broker.start_session(
                         turn.persona, kept["session_id"] if resume else None,
-                        resume=resume, provider=engine,
-                        **({"start_key": start_key}
-                           if getattr(self.broker, "remote", False) else {}),
-                        **({"model": model} if model else {}),
-                        **({"effort": effort} if effort else {}))
+                        resume=resume, provider=engine, **start_kw)
                     if wait_retries > 0 and not recorded_wait:
                         recorded_wait = True
                         dur = round(time.monotonic() - (wait_start or time.monotonic()), 1)
@@ -2354,9 +2391,12 @@ class ThreadEngine:
             if receipt is None and not same_host:
                 # The old host exited before its journalled write. A new
                 # process can take this intent with its original binding.
+                retry_kw = {"model": model, "effort": intent["effort"]}
+                if _accepts_kwarg(self.broker.start_session, "loam_thread_id"):
+                    retry_kw["loam_thread_id"] = turn.thread_id
                 session = await self.broker.start_session(
                     turn.persona, session.id, resume=bool(kept), provider=engine,
-                    model=model, effort=intent["effort"])
+                    **retry_kw)
                 if remote:
                     await session.configure_thread(f"Thread · {meta['title']}", model, intent["effort"])
                     await session.attach(intent["since"])
@@ -3262,6 +3302,37 @@ class ThreadEngine:
         self.schedule(Turn(tid, persona, 0, f"job:{record.get('job')}", note=note,
                            briefed_at=briefed_epoch(record)))
         return "delivered"
+
+    def resume_card_turn(self, thread_id: str, persona: str | None,
+                         card_id: str, note: str) -> str:
+        """Schedule a silent auto-resume turn for a resolved thread-attached
+        plugin card across all four providers, guarded against duplicate wakes."""
+        try:
+            meta = threads.read(thread_id)[0]
+        except threads.ThreadError:
+            return "thread gone"
+        awake = threads.roster()
+        target = (persona or "").strip().lower()
+        if target and (threads.is_owner(target) or target not in awake):
+            target = ""
+        if not target:
+            target = meta.get("default") or ""
+        if not target and meta.get("members"):
+            target = next((m for m in meta["members"] if m in awake and not threads.is_owner(m)), "")
+        if not target:
+            return "no persona"
+        if target not in meta["members"]:
+            self._join(thread_id, meta, [target], by=threads.OWNER)
+            meta = threads.read(thread_id)[0]
+        if (thread_id, target) not in self.turns and threads.member_engine(meta, target) is None:
+            return "waiting for a provider"
+        why = self.system_turn_allowed(f"card:{card_id}", thread_id, target, None)
+        if why:
+            return why
+        steps.log(f"{thread_id} {target}: card {card_id} resolved; continuation "
+                  f"queued for {target}")
+        self.schedule(Turn(thread_id, target, 0, f"card:{card_id}", note=note))
+        return "scheduled"
 
     def deliver_note(self, note: dict) -> str:
         """Record an update notice once for the system persona, which decides whether to notify the owner."""

@@ -263,16 +263,47 @@ async function runPluginSameOriginSend(dest, msg, { api, basePath }) {
   }
   const out = { ok: res.ok, status: res.status, host: dest.host, content_type: ctype, text: rawText, data }
   const summary = typeof msg.summary === 'string' ? msg.summary.trim() : ''
-  if (res.ok && (msg.done || summary) && api && basePath) {
-    const doneRes = await api('POST', `${basePath}/respond`, {
-      action: 'done',
-      summary: summary || 'Done',
-      reply: msg.reply !== false && Boolean(summary),
-    })
-    if (doneRes?.state) out.state = doneRes.state
-    if (doneRes?.card_states) out.card_states = doneRes.card_states
-    if (doneRes?.card) out.card = doneRes.card
-    if (doneRes?.message) out.message = doneRes.message
+  if (res.ok && data?.resolved === true) {
+    if (data.card) out.card = data.card
+    out.state = {
+      status: data.card?.status || 'answered',
+      kind: data.card?.resolution?.kind || 'send',
+      summary: data.card?.resolution?.summary || summary || 'Done',
+      message_id: data.card?.resolution?.message_id || null,
+    }
+  } else if (res.ok && (msg.done || summary) && api && basePath) {
+    try {
+      const doneRes = await api('POST', `${basePath}/respond`, {
+        action: 'done',
+        summary: summary || 'Done',
+        reply: msg.reply !== false && Boolean(summary),
+      })
+      if (doneRes?.state) out.state = doneRes.state
+      if (doneRes?.card_states) out.card_states = doneRes.card_states
+      if (doneRes?.card) out.card = doneRes.card
+      if (doneRes?.message) out.message = doneRes.message
+    } catch (err) {
+      // Plugin endpoint may have already resolved the card via LOAM_PLUGIN_CARDS_URL.
+      if (err?.status === 409) {
+        out.state = { status: 'answered', kind: 'send', summary: summary || 'Done' }
+        if (basePath.startsWith('/cards/')) {
+          try {
+            const cur = await api('GET', basePath)
+            if (cur?.card) {
+              out.card = cur.card
+              out.state = {
+                status: cur.card.status || 'answered',
+                kind: cur.card.resolution?.kind || 'send',
+                summary: cur.card.resolution?.summary || summary || 'Done',
+                message_id: cur.card.resolution?.message_id || null,
+              }
+            }
+          } catch {}
+        }
+      } else {
+        throw err
+      }
+    }
   }
   return out
 }
@@ -959,10 +990,16 @@ export function renderCard(card, {
 export function createPendingCards({ api, changed = () => {}, openThread = null, agentName = (id) => id } = {}) {
   const st = { list: [], loaded: false, loading: false }
   let reloadTimer = null
+  let reloadQueued = false
 
   async function load({ quiet = true } = {}) {
-    if (st.loading || typeof api !== 'function') return
+    if (typeof api !== 'function') return
+    if (st.loading) {
+      reloadQueued = true
+      return
+    }
     st.loading = true
+    reloadQueued = false
     try {
       const body = await api('GET', '/cards?status=pending&include_inline=1')
       st.list = Array.isArray(body?.cards) ? body.cards : []
@@ -973,6 +1010,10 @@ export function createPendingCards({ api, changed = () => {}, openThread = null,
       if (!quiet) changed()
     } finally {
       st.loading = false
+      if (reloadQueued) {
+        reloadQueued = false
+        scheduleReload()
+      }
     }
   }
 
@@ -987,6 +1028,32 @@ export function createPendingCards({ api, changed = () => {}, openThread = null,
 
   function applyEvent(e) {
     if (!e || e.type !== 'card.updated') return
+    let dirty = false
+    if (e.removed && e.card_id) {
+      const next = st.list.filter((c) => c.id !== e.card_id)
+      if (next.length !== st.list.length) {
+        st.list = next
+        dirty = true
+      }
+    } else if (e.card?.id) {
+      const idx = st.list.findIndex((c) => c.id === e.card.id)
+      if (e.card.status && e.card.status !== 'pending') {
+        if (idx >= 0) {
+          st.list = st.list.filter((c) => c.id !== e.card.id)
+          dirty = true
+        }
+      } else if (e.card.status === 'pending') {
+        if (idx >= 0) {
+          const next = st.list.slice()
+          next[idx] = { ...next[idx], ...e.card }
+          st.list = next
+        } else {
+          st.list = [e.card, ...st.list]
+        }
+        dirty = true
+      }
+    }
+    if (dirty) changed()
     scheduleReload()
   }
 

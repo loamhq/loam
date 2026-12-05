@@ -706,5 +706,6 @@ def env_for_lane(base: dict | None = None) -> dict:
     out = codex.env(base)
     out.pop(lw.SESSION_ENV, None)
     out.pop(lw.SESSION_FILE_ENV, None)
+    out.pop(lw.THREAD_ENV, None)
     return out
 

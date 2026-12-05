@@ -520,5 +520,6 @@ def env_for_lane(base: dict | None = None) -> dict:
     out = agy.env(base)
     out.pop(lw.SESSION_ENV, None)
     out.pop(lw.SESSION_FILE_ENV, None)
+    out.pop(lw.THREAD_ENV, None)
     out.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     return out

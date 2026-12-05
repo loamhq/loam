@@ -40,7 +40,7 @@ class RemoteSession:
         if "status" in record:
             self._status = record["status"]
         for key in ("agent", "model", "provider", "effort", "state", "turns", "thread_id",
-                    "cli_session_id", "last_event_at", "title"):
+                    "loam_thread_id", "cli_session_id", "last_event_at", "title"):
             setattr(self, key, record.get(key))
 
     def meta(self):
@@ -286,8 +286,10 @@ class RemoteRegistry:
         return result
 
     async def start_session(self, agent, session_id=None, resume=False, provider=None,
-                            model=None, effort=None, start_key=None):
+                            model=None, effort=None, start_key=None,
+                            loam_thread_id=None):
         sid = session_id or str(uuid.uuid5(uuid.NAMESPACE_URL, start_key) if start_key else uuid.uuid4())
+        extra = {"loam_thread_id": loam_thread_id} if loam_thread_id else {}
         data = await self.client.call("start", session_id=sid, agent=agent, resume=resume,
-                                      provider=provider, model=model, effort=effort)
+                                      provider=provider, model=model, effort=effort, **extra)
         return RemoteSession(self.client, data)
