@@ -742,3 +742,35 @@ test('the read-aloud menu’s line under its word wraps and is never cut with an
   assert.match(surface, /width = 360/)
 
 })
+
+test('agent replies use open reading type and progressive prose shares the measure', () => {
+  const say = /\n\.say\s*\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(say, null)
+  assert.match(say[1], /font-size:\s*16px/)
+  assert.match(say[1], /line-height:\s*1\.45/)
+  assert.match(/\.say\.user\.clamped::after\s*\{([^}]*)\}/.exec(CSS)[1], /height:\s*4\.35em/)
+
+  const agent = /\n\.say\.agent\s*\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(agent, null)
+  assert.match(agent[1], /font-size:\s*17px/)
+  assert.match(agent[1], /line-height:\s*1\.62/)
+  assert.match(agent[1], /--md-p-gap:\s*0\.95em/)
+  assert.match(agent[1], /--md-list-bottom:\s*0\.95em/)
+  assert.match(agent[1], /--md-li-gap:\s*6\.5px/)
+  assert.match(agent[1], /--md-h-top:\s*1\.45em/)
+  assert.match(agent[1], /--md-h-bottom:\s*0\.45em/)
+  assert.match(agent[1], /--md-quote-gap:\s*1em/)
+  assert.match(agent[1], /--md-hr-gap:\s*1\.35em/)
+
+  const progressiveMeasure = /((?:\.say\.agent > \.tt-prose-content > \w+,?\s*)+)\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(progressiveMeasure, null, 'completed progressive prose lost the reading measure')
+  assert.match(progressiveMeasure[2], /max-width:\s*56ch/)
+  for (const block of ['p', 'ul', 'ol', 'blockquote', 'hr', 'h1', 'h2', 'h3']) {
+    assert.match(progressiveMeasure[1], new RegExp(`\\.say\\.agent > \\.tt-prose-content > ${block},`), `${block} is outside progressive measure`)
+  }
+  assert.doesNotMatch(progressiveMeasure[1], /tablewrap|pre/)
+
+  const toolChild = /\.tool-children \.say\.agent\s*\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(toolChild, null)
+  assert.match(toolChild[1], /font-size:\s*13\.5px/)
+})
