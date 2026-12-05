@@ -1240,6 +1240,57 @@ check("files: and its light cover beside it", ctype == "image/webp", (path, ctyp
 ok, said = refuses(lambda: P.file_for("evening", ["e.webp"]), "")
 check("files: another image beside them is not", ok, said)
 
+# Theme optional update_icon declaration and file serving
+got = cover_row(
+    "uicon",
+    {"update_icon": {
+        "still": "ui-still.webp",
+        "loop": "art/ui-loop.webp",
+        "arrival": "ui-arrival.webp",
+        "arrival_ms": 1500,
+        "when": {"agent-shapes": "latte-art"},
+    }},
+    {"ui-still.webp": "x", "art/ui-loop.webp": "x", "ui-arrival.webp": "x"},
+)
+check("update_icon: valid declaration is kept with no warnings",
+      got["manifest"].get("update_icon") == {
+          "still": "ui-still.webp",
+          "loop": "art/ui-loop.webp",
+          "arrival": "ui-arrival.webp",
+          "arrival_ms": 1500,
+          "when": {"agent-shapes": "latte-art"},
+      } and "extra" not in got["manifest"] and got["warnings"] == [], got)
+
+for uname, uval, ufiles, usays in (
+        ("uimissing", {"still": "gone.webp"}, {}, "names no file"),
+        ("uinostill", {"loop": "a.webp"}, {"a.webp": "x"}, "needs `still`"),
+        ("uitrav", {"still": "../out.webp"}, {}, "is a path inside"),
+        ("uibadloop", {"still": "s.webp", "loop": "x.svg"}, {"s.webp": "x", "x.svg": "x"}, "is a path inside"),
+        ("uiemptywhen", {"still": "s.webp", "when": {}}, {"s.webp": "x"}, "update_icon.when"),
+        ("uibadwhen", {"still": "s.webp", "when": {"Bad": "ok"}}, {"s.webp": "x"}, "lowercase option/choice")):
+    got = cover_row(uname, {"update_icon": uval}, ufiles)
+    check(f"update_icon refused without breaking theme: {uname}",
+          "update_icon" not in got["manifest"]
+          and any(usays in w for w in got["warnings"]), got["warnings"])
+
+got = P.read_folder(plugin(COVER_ROOT, "uiext", {"update_icon": {"still": "s.webp"}},
+                           files={"s.webp": "x", "page/main.js": ""}), "uiext")
+check("update_icon: non-theme plugin drops update_icon with a warning",
+      "update_icon" not in got["manifest"]
+      and any("has no theme" in w for w in got["warnings"]), got)
+
+plugin(YOURS, "meadowui", {
+    **THEME,
+    "update_icon": {"still": "s.webp", "loop": "art/l.webp", "arrival": "a.webp"},
+}, files={"theme.css": "", "s.webp": "x", "art/l.webp": "x", "a.webp": "x", "secret.webp": "x"})
+for rel in (["s.webp"], ["art", "l.webp"], ["a.webp"]):
+    upath, uctype = P.file_for("meadowui", rel)
+    check(f"files: Yours theme update_icon {rel} is served",
+          uctype == "image/webp" and upath == YOURS.joinpath("meadowui", *rel).resolve(),
+          (upath, uctype))
+ok, said = refuses(lambda: P.file_for("meadowui", ["secret.webp"]), "")
+check("files: undeclared sibling image next to update_icon is refused", ok, said)
+
 # Invalid description, screenshot or palette metadata must be reported.
 
 got = P.read_folder(plugin(COVER_ROOT, "said", {

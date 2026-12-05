@@ -4,7 +4,10 @@ import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
 import { fakeBroker, appAgainst, closing } from './harness.js'
 import { h } from '../public/ui.js'
-import { createWhatsNew, renderInlineMarkdown, formatReleaseDate, releaseImageSrc, updateBannerGlyph } from '../public/whats-new.js'
+import { createWhatsNew, DEFAULT_UPDATE_ICON, resolveUpdateIcon, renderInlineMarkdown, formatReleaseDate, releaseImageSrc, updateBannerGlyph } from '../public/whats-new.js'
+import { themeUpdateIcon, themeUpdateIconURLs } from '../public/theme-image.js'
+import { loadThemes } from '../src/themes.js'
+import { createPluginThemes } from '../public/plugin-themes.js'
 import { createThreads } from '../public/threads.js'
 import { createCoreRegistry } from '../public/core-registrations.js'
 
@@ -79,16 +82,274 @@ test('formatReleaseDate, releaseImageSrc, and renderInlineMarkdown handle inputs
   assert.equal(links[0].getAttribute('href'), 'https://github.com/loamhq/loam')
 })
 
-test('updateBannerGlyph builds a 3D stage + SVG with zero inline style attributes (CSP safe)', () => {
+test('updateBannerGlyph builds a rendered 3D icon stage with zero inline style attributes (CSP safe)', () => {
   installDom()
-  const stage = updateBannerGlyph()
-  assert.equal(stage.className, 'wn-3d-stage')
-  assert.ok(find(stage, 'wn-3d-svg'))
+  const stillStage = updateBannerGlyph(DEFAULT_UPDATE_ICON, { phase: 'still' })
+  assert.equal(stillStage.className, 'wn-icon-stage')
+  assert.equal(stillStage.getAttribute('data-update-icon'), 'default')
+  assert.equal(stillStage.getAttribute('data-phase'), 'still')
+  const stillImg = find(stillStage, 'wn-icon-still')
+  assert.ok(stillImg)
+  assert.equal(stillImg.getAttribute('src'), DEFAULT_UPDATE_ICON.still)
+
+  const arrStage = updateBannerGlyph(DEFAULT_UPDATE_ICON, { phase: 'arrival', playSeq: 7 })
+  assert.equal(arrStage.getAttribute('data-phase'), 'arrival')
+  assert.equal(find(arrStage, 'wn-icon-arrival').getAttribute('src'), `${DEFAULT_UPDATE_ICON.arrival}?play=7`)
+  assert.equal(find(arrStage, 'wn-icon-loop').getAttribute('src'), DEFAULT_UPDATE_ICON.loop)
+
   const walk = node => {
     assert.equal(node.getAttribute?.('style') ?? null, null, 'no inline style attribute')
     for (const child of node.childNodes ?? []) walk(child)
   }
-  walk(stage)
+  walk(stillStage)
+  walk(arrStage)
+})
+
+test('resolveUpdateIcon selects Latte cup only for latte-art, supports plugin themes, and falls back safely to sprout', async () => {
+  const { themes } = await loadThemes()
+  const latte = themes.find(t => t.id === 'latte')
+  assert.ok(latte?.update_icon, 'shipped Latte declares update_icon')
+  assert.deepEqual(latte.update_icon.when, { 'agent-shapes': 'latte-art' })
+
+  // Latte with latte-art -> latte cup
+  const latteArt = resolveUpdateIcon({
+    installed: themes,
+    value: { theme: 'latte', options: { latte: { 'agent-shapes': 'latte-art' } } },
+  })
+  assert.equal(latteArt.id, 'latte')
+  assert.equal(latteArt.still, '/themes/latte/update-icon-still.webp')
+  assert.equal(latteArt.loop, '/themes/latte/update-icon-loop.webp')
+  assert.equal(latteArt.arrival, '/themes/latte/update-icon-arrival.webp')
+  assert.equal(latteArt.arrivalMs, 1500)
+
+  // Latte with any other agent shape or unset (defaults to circle) -> default sprout
+  for (const shape of ['circle', 'distinct', 'rounded-square']) {
+    const got = resolveUpdateIcon({
+      installed: themes,
+      value: { theme: 'latte', options: { latte: { 'agent-shapes': shape } } },
+    })
+    assert.deepEqual(got, DEFAULT_UPDATE_ICON, `Latte + ${shape} must use default sprout`)
+  }
+  assert.deepEqual(
+    resolveUpdateIcon({ installed: themes, value: { theme: 'latte', options: {} } }),
+    DEFAULT_UPDATE_ICON,
+    'Latte default agent-shapes (circle) must use default sprout',
+  )
+
+  // Plain and unknown theme -> default sprout
+  assert.deepEqual(
+    resolveUpdateIcon({ installed: themes, value: { theme: 'plain', options: {} } }),
+    DEFAULT_UPDATE_ICON,
+  )
+  assert.deepEqual(
+    resolveUpdateIcon({ installed: themes, value: { theme: 'missing', options: {} } }),
+    DEFAULT_UPDATE_ICON,
+  )
+  assert.deepEqual(resolveUpdateIcon(null), DEFAULT_UPDATE_ICON)
+
+  // Market "Try it" overrides active theme cleanly
+  assert.deepEqual(
+    resolveUpdateIcon({
+      installed: themes,
+      trying: 'plain',
+      value: { theme: 'latte', options: { latte: { 'agent-shapes': 'latte-art' } } },
+    }),
+    DEFAULT_UPDATE_ICON,
+  )
+
+  // Custom plugin theme (layer: 'yours') with unconditional update_icon -> /api/plugins/<id>/files/...
+  const customUncond = {
+    id: 'meadow',
+    name: 'Meadow',
+    layer: 'yours',
+    update_icon: {
+      still: 'assets/sprout-still.webp',
+      loop: 'assets/sprout-loop.webp',
+      arrival: 'assets/sprout-in.webp',
+      arrival_ms: 1200,
+    },
+  }
+  const gotUncond = resolveUpdateIcon({
+    installed: [...themes, customUncond],
+    value: { theme: 'meadow', options: {} },
+  })
+  assert.deepEqual(gotUncond, {
+    id: 'meadow',
+    still: '/api/plugins/meadow/files/assets/sprout-still.webp',
+    loop: '/api/plugins/meadow/files/assets/sprout-loop.webp',
+    arrival: '/api/plugins/meadow/files/assets/sprout-in.webp',
+    arrivalMs: 1200,
+  })
+
+  // Custom plugin theme with still-only & conditional `when`
+  const customCond = {
+    id: 'harbor',
+    name: 'Harbor',
+    layer: 'yours',
+    options: [{ id: 'badge', default: 'compass', choices: [{ id: 'compass' }, { id: 'anchor' }] }],
+    update_icon: { still: 'anchor.png', when: { badge: 'anchor' } },
+  }
+  assert.deepEqual(
+    resolveUpdateIcon({ installed: [customCond], value: { theme: 'harbor', options: {} } }),
+    DEFAULT_UPDATE_ICON,
+  )
+  assert.deepEqual(
+    resolveUpdateIcon({ installed: [customCond], value: { theme: 'harbor', options: { harbor: { badge: 'anchor' } } } }),
+    {
+      id: 'harbor',
+      still: '/api/plugins/harbor/files/anchor.png',
+      loop: '/api/plugins/harbor/files/anchor.png',
+      arrival: null,
+      arrivalMs: 1500,
+    },
+  )
+
+  // Malformed / traversal update_icon manifests are dropped cleanly and fall back to sprout
+  for (const bad of [
+    null,
+    'cup.webp',
+    {},
+    { still: '../secret.webp' },
+    { still: 'https://example.invalid/cup.webp' },
+    { still: 'cup.svg' },
+    { still: 'ok.webp', loop: '../bad.webp' },
+    { still: 'ok.webp', arrival: 'bad.gif' },
+    { still: 'ok.webp', arrival_ms: 50 },
+    { still: 'ok.webp', arrival_ms: 99999 },
+    { still: 'ok.webp', when: {} },
+    { still: 'ok.webp', when: { 'BAD KEY': 'val' } },
+    { still: 'ok.webp', when: { ok: '../evil' } },
+  ]) {
+    assert.deepEqual(themeUpdateIcon({ update_icon: bad }), {}, JSON.stringify(bad))
+  }
+  assert.equal(themeUpdateIconURLs({ id: '../evil', update_icon: { still: 'ok.webp' } }), null)
+
+  // createPluginThemes preserves update_icon for shipped & Yours plugin themes
+  installDom()
+  globalThis.document.querySelector = () => null
+  let installedCatalog = null
+  const refresh = createPluginThemes({
+    theme: {
+      install: cat => { installedCatalog = cat },
+      apply() {},
+    },
+    request: async () => ({
+      json: async () => ({
+        plugins: [
+          { id: 'latte', name: 'Latte & Newspaper', author: 'Loam', version: '1.0.0', kind: ['theme'], update_icon: latte.update_icon, options: latte.options },
+          { id: 'plain', name: 'Plain', author: 'Loam', version: '1.0.0', kind: ['theme'] },
+        ],
+      }),
+    }),
+  })
+  await refresh([
+    { id: 'latte', name: 'Latte & Newspaper', author: 'Loam', version: '1.0.0', api: 0, layer: 'shipped', effective: true, broken: null, kind: ['theme'] },
+    { id: 'plain', name: 'Plain', author: 'Loam', version: '1.0.0', api: 0, layer: 'shipped', effective: true, broken: null, kind: ['theme'] },
+    { id: 'meadow', name: 'Meadow', author: 'Someone', version: '1.0.0', api: 0, layer: 'yours', effective: true, broken: null, kind: ['theme'], update_icon: customUncond.update_icon },
+  ])
+  assert.ok(installedCatalog.find(t => t.id === 'latte')?.update_icon)
+  assert.deepEqual(installedCatalog.find(t => t.id === 'meadow')?.update_icon, customUncond.update_icon)
+})
+
+test('createWhatsNew plays arrival -> loop, replays in What’s new, and honours prefers-reduced-motion', async () => {
+  installDom()
+  const { themes } = await loadThemes()
+  const themeState = {
+    installed: themes,
+    value: { theme: 'latte', options: { latte: { 'agent-shapes': 'latte-art' } } },
+  }
+  const mqListeners = []
+  const mq = {
+    matches: false,
+    addEventListener(type, fn) { if (type === 'change') mqListeners.push(fn) },
+  }
+  const ctrl = createWhatsNew({
+    api: async (method, p) => method === 'GET' ? structuredClone(SAMPLE_FEED) : { ...structuredClone(SAMPLE_FEED), banner: null },
+    theme: themeState,
+    reducedMotion: mq,
+    changed() {},
+    openSettings() {},
+  })
+  await ctrl.load()
+
+  // Normal motion: banner starts in arrival phase with Latte cup
+  const b1 = ctrl.bannerView()
+  const stage1 = find(b1, 'wn-icon-stage')
+  assert.equal(stage1.getAttribute('data-update-icon'), 'latte')
+  assert.equal(stage1.getAttribute('data-phase'), 'arrival')
+  const arrSrc1 = find(stage1, 'wn-icon-arrival').getAttribute('src')
+  assert.match(arrSrc1, /^\/themes\/latte\/update-icon-arrival\.webp\?play=\d+$/)
+
+  // Switching Latte agent-shapes to circle updates banner icon to default sprout
+  themeState.value = { theme: 'latte', options: { latte: { 'agent-shapes': 'circle' } } }
+  const b2 = ctrl.bannerView()
+  assert.equal(find(b2, 'wn-icon-stage').getAttribute('data-update-icon'), 'default')
+
+  // What's new header carries its own icon slot and replays arrival on each opened()
+  await ctrl.opened()
+  const viewA = h('div', {}, ...ctrl.view({
+    back: false,
+    settingsBack: () => null,
+    settingsHead: (title, sub) => h('div', { class: 'sheet-head' }, h('h2', { text: title }), h('p', { text: sub })),
+  }))
+  const heroA = find(viewA, 'wn-icon-hero')
+  assert.ok(heroA)
+  assert.equal(heroA.getAttribute('data-phase'), 'arrival')
+  const heroSrcA = find(heroA, 'wn-icon-arrival').getAttribute('src')
+
+  await ctrl.opened()
+  const viewB = h('div', {}, ...ctrl.view({
+    back: false,
+    settingsBack: () => null,
+    settingsHead: (title, sub) => h('div', { class: 'sheet-head' }, h('h2', { text: title }), h('p', { text: sub })),
+  }))
+  const heroSrcB = find(find(viewB, 'wn-icon-hero'), 'wn-icon-arrival').getAttribute('src')
+  assert.notEqual(heroSrcA, heroSrcB, 're-opening What’s new bumps ?play= so arrival replays from frame 0')
+
+  // Reduced motion swaps cleanly to static still frame
+  mq.matches = true
+  for (const fn of mqListeners) fn()
+  const viewReduced = h('div', {}, ...ctrl.view({
+    back: false,
+    settingsBack: () => null,
+    settingsHead: (title, sub) => h('div', { class: 'sheet-head' }, h('h2', { text: title }), h('p', { text: sub })),
+  }))
+  const heroReduced = find(viewReduced, 'wn-icon-hero')
+  assert.equal(heroReduced.getAttribute('data-phase'), 'still')
+  assert.equal(find(heroReduced, 'wn-icon-still').getAttribute('src'), DEFAULT_UPDATE_ICON.still)
+  assert.equal(find(heroReduced, 'wn-icon-arrival'), null)
+
+  // Arrival transitions cleanly to continuous loop after onload + arrivalMs, and
+  // broken custom theme icons fall back to the default sprout on image error.
+  const fastTheme = {
+    installed: [{
+      id: 'breeze',
+      name: 'Breeze',
+      layer: 'yours',
+      update_icon: { still: 's.webp', loop: 'l.webp', arrival: 'a.webp', arrival_ms: 200 },
+    }],
+    value: { theme: 'breeze', options: {} },
+  }
+  const fastCtrl = createWhatsNew({
+    api: async () => structuredClone(SAMPLE_FEED),
+    theme: fastTheme,
+    reducedMotion: { matches: false },
+    changed() {},
+    openSettings() {},
+  })
+  await fastCtrl.load()
+  const fb1 = fastCtrl.bannerView()
+  const fstage1 = find(fb1, 'wn-icon-stage')
+  assert.equal(fstage1.getAttribute('data-update-icon'), 'breeze')
+  assert.equal(fstage1.getAttribute('data-phase'), 'arrival')
+  find(fstage1, 'wn-icon-arrival').fire('load')
+  find(fstage1, 'wn-icon-loop').fire('load')
+  await new Promise(r => setTimeout(r, 240))
+  const fb2 = fastCtrl.bannerView()
+  assert.equal(find(fb2, 'wn-icon-stage').getAttribute('data-phase'), 'loop')
+  find(find(fb2, 'wn-icon-stage'), 'wn-icon-loop').fire('error')
+  const fb3 = fastCtrl.bannerView()
+  assert.equal(find(fb3, 'wn-icon-stage').getAttribute('data-update-icon'), 'default')
 })
 
 test('banner shows on unseen update, opens What’s new on click, hides on × or open, and syncs via SSE', async () => {
@@ -113,8 +374,8 @@ test('banner shows on unseen update, opens What’s new on click, hides on × or
   assert.ok(banner)
   assert.match(text(banner), /Loam updated to 0\.2\.52/)
   assert.match(text(banner), /See what’s new/)
-  assert.ok(find(banner, 'wn-3d-stage'))
-  assert.ok(find(banner, 'wn-3d-svg'))
+  assert.ok(find(banner, 'wn-icon-stage'))
+  assert.ok(find(banner, 'wn-icon-img'))
 
   find(banner, 'update-banner-main').fire('click')
   assert.equal(openedPage, 'whats-new')

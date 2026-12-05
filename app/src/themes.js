@@ -2,7 +2,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { parseCoreTokens, validateThemeCSS, validateThemeOptions } from '../public/theme-css.js'
 import { shippedManifest } from './shipped-plugins.js'
-import { themeImage } from '../public/theme-image.js'
+import { themeImage, themeUpdateIcon } from '../public/theme-image.js'
 export { validateThemeCSS, validateThemeOptions } from '../public/theme-css.js'
 const shipped = new URL('../public/themes/', import.meta.url)
 const slug = /^[a-z][a-z0-9-]*$/
@@ -31,7 +31,7 @@ export async function loadThemes(roots = [shipped], { rows = null, readTheme = n
     const { id, name, version, author, kind, api } = manifest
     if (api !== 0 || !kind.includes('theme') || !slug.test(id) || id !== entry.name || local.has(id) || typeof name !== 'string' || !name.trim() || typeof author !== 'string' || !author.trim() || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid theme manifest: ${entry.name}`)
     const options = validateThemeOptions(manifest.options, id), css = validateThemeCSS(await readFile(file('theme.css'), 'utf8'), id, defaults, options)
-    local.set(id, { theme: { id, name, version, author, modes: ['light', 'dark'], ...themeImage(manifest), ...(options.length ? { options } : {}) }, css })
+    local.set(id, { theme: { id, name, version, author, modes: ['light', 'dark'], ...themeImage(manifest), ...themeUpdateIcon(manifest), ...(options.length ? { options } : {}) }, css })
   }
   if (!local.has('latte') || !local.has('plain')) throw new Error('The shipped Latte & Newspaper and Plain themes are required.')
   const chosen = Array.isArray(rows) ? new Map() : new Map(local)
@@ -43,7 +43,7 @@ export async function loadThemes(roots = [shipped], { rows = null, readTheme = n
       const options = validateThemeOptions(builtin?.theme.options ?? row.options, row.id)
       const css = builtin ? builtin.css : await readTheme(row)
       validateThemeCSS(css, row.id, defaults, options)
-      chosen.set(row.id, { theme: { id: row.id, name: row.name, author: row.author, version: row.version, layer: row.layer, modes: ['light', 'dark'], ...themeImage({ ...builtin?.theme, ...row }), ...(options.length ? { options } : {}) }, css })
+      chosen.set(row.id, { theme: { id: row.id, name: row.name, author: row.author, version: row.version, layer: row.layer, modes: ['light', 'dark'], ...themeImage({ ...builtin?.theme, ...row }), ...themeUpdateIcon({ ...builtin?.theme, ...row }), ...(options.length ? { options } : {}) }, css })
     } catch (error) { failures[row.id] = error.message }
   }
   for (const id of ['latte','plain']) if (!chosen.has(id)) chosen.set(id, local.get(id))
