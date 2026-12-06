@@ -151,6 +151,25 @@
 .tt-seen-strip.tt-unread-strip { justify-content:center; border-top:1px solid var(--paper-mark-rule); margin:24px 0 4px; padding:10px 0 0; color:var(--paper-mark-ink); }
 .tt-message { position:relative; display:flex; flex-direction:column; gap:8px; min-width:0; }
 .tt-message.mine { align-items:stretch; max-width:none; }
+/* Intermediary working messages emitted between tool calls read clearly as the
+ * agent speaking — upright, full primary ink, comfortable vertical breathing
+ * room — while tool steps stay secondary, muted, and italic. */
+.tt-message .say.agent.tt-interim {
+  color:var(--paper-ink); font-style:normal; font-size:16px; line-height:1.56;
+  margin:4px 0; padding:4px 0;
+}
+.tt-message .fold-body { gap:6px; padding:2px 0 6px; }
+.tt-message .fold-body .thinking {
+  color:var(--paper-ink-3); font-style:italic; font-size:13.5px; line-height:1.45;
+}
+.tt-message .fold-body .tt-step-said {
+  color:var(--paper-ink); font-style:normal; font-size:16px; line-height:1.56;
+  max-width:56ch; margin:8px 0; padding:2px 0; overflow-wrap:break-word;
+}
+.tt-message .fold-body .tt-step-said:first-child { margin-top:2px; }
+.tt-message .fold-body .tt-step-said:last-child { margin-bottom:2px; }
+.tt-message .fold-body .tt-step-said > p { margin:0 0 0.6em; }
+.tt-message .fold-body .tt-step-said > p:last-child { margin-bottom:0; }
 /* A non-stretched flex child otherwise sizes itself from the quote's nowrap
  * line (or a code block), escaping the right-aligned message column. */
 .tt-bubble { min-width:0; max-width:100%; }

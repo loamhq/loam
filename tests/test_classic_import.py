@@ -214,8 +214,11 @@ check("a reply's time is its last event's",
       (msgs[1]["at"], msgs[3]["at"], msgs[4]["at"]),
       ("2026-10-01T10:00:09Z", "2026-10-01T10:05:03Z", "2026-10-01T10:07:00Z"))
 check("a reply's text is its last words, its earlier words in `segments`",
-      (msgs[1]["text"], msgs[1]["segments"][0], [d["label"][:5] for d in msgs[1]["did"]]),
-      ("Tomatoes and basil.", {"text": "Let me look at your notes."}, ["Said:", "Read:"]))
+      (msgs[1]["text"], msgs[1]["segments"][0],
+       msgs[1]["did"][0], msgs[1]["did"][1]["label"][:5]),
+      ("Tomatoes and basil.", {"text": "Let me look at your notes."},
+       {"kind": "said", "text": "Let me look at your notes.",
+        "label": "Let me look at your notes."}, "Read:"))
 check("one message per harness turn: the notification's reply is its own",
       (msgs[3]["text"], msgs[4]["text"]),
       ("In May.", "The frost check came back: mid-May."))

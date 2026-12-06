@@ -1396,6 +1396,8 @@ class Translator:
         self._part_text: dict[str, str] = {}           # partID -> text streamed so far
         self._part_open: set[str] = set()              # open root text partIDs
         self._part_closed: set[str] = set()            # closed partIDs
+        self._pending_deltas: dict[str, list[str]] = {}  # deltas before part.type known
+        self._ignored_parts: set[str] = set()          # synthetic/ignored text partIDs
         self._tool_started: set[str] = set()           # callIDs whose tool_use was emitted
         self._tool_done: set[str] = set()              # callIDs whose tool_result was emitted
         self._child_parents: dict[str, str] = {}       # child_sid -> parent_sid
@@ -1427,6 +1429,8 @@ class Translator:
         self._part_text.clear()
         self._part_open.clear()
         self._part_closed.clear()
+        self._pending_deltas.clear()
+        self._ignored_parts.clear()
         self._tool_started.clear()
         self._tool_done.clear()
         self._usage_total = {
@@ -1563,10 +1567,20 @@ class Translator:
             delta = props.get("delta")
             # Strictly only stream assistant text parts (never reasoning deltas!).
             if (field != "text" or not isinstance(delta, str) or not delta
-                    or not isinstance(pid, str) or self._part_types.get(pid) != "text"):
+                    or not isinstance(pid, str) or pid in self._ignored_parts):
+                return []
+            ptype = self._part_types.get(pid)
+            if ptype is None:
+                # Hold until message.part.updated declares the part type so
+                # reasoning deltas can never leak on out-of-order SSE frames.
+                self._pending_deltas.setdefault(pid, []).append(delta)
+                return []
+            if ptype != "text":
                 return []
             out: list[dict] = []
             if pid not in self._part_open and pid not in self._part_closed:
+                if self._part_open:
+                    out.extend(self._close_open_root_parts())
                 self._part_open.add(pid)
                 self._part_text.setdefault(pid, "")
                 out += [
@@ -1595,15 +1609,26 @@ class Translator:
             ptype = part.get("type")
             if isinstance(pid, str) and isinstance(ptype, str):
                 self._part_types[pid] = ptype
+                if ptype != "text":
+                    self._pending_deltas.pop(pid, None)
             parent = self._parent_for(sid)
 
             if ptype == "text":
-                text = part.get("text") if isinstance(part.get("text"), str) else ""
+                if part.get("synthetic") is True or part.get("ignored") is True:
+                    if isinstance(pid, str):
+                        self._ignored_parts.add(pid)
+                        self._pending_deltas.pop(pid, None)
+                    return []
+                raw_text = part.get("text") if isinstance(part.get("text"), str) else ""
+                buffered = "".join(self._pending_deltas.pop(pid, ())) if isinstance(pid, str) else ""
+                text = raw_text if len(raw_text) >= len(buffered) else buffered
                 timing = part.get("time") if isinstance(part.get("time"), dict) else {}
                 ended = timing.get("end") is not None
                 if parent is None:
                     out = []
                     if text and isinstance(pid, str) and pid not in self._part_open and pid not in self._part_closed:
+                        if self._part_open:
+                            out.extend(self._close_open_root_parts())
                         self._part_open.add(pid)
                         self._part_text[pid] = ""
                         out += [

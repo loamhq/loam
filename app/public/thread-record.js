@@ -123,10 +123,33 @@ export function applyThreadEvent(open, e) {
       else if (!open.liveReplies.has(turn.persona) && member?.working !== false && !parked) {
         const draft = draftFor(open, turn.persona, turn)
         if (turn.step) open.steps.set(turn.persona, { type: 'turn.step', persona: turn.persona, label: turn.step, steps: turn.steps ?? turn.did?.length ?? 1 })
-        if (!open.progress.has(turn.persona) && Array.isArray(turn.did) && turn.did.length && !draft.segments?.length && !draft.text) {
-          const parts = [{ did: turn.did.map((s) => ({ label: s.label })) }]
-          open.progress.set(turn.persona, parts)
-          draft.segments = parts
+        const snapParts = normalizeTurnSegments(turn)
+        const snapDraft = typeof turn.draft === 'string' ? turn.draft : ''
+        if (typeof turn.reply_to === 'string' && turn.reply_to && !draft.reply_to) draft.reply_to = turn.reply_to
+        const localParts = open.progress.get(turn.persona) ?? draft.segments ?? []
+        const local = segmentCounts(localParts), snap = segmentCounts(snapParts)
+        const emptyLocal = !open.progress.has(turn.persona) && !draft.segments?.length && !draft.text
+        const snapAhead = Boolean(snapParts?.length) && (
+          snap.items > local.items
+          || snap.texts > local.texts
+          || (Array.isArray(turn.segments) && Number.isInteger(turn.steps) && turn.steps > local.items && turn.steps > (draft.snapshotSteps ?? 0))
+        )
+        if (emptyLocal) {
+          if (snapParts?.length) {
+            open.progress.set(turn.persona, snapParts)
+            draft.segments = snapParts
+            if (Number.isInteger(turn.steps)) draft.snapshotSteps = turn.steps
+          }
+          if (snapDraft) draft.text = snapDraft
+        } else if (snapAhead) {
+          open.progress.set(turn.persona, snapParts)
+          draft.segments = snapParts
+          if (Number.isInteger(turn.steps)) draft.snapshotSteps = turn.steps
+          if (snapDraft) draft.text = snapDraft
+          else if (turn.step) draft.text = ''
+          delete draft.trailingDid
+        } else if (snapDraft && snapDraft.length > (draft.text?.length ?? 0)) {
+          draft.text = snapDraft
         }
       }
     }
@@ -205,12 +228,16 @@ export function applyThreadEvent(open, e) {
       draft.trailingDid ??= []; draft.trailingDid.push({ label: e.label })
       return
     }
-    if (draft?.text) parts.push({ text: draft.text })
+    const closedText = typeof e.said === 'string' && e.said.trim()
+      ? e.said
+      : (draft?.text?.trim() ? draft.text : '')
+    if (closedText && parts.at(-1)?.text !== closedText) parts.push({ text: closedText })
     if (draft?.trailingDid?.length) parts.push({ did: draft.trailingDid })
     if (parts.at(-1)?.did) parts.at(-1).did.push({ label: e.label })
     else parts.push({ did: [{ label: e.label }] })
     open.progress.set(e.persona, parts)
     Object.assign(draft, { text: '', segments: parts }); delete draft.trailingDid
+    if (Number.isInteger(e.steps)) draft.snapshotSteps = e.steps
   }
   if (e.type === 'message.delta') {
     open.typing.add(e.persona); open.steps.delete(e.persona); open.waiting.delete(e.persona)
@@ -434,6 +461,63 @@ function unmarked(parts, replyTo) {
   return parts.map((part, index) => index === at ? { ...part, text } : part).filter((part, index) => index !== at || part.text.trim())
 }
 
+// Extract the clean full text of a spoken intermediary `did` entry, supporting
+// both structured `{ kind: 'said', text }` items and legacy `{ label: 'Said: …' }`.
+export function saidStepText(step) {
+  if (!step || typeof step !== 'object') return null
+  if (step.kind === 'said') {
+    const text = typeof step.text === 'string' ? step.text : (typeof step.label === 'string' ? step.label : '')
+    return text.trim() ? text : null
+  }
+  if (typeof step.label === 'string' && /^Said: /.test(step.label)) {
+    const text = step.label.slice(6)
+    return text.trim() ? text : null
+  }
+  return null
+}
+
+function splitDidSegments(did) {
+  const parts = []
+  for (const step of did ?? []) {
+    const said = saidStepText(step)
+    if (said !== null) parts.push({ text: said })
+    else if (step && typeof step.label === 'string') {
+      if (parts.at(-1)?.did) parts.at(-1).did.push({ label: step.label })
+      else parts.push({ did: [{ label: step.label }] })
+    }
+  }
+  return parts
+}
+
+function normalizeTurnSegments(turn) {
+  if (Array.isArray(turn?.segments) && turn.segments.length) {
+    const out = []
+    for (const seg of turn.segments) {
+      if (!seg || typeof seg !== 'object') continue
+      if (typeof seg.text === 'string' && seg.text.trim()) {
+        out.push({ text: seg.text })
+      } else if (Array.isArray(seg.did) && seg.did.length) {
+        for (const piece of splitDidSegments(seg.did)) {
+          if (piece.did && out.at(-1)?.did) out.at(-1).did.push(...piece.did)
+          else out.push(piece)
+        }
+      }
+    }
+    return out
+  }
+  if (Array.isArray(turn?.did) && turn.did.length) return splitDidSegments(turn.did)
+  return null
+}
+
+function segmentCounts(parts) {
+  let items = 0, texts = 0
+  for (const part of parts ?? []) {
+    if (typeof part?.text === 'string' && part.text.trim()) { items++; texts++ }
+    else if (Array.isArray(part?.did)) items += part.did.length
+  }
+  return { items, texts }
+}
+
 export function messageSegments(message) {
   return unmarked(segmentsOf(message), message.reply_to)
 }
@@ -446,12 +530,7 @@ function segmentsOf(message) {
   }
   if (message.segments?.length || message.trailingDid?.length) return [...(message.segments ?? []), ...(message.text ? [{ text: message.text }] : []),
     ...(message.trailingDid?.length ? [{ did: message.trailingDid, concurrent: true }] : [])]
-  const parts = []
-  for (const step of message.did ?? []) {
-    if (/^Said: /.test(step.label)) parts.push({ text: step.label.slice(6) })
-    else if (parts.at(-1)?.did) parts.at(-1).did.push(step)
-    else parts.push({ did: [step] })
-  }
+  const parts = splitDidSegments(message.did)
   if (message.text) parts.push({ text: message.text })
   return parts
 }

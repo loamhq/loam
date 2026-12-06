@@ -404,8 +404,11 @@ prose stays formatted through completion rather than returning to a plain-text
 opening placeholder. Its `segments`
 are authoritative, including full text before tools; they replace partial local
 segments and survive replay and repeated done events. The message's final `text`
-follows those prefix segments once. Older `Said:` labels remain a fallback only
-for records without durable segments.
+follows those prefix segments once. Structured `kind: "said"` `did` entries and
+older `Said:` labels remain a fallback only
+for records without durable segments, and live `thread.snapshot` turns hydrate
+full interleaved `segments` and `draft` (falling back to splitting `did` entries
+so intermediary speech stays upright and untruncated outside muted tool rows).
 A reply ending does not end its thread turn: a turn announced by `turn.started`
 or the snapshot stays working through intermediate completed replies until
 `turn.finished` or a later idle snapshot. Completed prose and the continuing

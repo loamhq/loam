@@ -334,9 +334,11 @@ async def main():
            {"did": [{"label": "Edit: beds.md"}]}])
     check("...the text is what it said last, and the earlier speech is whole",
           reply["text"], "Booked it for the beans.")
-    check("...and `did` is as it was, for a reader of the older field",
-          [d["label"] for d in reply["did"]][:2],
-          ["Said: Let me look at the bed list first.", "Read: beds.md"])
+    check("...and `did` carries full spoken items without the legacy Said: prefix",
+          reply["did"][:2],
+          [{"kind": "said", "text": "Let me look at the bed list first.",
+            "label": "Let me look at the bed list first."},
+           {"label": "Read: beds.md"}])
     check("the record stays readable: the last thing it said is the body",
           "\n\nBooked it for the beans.\n" in threads.read(tid)[2].read_text(), True)
 

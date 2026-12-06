@@ -194,8 +194,10 @@ async def main():
           [OWNER, "ada"])
     check("the title came from the first message", got["thread"]["title"],
           "What should we plant this spring?")
-    check("What I did carries the step and the text before it",
-          [d["label"] for d in msgs[-1]["did"]], ["Said: Looking.", "Read: soul.md"])
+    check("What I did carries the step and the full spoken text before it",
+          msgs[-1]["did"],
+          [{"kind": "said", "text": "Looking.", "label": "Looking."},
+           {"label": "Read: soul.md"}])
     check("the reply is the text after the last step", msgs[-1]["text"], "ada here")
 
     status, _ = await call(server, "POST", f"/v1/threads/{tid}/messages",

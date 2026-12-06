@@ -5398,13 +5398,18 @@ sent as typed, and the transcript writer (`person_text`) and the adoption
 replay (`loam_clock.strip`) take the envelope out of the harness's file. A
 thread session sets `tell_time = False`: its prompt has its own line.
 
-**A reply in order (2026-11-09).** A reply that speaks, works and speaks
+**A reply in order (2026-11-09; updated 2026-12-05).** A reply that speaks, works and speaks
 again is stored as `segments` in its `<!-- loam … -->` comment:
 `[{"text": "Let me look first."}, {"did": [{"label": "Read: beds.md"}]}, …]`,
 everything up to the last step, whole; the message's `text`, and the
-markdown body under it, is what it said last. `did` is kept as it was
-(steps, with earlier speech as `Said: <160 chars>`), so a reader of the older
-field loses nothing. A `-->` inside the JSON is written `--\u003e`.
+markdown body under it, is what it said last. `did` carries each spoken
+intermediary message in full as `{"kind": "said", "text": "…", "label": "…"}`
+(no 160-character truncation and no `Said: ` prefix), while readers keep
+backward compatibility with older saved `Said: <text>` labels. In-flight
+turns also carry `segments` (full spoken messages interleaved with tool runs)
+and `draft` (the currently streaming visible text) on `GET /v1/threads/<id>`
+and `thread.snapshot`, and `turn.step` includes `said` when a top-level step
+closes spoken text. A `-->` inside the JSON is written `--\u003e`.
 
 **Waiting on a background task.** When the harness says work the turn
 launched is still out -- a `broker.background_tasks` with a count, or a

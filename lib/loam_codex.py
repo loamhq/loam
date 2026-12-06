@@ -840,6 +840,9 @@ def rate_limit_event(usage: dict, session_id: str) -> dict:
 # a page has no row for.
 
 MESSAGE_ITEMS = ("agentMessage",)
+# Codex 0.170.0 MessagePhase values that explicitly indicate mid-turn output
+# (safe to stream live immediately even while in-turn subagents are running).
+MID_TURN_PHASES = ("commentary", "partial_answer")
 SILENT_ITEMS = ("userMessage", "reasoning", "plan", "contextCompaction",
                 "hookPrompt", "enteredReviewMode", "exitedReviewMode")
 
@@ -1132,8 +1135,23 @@ class Translator:
             kind = item.get("type")
             if kind in MESSAGE_ITEMS:
                 if method == "item/started":
-                    self._text.setdefault(item.get("id") or "", "")
-                    return self._open_message(item.get("id") or "")
+                    item_id = item.get("id") or ""
+                    out = []
+                    if item_id not in self._text:
+                        self._text[item_id] = ""
+                        out += self._open_message(item_id)
+                    initial = item.get("text")
+                    if isinstance(initial, str) and initial:
+                        prev = self._text.get(item_id, "")
+                        extra = initial[len(prev):] if initial.startswith(prev) else (
+                            initial if not prev else "")
+                        if extra:
+                            self._text[item_id] = initial
+                            out.append(self._stream({
+                                "type": "content_block_delta", "index": 0,
+                                "delta": {"type": "text_delta", "text": extra},
+                            }))
+                    return out
                 return self._close_message(item)
             if kind in SILENT_ITEMS or not kind:
                 return []
@@ -1170,7 +1188,15 @@ class Translator:
                                      message={"role": "user",
                                               "content": [tool_result(item)]})]
         if method == "turn/completed":
-            return [self.result(params.get("turn") or {})]
+            out = []
+            for item_id in list(self._text):
+                leftover = self._text.get(item_id, "")
+                if leftover:
+                    out.extend(self._close_message({"id": item_id, "text": leftover}))
+                else:
+                    self._text.pop(item_id, None)
+            out.append(self.result(params.get("turn") or {}))
+            return out
         if method == "error":
             # A retry Codex will make by itself is the CLI's `api_retry`; an
             # error it will not retry is `provider_error`, and the turn's own
@@ -1202,20 +1228,32 @@ class Translator:
 
     def _close_message(self, item: dict) -> list[dict]:
         item_id = item.get("id") or ""
+        streamed = self._text.get(item_id, "")
         text = item.get("text")
         if not isinstance(text, str):
-            text = self._text.get(item_id, "")
+            text = streamed
         out = []
         if item_id not in self._text:
             out += self._open_message(item_id)
+        if text:
+            extra = (text[len(streamed):] if text.startswith(streamed)
+                     else (text if not streamed else ""))
+            if extra:
+                out.append(self._stream({"type": "content_block_delta", "index": 0,
+                                         "delta": {"type": "text_delta",
+                                                   "text": extra}}))
         self._text.pop(item_id, None)
+        phase = item.get("phase")
+        msg = {"id": item_id, "role": "assistant",
+               "model": self.model,
+               "content": [{"type": "text", "text": text}],
+               "usage": self.claude_usage()}
+        if isinstance(phase, str) and phase:
+            msg["phase"] = phase
         out += [self._stream({"type": "content_block_stop", "index": 0}),
                 self._stream({"type": "message_stop"}),
                 self._base("assistant", parent_tool_use_id=None,
-                           message={"id": item_id, "role": "assistant",
-                                    "model": self.model,
-                                    "content": [{"type": "text", "text": text}],
-                                    "usage": self.claude_usage()})]
+                           message=msg)]
         return out
 
     def claude_usage(self) -> dict | None:

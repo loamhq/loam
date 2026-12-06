@@ -2391,7 +2391,7 @@ class CodexSession(Session):
         buffer_this = False
         if is_root:
             if (method == "item/started" and item.get("type") in codex.MESSAGE_ITEMS):
-                if self._active_subagents and item.get("phase") != "commentary":
+                if self._active_subagents and item.get("phase") not in codex.MID_TURN_PHASES:
                     if isinstance(item.get("id"), str) and item["id"]:
                         self._buffered_msg_ids.add(item["id"])
                     buffer_this = True
@@ -2402,10 +2402,13 @@ class CodexSession(Session):
                     buffer_this = True
             elif (method == "item/completed" and item.get("type") in codex.MESSAGE_ITEMS):
                 item_id = item.get("id") or ""
+                is_mid_turn = item.get("phase") in codex.MID_TURN_PHASES
                 if item_id in self._buffered_msg_ids:
                     self._buffered_msg_ids.discard(item_id)
-                    buffer_this = True
-                elif self._active_subagents and item.get("phase") != "commentary":
+                    # If item/started lacked a phase and item/completed confirms
+                    # commentary/partial_answer, flush it now rather than holding it.
+                    buffer_this = not is_mid_turn
+                elif self._active_subagents and not is_mid_turn:
                     buffer_this = True
         events = self._codex.feed(method, params, parent=parent)
         if is_root and self._buffered_root_msgs and not buffer_this and events:

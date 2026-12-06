@@ -132,11 +132,19 @@ def recover(thread_id: str, msg_id: str, dry: bool) -> bool:
             carry = carry + chunk
     if carry and replies:
         replies[-1] = (replies[-1][0], replies[-1][1] + carry, replies[-1][2])
-    # The proof: every `Said:` label on the placeholder opens something said.
+    # The proof: every spoken `did` entry on the placeholder opens something said.
     heard = [_norm(seg["text"]) for reply, _, _ in replies
              for seg in reply.ordered if "text" in seg]
-    labels = [_norm(d["label"][len("Said: "):]) for d in msg.get("did") or []
-              if str(d.get("label", "")).startswith("Said: ")]
+    labels = []
+    for d in msg.get("did") or []:
+        if not isinstance(d, dict):
+            continue
+        if d.get("kind") == "said":
+            body = d.get("text") if isinstance(d.get("text"), str) else str(d.get("label") or "")
+            if body.strip():
+                labels.append(_norm(body))
+        elif str(d.get("label", "")).startswith("Said: "):
+            labels.append(_norm(d["label"][len("Said: "):]))
     if not labels and not isinstance(seq, int):
         print(f"{thread_id} {msg_id}: nothing proves the turn is this message's; skipped")
         return False

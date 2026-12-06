@@ -1145,8 +1145,11 @@ class Translator:
         self.session_id = session_id
         self.model: str | None = None
         self.conversation_id: str | None = None
-        self._text: dict = {}       # step_index -> text so far
-        self._tools: set = set()    # step indexes whose call was drawn
+        self._text: dict = {}           # step_index -> text so far
+        self._text_parent: dict = {}    # step_index -> parent_tool_use_id
+        self._streamed_text: set = set()  # root step_indexes with open stream_event
+        self._closed_text: set = set()    # step_indexes already flushed as assistant text
+        self._tools: set = set()        # step indexes whose call was drawn
         self._started_at = started_at
         self.done = False
 
@@ -1179,8 +1182,51 @@ class Translator:
             inner = obj.get("step_update")
             return self._step(inner if isinstance(inner, dict) else obj)
         if kind == "result":
-            return [self.result(obj.get("result") or {})]
+            return self._flush_open_root_text() + [self.result(obj.get("result") or {})]
         return []
+
+    def _open_root_stream(self, index) -> list[dict]:
+        self._streamed_text.add(index)
+        return [
+            self._stream({"type": "message_start",
+                          "message": {"id": f"agy-{index}",
+                                      "role": "assistant",
+                                      "model": self.model,
+                                      "content": []}}),
+            self._stream({"type": "content_block_start", "index": 0,
+                          "content_block": {"type": "text", "text": ""}}),
+        ]
+
+    def _close_text_step(self, index, parent, text: str, usage=None) -> list[dict]:
+        out = []
+        if parent is None and index in self._streamed_text:
+            self._streamed_text.discard(index)
+            out += [self._stream({"type": "content_block_stop", "index": 0}),
+                    self._stream({"type": "message_stop"})]
+        self._closed_text.add(index)
+        out.append(self._base("assistant", parent_tool_use_id=parent,
+                              message={"id": f"agy-{index}",
+                                       "role": "assistant",
+                                       "model": self.model,
+                                       "content": [{"type": "text",
+                                                    "text": text}],
+                                       "usage": _usage(usage)}))
+        return out
+
+    def _flush_open_root_text(self, exclude=None) -> list[dict]:
+        """Close any earlier open root agent_response carrying text before a
+        tool call or turn result arrives without an intervening DONE update."""
+        out = []
+        for idx in list(self._text):
+            if idx == exclude or self._text_parent.get(idx) is not None:
+                continue
+            text = self._text.get(idx, "")
+            if not text:
+                continue
+            self._text.pop(idx, None)
+            self._text_parent.pop(idx, None)
+            out.extend(self._close_text_step(idx, None, text))
+        return out
 
     def _step(self, step: dict) -> list[dict]:
         self.conversation_id = step.get("conversation_id") or self.conversation_id
@@ -1191,40 +1237,44 @@ class Translator:
         if stype in SILENT_STEPS:
             return []
         if stype in TEXT_STEPS:
+            if index in self._closed_text:
+                return []
             out = []
+            if parent is None:
+                out.extend(self._flush_open_root_text(exclude=index))
+            prev = self._text.get(index, "")
             delta = step.get("text_delta") or ""
+            full_text = step.get("text") if isinstance(step.get("text"), str) else ""
+            if not delta and full_text:
+                if full_text.startswith(prev):
+                    delta = full_text[len(prev):]
+                elif not prev:
+                    delta = full_text
             if index not in self._text:
                 self._text[index] = ""
-                out += [self._stream({"type": "message_start",
-                                      "message": {"id": f"agy-{index}",
-                                                  "role": "assistant",
-                                                  "model": self.model,
-                                                  "content": []}}),
-                        self._stream({"type": "content_block_start", "index": 0,
-                                      "content_block": {"type": "text", "text": ""}})]
+                self._text_parent[index] = parent
             if delta:
                 self._text[index] += delta
                 if parent is None:
+                    if index not in self._streamed_text:
+                        out.extend(self._open_root_stream(index))
                     out.append(self._stream({"type": "content_block_delta",
                                              "index": 0,
                                              "delta": {"type": "text_delta",
                                                        "text": delta}}))
+            elif full_text and state == "DONE" and full_text != prev:
+                self._text[index] = full_text
             if state == "DONE":
                 text = self._text.pop(index, "")
-                out += [self._stream({"type": "content_block_stop", "index": 0}),
-                        self._stream({"type": "message_stop"}),
-                        self._base("assistant", parent_tool_use_id=parent,
-                                   message={"id": f"agy-{index}",
-                                            "role": "assistant",
-                                            "model": self.model,
-                                            "content": [{"type": "text",
-                                                         "text": text}],
-                                            "usage": _usage(step.get("usage"))})]
+                self._text_parent.pop(index, None)
+                out.extend(self._close_text_step(index, parent, text, step.get("usage")))
             return out
         # Everything else with a name is a tool step.
         name = step.get("tool_name") or stype or "tool"
         call_id = f"agy-{index}"
         out = []
+        if parent is None:
+            out.extend(self._flush_open_root_text(exclude=index))
         if index not in self._tools:
             self._tools.add(index)
             out.append(self._base(

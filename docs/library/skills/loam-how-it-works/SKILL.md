@@ -158,7 +158,13 @@ in order when the service returns.
 
 While an agent is working on a reply — including when a ChatGPT (Codex) agent spawns
 helper sub-agents — the chat shows its live step progress in the reply slot
-before prose arrives. A ChatGPT agent's helpers stay part of the open turn:
+before prose arrives. Across all four providers (Claude Code, Codex, Antigravity,
+and OpenCode), intermediary working messages the agent writes between tool calls
+stream live in full without truncation or a `Said:` prefix, visually distinct
+from muted tool steps, survive mid-turn reloads and reconnects, and stay part of
+the saved reply (`segments` and structured `kind: "said"` `did` entries, while
+keeping older saved `Said:` records readable); private chain-of-thought reasoning
+is never shown as spoken messages. A ChatGPT agent's helpers stay part of the open turn:
 they appear as `Agent` steps with their sub-steps nested beneath them, and
 the reply waits until every helper has finished rather than landing early
 and waking empty follow-up turns. Background work that genuinely outlives a

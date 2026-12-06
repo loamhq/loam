@@ -779,6 +779,7 @@ class Reply:
         self.ordered: list[dict] = []
         self.segments: list[str] = []
         self.events: list[dict] = []
+        self._block_draft = ""
         self.draft = ""
         # The reply's ``↩ m12`` as its stream decided it (2026-11-17,
         # ``ThreadEngine.shown_draft``): None until the opening words are
@@ -833,33 +834,57 @@ class Reply:
             if isinstance(eff, str) and eff.strip():
                 self.effort = eff.strip()
 
+    def add_delta(self, chunk: str) -> None:
+        """Append a live text delta to the open text block, separating
+        consecutive top-level text blocks with a blank line when no tool step
+        intervened."""
+        if not chunk:
+            return
+        self._block_draft += chunk
+        prefix = self.text()
+        self.draft = f"{prefix}\n\n{self._block_draft}" if prefix else self._block_draft
+
     def said(self, text: str) -> None:
         self.segments.append(text)
+        self._block_draft = ""
         if text.strip():
             self.ordered.append({"text": text.strip()})
+        full = self.text()
+        if full and self.draft.strip() != full:
+            self.draft = full
 
-    def step(self, label: str, top: bool = True, ends: bool | None = None) -> None:
+    def step(self, label: str, top: bool = True, ends: bool | None = None) -> str:
         """A step. Only a top-level one ends what was said before it: a
         subagent still working after the persona spoke must not wipe the
         reply's text (2026-11-10). ``ends=False`` is a step of the broker's
         own -- "Waiting on a background task" -- which ends nothing either:
-        m11 in t-6daf5a6f lost "Status only: …" to one (2026-11-10)."""
+        m11 in t-6daf5a6f lost "Status only: …" to one (2026-11-10).
+
+        Returns the full untruncated intermediary text closed by this step, or
+        ``""`` when none was closed."""
         ends = top if ends is None else ends
-        if ends and self.segments:
-            said = " ".join(" ".join(self.segments).split())
-            if said:
-                self.did.append({"label": f"Said: {said[:160]}"})
-            self.segments = []
+        closed_said = ""
+        if ends:
+            if self._block_draft.strip():
+                self.said(self._block_draft)
+            if self.segments:
+                said = self.text()
+                if said:
+                    closed_said = said
+                    self.did.append({"kind": "said", "text": said, "label": said})
+                self.segments = []
         self.did.append({"label": label})
-        if not ends and self.segments:
-            return
+        if not ends and (self.segments or self._block_draft):
+            return ""
         if self.ordered and "did" in self.ordered[-1]:
             self.ordered[-1]["did"].append({"label": label})
         else:
             self.ordered.append({"did": [{"label": label}]})
+        self._block_draft = ""
         self.draft = ""
         self.shown = ""
         self.mark_run = False
+        return closed_said
 
     def text(self) -> str:
         return "\n\n".join(s.strip() for s in self.segments if s.strip()).strip()
@@ -885,6 +910,118 @@ class Reply:
                        default=-1)
             return self.ordered[:last + 1]
         return self.ordered[:self._last_said()]
+
+
+def _strip_title_from_did(did: list[dict]) -> list[dict]:
+    """Strip ``<thread-title>...</thread-title>`` from structured ``kind="said"``
+    entries and legacy ``Said: `` labels in ``did``."""
+    cleaned_did: list[dict] = []
+    for item in did:
+        if not isinstance(item, dict):
+            cleaned_did.append(item)
+            continue
+        if item.get("kind") == "said":
+            raw_body = (item.get("text") if isinstance(item.get("text"), str)
+                        else str(item.get("label") or ""))
+            body, _ = threads.take_thread_title(raw_body)
+            body = body.strip()
+            if body:
+                cleaned_did.append({**item, "text": body, "label": body})
+            continue
+        label = item.get("label")
+        if isinstance(label, str) and label.startswith("Said: "):
+            body, _ = threads.take_thread_title(label[6:])
+            body = body.strip()
+            if body:
+                cleaned_did.append({**item, "label": f"Said: {body}"})
+            continue
+        cleaned_did.append(item)
+    return cleaned_did
+
+
+def _visible_segment_text(turn: "Turn", reply: Reply, text: str,
+                          *, first_text: bool = False) -> str:
+    """Return the owner-visible portion of a live intermediary text segment,
+    removing any auto-title tag, quiet-turn NO_REPLY sentinel, or leading
+    validated reply marker."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = text
+    if turn.auto_title:
+        cleaned, _ = threads.take_thread_title(cleaned)
+    if quiet_turn(turn) and cleaned.strip() == SILENT_REPLY_TOKEN:
+        return ""
+    if first_text and reply.mark:
+        rest, target = threads.take_reply_mark(cleaned)
+        if target == reply.mark:
+            cleaned = rest
+    return cleaned.strip()
+
+
+def _live_segments(turn: "Turn", reply: Reply, *, max_tools: int = 250) -> list[dict]:
+    """Ordered settled prefix of an in-flight turn (through its latest top-level
+    tool step): every spoken intermediary message in full, interleaved with
+    tool-label runs. Trims only the oldest tool labels when exceeding
+    ``max_tools``; spoken messages are never dropped or truncated."""
+    last_did = max((i for i, seg in enumerate(reply.ordered) if "did" in seg),
+                   default=-1)
+    if last_did < 0:
+        return []
+    out: list[dict] = []
+    seen_text = False
+    tool_total = 0
+    for seg in reply.ordered[:last_did + 1]:
+        if "text" in seg:
+            cleaned = _visible_segment_text(
+                turn, reply, seg.get("text") or "", first_text=not seen_text)
+            if cleaned:
+                seen_text = True
+                if out and "text" in out[-1]:
+                    out[-1] = {"text": f"{out[-1]['text']}\n\n{cleaned}"}
+                else:
+                    out.append({"text": cleaned})
+        elif "did" in seg:
+            items = [dict(d) for d in seg.get("did") or [] if isinstance(d, dict)]
+            if items:
+                tool_total += len(items)
+                if out and "did" in out[-1]:
+                    out[-1]["did"].extend(items)
+                else:
+                    out.append({"did": items})
+    excess = tool_total - max_tools
+    if excess > 0:
+        trimmed: list[dict] = []
+        for seg in out:
+            if "did" in seg and excess > 0:
+                drop = min(excess, len(seg["did"]))
+                excess -= drop
+                rest = seg["did"][drop:]
+                if rest:
+                    trimmed.append({"did": rest})
+            else:
+                trimmed.append(seg)
+        out = trimmed
+    return out
+
+
+def _sync_live_turn(active: dict | None, turn: "Turn", reply: Reply) -> None:
+    """Keep the live turn snapshot carrying full interleaved segments and the
+    currently open visible draft for page reloads and SSE reconnects."""
+    if active is None:
+        return
+    segs = _live_segments(turn, reply)
+    if segs:
+        active["segments"] = segs
+    else:
+        active.pop("segments", None)
+    if reply.shown:
+        active["draft"] = reply.shown
+    else:
+        active.pop("draft", None)
+    if reply.mark:
+        active["reply_to"] = reply.mark
+    else:
+        active.pop("reply_to", None)
 
 
 class ThreadEngine:
@@ -2556,17 +2693,37 @@ class ThreadEngine:
         result_error: dict | None = None
         self.turns[turn.key]["turn_open"] = True
 
+        def emit_draft() -> None:
+            shown = self.shown_draft(turn, reply)
+            if shown is not None:
+                active = self.turns.get(turn.key)
+                if active is not None:
+                    active.pop("step", None)
+                    _sync_live_turn(active, turn, reply)
+                self.publish(turn.thread_id, {
+                    "type": "message.delta", "persona": turn.persona,
+                    **shown})
+
         def step(label: str, top: bool = True, ends: bool | None = None,
                  **extra) -> None:
-            reply.step(label, top, ends)
+            prev_did = max((i for i, seg in enumerate(reply.ordered) if "did" in seg),
+                           default=-1)
+            was_first = not any("text" in seg for seg in reply.ordered[:prev_did + 1])
+            closed_said = reply.step(label, top, ends)
+            closed_visible = (_visible_segment_text(
+                turn, reply, closed_said, first_text=was_first)
+                if closed_said else "")
             active = self.turns.get(turn.key)
             if active is not None and not extra.get("waiting"):
                 active["step"] = label
                 active["steps"] = len(reply.did)
                 active["did"] = [dict(d) for d in reply.did[-50:]]
+                _sync_live_turn(active, turn, reply)
             self.publish(turn.thread_id, {
                 "type": "turn.step", "persona": turn.persona,
-                "label": label, "steps": len(reply.did), **extra})
+                "label": label, "steps": len(reply.did),
+                **({"said": closed_visible} if closed_visible else {}),
+                **extra})
 
         def parked_done() -> bool:
             """A parked turn whose session has nothing out and is not
@@ -2620,6 +2777,9 @@ class ThreadEngine:
                 active.pop("step", None)
                 active.pop("steps", None)
                 active.pop("did", None)
+                active.pop("segments", None)
+                active.pop("draft", None)
+                active.pop("reply_to", None)
 
         import loam_recent  # noqa: PLC0415
         try:
@@ -2750,15 +2910,8 @@ class ThreadEngine:
                         if turn.reclaims > 0 and not turn.reclaim_recorded and chunk.strip():
                             self._record_turn_retried(
                                 turn, "replied", session=session, provider=engine)
-                        reply.draft += chunk
-                        shown = self.shown_draft(turn, reply)
-                        if shown is not None:
-                            active = self.turns.get(turn.key)
-                            if active is not None:
-                                active.pop("step", None)
-                            self.publish(turn.thread_id, {
-                                "type": "message.delta", "persona": turn.persona,
-                                **shown})
+                        reply.add_delta(chunk)
+                        emit_draft()
                 elif kind == "assistant":
                     heard = True
                     empty_until = None
@@ -2776,6 +2929,8 @@ class ThreadEngine:
                                     synthetic_text = text.strip()
                                 if not synthetic_error:
                                     reply.said(text)
+                                    if text.strip() and reply.draft.strip() != reply.shown.strip():
+                                        emit_draft()
                             else:
                                 if text.strip():
                                     has_real_output = True
@@ -2783,6 +2938,8 @@ class ThreadEngine:
                                     self._record_turn_retried(
                                         turn, "replied", session=session, provider=engine)
                                 reply.said(text)
+                                if text.strip() and reply.draft.strip() != reply.shown.strip():
+                                    emit_draft()
                         elif block.get("type") == "tool_use":
                             has_real_output = True
                             label = step_label(block)
@@ -2832,6 +2989,9 @@ class ThreadEngine:
                                 synthetic_text = reply.spoken()
                             reply.segments.clear()
                             reply.ordered.clear()
+                            reply._block_draft = ""
+                            reply.draft = ""
+                            reply.shown = ""
                     behind = getattr(session, "working_behind", None)
                     more = (event["working_behind"] if "working_behind" in event
                             else bool(callable(behind) and behind()))
@@ -3129,19 +3289,48 @@ class ThreadEngine:
                     # classic view): its answer is not the thread's. A
                     # thread's own steer (2026-11-14) is the thread's.
                     foreign = True
+                elif kind == "stream_event" and top and not foreign:
+                    inner = event.get("event") or {}
+                    delta = inner.get("delta") or {}
+                    if inner.get("type") == "content_block_delta" and \
+                            delta.get("type") == "text_delta":
+                        reply.add_delta(delta.get("text") or "")
+                        shown = self.shown_draft(turn, reply)
+                        if shown is not None:
+                            self.publish(turn.thread_id, {
+                                "type": "message.delta", "persona": turn.persona,
+                                "after_result": True, **shown})
                 elif kind == "assistant":
                     for block in (event.get("message") or {}).get("content") or []:
                         if not isinstance(block, dict):
                             continue
                         if block.get("type") == "text" and top:
-                            reply.said(block.get("text") or "")
+                            text = block.get("text") or ""
+                            reply.said(text)
+                            if (not foreign and text.strip()
+                                    and reply.draft.strip() != reply.shown.strip()):
+                                shown = self.shown_draft(turn, reply)
+                                if shown is not None:
+                                    self.publish(turn.thread_id, {
+                                        "type": "message.delta", "persona": turn.persona,
+                                        "after_result": True, **shown})
                         elif block.get("type") == "tool_use":
                             label = step_label(block)
                             label = label if top else "↳ " + label
-                            reply.step(label, top)
+                            prev_did = max(
+                                (i for i, seg in enumerate(reply.ordered) if "did" in seg),
+                                default=-1)
+                            was_first = not any(
+                                "text" in seg for seg in reply.ordered[:prev_did + 1])
+                            closed_said = reply.step(label, top)
+                            closed_visible = (
+                                _visible_segment_text(
+                                    turn, reply, closed_said, first_text=was_first)
+                                if closed_said and not foreign else "")
                             self.publish(turn.thread_id, {
                                 "type": "turn.step", "persona": turn.persona,
                                 "label": label, "steps": len(reply.did),
+                                **({"said": closed_visible} if closed_visible else {}),
                                 "after_result": True})
                 elif kind == "broker.background_tasks" or (
                         kind == "system" and event.get("subtype") in (
@@ -3665,16 +3854,7 @@ class ThreadEngine:
                 else:
                     extra = {k: v for k, v in extra.items() if k != "segments"}
         if did and found is not None:
-            cleaned_did = []
-            for item in did:
-                label = item.get("label") if isinstance(item, dict) else None
-                if isinstance(label, str) and label.startswith("Said: "):
-                    body, _ = threads.take_thread_title(label[6:])
-                    if body.strip():
-                        cleaned_did.append({**item, "label": f"Said: {body.strip()}"})
-                    continue
-                cleaned_did.append(item)
-            did = cleaned_did
+            did = _strip_title_from_did(did)
         return text, extra, did, found
 
     def shown_draft(self, turn: Turn, reply: "Reply") -> dict | None:
@@ -3712,7 +3892,7 @@ class ThreadEngine:
             rest, target = threads.take_reply_mark(draft)
             if target == reply.mark:
                 draft = rest
-        if turn.auto_title and draft == reply.shown:
+        if draft == reply.shown:
             return None
         before, reply.shown = reply.shown, draft
         out = {"text": draft[len(before):] if draft.startswith(before) else draft,
@@ -3772,22 +3952,18 @@ class ThreadEngine:
             steps.log(f"{turn.thread_id} {turn.persona}: a reply nobody was watching "
                       f"(session {session.id[:8]}, after seq {since}) recovered")
             said = late.spoken()
+            late_extra: dict = {}
+            before_segs = late.before()
+            if before_segs and any("text" in seg for seg in before_segs):
+                late_extra["segments"] = before_segs
             did = list(late.did)
             raw_title = None
             if threads.can_auto_title(turn.thread_id):
-                cleaned, raw = threads.take_thread_title(said)
-                if raw is not None:
-                    said, raw_title = cleaned, raw
-                    did = [
-                        {**item, "label": f"Said: {threads.take_thread_title(item['label'][6:])[0].strip()}"}
-                        if isinstance(item, dict) and isinstance(item.get("label"), str)
-                        and item["label"].startswith("Said: ")
-                        else item
-                        for item in did
-                    ]
-                    did = [item for item in did
-                           if not (isinstance(item, dict) and item.get("label") == "Said: ")]
-            said, marked = self.reply_mark(turn, said, {})
+                late_turn = Turn(turn.thread_id, turn.persona, turn.chain,
+                                 turn.reason, auto_title=True)
+                said, late_extra, did, raw_title = self.reply_auto_title(
+                    late_turn, said, late_extra, did)
+            said, marked = self.reply_mark(turn, said, late_extra)
             said, marked = reply_images(said, marked)
             last = chunk[-1].get("seq")
             if last is not None:

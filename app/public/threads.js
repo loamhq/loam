@@ -33,7 +33,7 @@ import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelToo
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
-import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, messageNumber, latestMessageId, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
+import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, saidStepText, messageNumber, latestMessageId, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
 
 const button = (text, onclick, props = {}) => h('button', { class: 'pillbtn', type: 'button', onclick, ...props }, text)
 export function createThreads({ registry = createCoreRegistry(), linePending = () => false, updateBanner = () => null, headerActionPending = () => false, api, redraw, agents, changedAgent = () => {}, agentsReady = () => false, loadAgents = () => {}, providers = () => [], rail, nav, enter, leave, compose, openProfile, openSettings = null, openRef, address = () => {}, viewAddress = () => {}, archiveAddress = () => false, historyButton = () => null, visitId = () => null, messageState = createMessageState(), sidebar = null, renderText = markdown, marketCards = null, fixture = false, running = null, stepUI = null, dom = document, navigate = null, side = () => null, sidePanel = false, visible = () => true, listIsMain = () => true, missing = () => {} }) {
@@ -2072,13 +2072,17 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       : h('div', { class: 'user-message-body' }, prose(m.text, 'person')),
       long && !isReceipt ? button(shown ? 'Show less' : 'Show more', () => { if (shown) openMessages.delete(key); else openMessages.add(key); redraw() }, { class: 'morebtn', 'aria-expanded': String(shown) }) : null), footer))
       : segments.map((part, index) => {
-        if (part.text !== undefined) return h('div', { class: 'line left', key: `text:${index}` }, agentProse([
-          said(part.text, index),
-          // The files with no place in its words sit under its last words,
-          // above the time and the actions, as the owner's sit in the bubble.
-          index === lastText ? files : null,
-          index === lastText ? footer : null,
-        ], { class: `say agent md${m.streaming ? ' streaming' : ''}` }))
+        if (part.text !== undefined) {
+          const hasStepsAfter = segments.slice(index + 1).some((p) => !p.concurrent && (p.did?.length || p.steps?.length))
+          const isInterim = Boolean(hasStepsAfter && part.text.trim())
+          return h('div', { class: 'line left', key: `text:${index}` }, agentProse([
+            said(part.text, index),
+            // The files with no place in its words sit under its last words,
+            // above the time and the actions, as the owner's sit in the bubble.
+            index === lastText ? files : null,
+            index === lastText ? footer : null,
+          ], { class: `say agent md${m.streaming ? ' streaming' : ''}${isInterim ? ' tt-interim' : ''}` }))
+        }
         if (part.steps) {
           const node = stepUI?.fold(part.steps, { agentName: name(m.author) })
           if (node) node.__key = `steps:${index}`
@@ -2089,9 +2093,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         const id = `${m.viewKey ?? m.id}:${index}`, isOpen = st.open.didOpen?.has(id)
         const step = m.streaming && (!m.text || part.concurrent) && index === segments.length - 1 ? st.open.steps?.get(m.author) : null
         const live = step && !step.waiting && st.open.thread.members.find((member) => member.persona === m.author)?.working !== false
-        return stepFold({ key: `steps:${index}`, open: Boolean(isOpen), facts: { count: part.did.length, running: Boolean(live), failed: 0 }, live: live ? step.label : null, props: { class: 'line left' },
+        const toolCount = part.did.filter((s) => saidStepText(s) === null).length || part.did.length
+        return stepFold({ key: `steps:${index}`, open: Boolean(isOpen), facts: { count: toolCount, running: Boolean(live), failed: 0 }, live: live ? step.label : null, props: { class: 'line left' },
           toggle: () => { st.open.didOpen ??= new Set(); if (st.open.didOpen.has(id)) st.open.didOpen.delete(id); else { st.open.didOpen.add(id); if (!m.streaming) st.open.replySteps?.ensure(m.id) }; redraw() },
-          body: part.did.map((step) => h('div', { class: 'thinking', text: systemText(step.label).replace(/\s*·\s*$/, '') })) })
+          body: part.did.map((s) => {
+            const spoken = saidStepText(s)
+            if (spoken !== null) return h('div', { class: 'tt-step-said md' }, ...mentionMarkdown(spoken))
+            return h('div', { class: 'thinking', text: systemText(s.label).replace(/\s*·\s*$/, '') })
+          }) })
       })
     const full = !m.preset && !mine && !m.streaming && !Array.isArray(m.steps), load = st.open.replySteps?.entries.get(m.id)
     const generating = m.streaming && memberGenerating(st.open, m.author)
