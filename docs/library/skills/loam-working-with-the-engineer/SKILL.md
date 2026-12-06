@@ -21,4 +21,4 @@ description: The essentials of handing work to the engineer - whether to, at whi
 
 8. **Tell the owner the outcome in a few lines:** what is done and what they will see.
 
-For a Loam core defect, take the saved report and patch from the receipt and offer it once under `loam-filing-a-bug-or-feature`. A yes to fixing the install does not authorize filing the report.
+For a Loam core defect, when the receipt carries a saved report and patch (skipped on a maker's install, `feedback.maker = true`), check `loam report offer TOPIC` and offer it once using Loam's ready report card (`loam report card ID --topic TOPIC`, skill `loam-filing-a-bug-or-feature`) — do not draw your own card or visual. A yes to fixing the install does not authorize filing the report.

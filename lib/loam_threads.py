@@ -2478,12 +2478,21 @@ def error_handoff_block(handoff: dict) -> str:
             lines.append(f"- Detail:\n{indented}")
         else:
             lines.append(f"- Detail: {detail}")
-    lines.append(
-        "Address the owner's actual concern first (whether anything was lost and "
-        "how to carry on), then use your judgment: explain, fix it here via the "
-        "engineer, prepare a scrubbed report for Loam's makers and ask before "
-        "sending (loam-filing-a-bug-or-feature), or both."
-    )
+    import loam_feedback as fb  # noqa: PLC0415
+    if fb.is_maker():
+        lines.append(
+            "Address the owner's actual concern first (whether anything was lost and "
+            "how to carry on), then use your judgment: explain, or fix it here via the "
+            "engineer. (This is the maker's install — do not draft or offer an upstream "
+            "report unless the owner asks.)"
+        )
+    else:
+        lines.append(
+            "Address the owner's actual concern first (whether anything was lost and "
+            "how to carry on), then use your judgment: explain, fix it here via the "
+            "engineer, offer a scrubbed report to Loam's makers with the ready report "
+            "card (loam-filing-a-bug-or-feature), or both."
+        )
     return "\n".join(lines)
 
 

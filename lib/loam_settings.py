@@ -811,9 +811,10 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/threads\\/([^/]+)\\/branch$/": "branching a conversation into a new "
                                          "thread (2026-11-11): starting a "
                                          "conversation, not a setting",
-    r"/^\/threads\/([^/]+)\/cards\/([^/]+)\/(respond|save-key|send|close|reopen)$/":
+    r"/^\/threads\/([^/]+)\/cards\/([^/]+)\/(respond|save-key|send|close|reopen|report)$/":
         "owner actions on an inline card in a thread (reply, submit, save a key "
-        "to Loam's key store, send to a declared host, close or reopen; 2026-12-04): "
+        "to Loam's key store, send to a declared host, read/send/decline a built-in "
+        "makers' report card, close or reopen; 2026-12-04, report 2026-12-06): "
         "a conversation action, not a setting",
     r"/^\/cards(?:\/([^/]+)(?:\/(resolve|respond|save-key|send|close|reopen))?)?$/":
         "pending plugin and unattended thread cards synced between threads and "

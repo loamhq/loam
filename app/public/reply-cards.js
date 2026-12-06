@@ -5,6 +5,7 @@
 import { h, kept, dress } from './ui.js'
 import { installation } from './installation.js'
 import { collectVisualTokens, loadThemeFontsCss } from './reply-visuals.js'
+import { createReportCardWidget } from './report-card.js'
 import {
   parseCardInfo,
   cardTitle,
@@ -852,20 +853,33 @@ export function replyCards(message, key = null, {
       cached.sync({ state, movedOn, api, basePath, onStateChange })
       return cached.stub
     }
-    const widget = createCardWidget({
-      key: `card:${cacheKey || ++cardSerial}`,
-      cardId,
-      lang,
-      html,
-      title,
-      declaredHosts: info.hosts,
-      basePath,
-      api,
-      state,
-      movedOn,
-      canClose: true,
-      onStateChange,
-    })
+    const widget = info.report
+      ? createReportCardWidget({
+          key: `card:${cacheKey || ++cardSerial}`,
+          cardId,
+          reportId: info.report,
+          topic: info.topic,
+          title,
+          basePath,
+          api,
+          state,
+          canClose: true,
+          onStateChange,
+        })
+      : createCardWidget({
+          key: `card:${cacheKey || ++cardSerial}`,
+          cardId,
+          lang,
+          html,
+          title,
+          declaredHosts: info.hosts,
+          basePath,
+          api,
+          state,
+          movedOn,
+          canClose: true,
+          onStateChange,
+        })
     if (cacheKey !== null) {
       cardViews.delete(cacheKey)
       cardViews.set(cacheKey, widget)
@@ -950,31 +964,49 @@ export function renderCard(card, {
         message_id: card.resolution?.message_id || null,
       }
     : { status: card?.closed ? 'closed' : 'open' }
-  const cacheKey = `${scope}|${card.id}|${hashText(card.html || '')}|${(card.send || []).join(',')}|${card.kicker || ''}`
+  const reportInfo = isInline
+    ? (card?.report ? { report: card.report, topic: card.topic || '' } : parseCardInfo(card?.lang || ''))
+    : { report: '', topic: '' }
+  const cacheKey = `${scope}|${card.id}|${reportInfo.report || ''}|${hashText(card.html || '')}|${(card.send || []).join(',')}|${card.kicker || ''}`
   const cached = pendingViews.get(cacheKey)
   if (cached) {
     if (cached.root.isConnected === false) cached.prepareReconnect?.()
     cached.sync({ state, movedOn: false, api, basePath, onStateChange, onOpenThread })
     return cached.stub
   }
-  const widget = createCardWidget({
-    key: `pcard:${cacheKey}`,
-    cardId: isInline ? card.card_id : card.id,
-    lang: 'card',
-    html: card.html || '',
-    title: card.title || '',
-    kicker: card.kicker || '',
-    declaredHosts: Array.isArray(card.send) ? card.send : (card.outside_hosts || []),
-    sendLabels: card.send_labels || {},
-    basePath,
-    api,
-    state,
-    movedOn: false,
-    canClose,
-    contextMeta,
-    onStateChange,
-    onOpenThread,
-  })
+  const widget = reportInfo.report
+    ? createReportCardWidget({
+        key: `pcard:${cacheKey}`,
+        cardId: card.card_id,
+        reportId: reportInfo.report,
+        topic: reportInfo.topic,
+        title: card.title || '',
+        basePath,
+        api,
+        state,
+        canClose,
+        contextMeta,
+        onStateChange,
+        onOpenThread,
+      })
+    : createCardWidget({
+        key: `pcard:${cacheKey}`,
+        cardId: isInline ? card.card_id : card.id,
+        lang: 'card',
+        html: card.html || '',
+        title: card.title || '',
+        kicker: card.kicker || '',
+        declaredHosts: Array.isArray(card.send) ? card.send : (card.outside_hosts || []),
+        sendLabels: card.send_labels || {},
+        basePath,
+        api,
+        state,
+        movedOn: false,
+        canClose,
+        contextMeta,
+        onStateChange,
+        onOpenThread,
+      })
   pendingViews.delete(cacheKey)
   pendingViews.set(cacheKey, widget)
   if (pendingViews.size > CARDS_MAX) {

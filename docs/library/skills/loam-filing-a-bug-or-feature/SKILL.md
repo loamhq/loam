@@ -33,20 +33,28 @@ personal details removed, and fixes to Loam go through the engineer.
 
 ## Offer once, where it happened
 
-When Loam itself fails, including a broken route or tool, prepare the draft
-first. For a defect the engineer has fixed, use the saved patch preview at
-the end of its receipt. An error in the owner's content stays with the task.
-Choose a stable short topic from the component and symptom (for example
-`report:threads-lost-message`). Use the same topic if it recurs. Run
-`loam report offer TOPIC` just before offering. Only “Offer once” calls for
-a line: “Loam lost that message. I have a report ready. Would you like to
-see it?” An invitation to show the draft never authorizes sending it.
+When Loam itself fails, including a broken route or tool, choose a stable short
+topic from the component and symptom (for example `report:threads-lost-message`;
+reuse the same topic if it recurs) and run `loam report offer TOPIC` first.
+
+- Only **“Offer once.”** calls for an offer. If it returns **“Already offered.
+  Stay quiet.”** or **“Maker's install. Stay quiet unless the owner asks to file
+  a report.”**, do not draft or offer an unsolicited report. (On a maker's
+  install — `feedback.maker = true` in `/etc/loam/loam.toml` — explicit requests
+  from the owner to draft or send a report still work as normal.)
+- On **“Offer once.”**, prepare the scrubbed draft (or, for a defect the
+  engineer has fixed, use the saved patch preview ID at the end of its receipt)
+  and offer it right away with **Loam's ready report card** (below) and at most
+  one brief line of context (for example: “Loam lost that message. Here’s a
+  scrubbed report if you’d like to send it to the makers:”).
+- An error in the owner's content stays with the task.
 
 If a requested change could be a plugin, use a `market:PLUGIN-ID` topic
-and the same offer check. Ask “Would you like to share this in the Market?”
+and the same offer check (`market:*` offers stay active even on a maker's
+install). Ask “Would you like to share this in the Market?”
 Use `loam-publishing-to-the-marketplace` for the publication preview and
-approval. On a no to either offer, run `loam report decline TOPIC`. Leave
-it there unless the owner reopens it.
+approval. On a no to a Market offer (or a verbal no to a report offer), run
+`loam report decline TOPIC`. Leave it there unless the owner reopens it.
 
 ## Write it up
 
@@ -81,14 +89,20 @@ a report. Describe what was there instead ("a note with a long table").
 
 ```
 loam report idea --title "The morning note could be shorter" --body "…"
-loam report bug --title "Threads lose the last message after a restart" --body-file report.md
+loam report bug --title "Threads lose the last message after a restart" --body-file report.md --topic report:threads-lost-message
 loam report feature --title "…" --body "…"
 ```
 
 Nothing is sent. It answers with the report exactly as it would go, a list
 of what was taken out (the owner's name, agents' names, paths, this
-install's address, keys, e-mail and IP addresses, note names), and a link.
-Read the report again yourself for anything personal it missed.
+install's address, keys, e-mail and IP addresses, note names), a fallback
+GitHub link, a saved preview ID, and the exact ready `card` block for that ID.
+Read the report again yourself for anything personal it missed. You can also
+print just the ready card block for any saved preview ID with:
+
+```
+loam report card ID [--topic TOPIC]
+```
 
 Bug previews include a bounded diagnostics block by default. It lists the
 release and commit, local changes, OS, provider/model and lane, service
@@ -96,26 +110,74 @@ states, installed plugin versions, and recent failure codes from runtime
 logs. For an earlier incident, `--at 2026-11-01T09:15:00Z` selects the
 hour ending at that instant. Missing evidence is marked. Use `--no-diagnostics` to leave it out
 or `--diagnostics` to add it to an idea or feature. A changed draft needs
-a fresh preview and a fresh yes.
+a fresh preview and a fresh card.
 
-## Show every word and ask “Send it?”
+## Show the ready report card (THE way to offer a report)
 
-1. Show the saved title, complete body (including diagnostics and any
-   diff), destination, labels, and removal list. When a relay is configured,
-   explain that it sends from the makers' bot and uses a random install ID
-   to limit requests. The preview ID retrieves the same words with
-   `loam report preview ID`. Wait for the owner's yes to that exact draft.
-2. When the preview offers direct delivery, use `loam report send ID --yes`.
-   No account is needed. Give the owner the returned issue link. A dry run
-   is only a test. If the relay reports another privacy match, edit the
-   draft locally and show it again. Retry an uncertain delivery with the
-   same ID.
-3. Owners who want to file from their own account can use the preview's
-   GitHub link after approval. Until the makers enable the relay, explain
-   plainly that filing currently needs a GitHub account. Keep the local
-   draft if they have none. For a long report, paste the approved body in
-   the form. After Submit, ask for the resulting issue link and use
-   `loam report track ID ISSUE_URL`. Opening the form alone files nothing.
+**Use Loam's built-in report card to offer every report** — whether it came
+from an unsolicited failure, an engineer receipt, or the owner asking to tell
+the makers. Put the exact two-line `card` block printed by `loam report` (or
+`loam report card ID --topic TOPIC`) in your reply:
+
+````markdown
+```card report=PREVIEW_ID topic=report:short-topic
+```
+````
+
+Omit `topic=...` only when the owner explicitly asked to draft a report and
+there is no deduplication topic to remember. This two-line block works
+identically on every provider (Claude, ChatGPT/Codex, Gemini/Antigravity,
+and OpenCode) and in wakes or crons (`loam thread post`).
+
+**Do NOT draw your own visual, HTML card, or action for a report.** Loam
+already renders the single built-in report card from that two-line fence using
+the frozen scrubbed preview stored on disk. It shows:
+
+- Loam's **Leaves Loam** mark explaining that tapping **Send** sends the
+  scrubbed text to the makers' report relay (shown by hostname on the card;
+  files a public issue on `loamhq/loam` via Loam's bot, with a random install
+  ID for rate limiting — no GitHub account needed),
+- the exact scrubbed title, destination, labels, complete body (including
+  diagnostics and any diff), and removal list,
+- **Send** (sends straight through the relay with no account, tracks the issue
+  for nightly follow-up, and turns the card into a clickable issue link),
+- **Not now** (records the decline in `reports.sqlite3` the same way
+  `loam report decline TOPIC` does, so the same topic is not offered again), and
+- a quiet **File on GitHub** link for owners who prefer their own account.
+
+Write at most one brief sentence introducing the card. Never author custom
+HTML inside a `card` block for a report, never add a `visual` block or custom
+buttons beside it, and never paste a duplicate copy of the full scrubbed report
+body into your prose — the card already holds every exact word.
+
+### If the owner answers in words, or wants to change the draft
+
+- **Only the owner's tap or direct yes sends a report.** If the owner edits or
+  asks to change anything, draft a fresh preview (`loam report ...`) and post a
+  fresh ready `card` block — never send an edited draft under an earlier yes.
+- If the owner prefers to reply in plain words (“yes, send it”) instead of
+  tapping **Send**, run `loam report send ID --yes` and give them the returned
+  issue link (the card in the thread updates to show **Sent** with that link
+  too). If they say no in plain words, run `loam report decline TOPIC`.
+
+### When the relay is unreachable or turned off
+
+- **Through the card:** If the relay cannot be reached (or returns a rate-limit
+  or size error), the card stays open with a plain-English error, keeps the
+  saved local draft for retry (**Try again**), and highlights **File on GitHub**
+  (plus **Copy text** when the body is too long for a prefilled GitHub URL).
+  If `feedback.relay` is explicitly turned off (`""`) or points at a custom
+  `feedback.repo` without a relay, the card renders **Open on GitHub** directly.
+- **If the relay reports a privacy match (HTTP 422):** Edit the draft locally
+  to remove the flagged text, create a fresh preview, and post a fresh ready
+  card.
+- **If the owner asks for the link in chat or files on GitHub:** Fall back to
+  the preview's GitHub link (`loam report preview ID`). For a long report, tell
+  them to paste the copied scrubbed body into the form. Opening the form alone
+  files nothing; once they press Submit and share the resulting issue URL, run
+  `loam report track ID ISSUE_URL` so Loam follows up on replies and fixes.
+- **Uncertain delivery:** Retry with the exact same preview `ID`; the relay
+  deduplicates retries so a lost response never files a second issue.
 
 Loam checks tracked public issues nightly without signing in. When a maker
 replies or a tagged release fixes a reported bug, the agent chosen for
@@ -151,6 +213,9 @@ loam report bug --title "…" --body-file report.md --patch
 
 `--patch` adds the diff of this install's own changes to Loam since the
 release it runs, with the same things taken out. Prefer `--patch BASE..FIX`
-to include only the fix in question. End the engineer's receipt with the
-draft, patch and saved preview ID. The briefing agent makes the single
-offer above. The makers decide how to implement a fix.
+to include only the fix in question. On non-maker installs, end the engineer's
+receipt with the draft, patch and saved preview ID; the briefing agent checks
+`loam report offer TOPIC` and makes the single offer with the ready `card`
+block above (`loam report card ID --topic TOPIC`). On a maker's install
+(`feedback.maker = true`), skip unsolicited fix drafts and offers unless the
+owner asks. The makers decide how to implement a fix.

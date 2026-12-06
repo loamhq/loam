@@ -2464,6 +2464,8 @@ class Server:
                 loam_cards.find_inline_card, thread_id, card_id,
                 apps_domain=apps_domain, app_host=app_host,
             )
+            if card.get("report"):
+                raise loam_cards.CardError("Use the report card's own Send or Not now action.", 400)
             loam_cards.require_inline_active(card)
             if action == "respond":
                 kind = str(payload.get("action") or "reply").strip().lower()
@@ -2642,6 +2644,212 @@ class Server:
                 await writer.drain()
                 return
             raise loam_cards.CardError(f"Unknown card action {action!r}.", 404)
+        except loam_cards.CardError as exc:
+            writer.write(response(exc.status, {"error": exc.message}, nocache))
+            await writer.drain()
+
+    async def thread_card_report(self, method: str, thread_id: str, raw_card_id: str,
+                                 payload: dict, writer: asyncio.StreamWriter) -> None:
+        import urllib.error  # noqa: PLC0415
+        import loam_offline  # noqa: PLC0415
+        import loam_report_delivery as report_delivery  # noqa: PLC0415
+
+        nocache = "Cache-Control: no-store\r\n"
+        card_id = unquote(raw_card_id)
+        engine = self.threads
+        app_host = self._card_app_host(payload) if isinstance(payload, dict) else ""
+        apps_domain = self._card_apps_domain()
+        try:
+            card = await asyncio.to_thread(
+                loam_cards.find_inline_card, thread_id, card_id,
+                apps_domain=apps_domain, app_host=app_host,
+            )
+            report_id = card.get("report") or ""
+            if not report_id:
+                raise loam_cards.CardError("This card is not a report card.", 404)
+            topic = card.get("topic") or ""
+            info = await asyncio.to_thread(report_delivery.status_for_card, report_id, topic or None)
+            cstate = dict(card.get("state") or {})
+            eff_state = info["state"]
+            issue_url = info.get("issue_url")
+            issue_number = info.get("issue_number")
+            repo = info.get("repo") or ""
+            if eff_state != "sent" and cstate.get("status") == "answered" and cstate.get("kind") == "report_sent":
+                eff_state = "sent"
+                issue_url = cstate.get("issue_url") or issue_url
+                issue_number = cstate.get("issue_number") or issue_number
+                repo = cstate.get("repo") or repo
+            elif eff_state not in ("sent", "declined") and cstate.get("status") == "answered" and cstate.get("kind") == "report_declined":
+                eff_state = "declined"
+            eff_topic = info.get("topic") or topic or str(cstate.get("topic") or "")
+            report = info.get("report")
+            title = (report.get("title") if isinstance(report, dict) else "") or str(cstate.get("report_title") or "")
+            kind = (report.get("kind") if isinstance(report, dict) else "") or str(cstate.get("report_kind") or "")
+            relay_host = info.get("relay_host") or ""
+            body_base = {
+                "ok": True,
+                "card_id": card_id,
+                "report_id": report_id,
+                "topic": eff_topic,
+                "state": eff_state,
+                "issue_url": issue_url,
+                "issue_number": issue_number,
+                "repo": repo,
+                "report_title": title,
+                "report_kind": kind,
+                "relay_host": relay_host,
+                "current_relay": info.get("current_relay"),
+                "relay_changed": bool(info.get("relay_changed")),
+                "report": report,
+            }
+            if method == "GET":
+                writer.write(response(200, {**body_base, "card_state": cstate}, nocache))
+                await writer.drain()
+                return
+            if method != "POST":
+                raise loam_cards.CardError("Use GET or POST on a report card.", 405)
+            act = str((payload if isinstance(payload, dict) else {}).get("action") or "").strip().lower()
+            if act not in ("send", "decline"):
+                raise loam_cards.CardError("`action` must be send or decline.", 400)
+            if act == "send":
+                if eff_state == "sent" and issue_url:
+                    state = cstate
+                    if cstate.get("status") != "answered" or cstate.get("kind") != "report_sent":
+                        state = await asyncio.to_thread(
+                            loam_cards.mark_inline_answered, thread_id, card_id,
+                            kind="report_sent",
+                            summary=f"Sent: {title}" if title else "Sent",
+                            extra={
+                                "report_id": report_id,
+                                "issue_url": issue_url,
+                                "issue_number": issue_number,
+                                "repo": repo,
+                                "report_title": title,
+                                "report_kind": kind,
+                            },
+                        )
+                    states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+                    engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+                    writer.write(response(200, {
+                        **body_base, "state": "sent", "card_state": state, "card_states": states,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                if eff_state == "declined":
+                    raise loam_cards.CardError("This report offer was already declined.", 409)
+                if not isinstance(report, dict):
+                    raise loam_cards.CardError("This report draft is no longer saved on this install.", 404)
+                try:
+                    result = await asyncio.to_thread(report_delivery.send, report_id, True)
+                except loam_offline.Offline:
+                    writer.write(response(503, {
+                        "error": "This Loam is offline. Try again when back online, or file the report on GitHub.",
+                        "code": "offline",
+                        "fallback_github": True,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                except (urllib.error.URLError, TimeoutError, OSError):
+                    where = relay_host or "the report relay"
+                    writer.write(response(502, {
+                        "error": f"Could not reach {where} right now. Your draft is saved — try again, or file it on GitHub.",
+                        "code": "unreachable",
+                        "fallback_github": True,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                except ValueError as exc:
+                    msg_text = str(exc)
+                    low = msg_text.lower()
+                    if "more private text" in low:
+                        st_code, code, fb_gh = 422, "privacy", False
+                        plain = "The relay spotted something that still looks personal. Ask your agent to edit and show a fresh draft."
+                    elif "http 429" in low:
+                        st_code, code, fb_gh = 429, "rate_limit", True
+                        plain = "Daily report allowance reached. Keep this draft to retry tomorrow, or file it on GitHub."
+                    elif "http 413" in low or "too long for the relay" in low:
+                        st_code, code, fb_gh = 413, "too_large", True
+                        plain = "This report is over the relay's 64 KB limit. File it on GitHub instead."
+                    elif "destination changed" in low:
+                        st_code, code, fb_gh = 409, "changed", True
+                        plain = "The report destination changed since this draft was saved. Ask your agent for a fresh preview, or file it on GitHub."
+                    elif "not available" in low:
+                        st_code, code, fb_gh = 400, "no_relay", True
+                        plain = "Account-free sending isn't turned on here. Use the GitHub link instead."
+                    else:
+                        st_code, code, fb_gh = 502, "relay_error", True
+                        plain = f"Could not deliver the report right now ({msg_text}). Your draft is saved — try again, or file it on GitHub."
+                    writer.write(response(st_code, {
+                        "error": plain, "code": code, "fallback_github": fb_gh,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                if not isinstance(result, str) or not result.startswith("https://github.com/"):
+                    writer.write(response(503, {
+                        "error": "The relay is in dry-run mode and did not file an issue. File it on GitHub instead.",
+                        "code": "dry_run",
+                        "fallback_github": True,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                tail_num = result.rsplit("/", 1)[-1]
+                num_int = int(tail_num) if tail_num.isdigit() else None
+                repo_name = report.get("repo") or repo
+                state = await asyncio.to_thread(
+                    loam_cards.mark_inline_answered, thread_id, card_id,
+                    kind="report_sent",
+                    summary=f"Sent: {title}" if title else "Sent",
+                    extra={
+                        "report_id": report_id,
+                        "issue_url": result,
+                        "issue_number": num_int,
+                        "repo": repo_name,
+                        "report_title": title,
+                        "report_kind": kind,
+                    },
+                )
+                states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+                engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+                print(f"cards: report sent {thread_id}/{card_id} ({report_id}) -> {result}",
+                      file=sys.stderr, flush=True)
+                writer.write(response(200, {
+                    **body_base,
+                    "state": "sent",
+                    "issue_url": result,
+                    "issue_number": num_int,
+                    "repo": repo_name,
+                    "card_state": state,
+                    "card_states": states,
+                }, nocache))
+                await writer.drain()
+                return
+
+            # act == "decline"
+            if eff_state == "sent":
+                raise loam_cards.CardError("This report has already been sent.", 409)
+            if eff_topic:
+                await asyncio.to_thread(report_delivery.offer, eff_topic, True)
+            state = await asyncio.to_thread(
+                loam_cards.mark_inline_answered, thread_id, card_id,
+                kind="report_declined",
+                summary=f"Not sent: {title}" if title else "Not sent",
+                extra={
+                    "report_id": report_id,
+                    "topic": eff_topic,
+                    "report_title": title,
+                    "report_kind": kind,
+                },
+            )
+            states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+            engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+            writer.write(response(200, {
+                **body_base,
+                "state": "declined",
+                "topic": eff_topic,
+                "card_state": state,
+                "card_states": states,
+            }, nocache))
+            await writer.drain()
         except loam_cards.CardError as exc:
             writer.write(response(exc.status, {"error": exc.message}, nocache))
             await writer.drain()
@@ -3416,6 +3624,9 @@ class Server:
             engine.publish(thread_id, {"type": "thread.changed", "summary": summary})
             writer.write(response(200, summary))
             await writer.drain()
+            return
+        if len(rest) == 3 and rest[0] == "cards" and rest[2] == "report" and method in ("GET", "POST"):
+            await self.thread_card_report(method, thread_id, rest[1], payload, writer)
             return
         if len(rest) == 3 and rest[0] == "cards" and method == "POST":
             await self.thread_card_action(thread_id, rest[1], rest[2], payload, writer)

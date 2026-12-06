@@ -6,7 +6,8 @@
   loam report idea --title "…" [--body …] [--json]     anything else: I wish, I love, this confused me
   loam report scrub [--json] < text      what would be taken out of a text
 
-Drafts are saved locally. Show the exact saved preview, then ask the owner.
+Drafts are saved locally. Offer them in a thread with the ready report card.
+  loam report card ID [--topic T] ready ```card block for that saved preview
   loam report preview ID [--json]
   loam report send ID --yes       approved frozen preview, when the relay is configured
   loam report track ID ISSUE_URL  after the owner submits the GitHub form
@@ -40,12 +41,13 @@ from loam_report_diagnostics import instant
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="loam report", description=__doc__.split("\n\n")[0])
-    ap.add_argument("kind", choices=[*fb.KINDS, "scrub", "preview", "send", "track", "offer", "decline", "check"])
+    ap.add_argument("kind", choices=[*fb.KINDS, "scrub", "card", "preview", "send", "track", "offer", "decline", "check"])
     ap.add_argument("values", nargs="*")
     ap.add_argument("--yes", action="store_true", help="the owner approved this exact preview")
     ap.add_argument("--diagnostics", action=argparse.BooleanOptionalAction, default=None,
                     help="include runtime diagnostics (default for bugs)")
     ap.add_argument("--at", help="hour ending at this ISO time with zone, for recent errors")
+    ap.add_argument("--topic", help="short stable offer topic to embed in the ready card block")
     ap.add_argument("--title")
     ap.add_argument("--body")
     ap.add_argument("--body-file")
@@ -54,12 +56,20 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
-    expected = {"preview": 1, "send": 1, "track": 2, "offer": 1, "decline": 1}
+    expected = {"card": 1, "preview": 1, "send": 1, "track": 2, "offer": 1, "decline": 1}
     if len(args.values) != expected.get(args.kind, 0):
         ap.error("wrong number of arguments for " + args.kind)
+    if args.kind == "card":
+        with closing(delivery.database()) as db:
+            report = delivery.saved(db, args.values[0])
+        topic = args.topic if args.topic is not None else report.get("topic")
+        print(fb.card_fence(report["id"], topic))
+        return 0
     if args.kind == "preview":
         with closing(delivery.database()) as db:
             report = delivery.saved(db, args.values[0])
+        if args.topic:
+            report = {**report, "topic": args.topic.strip(), "card": fb.card_fence(report["id"], args.topic)}
         print(json.dumps(report, indent=2) if args.json else fb.show(report))
         return 0
     if args.kind == "send":
@@ -92,7 +102,7 @@ def main(argv: list[str]) -> int:
         body = sys.stdin.read()
     at = instant(args.at) if args.at else None
     report = delivery.save(fb.draft(args.kind, args.title or "", body or "", patch=args.patch,
-                                    diagnostics=args.diagnostics, at=at))
+                                    diagnostics=args.diagnostics, at=at), topic=args.topic)
     print(json.dumps(report, indent=2) if args.json else fb.show(report))
     return 0
 

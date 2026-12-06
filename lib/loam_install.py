@@ -46,7 +46,7 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")
 # Names that are this product's own hosts, or would read as them.
 RESERVED = {"www", "auth", "api", "app", "admin", "mail", "files", "vault", "docs",
             "status", "loam", "help", "support", "blog", "next", "test", "dev",
-            "staging", "second-factor", "ns1", "ns2"}
+            "staging", "second-factor", "report", "ns1", "ns2"}
 # The label the wildcard check asks for. A record for `*.<name>` answers it.
 PROBE_LABEL = "loam-check"
 

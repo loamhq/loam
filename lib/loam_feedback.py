@@ -66,6 +66,34 @@ def repo() -> str:
     return str(value)
 
 
+def is_maker() -> bool:
+    """True only when `/etc/loam/loam.toml` explicitly marks this install as a
+    maintainer's own (`[feedback] maker = true`). Always false by default so
+    other installs keep unsolicited bug/fix report drafts and offers."""
+    return lc.get("feedback.maker") is True
+
+
+def card_fence(ident: str, topic: str | None = None) -> str:
+    """The two-line built-in `card` block that renders Loam's ready report card
+    for a saved preview ID. Agents paste this verbatim rather than hand-authoring
+    HTML/CSS/JS."""
+    clean_id = str(ident or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{8,32}", clean_id):
+        raise ValueError("invalid saved preview ID")
+    parts = [f"report={clean_id}"]
+    if topic is not None:
+        clean_topic = str(topic).strip()
+        if clean_topic:
+            if len(clean_topic) > 200 or any(ord(c) < 32 or ord(c) == 127 or c == "`" for c in clean_topic):
+                raise ValueError("provide a short stable topic for this offer")
+            if re.fullmatch(r"[A-Za-z0-9._:/-]+", clean_topic):
+                parts.append(f"topic={clean_topic}")
+            else:
+                safe = clean_topic.replace('"', "")
+                parts.append(f'topic="{safe}"')
+    return f"```card {' '.join(parts)}\n```"
+
+
 # ---------------------------------------------------------------------------
 # What is personal
 # ---------------------------------------------------------------------------
@@ -436,5 +464,9 @@ def show(report: dict) -> str:
         lines.append(f"Relay: {report['relay']} → {report['repo']}. "
                      f"Labels: {report['label']}, sent-from-Loam. "
                      "The relay also receives a random install ID for rate limiting.")
+    lines.append("")
+    lines.append("Offer this draft in a thread using Loam's ready report card "
+                 "(paste verbatim; do not draw your own card or visual):")
+    lines.append(report.get("card") or card_fence(report["id"], report.get("topic")))
     return "\n".join(lines)
 

@@ -508,16 +508,20 @@ export function createApp({
       }
       return await relayJson(res, 'POST', `${brokerBase}/send`, withHost, { signal: AbortSignal.timeout(25000) })
     }
-    const threadCard = /^\/threads\/([^/]+)\/cards\/([^/]+)\/(respond|save-key|send|close|reopen)$/.exec(rest)
+    const threadCard = /^\/threads\/([^/]+)\/cards\/([^/]+)\/(respond|save-key|send|close|reopen|report)$/.exec(rest)
     if (threadCard) {
+      const base = `/v1/threads/${encodeURIComponent(dec(threadCard[1]))}/cards/${encodeURIComponent(dec(threadCard[2]))}`
+      const action = threadCard[3]
+      if (action === 'report' && method === 'GET') {
+        return await relayJson(res, 'GET', `${base}/report`)
+      }
       if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST for card actions.' })
       const body = await readBody(req).catch((error) => error)
       if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.tooLarge ? 'Card payload is too large.' : body.message })
-      const base = `/v1/threads/${encodeURIComponent(dec(threadCard[1]))}/cards/${encodeURIComponent(dec(threadCard[2]))}`
-      const action = threadCard[3]
       if (action === 'send') return await relayCardSend(base, body)
       const bodyOut = body && typeof body === 'object' && !Array.isArray(body) ? { ...body, _app_host: String(req.headers.host || '').trim() } : body
-      return await relayJson(res, 'POST', `${base}/${action}`, bodyOut, { signal: AbortSignal.timeout(action === 'save-key' ? 25000 : 15000) })
+      const timeoutMs = action === 'report' ? 40000 : action === 'save-key' ? 25000 : 15000
+      return await relayJson(res, 'POST', `${base}/${action}`, bodyOut, { signal: AbortSignal.timeout(timeoutMs) })
     }
     const cardsRoute = /^\/cards(?:\/([^/]+)(?:\/(resolve|respond|save-key|send|close|reopen))?)?$/.exec(rest)
     if (cardsRoute) {

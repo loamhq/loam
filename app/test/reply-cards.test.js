@@ -51,6 +51,16 @@ test('card fence recognition and send= host parsing', () => {
   const info = parseCardInfo('card Send status send=hooks.slack.com,https://api.example.com/a send="127.0.0.1:9999"')
   assert.equal(info.title, 'Send status')
   assert.deepEqual(info.hosts, ['hooks.slack.com', 'api.example.com', '127.0.0.1:9999'])
+  assert.equal(info.report, '')
+  assert.equal(info.topic, '')
+
+  const rep = parseCardInfo('card report=A1B2C3D4E5F67890 topic=report:lost-message')
+  assert.equal(rep.report, 'a1b2c3d4e5f67890')
+  assert.equal(rep.topic, 'report:lost-message')
+  assert.equal(rep.title, '')
+  assert.equal(cardTitle('card report=a1b2c3d4e5f67890'), 'Report to Loam’s makers')
+  assert.equal(stripCardBlocks('Hi\n\n```card report=a1b2c3d4e5f67890 topic=report:lost\n```\n'), 'Hi\n\nCard: Report to Loam’s makers\n')
+  assert.equal(parseCardInfo('card report=not-hex').report, '')
 })
 
 test('inside-Loam vs outside-Loam classification ("Leaves Loam")', () => {
@@ -242,6 +252,23 @@ test('server serves /card-host.html, /card-frame.html and relays card API routes
     })
     assert.equal(listRes.status, 200)
     assert.ok(brokerCalls.at(-1).path.startsWith('/v1/cards?status=pending&include_inline=1&_app_host='))
+
+    const repGet = await fetch(`${base}/api/threads/t-abc/cards/m1%3A0/report`, {
+      headers: { origin: base, 'sec-fetch-site': 'same-origin' },
+    })
+    assert.equal(repGet.status, 200)
+    assert.equal(brokerCalls.at(-1).method, 'GET')
+    assert.equal(brokerCalls.at(-1).path, '/v1/threads/t-abc/cards/m1%3A0/report')
+
+    const repPost = await fetch(`${base}/api/threads/t-abc/cards/m1%3A0/report`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base, 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ action: 'send' }),
+    })
+    assert.equal(repPost.status, 200)
+    assert.equal(brokerCalls.at(-1).method, 'POST')
+    assert.equal(brokerCalls.at(-1).path, '/v1/threads/t-abc/cards/m1%3A0/report')
+    assert.equal((await repPost.json()).echo.action, 'send')
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }

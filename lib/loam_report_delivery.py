@@ -12,10 +12,12 @@ from contextlib import closing
 
 import loam_config as lc
 import loam_feedback as fb
+import loam_install
 import loam_offline
 
 FORMAT = "loam-report/1"
 MAX_BYTES = 64 * 1024
+DEFAULT_RELAY = f"https://report.{loam_install.BASE_DOMAIN}/v1/reports"
 
 
 def database():
@@ -36,6 +38,8 @@ def database():
 
 def relay_url():
     value = lc.get("feedback.relay")
+    if value is None:
+        value = DEFAULT_RELAY if fb.repo() == fb.DEFAULT_REPO else None
     if not value:
         return None
     url = urllib.parse.urlsplit(value)
@@ -46,11 +50,36 @@ def relay_url():
     return value
 
 
-def save(preview):
+def relay_host_of(url):
+    if not url:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(str(url))
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    default = port is None or (parsed.scheme == "https" and port == 443) or (parsed.scheme == "http" and port == 80)
+    formatted = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return formatted if default else f"{formatted}:{port}"
+
+
+def save(preview, *, topic=None):
     preview["relay"] = relay_url()
     if preview["relay"]:
         import hashlib
         preview["id"] = hashlib.sha256((preview["id"] + "\0" + preview["relay"]).encode()).hexdigest()[:16]
+    clean_topic = str(topic).strip() if topic else ""
+    if clean_topic:
+        preview["card"] = fb.card_fence(preview["id"], clean_topic)
+        preview["topic"] = clean_topic
+    else:
+        preview["card"] = fb.card_fence(preview["id"])
     with closing(database()) as db, db:
         db.execute("INSERT OR IGNORE INTO drafts VALUES (?,?)", (preview["id"], json.dumps(preview)))
     return preview
@@ -59,12 +88,80 @@ def save(preview):
 def offer(topic, decline=False):
     if not topic.strip() or len(topic) > 200:
         raise ValueError("provide a short stable topic for this offer")
+    if not decline and fb.is_maker() and not topic.startswith("market:"):
+        return "Maker's install. Stay quiet unless the owner asks to file a report."
     with closing(database()) as db, db:
         if decline:
             db.execute("INSERT OR REPLACE INTO offers VALUES (?, 'declined')", (topic,))
             return "Decline remembered."
         added = db.execute("INSERT OR IGNORE INTO offers VALUES (?, 'offered')", (topic,))
         return "Offer once." if added.rowcount else "Already offered. Stay quiet."
+
+
+def status_for_card(ident, topic=None):
+    """Return the saved frozen preview and live sent/declined/open state for a
+    built-in thread report card. Never modifies the database."""
+    clean_id = str(ident or "").strip().lower()
+    clean_topic = str(topic or "").strip()
+    try:
+        cur_relay = relay_url()
+    except ValueError:
+        cur_relay = None
+    try:
+        cur_repo = fb.repo()
+    except ValueError:
+        cur_repo = fb.DEFAULT_REPO
+    with closing(database()) as db:
+        row = db.execute("SELECT preview FROM drafts WHERE id=?", (clean_id,)).fetchone()
+        report = json.loads(row[0]) if row else None
+        sent_row = db.execute("SELECT repo,number,title FROM sent WHERE id=?", (clean_id,)).fetchone()
+        eff_topic = clean_topic or (str(report.get("topic") or "").strip() if report else "")
+        declined = False
+        if eff_topic:
+            off = db.execute("SELECT decision FROM offers WHERE topic=?", (eff_topic,)).fetchone()
+            declined = bool(off and off[0] == "declined")
+    if sent_row:
+        url = issue_url(sent_row["repo"], sent_row["number"])
+        saved_relay = report.get("relay") if report else cur_relay
+        return {
+            "report_id": clean_id,
+            "topic": eff_topic,
+            "state": "sent",
+            "issue_url": url,
+            "issue_number": int(sent_row["number"]),
+            "repo": sent_row["repo"],
+            "relay_host": relay_host_of(saved_relay),
+            "current_relay": cur_relay,
+            "relay_changed": False,
+            "report": report,
+        }
+    if report is None:
+        return {
+            "report_id": clean_id,
+            "topic": eff_topic,
+            "state": "declined" if declined else "missing",
+            "issue_url": None,
+            "issue_number": None,
+            "repo": cur_repo,
+            "relay_host": "",
+            "current_relay": cur_relay,
+            "relay_changed": False,
+            "report": None,
+        }
+    saved_relay = report.get("relay")
+    relay_changed = bool(saved_relay and (cur_relay != saved_relay or cur_repo != report.get("repo")))
+    return {
+        "report_id": clean_id,
+        "topic": eff_topic,
+        "state": "declined" if declined else "open",
+        "issue_url": None,
+        "issue_number": None,
+        "repo": report.get("repo") or cur_repo,
+        "relay_host": relay_host_of(saved_relay),
+        "current_relay": cur_relay,
+        "relay_changed": relay_changed,
+        "report": report,
+    }
 
 
 def saved(db, ident):
@@ -102,38 +199,42 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def send(ident, yes):
-    with closing(database()) as db, db:
-        report = saved(db, ident)
-        prior = db.execute("SELECT repo,number FROM sent WHERE id=?", (ident,)).fetchone()
-        if prior:
-            return issue_url(*prior)
-        if not yes:
-            raise ValueError("show the saved preview and ask the owner before using --yes")
-        url = relay_url()
-        if not url:
-            raise ValueError("account-free sending is not available yet. Use the preview's GitHub link.")
-        if url != report.get("relay") or fb.repo() != report["repo"]:
-            raise ValueError("the destination changed. Show a fresh preview and ask again.")
-        db.execute("INSERT OR IGNORE INTO settings VALUES ('install',?)", (secrets.token_hex(16),))
-        install = db.execute("SELECT value FROM settings WHERE name='install'").fetchone()[0]
-        db.commit()  # a lost response must retry with the same installation ID
-        packet = {"format": FORMAT, "install": install,
-                  **{k: report[k] for k in ("repo", "kind", "title", "body")}}
-        raw = json.dumps(packet, ensure_ascii=False).encode()
-        if len(raw) > MAX_BYTES:
-            raise ValueError("report too long for the relay. Use the preview's GitHub link.")
-        loam_offline.guard_url(url)
-        req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.build_opener(NoRedirect).open(req, timeout=35) as response:
-                result = json.loads(response.read(8192))
-        except urllib.error.HTTPError as exc:
-            if exc.code == 422:
-                raise ValueError("the relay found more private text. Edit and show a fresh preview.") from None
-            raise ValueError(f"relay returned HTTP {exc.code}. Keep this preview for retry.") from None
-        if result.get("dry_run"):
-            return "Dry run only. No issue filed."
-        return remember(db, report, result.get("url"))
+    folder = lc.STATE / "reports"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (folder / "send.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with closing(database()) as db, db:
+            report = saved(db, ident)
+            prior = db.execute("SELECT repo,number FROM sent WHERE id=?", (ident,)).fetchone()
+            if prior:
+                return issue_url(*prior)
+            if not yes:
+                raise ValueError("show the saved preview and ask the owner before using --yes")
+            url = relay_url()
+            if not url:
+                raise ValueError("account-free sending is not available yet. Use the preview's GitHub link.")
+            if url != report.get("relay") or fb.repo() != report["repo"]:
+                raise ValueError("the destination changed. Show a fresh preview and ask again.")
+            db.execute("INSERT OR IGNORE INTO settings VALUES ('install',?)", (secrets.token_hex(16),))
+            install = db.execute("SELECT value FROM settings WHERE name='install'").fetchone()[0]
+            db.commit()  # a lost response must retry with the same installation ID
+            packet = {"format": FORMAT, "install": install,
+                      **{k: report[k] for k in ("repo", "kind", "title", "body")}}
+            raw = json.dumps(packet, ensure_ascii=False).encode()
+            if len(raw) > MAX_BYTES:
+                raise ValueError("report too long for the relay. Use the preview's GitHub link.")
+            loam_offline.guard_url(url)
+            req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.build_opener(NoRedirect).open(req, timeout=35) as response:
+                    result = json.loads(response.read(8192))
+            except urllib.error.HTTPError as exc:
+                if exc.code == 422:
+                    raise ValueError("the relay found more private text. Edit and show a fresh preview.") from None
+                raise ValueError(f"relay returned HTTP {exc.code}. Keep this preview for retry.") from None
+            if result.get("dry_run"):
+                return "Dry run only. No issue filed."
+            return remember(db, report, result.get("url"))
 
 
 def public_get(path):
