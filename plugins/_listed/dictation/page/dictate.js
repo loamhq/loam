@@ -361,7 +361,12 @@ export function parseTermsNote(text) {
     const bare = line.trim()
     if (bare === '' || /^#{1,6}(\s|$)/.test(bare)) continue
     const item = bare.replace(/^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '')
-    for (const part of item.split(',')) {
+    const parts = item.split(',').map((part) => part.replace(/\s+/g, ' ').trim())
+    // A line with any comma-separated clause past the term length limit is a
+    // prose paragraph (e.g. a note header), not a list of names — skip it whole
+    // so its shorter clauses do not leak into the prompt as terms.
+    if (parts.some((part) => part.length > VOCABULARY_TERM_CHARS)) continue
+    for (const part of parts) {
       const said = cleanTerm(part)
       if (!said || seen.has(said.toLowerCase())) continue
       seen.add(said.toLowerCase())

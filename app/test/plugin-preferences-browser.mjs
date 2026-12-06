@@ -95,12 +95,12 @@ try {
       await page.getByRole('button', { name: 'Studio microphone', exact: true }).waitFor()
       await page.getByText('Notes/Dictation terms.md', { exact: true }).waitFor()
       assert.equal(await page.locator('.stepvalue').innerText(), '9 min')
-      assert.equal(await page.getByRole('button', { name: 'Full', exact: true }).getAttribute('aria-pressed'), 'true')
+      assert.equal(await page.getByRole('button', { name: 'Rewrite', exact: true }).getAttribute('aria-pressed'), 'true')
       assert.deepEqual(await held('loam-ui.dictation'), before['loam-ui.dictation'])
       await shot('dictation-on')
       await page.getByRole('button', { name: 'Longer', exact: true }).click()
-      await page.getByRole('button', { name: 'Light', exact: true }).click()
-      const dictationAfter = { ...before['loam-ui.dictation'], maxMinutes: 10, polish: 'light' }
+      await page.getByRole('button', { name: 'Clean', exact: true }).click()
+      const dictationAfter = { mode: 'record', maxMinutes: 10, deviceId: 'studio', style: 'clean', terms: ['Previous term'] }
       assert.deepEqual(await held('loam-ui.dictation'), dictationAfter)
       await toggle('Dictation', false)
       assert.equal(await page.locator('.plugin-preferences,.plugin-secret-settings').count(), 0)

@@ -328,4 +328,13 @@ test('Gemini is given longer for a longer take, from a floor, to a cap', async (
   assert.equal(longest, 570_000)
   assert.ok(longest < GEMINI_TIMEOUT_MAX_MS)
   assert.equal(geminiTimeoutMs(12 * 1024 * 1024), GEMINI_TIMEOUT_MAX_MS)
+
+  const { FLASH_TIMEOUT_FLOOR_MS, FLASH_TIMEOUT_PER_MINUTE_MS, FLASH_TIMEOUT_MAX_MS, flashTimeoutMs } = await import('../../plugins/_listed/dictation/server/transcribe.js')
+  assert.equal(FLASH_TIMEOUT_FLOOR_MS, 6_000)
+  assert.equal(FLASH_TIMEOUT_PER_MINUTE_MS, 12_000)
+  assert.equal(FLASH_TIMEOUT_MAX_MS, 300_000)
+  assert.equal(flashTimeoutMs(0), 6_000)
+  assert.equal(flashTimeoutMs(5 * AUDIO_BYTES_PER_MINUTE), 66_000)
+  assert.equal(flashTimeoutMs(page.RECORD_MINUTES_MAX * AUDIO_BYTES_PER_MINUTE), 186_000)
+  assert.equal(flashTimeoutMs(12 * 1024 * 1024), FLASH_TIMEOUT_MAX_MS)
 })

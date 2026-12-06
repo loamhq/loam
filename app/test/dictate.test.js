@@ -115,6 +115,14 @@ test('`%% %%` comments in the note are ignored, on one line or across several', 
   assert.deepEqual(parseTermsNote('Ada %%not this%%\n%%\nnor, these\n%%\nGrace'), ['Ada', 'Grace'])
 })
 
+test('a prose paragraph with commas and a clause over 80 chars is skipped whole so fragments do not leak', () => {
+  const note = [
+    'Intro sentence, followed by ' + 'a very long explanatory clause '.repeat(4) + ', short tail, Ada.',
+    'Grace, Hopper',
+  ].join('\n')
+  assert.deepEqual(parseTermsNote(note), ['Grace', 'Hopper'])
+})
+
 test('the vault’s terms: the host’s parsed list as it is, once each and capped, or the note whole read by its rule', () => {
   // The host that parses the note: its order, its spelling, cleaned once more.
   assert.deepEqual(vaultTerms({ terms: ['Ada', ' Grace  Hopper ', 'ada', '', 7, 'x'.repeat(81), 'Loam'], source: 'Notes/Dictation terms.md' }), ['Ada', 'Grace Hopper', 'Loam'])
@@ -139,17 +147,22 @@ test('the merged terms: the person’s list first, the seed after it, once each,
   assert.deepEqual(long, own.slice(0, VOCABULARY_MAX_TERMS))
 })
 
-test('the dictation setting is read whole and cleaned, and an unset one is the defaults', () => {
+test('the dictation setting is read whole and cleaned, migrates legacy polish values, and defaults to Clean', () => {
   const held = storage()
   const store = createStore(held)
-  assert.deepEqual(store.dictation, { mode: 'record', maxMinutes: 5, deviceId: null, polish: 'light', terms: [] })
-  store.dictation = { mode: 'browser', maxMinutes: 12, deviceId: 'mic-2', polish: 'full', terms: ['Juno', 7, ''] }
-  assert.deepEqual(JSON.parse(held.getItem('loam-ui.dictation')), { mode: 'browser', maxMinutes: 12, deviceId: 'mic-2', polish: 'full', terms: ['Juno'] })
-  held.setItem('loam-ui.dictation', JSON.stringify({ mode: 'shout', maxMinutes: 600, deviceId: '', polish: 'max', termsShown: true }))
-  assert.deepEqual(createStore(held).dictation, { mode: 'record', maxMinutes: 15, deviceId: null, polish: 'light', terms: [] })
-  // A setting from before Polish is Light, the default.
+  assert.deepEqual(store.dictation, { mode: 'record', maxMinutes: 5, deviceId: null, style: 'clean', terms: [] })
+  store.dictation = { mode: 'browser', maxMinutes: 12, deviceId: 'mic-2', style: 'rewrite', terms: ['Juno', 7, ''] }
+  assert.deepEqual(JSON.parse(held.getItem('loam-ui.dictation')), { mode: 'browser', maxMinutes: 12, deviceId: 'mic-2', style: 'rewrite', terms: ['Juno'] })
+  held.setItem('loam-ui.dictation', JSON.stringify({ mode: 'shout', maxMinutes: 600, deviceId: '', style: 'max', termsShown: true }))
+  assert.deepEqual(createStore(held).dictation, { mode: 'record', maxMinutes: 15, deviceId: null, style: 'clean', terms: [] })
+  // Legacy Polish values migrate on read: off -> said, light -> clean, full -> rewrite.
+  for (const [old, expected] of [['off', 'said'], ['light', 'clean'], ['full', 'rewrite']]) {
+    held.setItem('loam-ui.dictation', JSON.stringify({ mode: 'record', maxMinutes: 5, deviceId: null, polish: old, terms: [] }))
+    assert.equal(createStore(held).dictation.style, expected, old)
+  }
+  // A setting with neither style nor polish defaults to Clean.
   held.setItem('loam-ui.dictation', JSON.stringify({ mode: 'record', maxMinutes: 5, deviceId: null, terms: [] }))
-  assert.equal(createStore(held).dictation.polish, 'light')
+  assert.equal(createStore(held).dictation.style, 'clean')
   held.setItem('loam-ui.dictation', '{not json')
   assert.equal(createStore(held).dictation.mode, 'record')
 })
@@ -390,29 +403,34 @@ termsServer.listen(0, '127.0.0.1')
 await once(termsServer, 'listening')
 const termsAsked = () => termsSeen.length
 
-// Gemini, answering from a queue this file fills. A polish request — the one
-// with a system instruction — is kept apart, in `polishes`, and answered from
-// `polishAnswers` or else with the transcript it was sent, unchanged, which
-// the guard lets through: every other test here runs at the default Light and
-// sees its words land as they were transcribed.
+// Gemini, answering from queues: primary one-pass Flash calls go in `heard`
+// (`answers`), and fallback `gemini-3.5-transcribe` calls go in `fallbacks`
+// (`fallbackAnswers`, defaulting to repeating the last Flash error/empty when
+// a test tests total failure or silence).
 const answers = []
 const heard = []
-const polishes = []
-const polishAnswers = []
+const fallbacks = []
+const fallbackAnswers = []
+let lastFlashAnswer = [500, { error: { message: 'no answer queued' } }]
+function promptTerms(asked) {
+  const m = /Names and terms the speaker uses[^:]*:\n([\s\S]*?)\n\nAnswer with the text only/.exec(asked?.system_instruction ?? '')
+  return m ? m[1].split('\n') : []
+}
 const gemini = http.createServer(async (req, res) => {
   const chunks = []
   for await (const c of req) chunks.push(c)
   const asked = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  if (asked.system_instruction) {
-    polishes.push(asked)
-    const sent = /<transcript>\n([\s\S]*)\n<\/transcript>$/.exec(asked.input)[1]
-    const [status, answer] = polishAnswers.shift() ?? words(sent)
-    return json(res, answer, status)
+  if (asked.model === 'gemini-3.5-transcribe') {
+    fallbacks.push(asked)
+    const [status, body] = fallbackAnswers.shift() ?? lastFlashAnswer
+    return json(res, body, status)
   }
   heard.push(asked)
   // Held while a test looks at the take being cleaned; `release()` lets it go.
   await gate
-  const [status, body] = answers.shift() ?? [500, { error: { message: 'no answer queued' } }]
+  const next = answers.shift() ?? [500, { error: { message: 'no answer queued' } }]
+  lastFlashAnswer = next
+  const [status, body] = next
   json(res, body, status)
 })
 gemini.listen(0, '127.0.0.1')
@@ -723,14 +741,15 @@ test('a take is drawn in the field: the clock, the bars, ✕ and ✓, and the ro
   await until(() => heard.length === 1)
   assert.equal(field().value, 'Draft so far', 'the field changed before the words came back')
 
-  // What went to Gemini: the audio as it was recorded, biased towards who and
-  // what this chat is about.
+  // What went to Gemini: one pass on Flash with the audio and the chat's terms.
   const sent = heard.at(-1)
-  assert.equal(sent.input[0].mime_type, 'audio/webm')
-  assert.deepEqual(Buffer.from(sent.input[0].data, 'base64'), Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 7, 7, 7]))
-  const terms = sent.generation_config.transcription_config.custom_vocabulary
+  assert.equal(sent.model, 'gemini-3.8-flash')
+  assert.equal(sent.store, false)
+  assert.equal(sent.input[0].content[0].mime_type, 'audio/webm')
+  assert.deepEqual(Buffer.from(sent.input[0].content[0].data, 'base64'), Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 7, 7, 7]))
+  const terms = promptTerms(sent)
   for (const term of ['Juno', 'Loam', 'MuseBot', 'Sable']) assert.ok(terms.includes(term), `${term} was not among the terms: ${terms}`)
-  assert.equal(sent.generation_config.transcription_config.mode, 'smart')
+  assert.match(sent.system_instruction, /actually never mind/i)
 
   // Landed: the field is a field again, with the words in it after what was
   // typed, and nothing else on the screen — no card, no second action.
@@ -1311,7 +1330,7 @@ async function closeSettings() {
 
 test('the Dictation page: the longest take is a stepper, and the next take runs to it', async () => {
   await openDictation()
-  assert.deepEqual(cards().map((c) => text(find(c, 'kicker'))), ['Mode', 'Polish', 'Longest recording', 'Microphone', 'Names and terms'])
+  assert.deepEqual(cards().map((c) => text(find(c, 'kicker'))), ['Mode', 'Style', 'Longest recording', 'Microphone', 'Names and terms'])
   const value = () => text(find(card('Longest recording'), 'stepvalue'))
   const step = (title) => all(card('Longest recording'), 'stepbtn').find((b) => b.getAttribute('title') === title)
   assert.equal(value(), '5 min')
@@ -1347,62 +1366,63 @@ test('the Dictation page: the longest take is a stepper, and the next take runs 
   skew = 0
 })
 
-test('the Polish setting round-trips through the page: Light by default, Full and Off chosen, each sent with the take', async () => {
+test('the Style setting round-trips through the page: Clean by default, Rewrite and As I said it chosen, one Flash pass each', async () => {
   await openDictation()
-  const polishCard = () => card('Polish')
-  const level = () => all(polishCard(), 'segmented')[0].childNodes.find((b) => b.getAttribute('aria-pressed') === 'true')
-  const press = (label) => all(polishCard(), 'segmented')[0].childNodes.find((b) => text(b) === label).fire('click')
-  assert.deepEqual(all(polishCard(), 'segmented')[0].childNodes.map((b) => text(b)), ['Off', 'Light', 'Full'])
-  assert.equal(text(level()), 'Light')
-  assert.match(text(polishCard()), /Tidy grammar and names/)
-  press('Full')
-  await until(() => held()?.polish === 'full')
-  await until(() => text(level()) === 'Full')
-  assert.match(text(polishCard()), /sentences, paragraphs and lists/)
+  const styleCard = () => card('Style')
+  const level = () => all(styleCard(), 'segmented')[0].childNodes.find((b) => b.getAttribute('aria-pressed') === 'true')
+  const press = (label) => all(styleCard(), 'segmented')[0].childNodes.find((b) => text(b) === label).fire('click')
+  assert.deepEqual(all(styleCard(), 'segmented')[0].childNodes.map((b) => text(b)), ['As I said it', 'Clean', 'Rewrite'])
+  assert.equal(text(level()), 'Clean')
+  assert.match(text(styleCard()), /Drops fillers, repeats and false starts/)
+  press('Rewrite')
+  await until(() => held()?.style === 'rewrite')
+  await until(() => text(level()) === 'Rewrite')
+  assert.match(text(styleCard()), /paragraphs and lists/)
   await closeSettings()
 
-  // Full: the polish call carries Full's prompt and the take's terms.
-  const before = polishes.length
-  await oneTake('Full is chosen.')
-  assert.equal(polishes.length, before + 1)
-  assert.match(polishes.at(-1).system_instruction, /Markdown list/)
-  assert.equal(polishes.at(-1).model, 'gemini-3.5-flash-lite')
-  assert.match(polishes.at(-1).input, /<terms>\n[\s\S]*Juno[\s\S]*\n<\/terms>/)
+  // Rewrite: single Flash call carries Rewrite's prompt and the take's terms.
+  const fbBefore = fallbacks.length
+  await oneTake('Rewrite is chosen.')
+  assert.equal(fallbacks.length, fbBefore, 'no fallback on normal take')
+  assert.equal(heard.at(-1).model, 'gemini-3.8-flash')
+  assert.match(heard.at(-1).system_instruction, /Markdown list/)
+  assert.ok(promptTerms(heard.at(-1)).includes('Juno'))
 
-  // Off: nothing is polished, and the words land as heard.
+  // As I said it: single Flash call keeps repeats, false starts and self-corrections.
   await openDictation()
-  press('Off')
-  await until(() => held()?.polish === 'off')
+  press('As I said it')
+  await until(() => held()?.style === 'said')
   await closeSettings()
-  const offAt = polishes.length
-  await oneTake('Off is chosen.')
-  assert.equal(polishes.length, offAt, 'a take at Off was polished')
+  await oneTake('As I said it is chosen.')
+  assert.equal(fallbacks.length, fbBefore)
+  assert.match(heard.at(-1).system_instruction, /repeated words, false starts and self-corrections/)
 
   await openDictation()
-  press('Light')
-  await until(() => held()?.polish === 'light')
+  press('Clean')
+  await until(() => held()?.style === 'clean')
   await closeSettings()
 })
 
-test('a polish that fails its check still lands the words as heard, and the quiet line says why', async () => {
-  // A preface: the model spoke to the speaker rather than polishing. On a take
-  // this short it is the word count that catches it first.
-  polishAnswers.push(words('Here’s the polished transcript:\n\nThe deploy is done.'))
-  answers.push(words('the deploy is done'))
+test('when Flash replies as a chatbot, fallback lands verbatim words and shows a quiet notice', async () => {
+  const fbBefore = fallbacks.length
+  answers.push(words('Here’s the polished transcript:\n\nThe deploy is done.'))
+  fallbackAnswers.push(words('the deploy is done'))
   mic().fire('click')
   await until(() => FakeRecorder.last?.state === 'recording' && keep())
   keep().fire('click')
   await until(() => !take() && field().value !== '')
   assert.equal(field().value, 'the deploy is done')
+  assert.equal(fallbacks.length, fbBefore + 1)
+  assert.equal(fallbacks.at(-1).generation_config.transcription_config.mode, 'verbatim')
+  assert.deepEqual(fallbacks.at(-1).generation_config.transcription_config.language_codes, ['en-GB'])
   await until(() => notice())
-  assert.equal(text(notice()), 'Polish did not run: the answer had 8 words for 4 spoken')
+  assert.equal(text(notice()), 'Used a simpler transcription.')
   assert.equal(find(notice(), 'noticerow-act'), null, 'a fallback offered something to do')
   field().value = ''
   field().fire('input')
 
-  // A polish that ran lands its words and says nothing.
-  polishAnswers.push(words('The deploy is done.'))
-  answers.push(words('the deploy is done'))
+  // A normal Flash take lands its words and shows no notice.
+  answers.push(words('The deploy is done.'))
   mic().fire('click')
   await until(() => FakeRecorder.last?.state === 'recording' && keep())
   keep().fire('click')
@@ -1466,6 +1486,8 @@ async function takesSent(run) {
         headers: { ...(options.headers ?? {}) },
         audio: form?.get('audio') ?? null,
         terms: form ? JSON.parse(form.get('terms')) : null,
+        style: form?.get('style') ?? null,
+        language: form?.get('language') ?? null,
       })
     }
     return realFetch(url, options)
@@ -1489,7 +1511,7 @@ async function oneTake(said) {
   assert.equal(composed.value, said)
   composed.value = ''
   composed.fire('input')
-  return heard.at(-1).generation_config.transcription_config.custom_vocabulary
+  return promptTerms(heard.at(-1))
 }
 
 const PARSED = ['Ada', 'Grace', 'Hopper', 'Lovelace', 'PiperBot', 'Kestrel', 'Wispr Flow', 'Tessellate', 'Obsidian', 'Loam', 'C# notes']
@@ -1704,8 +1726,8 @@ test('Live makes the next press the browser’s recogniser, and Record and clean
 
   await openDictation()
   modes()[0].fire('click')
-  await until(() => held().mode === 'record' && card('Polish'))
-  assert.deepEqual(cards().map(c => text(find(c, 'kicker'))), ['Mode', 'Polish', 'Longest recording', 'Microphone', 'Names and terms'])
+  await until(() => held().mode === 'record' && card('Style'))
+  assert.deepEqual(cards().map(c => text(find(c, 'kicker'))), ['Mode', 'Style', 'Longest recording', 'Microphone', 'Names and terms'])
   assert.deepEqual(held(), recordingChoices)
   await closeSettings()
   mic().fire('click')

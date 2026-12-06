@@ -30,16 +30,22 @@ test('one recording stays with its selected provider, including polish and refus
       assert.equal(body.store, false)
       return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text: 'The garden grows.' }] }] })
     } })
-  const take = { audio: Buffer.from('example'), contentType: 'audio/webm', vocabulary: ['garden','<term>'], polish: 'light', expectedProvider: 'openai' }
+  const take = { audio: Buffer.from('example'), contentType: 'audio/webm', vocabulary: ['garden','<term>'], style: 'clean', expectedProvider: 'openai' }
   assert.equal(await t.provider(), 'google')
   assert.equal((await t.transcribe(take)).status, 409)
   google = ''
   assert.equal(await t.provider(), 'openai')
   assert.equal((await t.transcribe(take)).body.text, 'The garden grows.')
+  // As I said it (`said`) skips the OpenAI text pass completely.
+  const saidOut = await t.transcribe({ ...take, style: 'said' })
+  assert.equal(saidOut.status, 200)
+  assert.equal(saidOut.body.text, 'the garden grows')
+  assert.equal(saidOut.body.style, 'said')
+  assert.equal(requests.length, 3)
   refuse = true
   const stopped = await t.transcribe(take)
   assert.equal(stopped.status, 429); assert.match(stopped.body.error, /OpenAI/)
-  assert.equal(requests.length, 3)
+  assert.equal(requests.length, 4)
   openai = ''
   assert.equal(await t.provider(), 'browser')
 })

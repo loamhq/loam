@@ -1,5 +1,5 @@
 import { openAIText } from './openai-text.js'
-import { PolishError, polishPrompt, polishInput, POLISH_WAIT_MS } from './polish.js'
+import { PolishError, textPrompt, polishInput, POLISH_WAIT_MS } from './polish.js'
 
 export const MODEL = 'gpt-transcribe'
 
@@ -18,11 +18,11 @@ export async function transcribeOpenAI({ audio, mimeType, terms, key, timeout, f
 }
 
 export function openAIPolisher(key, fetchImpl) {
-  return { async polish(transcript, level, terms) {
+  return { async polish(transcript, style, terms) {
     try {
-      return await openAIText({ key, fetchImpl, instructions: polishPrompt(level), input: polishInput(transcript, terms), signal: AbortSignal.timeout(POLISH_WAIT_MS) })
+      return await openAIText({ key, fetchImpl, instructions: textPrompt(style), input: polishInput(transcript, terms), signal: AbortSignal.timeout(POLISH_WAIT_MS) })
     } catch (error) {
-      throw new PolishError(error.message.startsWith('OpenAI') ? error.message : 'OpenAI did not answer the polish request.')
+      throw new PolishError(error.message.startsWith('OpenAI') ? error.message : 'OpenAI did not answer the cleanup request.')
     }
   } }
 }

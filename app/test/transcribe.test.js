@@ -1,8 +1,8 @@
 // Dictation's server half, against a Gemini that is only a recording. No
 // microphone, no audio that means anything, no key that spends anything and no
-// network beyond loopback: the bytes are a few made-up ones, and what is
-// proved is what this app sends Gemini, what it hands the page back, and that
-// every way it can go wrong is a sentence and not a crash.
+// network beyond loopback: what is proved is what this plugin sends Gemini
+// (one-pass Flash primary, verbatim fallback), what it hands the page back,
+// and that every failure is a sentence and not a crash.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,20 +11,26 @@ import { once } from 'node:events'
 
 import { createApp } from '../src/server.js'
 import { readConfig } from './key-fixture.js'
-import { TRANSCRIBE_MAX_BYTES, TRANSCRIBE_MODEL, VOCABULARY_MAX_TERMS, cleanVocabulary, geminiType } from '../../plugins/_listed/dictation/server/transcribe.js'
+import {
+  FLASH_MODEL,
+  TRANSCRIBE_MAX_BYTES,
+  TRANSCRIBE_MODEL,
+  VOCABULARY_MAX_TERMS,
+  cleanLanguage,
+  cleanVocabulary,
+  geminiType,
+} from '../../plugins/_listed/dictation/server/transcribe.js'
 import { dictationApp } from './audio-servers.mjs'
 import { shut, logInto } from './harness.js'
 
 const KEY = 'test-gemini-key-not-a-real-one'
 
-// What a completed interaction looks like, per the Interactions API: the
-// model's words in a `model_output` step. The `user_input` step is here
-// because the API may hand the input back, and it must not be read as words.
 const said = (text) => ({
   id: 'interactions/fake',
   status: 'completed',
   steps: [
     { type: 'user_input', content: [{ type: 'audio', mime_type: 'audio/webm' }] },
+    { type: 'thought' },
     { type: 'model_output', content: [{ type: 'text', text }] },
   ],
 })
@@ -46,14 +52,10 @@ async function fakeGemini(answer = () => [200, said('Hello Ada, the deploy is do
   return { server, seen, url: `http://127.0.0.1:${server.address().port}` }
 }
 
-// Dictation's own server (plugins/_listed/dictation/server/), on a port of
-// its own: the gateway takes `/x/dictation` off, so the take goes to
-// `/transcribe`.
 async function appWith(env) {
   return dictationApp(env)
 }
 
-// Loam's own app server, for what is the app's and not the plugin's.
 async function coreWith(env) {
   const lines = []
   const { server } = createApp({ config: readConfig(env), log: logInto(lines) })
@@ -74,34 +76,33 @@ async function rig(t, answer) {
 
 const AUDIO = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4, 5, 6])
 
-function post(app, { body = AUDIO, type = 'audio/webm;codecs=opus', vocabulary } = {}) {
+function post(app, { body = AUDIO, type = 'audio/webm;codecs=opus', vocabulary, style, language } = {}) {
   const headers = { 'content-type': type }
   if (vocabulary !== undefined) {
     headers['x-vocabulary'] = typeof vocabulary === 'string' ? vocabulary : encodeURIComponent(JSON.stringify(vocabulary))
   }
+  if (style !== undefined) headers['x-dictation-style'] = style
+  if (language !== undefined) headers['x-dictation-language'] = language
   return fetch(`${app.url}/transcribe`, { method: 'POST', headers, body })
 }
 
-test('a take goes to Gemini inline, in smart mode, with the terms it is biased towards', async (t) => {
+test('a take goes to Gemini Flash inline in one pass with the style prompt and terms', async (t) => {
   const { gemini, app } = await rig(t)
   const res = await post(app, { vocabulary: ['Ada', 'Loam', '  Ada ', 42, ''] })
   assert.equal(res.status, 200)
   const out = await res.json()
-  assert.deepEqual(out, { text: 'Hello Ada, the deploy is done.', biased: true, model: TRANSCRIBE_MODEL })
+  assert.deepEqual(out, { text: 'Hello Ada, the deploy is done.', biased: true, model: FLASH_MODEL, style: 'clean' })
 
   assert.equal(gemini.seen.length, 1)
   const [call] = gemini.seen
   assert.equal(call.method, 'POST')
   assert.equal(call.path, '/v1beta/interactions')
   assert.equal(call.key, KEY, 'the key went out in the header Gemini reads')
-  assert.equal(call.body.model, 'gemini-3.5-transcribe')
-  assert.deepEqual(call.body.input, [{ type: 'audio', mime_type: 'audio/webm', data: AUDIO.toString('base64') }])
-  // Smart mode is the cleanup, and it is the only instruction: no prompt, no
-  // system instruction, nothing that would licence a rewrite.
-  assert.deepEqual(call.body.generation_config, {
-    transcription_config: { mode: 'smart', custom_vocabulary: ['Ada', 'Loam'] },
-  })
-  assert.equal('system_instruction' in call.body, false)
+  assert.equal(call.body.model, FLASH_MODEL)
+  assert.equal(call.body.store, false)
+  assert.deepEqual(call.body.input, [{ type: 'user_input', content: [{ type: 'audio', mime_type: 'audio/webm', data: AUDIO.toString('base64') }] }])
+  assert.match(call.body.system_instruction, /Ada\nLoam/)
+  assert.doesNotMatch(call.body.system_instruction, /Ada\nLoam\nAda/)
 })
 
 test('the key never reaches the browser', async (t) => {
@@ -112,34 +113,41 @@ test('the key never reaches the browser', async (t) => {
   for (const [name, value] of res.headers) assert.doesNotMatch(String(value), new RegExp(KEY), `header ${name}`)
 })
 
-test('no terms is no custom_vocabulary key at all, and a malformed header is no terms', async (t) => {
+test('no terms omits the names list from the prompt, and a malformed header is no terms', async (t) => {
   const { gemini, app } = await rig(t)
   assert.equal((await post(app)).status, 200)
   assert.equal((await post(app, { vocabulary: '%E0%A4%A' })).status, 200)
   assert.equal((await post(app, { vocabulary: encodeURIComponent('{"not":"a list"}') })).status, 200)
   for (const call of gemini.seen) {
-    assert.deepEqual(call.body.generation_config.transcription_config, { mode: 'smart' })
+    assert.doesNotMatch(call.body.system_instruction, /Names and terms the speaker uses/)
   }
   const res = await post(app)
   assert.equal((await res.json()).biased, false)
 })
 
-test('should Gemini refuse the terms beside smart mode, the cleanup is kept and the take sent again', async (t) => {
-  const { gemini, app } = await rig(t, (call) =>
-    call.body.generation_config.transcription_config.custom_vocabulary
-      ? [400, { error: { code: 400, message: 'custom_vocabulary is not supported with mode smart' } }]
-      : [200, said('Plain words.')],
-  )
-  const res = await post(app, { vocabulary: ['Ada'] })
+test('when Flash fails, fallback uses verbatim mode and retries without vocabulary or language if rejected', async (t) => {
+  const { gemini, app } = await rig(t, (call) => {
+    if (call.body.model === FLASH_MODEL) return [500, { error: { code: 500, message: 'Flash busy' } }]
+    const tc = call.body.generation_config.transcription_config
+    assert.equal(tc.mode, 'verbatim')
+    if (tc.custom_vocabulary) return [400, { error: { code: 400, message: 'custom_vocabulary invalid' } }]
+    if (tc.language_codes) return [400, { error: { code: 400, message: 'unsupported language code' } }]
+    return [200, said('Plain words.')]
+  })
+  const res = await post(app, { vocabulary: ['Ada'], language: 'xx-ZZ' })
   assert.equal(res.status, 200)
-  assert.deepEqual(await res.json(), { text: 'Plain words.', biased: false, model: TRANSCRIBE_MODEL })
-  assert.equal(gemini.seen.length, 2)
-  assert.deepEqual(gemini.seen[1].body.generation_config.transcription_config, { mode: 'smart' })
+  const out = await res.json()
+  assert.deepEqual(out, {
+    text: 'Plain words.',
+    biased: false,
+    model: TRANSCRIBE_MODEL,
+    style: 'clean',
+    fallback: { why: 'Gemini answered with an error (500)' },
+  })
+  assert.equal(gemini.seen.length, 4)
+  assert.deepEqual(gemini.seen[3].body.generation_config.transcription_config, { mode: 'verbatim' })
 })
 
-// What the page sends since 2026-09-30: a form, the audio and the terms side
-// by side in the body, so a whole note's worth of terms fits where the header's
-// 6000 bytes held about 380.
 function postForm(app, { audio = AUDIO, type = 'audio/webm;codecs=opus', terms, fields = null } = {}) {
   const form = new FormData()
   if (audio !== null) form.append('audio', new Blob([audio], { type }), 'take')
@@ -148,24 +156,21 @@ function postForm(app, { audio = AUDIO, type = 'audio/webm;codecs=opus', terms, 
   return fetch(`${app.url}/transcribe`, { method: 'POST', body: form })
 }
 
-test('the terms can ride in the body: a form with the audio and a list, all thousand of them', async (t) => {
+test('the terms ride in the multipart body with no header cap, past 1,000 terms in the Flash prompt', async (t) => {
   const { gemini, app } = await rig(t)
   const thousand = Array.from({ length: VOCABULARY_MAX_TERMS }, (_, i) => `Name${String(i).padStart(4, '0')}`)
-  // Far past what the header could carry.
   assert.ok(encodeURIComponent(JSON.stringify(thousand)).length > 6000)
   const res = await postForm(app, { terms: ['Ada', 'Grace', 'Hopper', ' Ada ', 7, ...thousand] })
   assert.equal(res.status, 200)
-  assert.deepEqual(await res.json(), { text: 'Hello Ada, the deploy is done.', biased: true, model: TRANSCRIBE_MODEL })
+  assert.deepEqual(await res.json(), { text: 'Hello Ada, the deploy is done.', biased: true, model: FLASH_MODEL, style: 'clean' })
 
   assert.equal(gemini.seen.length, 1)
   const { body } = gemini.seen[0]
-  assert.deepEqual(body.input, [{ type: 'audio', mime_type: 'audio/webm', data: AUDIO.toString('base64') }])
-  const sent = body.generation_config.transcription_config
-  assert.equal(sent.mode, 'smart')
-  assert.deepEqual(sent.custom_vocabulary.slice(0, 4), ['Ada', 'Grace', 'Hopper', 'Name0000'])
-  assert.equal(sent.custom_vocabulary.length, VOCABULARY_MAX_TERMS)
+  assert.equal(body.model, FLASH_MODEL)
+  assert.match(body.system_instruction, /Ada\nGrace\nHopper\nName0000/)
+  assert.match(body.system_instruction, /Name0999/)
   const line = app.lines.find((l) => l.event === 'transcribe')
-  assert.equal(line.terms, VOCABULARY_MAX_TERMS)
+  assert.equal(line.terms, VOCABULARY_MAX_TERMS + 3)
   assert.equal(line.mime, 'audio/webm;codecs=opus', 'the log named the envelope rather than the audio')
   assert.doesNotMatch(JSON.stringify(app.lines), /Hopper/, 'a term reached the log')
 })
@@ -183,7 +188,7 @@ test('a form with no audio part is a 400, and terms that are not a list are no t
     res = await postForm(app, { terms })
     assert.equal(res.status, 200, String(terms))
   }
-  for (const call of gemini.seen) assert.deepEqual(call.body.generation_config.transcription_config, { mode: 'smart' })
+  for (const call of gemini.seen) assert.doesNotMatch(call.body.system_instruction, /Names and terms the speaker uses/)
 })
 
 test('a form keeps the audio’s own refusals: over the cap is 413, a video is 415', async (t) => {
@@ -236,11 +241,15 @@ test('a take exactly at the cap is taken', async (t) => {
   assert.equal(gemini.seen.length, 1)
 })
 
-test('Gemini refusing, failing, hearing nothing or being gone is a sentence, not a crash', async (t) => {
+test('when both Flash and verbatim fallback refuse, fail, or hear nothing, a sentence is returned without crashing', async (t) => {
   const answers = [
     [429, { error: { code: 429, message: 'Resource has been exhausted' } }],
+    [429, { error: { code: 429, message: 'Resource has been exhausted' } }],
+    [500, { error: { code: 500, message: 'Internal error' } }],
     [500, { error: { code: 500, message: 'Internal error' } }],
     [200, { status: 'failed', steps: [] }],
+    [200, { status: 'failed', steps: [] }],
+    [200, said('   ')],
     [200, said('   ')],
   ]
   const { app } = await rig(t, (call, n) => answers[n - 1])
@@ -261,7 +270,6 @@ test('Gemini refusing, failing, hearing nothing or being gone is a sentence, not
   assert.equal(res.status, 422)
   assert.match((await res.json()).error, /no words/)
 
-  // And the app still serves after all four.
   assert.equal((await fetch(`${app.url}/up`)).status, 200)
 })
 
@@ -285,20 +293,25 @@ test('the recorder’s container is named the way Gemini names it', () => {
   assert.equal(geminiType(undefined), null)
 })
 
+test('cleanLanguage extracts a valid BCP-47 tag and drops junk', () => {
+  assert.equal(cleanLanguage('en-US'), 'en-US')
+  assert.equal(cleanLanguage('en_GB,en;q=0.9'), 'en-GB')
+  assert.equal(cleanLanguage('fr'), 'fr')
+  assert.equal(cleanLanguage('zh-Hans-CN'), 'zh-Hans-CN')
+  for (const bad of [undefined, null, '', 'not a lang!', 'a', '1234', 'x'.repeat(40)]) {
+    assert.equal(cleanLanguage(bad), null, String(bad))
+  }
+})
+
 test('the terms are capped, deduplicated and kept to names', () => {
   const many = Array.from({ length: 1200 }, (_, i) => `term${i}`)
   assert.equal(cleanVocabulary(many).length, VOCABULARY_MAX_TERMS)
+  assert.equal(cleanVocabulary(many, Infinity).length, 1200)
   assert.deepEqual(cleanVocabulary(['Ada', 'ada', 'x'.repeat(81), 'Two  words']), ['Ada', 'Two words'])
   assert.deepEqual(cleanVocabulary('Ada'), [])
 })
 
 // ------------------------------------------------ the retired doors
-//
-// From 2026-09-28 to 10-01 the Obsidian plugin dictated through a token door
-// here, `POST /api/dictate`, with its settings at `GET /api/dictation-setup`;
-// and until 0.2.12 the app itself transcribed at `/api/transcribe`. Each is a
-// route the app does not know now, whatever the environment says: dictation
-// is the Dictation plugin's own server's (test/audio-routes-gone.test.js).
 
 test('the retired doors: /api/dictate, /api/dictation-setup and /api/transcribe are unknown to the app', async (t) => {
   const gemini = await fakeGemini()
@@ -327,8 +340,6 @@ test('a path with a dot segment is refused before it is normalised into another 
   const app = await coreWith({})
   t.after(() => shut(app.server))
   const { port } = new URL(app.url)
-  // `fetch` normalises a path before it sends it; a raw request does not,
-  // which is what a request that has come past a proxy may be.
   for (const path of ['/api/transcribe/../health', '/api/transcribe/%2e%2e/health', '/api/x/./../health', '/./up']) {
     for (const method of ['GET', 'POST']) {
       const status = await new Promise((resolve, reject) => {
