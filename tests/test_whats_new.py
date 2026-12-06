@@ -70,24 +70,81 @@ check("0.2.51 major items include title, summary, where, image, show_me, and ask
       app_51 is not None
       and app_51["major"][0]["title"] == "Interactive cards right in chat"
       and app_51["major"][0]["image"] == "0.2.51-cards.png"
-      and app_51["major"][0]["show_me"] == "settings:notifications"
+      and app_51["major"][0]["show_me"] is None
       and bool(app_51["major"][0]["ask"])
       and app_51["major"][1]["title"] == "Choose how hard an agent thinks"
       and app_51["major"][1]["image"] == "0.2.51-thinking.png"
       and app_51["major"][1]["show_me"] == "chat:new",
       app_51["major"] if app_51 else None)
 
-# 3. Every release from 0.2.45 through 0.2.51 has a valid In the app section and valid images
-for ver in ("0.2.45", "0.2.46", "0.2.47", "0.2.48", "0.2.49", "0.2.50", "0.2.51"):
+# 2b. Parse real 0.2.52.md In the app section (working messages has Ask only, no dead-end Show me)
+raw_52 = (AGENTS / "docs" / "releases" / "0.2.52.md").read_text(encoding="utf-8")
+app_52 = rn.parse_app_notes(raw_52, images_dir=AGENTS / "docs" / "releases" / "images")
+check("0.2.52 In the app parses 2 major and 5 small items without chat:new dead end",
+      app_52 is not None
+      and len(app_52["major"]) == 2
+      and len(app_52["small"]) == 5
+      and app_52["major"][0]["show_me"] is None
+      and bool(app_52["major"][0]["ask"])
+      and app_52["major"][1]["title"] == "See everything an agent says while it works"
+      and app_52["major"][1]["show_me"] is None
+      and bool(app_52["major"][1]["ask"]),
+      app_52["major"] if app_52 else None)
+
+# 3. Every release from 0.2.45 through 0.2.52 has a valid In the app section, images, and show_me targets
+EXPECTED_SHOW_ME = {
+    "0.2.45": ["settings:connections", "files"],
+    "0.2.46": ["settings:notifications"],
+    "0.2.47": ["settings:account", "settings:notifications", None],
+    "0.2.48": ["files"],
+    "0.2.49": [],
+    "0.2.50": [],
+    "0.2.51": [None, "chat:new"],
+    "0.2.52": [None, None],
+}
+for ver in ("0.2.45", "0.2.46", "0.2.47", "0.2.48", "0.2.49", "0.2.50", "0.2.51", "0.2.52"):
     text_v = (AGENTS / "docs" / "releases" / f"{ver}.md").read_text(encoding="utf-8")
     parsed_v = rn.parse_app_notes(text_v, images_dir=AGENTS / "docs" / "releases" / "images")
     check(f"{ver} has a valid In the app section", parsed_v is not None, ver)
     if parsed_v:
+        got_show_me = [item.get("show_me") for item in parsed_v["major"]]
+        check(f"{ver} show_me targets match audited destinations",
+              got_show_me == EXPECTED_SHOW_ME[ver],
+              {"got": got_show_me, "expected": EXPECTED_SHOW_ME[ver]})
         for item in parsed_v["major"]:
             if item.get("image"):
                 resolved = rn.resolve_image(AGENTS, item["image"])
                 check(f"{ver} image {item['image']} resolves on disk",
                       resolved is not None and resolved[1] == "image/png", resolved)
+
+# 3b. show_me validation accepts supported targets (including files:vault) and drops invalid ones
+sample_targets = """# Loam 9.9.9
+
+## In the app
+
+### Major
+
+#### Files vault target
+Direct vault folder.
+- **Show me:** files:vault
+
+#### Files spaces target
+Agent files root.
+- **Show me:** files:spaces
+
+#### Bad files target
+Should drop traversal target.
+- **Show me:** files:../etc
+
+#### Bad scheme target
+Should drop javascript target.
+- **Show me:** javascript:alert(1)
+"""
+parsed_targets = rn.parse_app_notes(sample_targets)
+check("parse_app_notes accepts files:vault / files:spaces and rejects invalid show_me targets",
+      parsed_targets is not None
+      and [m["show_me"] for m in parsed_targets["major"]] == ["files:vault", "files:spaces", None, None],
+      parsed_targets)
 
 # 4. resolve_image blocks path traversal and unsupported file types
 check("resolve_image rejects traversal and non-images",

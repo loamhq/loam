@@ -64,7 +64,7 @@ import { createStore, fileShortcuts, toggleFileShortcut } from './store.js'
 import { createSchedules, schedulePanel } from './schedules.js'
 import { createNotifications } from './notifications.js'
 import { createPendingCards, renderCard } from './reply-cards.js'
-import { createWhatsNew } from './whats-new.js'
+import { createWhatsNew, createWhatsNewActions } from './whats-new.js'
 import { createTheme } from './theme.js'
 import { agentLook, createAgents, providerGlyph, longAgo } from './sessions.js'
 import { connectedCount, providerRows, providerDetail, loginView, listedModelName } from './providers.js'
@@ -295,44 +295,28 @@ const pendingCards = createPendingCards({
     schedule()
   },
 })
+const whatsNewActions = createWhatsNewActions({
+  getAgents: () => state.agents.list,
+  getCatalog: () => threads.catalog?.() ?? [],
+  getAttentionPersona: () => state.attentionPersona,
+  isAgentsReady: () => state.agentsReady || Boolean(threads.st.fixture),
+  loadAgents: () => loadAgents(),
+  closeSheet: () => closeSheet(),
+  leaveModal: () => appModalHistory.leave(),
+  goSettings: section => goSettings(section),
+  openPlace: id => openPlace(id),
+  browseFiles: (root, path) => browseFiles(root, path),
+  openMarket: () => page.openMarket(),
+  createThread: (persona, options) => threads.create(persona, options),
+  schedule: () => schedule(),
+})
 const whatsNew = createWhatsNew({
   api,
   theme,
   changed: () => schedule(),
   openSettings: target => goSettings(target),
-  showMe: target => {
-    if (typeof target !== 'string') return
-    if (target.startsWith('settings:')) {
-      const section = target.slice('settings:'.length)
-      if (section) goSettings(section)
-      return
-    }
-    if (target === 'chat:new') {
-      closeSheet()
-      state.screen = 'threads'
-      threads.create(null)
-      schedule()
-      return
-    }
-    if (target === 'files' || target === 'apps') {
-      closeSheet()
-      openPlace(target)
-      schedule()
-      return
-    }
-    if (target === 'market') {
-      closeSheet()
-      page.openMarket({ back: null })
-      schedule()
-    }
-  },
-  askAgent: prompt => {
-    if (typeof prompt !== 'string' || !prompt.trim()) return
-    closeSheet()
-    state.screen = 'threads'
-    threads.create(null, { draft: prompt.trim() })
-    schedule()
-  },
+  showMe: target => whatsNewActions.showMe(target),
+  askAgent: prompt => whatsNewActions.askAgent(prompt),
 })
 const shell = Object.defineProperties({}, {
   sendKeys: { get: () => sendKeys },
@@ -1252,6 +1236,7 @@ function browseFiles(root, path, { push = true, hidden = false } = {}) {
   if (state.navigator !== 'files') openPlace('files')
   if (state.wide && state.collapsed) page.setCollapsed(false)
   const href = filesHref(root, path)
+  if (push) appModalHistory.leave()
   if (push && href !== (workspaceHistory.current('list')?.href ?? '/files')) workspaceHistory.visit('list', href)
   else if (push) workspaceHistory.front('list')
   page.files.show(root, path, { isFile: false, keepFile: true })

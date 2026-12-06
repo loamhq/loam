@@ -606,18 +606,25 @@ export function createFiles({
   }
 
   let rootsRequest = 0
+  let rootsPromise = null
   async function loadRoots() {
+    if (rootsPromise) return rootsPromise
     const ticket = ++rootsRequest
-    try {
-      const body = await api('GET', '/files/roots')
-      if (ticket !== rootsRequest) return
-      const workspaceNames = new Map(Object.entries(body?.workspace_names ?? {}))
-      st.roots = { loaded: true, items: rootsOf(body), shortcuts: shortcutsOf(body), loamFiles: loamFilesOf(body), workspaceNames, error: '' }
-    } catch (err) {
-      if (ticket !== rootsRequest) return
-      st.roots = { loaded: true, items: [], shortcuts: [], loamFiles: [], workspaceNames: new Map(), error: err.message, status: err.status }
-    }
-    schedule()
+    rootsPromise = (async () => {
+      try {
+        const body = await api('GET', '/files/roots')
+        if (ticket !== rootsRequest) return
+        const workspaceNames = new Map(Object.entries(body?.workspace_names ?? {}))
+        st.roots = { loaded: true, items: rootsOf(body), shortcuts: shortcutsOf(body), loamFiles: loamFilesOf(body), workspaceNames, error: '' }
+      } catch (err) {
+        if (ticket !== rootsRequest) return
+        st.roots = { loaded: true, items: [], shortcuts: [], loamFiles: [], workspaceNames: new Map(), error: err.message, status: err.status }
+      } finally {
+        if (ticket === rootsRequest) rootsPromise = null
+      }
+      schedule()
+    })()
+    return rootsPromise
   }
 
   let recentRequest = 0
@@ -877,7 +884,7 @@ export function createFiles({
     const from = kindIsFile ? listOf(list) : null
     const listRoot = from ?? root
     const listPath = from ? '' : kindIsFile ? parentOf(path) : path
-    if (st.root !== listRoot || st.path !== listPath || st.listing.error) {
+    if (st.root !== listRoot || st.path !== listPath || st.listing.error || st.listing.key !== `${listRoot}:${listPath}`) {
       st.root = listRoot
       st.path = listPath
       loadFolder()
