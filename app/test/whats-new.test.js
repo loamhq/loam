@@ -85,7 +85,7 @@ test('formatReleaseDate, releaseImageSrc, and renderInlineMarkdown handle inputs
 test('updateBannerGlyph builds a rendered 3D icon stage with zero inline style attributes (CSP safe)', () => {
   installDom()
   const stillStage = updateBannerGlyph(DEFAULT_UPDATE_ICON, { phase: 'still' })
-  assert.equal(DEFAULT_UPDATE_ICON.arrivalMs, 2500)
+  assert.equal(DEFAULT_UPDATE_ICON.arrivalMs, 4000)
   assert.equal(stillStage.className, 'wn-icon-stage')
   assert.equal(stillStage.getAttribute('data-update-icon'), 'default')
   assert.equal(stillStage.getAttribute('data-phase'), 'still')

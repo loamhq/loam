@@ -20,9 +20,18 @@ import bpy
 from mathutils import Euler, Matrix, Vector, noise
 
 
-ARRIVAL_FRAMES = 50  # 2.5 s at 20 fps
+ARRIVAL_FRAMES = 80  # 4.0 s at 20 fps (close-up on soil -> eased dolly-out as plant grows)
 LOOP_FRAMES = 120    # 6.0 s at 20 fps
 FPS = 20
+
+# Arrival dolly framing: start close on the dusty soil block & crumbs (no orbit, no shake,
+# fixed 74 mm lens to avoid wide-angle distortion) and pull straight back to exact loop framing.
+LOOP_CAM_LENS = 74.0
+LOOP_CAM_TARGET = (-0.06, 0.0, 0.87)
+LOOP_CAM_OFFSET = (0.0, -4.80, 2.87)     # loc = (-0.06, -4.80, 3.74), elev = 30.88 deg, d = 5.592
+ARRIVAL_CAM_TARGET_START = (0.03, 0.0, 0.29)
+ARRIVAL_CAM_DOLLY_SCALE = 0.585          # ~1.71x close-up (d = 3.27): soil fills ~83% of 180 px frame with soft unclipped contact shadow
+ARRIVAL_CLOSE_EXTRA_SAMPLES = 40         # boost samples up to args.samples + 40 on close soil frames to avoid grain
 
 # Proportions: a taller young 4-leaf plant (rounded lower cotyledons + slightly smaller,
 # gently pointed upper true leaves turned in 3D) rising from a well-grounded milk-chocolate
@@ -69,6 +78,42 @@ def smoothstep(e0, e1, x):
         return 0.0 if x < e0 else 1.0
     t = clamp((x - e0) / (e1 - e0))
     return t * t * (3.0 - 2.0 * t)
+
+
+def smootherstep(e0, e1, x):
+    """C2 quintic ease (zero velocity and zero acceleration at both ends)."""
+    if e1 == e0:
+        return 0.0 if x < e0 else 1.0
+    t = clamp((x - e0) / (e1 - e0))
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+
+def arrival_zoom_progress(u):
+    """Smooth eased dolly-out progress in [0, 1] for arrival u in [0, 1].
+    Zero velocity at both ends (50/50 smoothstep + quintic smootherstep) so the
+    camera holds close on the soil & crumbs as the first green tip breaks through,
+    then glides out continuously with the growing plant and feathers into loop framing."""
+    return 0.5 * smoothstep(0.12, 1.0, u) + 0.5 * smootherstep(0.12, 1.0, u)
+
+
+def set_camera_for_zoom(handles, zoom_p):
+    """Position camera along a pure parallel telephoto dolly (zero orbit, zero shake).
+    Uses geometric (exponential) distance interpolation for perceptually uniform zoom speed.
+    At zoom_p == 1.0, restores the exact byte-identical loop camera transform."""
+    cam = handles["cam"]
+    cam.data.lens = LOOP_CAM_LENS
+    t_end = handles["cam_target_loop"]
+    off_end = handles["cam_offset_loop"]
+    if zoom_p >= 1.0:
+        cam.location = t_end + off_end
+        cam.rotation_euler = (t_end - cam.location).to_track_quat("-Z", "Y").to_euler()
+        return
+    t_start = Vector(ARRIVAL_CAM_TARGET_START)
+    # Geometric distance interpolation so perceived scale changes smoothly
+    scale = ARRIVAL_CAM_DOLLY_SCALE ** (1.0 - zoom_p)
+    target = t_start.lerp(t_end, zoom_p)
+    cam.location = target + off_end * scale
+    cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
 
 
 def ease_out_cubic(t):
@@ -1470,12 +1515,13 @@ def build_scene():
     # Framed so the taller plant + smaller soil base fill the 180 px frame generously
     # with clean margin left/right/top for the 2x wider sway and upward light-reach beat.
     cam_data = bpy.data.cameras.new("Camera")
-    cam_data.lens = 74.0
+    cam_data.lens = LOOP_CAM_LENS
     cam_data.sensor_width = 36.0
     cam = bpy.data.objects.new("Camera", cam_data)
     bpy.context.collection.objects.link(cam)
-    cam_target = Vector((-0.06, 0.0, 0.87))
-    cam.location = Vector((-0.06, -4.80, 3.74))
+    cam_target = Vector(LOOP_CAM_TARGET)
+    cam_offset = Vector(LOOP_CAM_OFFSET)
+    cam.location = cam_target + cam_offset
     cam.rotation_euler = (cam_target - cam.location).to_track_quat("-Z", "Y").to_euler()
     scene.camera = cam
 
@@ -1535,6 +1581,9 @@ def build_scene():
 
     return {
         "scene": scene,
+        "cam": cam,
+        "cam_target_loop": cam_target.copy(),
+        "cam_offset_loop": cam_offset.copy(),
         "rig": rig,
         "base_yaw": base_yaw,
         "crumbs": crumbs,
@@ -1556,6 +1605,9 @@ def apply_loop_pose(handles, t):
     t_mod = t % 1.0
     theta = 2.0 * math.pi * t_mod
     one_minus_cos = 0.5 * (1.0 - math.cos(theta))  # 0 at t=0, 1 at t=0.5, 0 at t=1
+
+    # Hold exact fixed loop framing across the entire 6.0 s loop
+    set_camera_for_zoom(handles, 1.0)
 
     # Keep the grounded soil base calm so the plant's stem and tiered leaves lead
     rig = handles["rig"]
@@ -1654,37 +1706,42 @@ def apply_loop_pose(handles, t):
 
 
 def apply_arrival_pose(handles, u):
-    """One-shot 2.5 s arrival for u in [0, 1]: gentle soil anticipation squash,
-    raised crumbs hop & roll into their resting trio, stem rises smoothly out of
-    the soil, lower cotyledons open first, then the upper internode shoots up and
-    the top true leaves unfold a beat later — ending on EXACT loop frame 0 at u=1."""
+    """One-shot 4.0 s arrival for u in [0, 1]: starts on a close-up of the dusty
+    soil block & crumbs (no plant yet), then smoothly dollies straight back
+    (C2 quintic ease, no orbit, no shake) as the stem slowly rises out of the
+    soil, the lower cotyledons open first, and the top true leaves unfold a beat
+    later — landing on the EXACT apply_loop_pose(handles, 0.0) framing & pose at u=1."""
     u = clamp(u, 0.0, 1.0)
     if u >= 1.0:
         apply_loop_pose(handles, 0.0)
         return
 
+    # Pure parallel telephoto dolly-out synced smoothly ahead of the growing plant tip
+    set_camera_for_zoom(handles, arrival_zoom_progress(u))
+
     rig = handles["rig"]
-    squash = math.exp(-((u - 0.13) / 0.095) ** 2) * 0.042
-    pop = math.exp(-((u - 0.32) / 0.14) ** 2) * 0.024
+    squash = math.exp(-((u - 0.14) / 0.09) ** 2) * 0.036
+    pop = math.exp(-((u - 0.30) / 0.14) ** 2) * 0.020
     sz = 1.0 - squash + pop
     sxy = 1.0 / math.sqrt(sz)
-    settle_fade = 1.0 - smoothstep(0.66, 0.94, u)
+    settle_fade = 1.0 - smoothstep(0.64, 0.94, u)
     sz = 1.0 + (sz - 1.0) * settle_fade
     sxy = 1.0 + (sxy - 1.0) * settle_fade
-    lift = math.exp(-((u - 0.32) / 0.13) ** 2) * 0.024 * settle_fade
+    lift = math.exp(-((u - 0.30) / 0.13) ** 2) * 0.020 * settle_fade
     rig.location = Vector((0.0, 0.0, lift))
     rig.scale = Vector((sxy, sxy, sz))
     rig.rotation_euler = Euler((0.0, 0.0, handles["base_yaw"]), "XYZ")
 
-    lift_frac = lift / 0.024 if lift > 0 else 0.0
-    sh_s = sxy * (1.0 - 0.03 * lift_frac)
+    lift_frac = lift / 0.020 if lift > 0 else 0.0
+    sh_s = sxy * (1.0 - 0.028 * lift_frac)
     handles["shadow_card"].scale = Vector((sh_s, sh_s, 1.0))
     handles["shadow_op"].outputs[0].default_value = handles["shadow_base"] * (1.0 - 0.08 * lift_frac)
 
     # Front-right sculpted crumbs hop and roll softly outward as the stem breaks through
+    u_crumb = clamp((u - 0.03) / 0.90)
     for c in handles["crumbs"]:
-        p = clamp((u - c["t0"]) / (c["t1"] - c["t0"]))
-        pe = ease_out_cubic(p)
+        p = clamp((u_crumb - c["t0"]) / (c["t1"] - c["t0"]))
+        pe = smoothstep(0.0, 1.0, p)
         pos = c["start"].lerp(c["rest"], pe)
         if p < 0.78:
             bp = p / 0.78
@@ -1700,56 +1757,47 @@ def apply_arrival_pose(handles, u):
             c["rest_rot"][2] - c["spin"][2] * inv,
         ), "XYZ")
 
-    # Stage 1 (u = 0.05..0.58): seedling emerges cleanly from inside the loam block
-    # (fully hidden below top & safely above bottom for u <= 0.08).
-    vis = smoothstep(0.05, 0.28, u)
-    rise_raw = clamp((u - 0.08) / 0.56)
-    rise = ease_out_back(rise_raw, s=0.72)
-    rise = rise + (1.0 - rise) * smoothstep(0.80, 1.0, u)
-    grow_z = max(0.002, vis * (0.22 + 0.78 * rise))
-    grow_xy = max(0.002, vis * (1.0 - 0.04 * max(0.0, rise - 1.0)))
-    z_shift = -0.24 * (1.0 - clamp(vis * rise, 0.0, 1.0))
+    # Stage 1 (u = 0.06..0.72): seedling stays completely hidden during the opening close-up
+    # on the dusty soil & crumbs (u <= 0.11), peeks out right in close-up around u = 0.18,
+    # then slowly pushes up with smooth organic easing as the camera glides straight back.
+    vis = smoothstep(0.06, 0.33, u)
+    rise = smootherstep(0.07, 0.72, u)
+    grow_z = max(0.002, vis * (0.18 + 0.82 * rise))
+    grow_xy = max(0.002, smoothstep(0.06, 0.38, u))
+    z_shift = -0.26 * (1.0 - smoothstep(0.06, 0.42, u))
 
-    # Stage 2 (u = 0.26..0.78): upper internode elongates a beat after the lower stem emerges!
-    top_grow = 0.18 + 0.82 * smoothstep(0.24, 0.78, u)
+    # Stage 2 (u = 0.35..0.88): upper internode elongates a full beat after the lower pair emerges
+    top_grow = 0.12 + 0.88 * smootherstep(0.35, 0.88, u)
 
-    # Gentle traveling wiggle along the rising curved stem, damped smoothly to 0 at u=1
-    wig_env = (1.0 - smoothstep(0.62, 1.0, u)) * smoothstep(0.16, 0.36, u)
-    bend_y_base = math.radians(8.5 * math.sin(u * math.pi * 2.4) * wig_env)
-    bend_y_upper = math.radians(7.0 * math.sin(u * math.pi * 2.4 - 0.55) * wig_env * smoothstep(0.28, 0.55, u))
-    bend_x_base = math.radians(2.2 * math.sin(u * math.pi * 2.0) * (1.0 - smoothstep(0.56, 1.0, u)))
-    bend_x_upper = math.radians(1.8 * math.sin(u * math.pi * 2.0 - 0.5) * (1.0 - smoothstep(0.60, 1.0, u)))
+    # Gentle traveling wiggle along the rising curved stem, damped smoothly to exact 0 at u=1
+    wig_env = (1.0 - smoothstep(0.68, 1.0, u)) * smoothstep(0.16, 0.38, u)
+    bend_y_base = math.radians(6.5 * math.sin(u * math.pi * 2.2) * wig_env)
+    bend_y_upper = math.radians(5.5 * math.sin(u * math.pi * 2.2 - 0.55) * wig_env * smoothstep(0.36, 0.60, u))
+    bend_x_base = math.radians(1.8 * math.sin(u * math.pi * 1.8) * (1.0 - smoothstep(0.62, 1.0, u)))
+    bend_x_upper = math.radians(1.5 * math.sin(u * math.pi * 1.8 - 0.5) * (1.0 - smoothstep(0.66, 1.0, u)))
 
-    # First pair (lower cotyledons) opens FIRST (u = 0.18..0.68)
-    ull = clamp((u - 0.18) / 0.48)
-    ulr = clamp((u - 0.23) / 0.48)
-    open_ll = ease_out_back(ull, s=0.76)
-    open_lr = ease_out_back(ulr, s=0.76)
-    open_ll = open_ll + (1.0 - open_ll) * smoothstep(0.76, 0.98, u)
-    open_lr = open_lr + (1.0 - open_lr) * smoothstep(0.78, 0.98, u)
+    # First pair (lower cotyledons) stays tucked as shoot emerges, then opens steadily (u = 0.22..0.73)
+    open_ll = smootherstep(0.22, 0.68, u)
+    open_lr = smootherstep(0.27, 0.73, u)
 
-    # Top pair (true leaves) unfolds A BEAT LATER (u = 0.42..0.95)
-    utl = clamp((u - 0.40) / 0.52)
-    utr = clamp((u - 0.46) / 0.50)
-    open_tl = ease_out_back(utl, s=0.84)
-    open_tr = ease_out_back(utr, s=0.84)
-    open_tl = open_tl + (1.0 - open_tl) * smoothstep(0.88, 1.0, u)
-    open_tr = open_tr + (1.0 - open_tr) * smoothstep(0.90, 1.0, u)
+    # Top pair (true leaves) unfolds a clear beat later (u = 0.48..0.98) as camera settles to loop distance
+    open_tl = smootherstep(0.48, 0.95, u)
+    open_tr = smootherstep(0.53, 0.98, u)
 
     f_ll, f_lr = 1.0 - open_ll, 1.0 - open_lr
     f_tl, f_tr = 1.0 - open_tl, 1.0 - open_tr
 
     leaf_deltas = (
-        (math.radians(20.0 * clamp(f_ll, -0.15, 1.0)), math.radians(-68.0 * f_ll), math.radians(10.0 * clamp(f_ll, 0.0, 1.0))),
-        (math.radians(-20.0 * clamp(f_lr, -0.15, 1.0)), math.radians(-70.0 * f_lr), math.radians(-10.0 * clamp(f_lr, 0.0, 1.0))),
-        (math.radians(22.0 * clamp(f_tl, -0.15, 1.0)), math.radians(-50.0 * f_tl), math.radians(10.0 * clamp(f_tl, 0.0, 1.0))),
-        (math.radians(-22.0 * clamp(f_tr, -0.15, 1.0)), math.radians(-54.0 * f_tr), math.radians(-10.0 * clamp(f_tr, 0.0, 1.0))),
+        (math.radians(20.0 * f_ll), math.radians(-70.0 * f_ll), math.radians(10.0 * f_ll)),
+        (math.radians(-20.0 * f_lr), math.radians(-72.0 * f_lr), math.radians(-10.0 * f_lr)),
+        (math.radians(22.0 * f_tl), math.radians(-56.0 * f_tl), math.radians(10.0 * f_tl)),
+        (math.radians(-22.0 * f_tr), math.radians(-60.0 * f_tr), math.radians(-10.0 * f_tr)),
     )
     leaf_scales = (
-        clamp(0.28 + 0.72 * smoothstep(0.14, 0.52, u), 0.28, 1.0),
-        clamp(0.26 + 0.74 * smoothstep(0.19, 0.56, u), 0.26, 1.0),
-        clamp(0.14 + 0.86 * smoothstep(0.34, 0.78, u), 0.14, 1.0),
-        clamp(0.14 + 0.86 * smoothstep(0.39, 0.82, u), 0.14, 1.0),
+        clamp(0.20 + 0.80 * smoothstep(0.17, 0.64, u), 0.20, 1.0),
+        clamp(0.18 + 0.82 * smoothstep(0.22, 0.68, u), 0.18, 1.0),
+        clamp(0.12 + 0.88 * smoothstep(0.42, 0.90, u), 0.12, 1.0),
+        clamp(0.12 + 0.88 * smoothstep(0.47, 0.94, u), 0.12, 1.0),
     )
 
     deform_sprout(
@@ -1770,7 +1818,7 @@ def apply_arrival_pose(handles, u):
     sheen = handles["sheen_light"]
     sheen.location = Vector((-2.2 + 3.0 * u, -3.4, 4.6))
     sheen.rotation_euler = (Vector((0.0, 0.0, 1.42)) - sheen.location).to_track_quat("-Z", "Y").to_euler()
-    sheen.data.energy = 250.0 * math.exp(-((u - 0.72) / 0.16) ** 2) * (1.0 - smoothstep(0.84, 0.99, u))
+    sheen.data.energy = 240.0 * math.exp(-((u - 0.78) / 0.14) ** 2) * (1.0 - smoothstep(0.88, 0.99, u))
 
 
 def snapshot_state(handles):
@@ -1778,6 +1826,9 @@ def snapshot_state(handles):
     co = [0.0] * (len(mesh.vertices) * 3)
     mesh.vertices.foreach_get("co", co)
     return {
+        "cam_loc": tuple(handles["cam"].location),
+        "cam_rot": tuple(handles["cam"].rotation_euler),
+        "cam_lens": float(handles["cam"].data.lens),
         "rig_loc": tuple(handles["rig"].location),
         "rig_scale": tuple(handles["rig"].scale),
         "rig_rot": tuple(handles["rig"].rotation_euler),
@@ -1790,7 +1841,7 @@ def snapshot_state(handles):
 
 
 def verify_seam_and_periodicity(handles):
-    """Assert exact loop periodicity (t=0 == t=1) and exact arrival end seam (u=1 == loop t=0)."""
+    """Assert exact loop periodicity (t=0 == t=1) and exact arrival end seam (u=1 == loop t=0, including camera)."""
     apply_loop_pose(handles, 0.0)
     s_l0 = snapshot_state(handles)
     apply_loop_pose(handles, 1.0)
@@ -1801,20 +1852,22 @@ def verify_seam_and_periodicity(handles):
     for label, other in (("loop(1.0) vs loop(0.0)", s_l1), ("arrival(1.0) vs loop(0.0)", s_a1)):
         max_v = max(abs(a - b) for a, b in zip(s_l0["verts"], other["verts"]))
         assert max_v < 1e-10, f"{label}: max vertex delta {max_v}"
-        for k in ("rig_loc", "rig_scale", "rig_rot", "shadow_scale"):
+        for k in ("cam_loc", "cam_rot", "rig_loc", "rig_scale", "rig_rot", "shadow_scale"):
             d = max(abs(a - b) for a, b in zip(s_l0[k], other[k]))
             assert d < 1e-10, f"{label}: {k} delta {d}"
+        assert abs(s_l0["cam_lens"] - other["cam_lens"]) < 1e-10, f"{label}: cam_lens delta"
         assert abs(s_l0["shadow_op"] - other["shadow_op"]) < 1e-10, f"{label}: shadow_op delta"
         assert abs(s_l0["sheen_energy"] - other["sheen_energy"]) < 1e-10, f"{label}: sheen_energy delta"
         for (p0, r0), (p1, r1) in zip(s_l0["crumbs"], other["crumbs"]):
             assert max(abs(a - b) for a, b in zip(p0, p1)) < 1e-10, f"{label}: crumb loc delta"
             assert max(abs(a - b) for a, b in zip(r0, r1)) < 1e-10, f"{label}: crumb rot delta"
-    # Verify frame 48 (u = 48/49) is smoothly settled right next to frame 49 (u = 1.0)
     apply_arrival_pose(handles, (ARRIVAL_FRAMES - 2) / float(ARRIVAL_FRAMES - 1))
     s_prev = snapshot_state(handles)
     step_end = max(abs(a - b) for a, b in zip(s_l0["verts"], s_prev["verts"]))
-    assert step_end < 0.015, f"arrival end step too abrupt: {step_end}"
-    print(f"[verify] OK: loop periodic (t=0==t=1), arrival(1.0)==loop(0.0) exact, final step={step_end:.5f}", flush=True)
+    cam_end = max(abs(a - b) for a, b in zip(s_l0["cam_loc"], s_prev["cam_loc"]))
+    assert step_end < 0.015, f"arrival end vertex step too abrupt: {step_end}"
+    assert cam_end < 0.015, f"arrival end camera step too abrupt: {cam_end}"
+    print(f"[verify] OK: loop periodic, arrival(1.0)==loop(0.0) exact (incl. camera), final v_step={step_end:.5f}, cam_step={cam_end:.5f}", flush=True)
 
 
 def render_frame(scene, filepath):
@@ -1852,10 +1905,14 @@ def main():
         os.makedirs(arr_dir, exist_ok=True)
         for i in range(ARRIVAL_FRAMES):
             # Map i in [0 .. ARRIVAL_FRAMES-1] -> u in [0.0 .. 1.0] so the final
-            # held frame ends EXACTLY on loop frame 0.
+            # held frame ends EXACTLY on loop frame 0 (including exact sample count!).
             u = i / float(ARRIVAL_FRAMES - 1)
+            zp = arrival_zoom_progress(u)
+            extra = int(round(ARRIVAL_CLOSE_EXTRA_SAMPLES * (1.0 - smoothstep(0.0, 0.85, zp))))
+            scene.cycles.samples = args.samples if i == ARRIVAL_FRAMES - 1 else args.samples + extra
             apply_arrival_pose(handles, u)
             render_frame(scene, os.path.join(arr_dir, f"frame_{i:03d}.png"))
+        scene.cycles.samples = args.samples
 
     if args.mode in ("loop", "all"):
         loop_dir = os.path.join(args.out, "sprout-loop")

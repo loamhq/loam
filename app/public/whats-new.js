@@ -12,7 +12,7 @@ export const DEFAULT_UPDATE_ICON = Object.freeze({
   still: '/assets/update-icon/sprout-still.webp',
   loop: '/assets/update-icon/sprout-loop.webp',
   arrival: '/assets/update-icon/sprout-arrival.webp',
-  arrivalMs: 2500,
+  arrivalMs: 4000,
 })
 
 function iconSpecKey(spec) {
