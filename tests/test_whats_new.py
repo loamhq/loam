@@ -229,6 +229,48 @@ check("dismissing hides banner and creates no notices or pushes",
       and (not notices_dir.exists() or not list(notices_dir.glob("*.json"))),
       s_dis)
 
+# 10. Mid-apply race on first upgrade (0.2.51 -> 0.2.52): broker restarted before last.json lands
+reset_state()
+repo3 = make_repo(SAMPLE_NOTES, "0.2.52")
+lu.write_json("last.json", {
+    "from_version": "0.2.50",
+    "to_version": "0.2.51",
+    "at": "2026-12-05T12:00:00Z",
+    "automatic": True,
+})
+lu.write_json("pending.json", {
+    "from_version": "0.2.51",
+    "to_version": "0.2.52",
+})
+s_inflight = lu.whats_new_state(root=repo3)
+check("mid-apply read with pending.json does not falsely mark 0.2.52 seen",
+      s_inflight["seen_version"] == "0.2.51"
+      and s_inflight["banner"] is not None
+      and s_inflight["banner"]["version"] == "0.2.52"
+      and s_inflight["banner"]["from_version"] == "0.2.51",
+      s_inflight)
+
+lu.write_json("last.json", {
+    "from_version": "0.2.51",
+    "to_version": "0.2.52",
+    "at": "2026-12-06T12:00:00Z",
+    "automatic": True,
+})
+(Path(os.environ["LOAM_UPDATE_STATE"]) / "pending.json").unlink(missing_ok=True)
+s_landed = lu.whats_new_state(root=repo3)
+check("banner stays visible with automatic metadata once last.json lands",
+      s_landed["banner"] is not None
+      and s_landed["banner"]["version"] == "0.2.52"
+      and s_landed["banner"]["from_version"] == "0.2.51"
+      and s_landed["banner"]["automatic"] is True,
+      s_landed)
+
+(repo3 / "manifest.json").write_text(json.dumps({"name": "loam", "version": "0.2.51"}), encoding="utf-8")
+s_inflight_rb = lu.whats_new_state(root=repo3)
+check("rollback after mid-apply read shows no false banner on 0.2.51",
+      s_inflight_rb["banner"] is None and s_inflight_rb["seen_version"] == "0.2.51",
+      s_inflight_rb)
+
 if fails:
     sys.exit(f"{len(fails)} failed: {', '.join(fails)}")
 print("all passed")

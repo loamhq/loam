@@ -695,23 +695,33 @@ def whats_new_state(*, root: Path | None = None, current_ver: str | None = None,
     """Return the local release notes feed and synced updated-banner state.
 
     First observation on an install with no ``whats_new.json`` sets a baseline:
-    if ``last.json`` proves an update just landed on ``current_ver``, the banner
-    shows for ``current_ver``; otherwise (e.g. a fresh install), ``seen_version``
-    initializes to ``current_ver`` so no false banner shows, and any later move
-    to a newer version (by automatic update or by hand) displays the banner once.
+    if ``last.json`` (or an in-flight ``pending.json``) proves an update just
+    landed on ``current_ver``, the banner shows for ``current_ver``; otherwise
+    (e.g. a fresh install), ``seen_version`` initializes to ``current_ver`` so
+    no false banner shows, and any later move to a newer version (by automatic
+    update or by hand) displays the banner once.
     """
     repo = Path(root) if root is not None else runtime()
     cur_ver = bare(current_ver) if current_ver is not None else _running_version_safe(root)
     cur_vk = version_key(cur_ver)
     last = read_json("last.json")
+    pending = read_json("pending.json")
     record = read_whats_new()
 
     if record is None and cur_vk:
         last_to = bare(last.get("to_version")) if isinstance(last, dict) else ""
         last_from = bare(last.get("from_version")) if isinstance(last, dict) else ""
+        pend_to = bare(pending.get("to_version")) if isinstance(pending, dict) else ""
+        pend_from = bare(pending.get("from_version")) if isinstance(pending, dict) else ""
         if last_to == cur_ver and last_from != cur_ver:
             record = {
                 "seen_version": last_from if version_key(last_from) else None,
+                "seen_at": None,
+                "reason": "pre-update",
+            }
+        elif pend_to == cur_ver and pend_from != cur_ver:
+            record = {
+                "seen_version": pend_from if version_key(pend_from) else None,
                 "seen_at": None,
                 "reason": "pre-update",
             }
@@ -735,9 +745,14 @@ def whats_new_state(*, root: Path | None = None, current_ver: str | None = None,
     banner = None
     if show_banner:
         matches_last = isinstance(last, dict) and bare(last.get("to_version")) == cur_ver
+        matches_pend = isinstance(pending, dict) and bare(pending.get("to_version")) == cur_ver
         banner = {
             "version": cur_ver,
-            "from_version": (bare(last.get("from_version")) or None) if matches_last else seen_ver,
+            "from_version": (
+                (bare(last.get("from_version")) or None) if matches_last
+                else (bare(pending.get("from_version")) or None) if matches_pend
+                else seen_ver
+            ),
             "at": last.get("at") if matches_last and isinstance(last.get("at"), str) else None,
             "automatic": bool(last.get("automatic")) if matches_last else False,
         }
