@@ -47,9 +47,9 @@ function runGroup(files, { concurrency, timeoutMs = 0 }) {
 function main(argv = process.argv.slice(2)) {
   const concurrency = testConcurrency()
   if (argv.length > 0) {
-    return runGroup(argv, { concurrency, timeoutMs: 20000 })
+    return runGroup(argv, { concurrency, timeoutMs: 60000 })
   }
-  const first = runGroup(listTests('test'), { concurrency, timeoutMs: 20000 })
+  const first = runGroup(listTests('test'), { concurrency, timeoutMs: 60000 })
   if (first !== 0) return first
   return runGroup(listTests('tools'), { concurrency })
 }

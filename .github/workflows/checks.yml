@@ -77,6 +77,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Install runtime test dependencies
+        run: python3 -m pip install --upgrade pip pyyaml cryptography uv
+      - name: Allow unprivileged user namespaces for wall tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Cache MCP virtualenv
         id: mcp-venv-cache
         uses: actions/cache@v4
@@ -86,8 +90,7 @@ jobs:
       - name: Create MCP virtualenv
         if: steps.mcp-venv-cache.outputs.cache-hit != 'true'
         run: |
-          python3 -m venv mcp/.venv
-          mcp/.venv/bin/pip install --upgrade pip
-          mcp/.venv/bin/pip install -r mcp/requirements.txt
+          uv venv mcp/.venv
+          uv pip install --python mcp/.venv/bin/python -r mcp/requirements.txt
       - name: Run runtime test suite
         run: python3 tests/run-all
