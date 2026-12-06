@@ -6,28 +6,36 @@ Outputs:
   Latte cup      -> app/public/themes/latte/update-icon-{arrival,loop,still}.webp
 
 Requirements:
-  - blender (>= 4.0)
-  - ffmpeg (for edge-preserving bilateral RGB denoise with alpha preserved)
+  - blender (>= 4.0) with numpy available to its Python
+  - python3 with Pillow and numpy (scipy optional; speeds up alpha edge padding)
+  - ffmpeg (with `nlmeans` filter for edge-preserving spatial RGB denoising)
   - cwebp, webpmux (from the `webp` package)
 
 Usage:
   python3 app/tools/update-icons/build.py [--which all|sprout|latte] \
-    [--work /tmp/loam-update-icons] [--threads 3] [--size 180] [--samples 64] \
-    [--quality 82] [--alpha-quality 92] [--beauty-dir /path/to/beauty]
+    [--work /tmp/loam-update-icons] [--threads 3] [--size 180] [--samples 144] \
+    [--still-quality 90] [--alpha-quality 98] [--beauty-dir /path/to/beauty]
 """
 import argparse
 import glob
 import os
 import subprocess
-import sys
 import tempfile
+
+import numpy as np
+from PIL import Image
+
+try:
+    from scipy.ndimage import distance_transform_edt as _edt
+except ImportError:
+    _edt = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 SPROUT_DEST = os.path.join(REPO_ROOT, "app", "public", "assets", "update-icon")
 LATTE_DEST = os.path.join(REPO_ROOT, "app", "public", "themes", "latte")
 
-FRAME_MS = 50  # 20 fps -> sprout: 80 arrival (4.0 s), 120 loop (6.0 s); latte: 30 arrival (1.5 s), 120 loop (6.0 s)
+FRAME_MS = 50  # 20 fps -> sprout: 80 arrival (4.0 s), 120 loop (6.0 s); latte: 80 arrival (4.0 s), 120 loop (6.0 s)
 
 
 def run(cmd):
@@ -35,29 +43,85 @@ def run(cmd):
     subprocess.run(cmd, check=True)
 
 
-def denoise_pngs(in_pat, out_pat, sigma_s, sigma_r):
-    """Apply edge-preserving bilateral denoise to RGB only, leaving the exact
-    Cycles straight-alpha channel untouched so transparent edges stay clean."""
-    os.makedirs(os.path.dirname(out_pat), exist_ok=True)
-    vf = (
-        f"split[rgb][a];"
-        f"[rgb]format=rgb24,bilateral=sigmaS={sigma_s}:sigmaR={sigma_r}[drgb];"
-        f"[a]alphaextract[da];"
-        f"[drgb][da]alphamerge,format=rgba"
-    )
-    run(["ffmpeg", "-y", "-loglevel", "error", "-start_number", "0",
-         "-i", in_pat, "-filter_complex", vf, "-start_number", "0", out_pat])
+def _pad_transparent_rgb(rgba, alpha_thresh=10, fallback_iters=14):
+    """Fill RGB of transparent pixels from their nearest visible neighbour so
+    spatial denoising never pulls black (0, 0, 0) halos across silhouette edges."""
+    rgb = rgba[:, :, :3].copy()
+    opaque = rgba[:, :, 3] > alpha_thresh
+    if not opaque.any() or opaque.all():
+        return rgb
+    if _edt is not None:
+        _, inds = _edt(~opaque, return_indices=True)
+        rgb[~opaque] = rgb[inds[0][~opaque], inds[1][~opaque]]
+        return rgb
+    filled = opaque.copy()
+    for _ in range(fallback_iters):
+        if filled.all():
+            break
+        acc = np.zeros_like(rgb, dtype=np.uint16)
+        cnt = np.zeros(filled.shape, dtype=np.uint8)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            sr = slice(max(0, -dy), rgb.shape[0] - max(0, dy))
+            sc = slice(max(0, -dx), rgb.shape[1] - max(0, dx))
+            dr = slice(max(0, dy), rgb.shape[0] - max(0, -dy))
+            dc = slice(max(0, dx), rgb.shape[1] - max(0, -dx))
+            m = filled[sr, sc]
+            acc[dr, dc] += rgb[sr, sc] * m[..., None]
+            cnt[dr, dc] += m
+        upd = (~filled) & (cnt > 0)
+        if not upd.any():
+            break
+        rgb[upd] = (acc[upd] // cnt[upd, None]).astype(np.uint8)
+        filled[upd] = True
+    return rgb
 
 
-def denoise_single(src_png, dst_png, sigma_s, sigma_r):
+def denoise_single(src_png, dst_png, strength, patch, research):
+    """Alpha-safe per-frame spatial non-local-means RGB denoise. Leaves the exact
+    Cycles straight-alpha channel untouched and keeps arrival(last) == loop(0)."""
     os.makedirs(os.path.dirname(dst_png), exist_ok=True)
-    vf = (
-        f"split[rgb][a];"
-        f"[rgb]format=rgb24,bilateral=sigmaS={sigma_s}:sigmaR={sigma_r}[drgb];"
-        f"[a]alphaextract[da];"
-        f"[drgb][da]alphamerge,format=rgba"
-    )
-    run(["ffmpeg", "-y", "-loglevel", "error", "-i", src_png, "-filter_complex", vf, dst_png])
+    rgba = np.array(Image.open(src_png).convert("RGBA"))
+    padded = _pad_transparent_rgb(rgba)
+    with tempfile.TemporaryDirectory(prefix="loam-dn-") as tmp_dir:
+        p_in = os.path.join(tmp_dir, "in.png")
+        p_out = os.path.join(tmp_dir, "out.png")
+        Image.fromarray(padded, "RGB").save(p_in)
+        subprocess.run([
+            "ffmpeg", "-y", "-loglevel", "error", "-i", p_in,
+            "-vf", f"nlmeans=s={strength}:p={patch}:r={research}",
+            p_out,
+        ], check=True)
+        drgb = np.array(Image.open(p_out).convert("RGB"))
+    Image.fromarray(np.dstack([drgb, rgba[:, :, 3]]), "RGBA").save(dst_png)
+
+
+def denoise_dir(in_dir, out_dir, strength, patch, research):
+    """Batch-denoise frame_%03d.png with alpha-safe RGB padding and spatial nlmeans."""
+    os.makedirs(out_dir, exist_ok=True)
+    frames = sorted(glob.glob(os.path.join(in_dir, "frame_*.png")))
+    if not frames:
+        raise RuntimeError(f"No PNG frames found in {in_dir}")
+    alphas = []
+    with tempfile.TemporaryDirectory(prefix="loam-dn-seq-") as tmp_dir:
+        in_seq = os.path.join(tmp_dir, "in")
+        out_seq = os.path.join(tmp_dir, "out")
+        os.makedirs(in_seq)
+        os.makedirs(out_seq)
+        for idx, src in enumerate(frames):
+            rgba = np.array(Image.open(src).convert("RGBA"))
+            alphas.append((os.path.basename(src), rgba[:, :, 3]))
+            Image.fromarray(_pad_transparent_rgb(rgba), "RGB").save(
+                os.path.join(in_seq, f"frame_{idx:03d}.png")
+            )
+        run([
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-start_number", "0", "-i", os.path.join(in_seq, "frame_%03d.png"),
+            "-vf", f"nlmeans=s={strength}:p={patch}:r={research}",
+            "-start_number", "0", os.path.join(out_seq, "frame_%03d.png"),
+        ])
+        for idx, (base, alpha) in enumerate(alphas):
+            drgb = np.array(Image.open(os.path.join(out_seq, f"frame_{idx:03d}.png")).convert("RGB"))
+            Image.fromarray(np.dstack([drgb, alpha]), "RGBA").save(os.path.join(out_dir, base))
 
 
 def encode_still(src_png, dst_webp, quality=90, alpha_q=98):
@@ -130,14 +194,16 @@ def build_one(kind, script_name, work_dir, dest_dir, prefix, args):
                 "--beauty-samples", str(args.beauty_samples),
             ])
 
-    sigma_s, sigma_r = (1.8, 0.08) if kind == "latte" else (0.8, 0.032)
+    # Non-local-means spatial denoising (hosts without Blender OpenImageDenoise):
+    # smooths porcelain glaze & random-walk leaf SSS while preserving crisp rosetta edges.
+    strength, patch, research = (3.3, 5, 11) if kind == "latte" else (2.2, 5, 9)
     clean_dir = os.path.join(work_dir, "clean")
     denoise_single(os.path.join(work_dir, f"{kind}-still.png"),
-                   os.path.join(clean_dir, f"{kind}-still.png"), sigma_s, sigma_r)
-    denoise_pngs(os.path.join(work_dir, f"{kind}-arrival", "frame_%03d.png"),
-                 os.path.join(clean_dir, f"{kind}-arrival", "frame_%03d.png"), sigma_s, sigma_r)
-    denoise_pngs(os.path.join(work_dir, f"{kind}-loop", "frame_%03d.png"),
-                 os.path.join(clean_dir, f"{kind}-loop", "frame_%03d.png"), sigma_s, sigma_r)
+                   os.path.join(clean_dir, f"{kind}-still.png"), strength, patch, research)
+    denoise_dir(os.path.join(work_dir, f"{kind}-arrival"),
+                os.path.join(clean_dir, f"{kind}-arrival"), strength, patch, research)
+    denoise_dir(os.path.join(work_dir, f"{kind}-loop"),
+                os.path.join(clean_dir, f"{kind}-loop"), strength, patch, research)
 
     still_out = os.path.join(dest_dir, f"{prefix}-still.webp")
     arr_out = os.path.join(dest_dir, f"{prefix}-arrival.webp")
@@ -159,13 +225,13 @@ def main():
     p.add_argument("--work", default=None, help="Working directory for PNG frame renders")
     p.add_argument("--threads", type=int, default=3)
     p.add_argument("--size", type=int, default=180)
-    p.add_argument("--samples", type=int, default=64)
+    p.add_argument("--samples", type=int, default=144)
     p.add_argument("--quality", type=int, default=82)
     p.add_argument("--still-quality", type=int, default=90)
     p.add_argument("--alpha-quality", type=int, default=98)
     p.add_argument("--beauty-dir", default=None)
     p.add_argument("--beauty-size", type=int, default=512)
-    p.add_argument("--beauty-samples", type=int, default=128)
+    p.add_argument("--beauty-samples", type=int, default=224)
     p.add_argument("--encode-only", action="store_true",
                    help="Re-encode WebP from existing PNG frames in --work")
     args = p.parse_args()

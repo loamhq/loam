@@ -60,8 +60,8 @@ def parse_args():
     )
     parser.add_argument("--size", type=int, default=180, help="Square frame resolution")
     parser.add_argument("--beauty-size", type=int, default=512)
-    parser.add_argument("--samples", type=int, default=64)
-    parser.add_argument("--beauty-samples", type=int, default=112)
+    parser.add_argument("--samples", type=int, default=144)
+    parser.add_argument("--beauty-samples", type=int, default=192)
     return parser.parse_args(argv)
 
 
@@ -195,7 +195,7 @@ def configure_render(scene, size, samples):
     scene.cycles.use_denoising = False
     scene.cycles.samples = samples
     scene.cycles.use_adaptive_sampling = True
-    scene.cycles.adaptive_threshold = 0.015
+    scene.cycles.adaptive_threshold = 0.006
     scene.cycles.use_animated_seed = False
     scene.cycles.seed = 42
     scene.cycles.max_bounces = 6
@@ -203,8 +203,11 @@ def configure_render(scene, size, samples):
     scene.cycles.glossy_bounces = 3
     scene.cycles.transmission_bounces = 2
     scene.cycles.transparent_max_bounces = 8
+    scene.cycles.caustics_reflective = False
+    scene.cycles.caustics_refractive = False
+    scene.cycles.blur_glossy = 1.0
     scene.cycles.sample_clamp_direct = 8.0
-    scene.cycles.sample_clamp_indirect = 3.5
+    scene.cycles.sample_clamp_indirect = 2.5
     scene.cycles.pixel_filter_type = "GAUSSIAN"
     scene.cycles.filter_width = 1.6
 

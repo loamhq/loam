@@ -121,7 +121,7 @@ test('resolveUpdateIcon selects Latte cup only for latte-art, supports plugin th
   assert.equal(latteArt.still, '/themes/latte/update-icon-still.webp')
   assert.equal(latteArt.loop, '/themes/latte/update-icon-loop.webp')
   assert.equal(latteArt.arrival, '/themes/latte/update-icon-arrival.webp')
-  assert.equal(latteArt.arrivalMs, 1500)
+  assert.equal(latteArt.arrivalMs, 4000)
 
   // Latte with any other agent shape or unset (defaults to circle) -> default sprout
   for (const shape of ['circle', 'distinct', 'rounded-square']) {
