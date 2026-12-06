@@ -157,10 +157,11 @@ try:
           job.platform_walls(loam, "antigravity", tree, workdir), (protect, dirs))
 
     # -- the real wall -----------------------------------------------------
-    sudo = subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+    sudo = subprocess.run(["sudo", "-n", "--preserve-env", "true"],
+                          capture_output=True).returncode == 0
     if not sudo:
         # Detect an unavailable filesystem wall before starting the session.
-        print("SKIP  the real platform wall: no passwordless sudo")
+        print("SKIP  the real platform wall: no passwordless sudo --preserve-env")
     else:
         old_vault, old_worktrees = eng.VAULT, wt.WORKTREES
         eng.VAULT, wt.WORKTREES = root / "vault", root / "worktrees"
