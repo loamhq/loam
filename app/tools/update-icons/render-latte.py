@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Headless Blender 4.x script to model, shade, and render Latte & Newspaper's
 3D update icon (used when agent-shapes === 'latte-art'): a smooth, glossy warm
-cream ceramic cup and saucer with a real 4.0 s barista rosetta pour arrival,
-a seamless 6.0 s living loop (soft coffee shimmer, faint surface ripple, and
-once-per-loop light draft bending the steam), and an exact arrival->loop seam.
+cream ceramic cup and saucer with soft matte espresso crema and steamed milk
+microfoam, a real 4.0 s barista rosetta pour arrival, a seamless 6.0 s living
+loop (once-per-loop light draft bending the steam and subtle ceramic glaze
+sweep), and an exact arrival->loop seam.
 
 Usage:
   blender --background --factory-startup -t 3 --python render-latte.py -- \
@@ -153,6 +154,7 @@ def configure_render(scene, size, samples):
     scene.cycles.adaptive_threshold = 0.005
     scene.cycles.use_animated_seed = False
     scene.cycles.seed = 77
+    scene.cycles.use_light_tree = False
     scene.cycles.max_bounces = 4
     scene.cycles.diffuse_bounces = 2
     scene.cycles.glossy_bounces = 1
@@ -579,7 +581,8 @@ def make_ceramic_material(name="CeramicMat"):
 
 
 def make_coffee_material(rosetta_img):
-    """Rich velvety golden-caramel espresso crema + crisp silky wet rosetta micro-foam."""
+    """Rich, soft, velvety matte golden-caramel espresso crema + matte steamed
+    milk rosetta microfoam (zero specular highlight or clearcoat gloss)."""
     mat = bpy.data.materials.new("CoffeeMat")
     mat.use_nodes = True
     nt = mat.node_tree
@@ -618,46 +621,35 @@ def make_coffee_material(rosetta_img):
     nt.links.new(sep.outputs["Red"], foam_mix.inputs["Factor"])
     nt.links.new(crema_ramp.outputs["Color"], foam_mix.inputs["A"])
 
-    # Velvety satin micro-foam roughness: keeps crema rich & deep without pale glare,
-    # while catching a delicate moving specular highlight from CoffeeShimmerLight.
+    # Soft, velvety matte roughness: real steamed milk microfoam and espresso crema
+    # diffuse light softly with zero wet gloss or specular sweep.
     r_map = nt.nodes.new("ShaderNodeMapRange")
     r_map.inputs["From Min"].default_value = 0.0
     r_map.inputs["From Max"].default_value = 1.0
-    r_map.inputs["To Min"].default_value = 0.44
-    r_map.inputs["To Max"].default_value = 0.54
+    r_map.inputs["To Min"].default_value = 0.88
+    r_map.inputs["To Max"].default_value = 0.94
     r_map.clamp = True
     nt.links.new(sep.outputs["Red"], r_map.inputs["Value"])
 
-    # Subtle glossy wet micro-foam coat on crema, tighter roughness so shimmer stays
-    # a delicate localized moving sheen instead of lifting the entire coffee disc pale.
-    c_map = nt.nodes.new("ShaderNodeMapRange")
-    c_map.inputs["From Min"].default_value = 0.0
-    c_map.inputs["From Max"].default_value = 1.0
-    c_map.inputs["To Min"].default_value = 0.14
-    c_map.inputs["To Max"].default_value = 0.04
-    c_map.clamp = True
-    nt.links.new(sep.outputs["Red"], c_map.inputs["Value"])
-
-    # Subtle pillowed relief where milk foam floats gently proud of crema (zero grainy noise!)
+    # Subtle diffuse-only pillowed relief where milk foam floats gently proud of crema
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.055
+    bump.inputs["Strength"].default_value = 0.045
     bump.inputs["Distance"].default_value = 0.008
     nt.links.new(sep.outputs["Red"], bump.inputs["Height"])
 
-    bsdf.inputs["Specular IOR Level"].default_value = 0.18
-    bsdf.inputs["Coat Roughness"].default_value = 0.105
+    bsdf.inputs["Specular IOR Level"].default_value = 0.0
+    bsdf.inputs["Coat Weight"].default_value = 0.0
     bsdf.inputs["Subsurface Weight"].default_value = 0.0
 
     nt.links.new(foam_mix.outputs["Result"], bsdf.inputs["Base Color"])
     nt.links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
-    nt.links.new(c_map.outputs["Result"], bsdf.inputs["Coat Weight"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat, tex
 
 
 def make_milk_stream_material(name="MilkStreamMat"):
-    """Glossy, silky poured steamed milk ribbon from off-frame above.
+    """Soft, velvety matte poured steamed milk ribbon from off-frame above.
     Uses subtle warm cream-latte shading along grazing edges so the bright white
     stream reads crisply against BOTH light newsprint (#FAF8F4) above the cup AND
     dark espresso crema inside the cup, with a soft top feather near row 0."""
@@ -678,10 +670,9 @@ def make_milk_stream_material(name="MilkStreamMat"):
     col_mix.inputs["B"].default_value = hex_rgba("#D6C2AA")
     nt.links.new(lw.outputs["Facing"], col_mix.inputs["Factor"])
 
-    bsdf.inputs["Roughness"].default_value = 0.11
-    bsdf.inputs["Specular IOR Level"].default_value = 0.55
-    bsdf.inputs["Coat Weight"].default_value = 1.0
-    bsdf.inputs["Coat Roughness"].default_value = 0.03
+    bsdf.inputs["Roughness"].default_value = 0.82
+    bsdf.inputs["Specular IOR Level"].default_value = 0.0
+    bsdf.inputs["Coat Weight"].default_value = 0.0
     bsdf.inputs["Emission Color"].default_value = hex_rgba("#FFFDF8")
     bsdf.inputs["Emission Strength"].default_value = 0.08
     nt.links.new(col_mix.outputs["Result"], bsdf.inputs["Base Color"])
@@ -1552,21 +1543,6 @@ def build_scene(dolly_scale=ARRIVAL_CAM_DOLLY_SCALE):
     glaze_light.visible_diffuse = False
     glaze_light.visible_shadow = False
 
-    # Dedicated soft localized warm shimmer band mirror-aligned to the horizontal coffee surface
-    # (camera offset is (0, -6.18, 3.74) from coffee z=1.12 -> reflection points along (0, +0.855, +0.518))
-    shimmer_light = add_area_light(
-        "CoffeeShimmerLight",
-        location=(-1.9, 4.15, 3.68),
-        target=(0.0, 0.0, COFFEE_BASE_Z),
-        energy=0.0,
-        color_hex="#FFF1D6",
-        size_x=0.28,
-        size_y=1.15,
-        shape="RECTANGLE",
-    )
-    shimmer_light.visible_diffuse = False
-    shimmer_light.visible_shadow = False
-
     return {
         "scene": scene,
         "cam": cam,
@@ -1584,20 +1560,19 @@ def build_scene(dolly_scale=ARRIVAL_CAM_DOLLY_SCALE):
         "stream_fade": stream_fade,
         "steams": steams,
         "glaze_light": glaze_light,
-        "shimmer_light": shimmer_light,
         "shadow_card": shadow_card,
         "shadow_op": shadow_op,
         "shadow_base": shadow_base,
     }
 
 
-def apply_coffee_ripple(handles, amp, phase, cx=0.0, cy=0.0, freq=22.0, dimple=0.0, loop_wave=0.0, loop_t=0.0):
-    """Displace coffee surface vertices smoothly: localized splash dimple/ring during pour,
-    or a very faint periodic liquid shimmer wave during the 6 s loop."""
+def apply_coffee_ripple(handles, amp, phase, cx=0.0, cy=0.0, freq=22.0, dimple=0.0):
+    """Displace coffee surface vertices smoothly for a subtle diffuse-shaded
+    splash dimple/ring during the arrival pour; flat at rest throughout the loop."""
     mesh = handles["coffee"].data
     rest = handles["coffee_rest"]
     verts = mesh.vertices
-    if amp <= 1e-7 and abs(dimple) <= 1e-7 and loop_wave <= 1e-7:
+    if amp <= 1e-7 and abs(dimple) <= 1e-7:
         for i, (_, _, rz) in enumerate(rest):
             verts[i].co.z = rz
         mesh.update()
@@ -1606,20 +1581,13 @@ def apply_coffee_ripple(handles, amp, phase, cx=0.0, cy=0.0, freq=22.0, dimple=0
     for i, (rx, ry, rz) in enumerate(rest):
         r_cup = math.sqrt(rx * rx + ry * ry)
         wall_damp = 1.0 - smoothstep(0.68, COFFEE_RADIUS, r_cup)
-        dz = 0.0
-        if amp > 1e-7 or abs(dimple) > 1e-7:
-            dx = rx - cx
-            dy = ry - cy
-            d = math.sqrt(dx * dx + dy * dy)
-            ring_env = math.exp(-((d / 0.44) ** 2)) * wall_damp
-            dz += amp * ring_env * math.sin(d * freq - phase)
-            if abs(dimple) > 1e-7:
-                dz -= dimple * math.exp(-((d / 0.095) ** 2)) * wall_damp
-        if loop_wave > 1e-7:
-            # Very soft slow liquid breathing ripple traveling gently across the warm cup
-            wave = math.sin(r_cup * 9.5 - 2.0 * math.pi * loop_t)
-            tilt = 0.45 * math.sin(rx * 3.8 + ry * 2.2 - 2.0 * math.pi * loop_t)
-            dz += loop_wave * wall_damp * (0.65 * wave + 0.35 * tilt)
+        dx = rx - cx
+        dy = ry - cy
+        d = math.sqrt(dx * dx + dy * dy)
+        ring_env = math.exp(-((d / 0.44) ** 2)) * wall_damp
+        dz = amp * ring_env * math.sin(d * freq - phase)
+        if abs(dimple) > 1e-7:
+            dz -= dimple * math.exp(-((d / 0.095) ** 2)) * wall_damp
         verts[i].co.z = rz + dz
     mesh.update()
 
@@ -1641,9 +1609,8 @@ def apply_loop_pose(handles, t):
     handles["cup_group"].rotation_euler = Euler((0.0, 0.0, 0.0), "XYZ")
     handles["coffee"].rotation_euler = Euler((0.0, 0.0, COFFEE_YAW_RAD), "XYZ")
 
-    # Subtle faint coffee surface ripple peaking mid-loop, exact 0.0 at t=0 and t=1
-    ripple_env = math.sin(math.pi * t_mod) ** 2
-    apply_coffee_ripple(handles, 0.0, 0.0, loop_wave=0.0038 * ripple_env, loop_t=t_mod)
+    # Calm, flat, matte microfoam surface throughout the loop (no ripple or shimmer)
+    apply_coffee_ripple(handles, 0.0, 0.0)
 
     # Seamless upward-curling steam (exact 1 cycle / 6 s) + once-per-loop gentle draft to the right
     for pinfo, spec, op_val, base_alpha, dgain in handles["steams"]:
@@ -1651,16 +1618,8 @@ def apply_loop_pose(handles, t):
         update_steam_plume(pinfo, spec, t_mod, draft_t=t_mod, draft_gain=dgain)
         op_val.outputs[0].default_value = base_alpha * (0.93 + 0.07 * math.cos(theta + spec[8]))
 
-    # Soft localized golden shimmer gliding gently across the wet coffee surface once per loop
-    shimmer = handles["shimmer_light"]
-    sh_p = smoothstep(0.10, 0.90, t_mod)
-    sh_x = -2.15 + 4.30 * sh_p
-    shimmer.location = Vector((sh_x, 4.18, 3.68 + 0.12 * math.sin(math.pi * sh_p)))
-    shimmer.rotation_euler = (Vector((sh_x * 0.28, 0.0, COFFEE_BASE_Z)) - shimmer.location).to_track_quat("-Z", "Y").to_euler()
-    sh_bell = math.sin(math.pi * clamp((t_mod - 0.08) / 0.84)) ** 2.0 if 0.08 < t_mod < 0.92 else 0.0
-    shimmer.data.energy = 130.0 * sh_bell
-
-    # Subtle secondary ceramic glaze sheen drifting across cup belly (0 at seam!)
+    # Subtle secondary ceramic glaze sheen drifting across cup belly & saucer (0 at seam;
+    # CoffeeMat has zero specular/coat so it never reflects on the coffee surface).
     glaze = handles["glaze_light"]
     ang = -0.95 + 1.90 * t_mod
     dist = 4.6
@@ -1689,14 +1648,14 @@ def apply_arrival_pose(handles, u):
     handles["cup_group"].rotation_euler = Euler((0.0, 0.0, 0.0), "XYZ")
     handles["coffee"].rotation_euler = Euler((0.0, 0.0, COFFEE_YAW_RAD), "XYZ")
 
-    # Live pouring dimple + gentle silky ripple centered right at stream landing point
+    # Gentle diffuse-only pouring dimple centered right at stream landing point
     sx, sy = stream_target_uv(u)
     cx_loc = sx * COFFEE_RADIUS
     cy_loc = sy * COFFEE_RADIUS
     pour_on = smoothstep(0.088, 0.12, u) * (1.0 - smoothstep(0.78, 0.94, u))
     pull_scale = 1.0 - 0.45 * smoothstep(0.62, 0.70, u)
-    rip_amp = 0.0062 * pour_on * pull_scale
-    dimple = 0.0060 * smoothstep(0.088, 0.115, u) * (1.0 - smoothstep(0.79, 0.85, u)) * pull_scale
+    rip_amp = 0.0045 * pour_on * pull_scale
+    dimple = 0.0055 * smoothstep(0.088, 0.115, u) * (1.0 - smoothstep(0.79, 0.85, u)) * pull_scale
     apply_coffee_ripple(handles, rip_amp, u * 36.0, cx=cx_loc, cy=cy_loc, freq=21.0, dimple=dimple)
 
     # Steam awakens gently right as the pour finishes (u = 0.75..0.98), advancing at the
@@ -1713,12 +1672,6 @@ def apply_arrival_pose(handles, u):
             update_steam_plume(pinfo, spec, steam_phase, draft_t=0.0, draft_gain=dgain)
             target_at_zero = base_alpha * (0.93 + 0.07 * math.cos(spec[8]))
             op_val.outputs[0].default_value = target_at_zero * steam_wake
-
-    # Subtle live highlight catching the freshly poured milk ripple, fading strictly to 0 by u = 0.95
-    shimmer = handles["shimmer_light"]
-    shimmer.location = Vector((-1.1 + 1.4 * u, 4.15, 3.72))
-    shimmer.rotation_euler = (Vector((0.0, 0.0, COFFEE_BASE_Z)) - shimmer.location).to_track_quat("-Z", "Y").to_euler()
-    shimmer.data.energy = 55.0 * smoothstep(0.10, 0.28, u) * (1.0 - smoothstep(0.78, 0.95, u))
 
     glaze = handles["glaze_light"]
     glaze.location = Vector((-3.6, -3.5, 2.58))
@@ -1746,7 +1699,6 @@ def snapshot_state(handles):
         "steam_states": steam_states,
         "stream_hidden": bool(handles["stream_info"][0].hide_render),
         "glaze_e": float(handles["glaze_light"].data.energy),
-        "shimmer_e": float(handles["shimmer_light"].data.energy),
         "art_key": handles["synth"]._last_key,
     }
 
@@ -1768,7 +1720,6 @@ def verify_seam_and_periodicity(handles):
         assert max(abs(a - b) for a, b in zip(s_l0["coffee_co"], other["coffee_co"])) < 1e-10, f"{label}: coffee delta"
         assert s_l0["stream_hidden"] == other["stream_hidden"] is True, f"{label}: stream not hidden"
         assert abs(s_l0["glaze_e"] - other["glaze_e"]) < 1e-10, f"{label}: glaze_e delta"
-        assert abs(s_l0["shimmer_e"] - other["shimmer_e"]) < 1e-10, f"{label}: shimmer_e delta"
         assert s_l0["art_key"] == other["art_key"] == "FINAL", f"{label}: art not FINAL"
         for idx, (st0, st1) in enumerate(zip(s_l0["steam_states"], other["steam_states"])):
             assert st0[0] == st1[0] is False, f"{label}: steam[{idx}] hidden"
@@ -1801,7 +1752,7 @@ def main():
         apply_loop_pose(handles, 0.0)
         render_frame(scene, os.path.join(args.out, "latte-beauty-rest.png"))
         apply_loop_pose(handles, 0.50)
-        render_frame(scene, os.path.join(args.out, "latte-beauty-draft-shimmer.png"))
+        render_frame(scene, os.path.join(args.out, "latte-beauty-draft.png"))
         apply_arrival_pose(handles, 0.36)
         render_frame(scene, os.path.join(args.out, "latte-beauty-pour-wiggle.png"))
         apply_arrival_pose(handles, 0.71)
