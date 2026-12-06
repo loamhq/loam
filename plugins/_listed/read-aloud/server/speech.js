@@ -57,12 +57,17 @@ export const SPEECH_VALIDATION_VERSION = 2
 export const CLEAN_SPEECH_ERROR = "Couldn't prepare this cleanly — try again."
 const BAD_TAKE = '2bd0bee386eea59a7d19dbc1f4c3bec6'
 
+const SHORT_PAD_WORDS = 5
+
 export function durationCheck(words, duration_s, pace_wpm = DEFAULT_PACE_WPM) {
   const expected_s = words * 60 / pace_wpm
   const ratio = duration_s / expected_s
+  const pad_s = words > 0 && words < SHORT_PAD_WORDS ? (SHORT_PAD_WORDS - words) * 0.35 : 0
+  const min_s = Math.max(0.15, expected_s * DURATION_MIN_RATIO - pad_s * 0.35)
+  const max_s = expected_s * DURATION_MAX_RATIO + pad_s
   const accepted = Number.isInteger(words) && words > 0 && Number.isFinite(pace_wpm) && pace_wpm > 0 &&
     Number.isFinite(duration_s) && duration_s > 0 && Number.isFinite(ratio) &&
-    ratio >= DURATION_MIN_RATIO && ratio <= DURATION_MAX_RATIO
+    duration_s >= min_s && duration_s <= max_s
   return { words, duration_s, pace_wpm, expected_s, ratio, accepted }
 }
 
@@ -963,7 +968,7 @@ export function createSpeech(
       budget = mode === 'brief' ? stop.words : null
     }
     const spoken = mode === 'verbatim' ? (document ? documentSpeakable(normal) : speakable(normal)) : null
-    if (mode === 'verbatim' && spoken === '') {
+    if (mode === 'verbatim' && (spoken === '' || spokenWords(spoken) === 0)) {
       throw new Refusal(400, { error: 'There is nothing in this reply a voice could read: it is all code, tables or emoji. Try the brief.' })
     }
     const { styled, ...v } = requestedVoice(currentVoices(), document ? { voice: voice ?? DOCUMENT_VOICE, style: style ?? DOCUMENT_STYLE } : { agent, voice, style })

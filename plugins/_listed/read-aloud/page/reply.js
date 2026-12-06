@@ -1,4 +1,5 @@
 import { wordCount } from './speech.js'
+import { speakable } from './speakable.js'
 export function threadSpeechSet(thread, message, name, persona = {}, parts = message.segments?.length ? [...message.segments, ...(message.text ? [{ text: message.text }] : [])] : [{ text: message.text ?? '' }]) {
   if (message.streaming || message.kind === 'system') return null
   const text = parts.filter((part) => part.text !== undefined).map((part) => part.text.trim()).filter(Boolean).join('\n\n')
@@ -9,6 +10,6 @@ export function threadSpeechSet(thread, message, name, persona = {}, parts = mes
   const request = {}
   if (persona.voice != null) request.voice = persona.voice
   if (persona.style != null) request.style = persona.style
-  return { key: id, text, words: wordCount(text), anchor: 0,
+  return { key: id, text, words: wordCount(speakable(text)), anchor: 0,
     context: { id, threadId: thread.id, agent: message.author, name, title: thread.title, request } }
 }

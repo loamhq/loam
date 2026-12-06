@@ -20,7 +20,9 @@
 // with no setting starts.
 export const SPEECH_RATES = Object.freeze([1, 1.5, 2])
 
-// Listen from 10 to 500 words in tens; Brief from 100 to 1,000 in fifties.
+// Brief starts at 200 words (100 to 1,000 in fifties). Listen is offered on
+// every speakable reply regardless of length; `listenFrom` is kept only so
+// existing browser preferences round-trip cleanly.
 export const LISTEN_MIN = 10
 export const LISTEN_MAX = 500
 export const LISTEN_STEP = 10

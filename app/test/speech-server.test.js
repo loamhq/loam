@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 
 import { readAloudConfig as readConfig } from './key-fixture.js'
 import { readAloudApp } from './audio-servers.mjs'
-import { speakable, numberWords } from '../../plugins/_listed/read-aloud/page/speakable.js'
+import { speakable, isListenable, numberWords } from '../../plugins/_listed/read-aloud/page/speakable.js'
 import { documentSpeakable, documentSpeechBlocks } from '../../plugins/_listed/read-aloud/page/document-speech.js'
 import { spokenWords } from '../../plugins/_listed/read-aloud/server/spoken-length.js'
 import {
@@ -805,12 +805,35 @@ test('duration band admits 1.35, rejects 1.9 and truncation; paces are per voice
   assert.equal(durationCheck(100, 40 * 1.4).accepted, false)
   assert.equal(durationCheck(100, 40 * 1.9).accepted, false)
   assert.equal(durationCheck(100, 20).accepted, false)
+  // Short utterances allow fixed TTS onset/tail padding while rejecting rambling.
+  assert.equal(durationCheck(1, 0.64).accepted, true)
+  assert.equal(durationCheck(1, 0.87).accepted, true)
+  assert.equal(durationCheck(1, 3.5).accepted, false)
+  assert.equal(durationCheck(5, 1.39).accepted, true)
   for (const args of [[0, 1], [100, NaN], [100, null], [100, 40, 0]]) {
     assert.equal(durationCheck(...args).accepted, false)
   }
   const { paces, dropped } = parsePaces('aoede=145.5;Aoede.BRIEF=121;Charon=160;Nobody=150;Kore=0;Kore=oops;Aoede.fast=130')
   assert.deepEqual([...paces], [['Aoede', 145.5], ['Aoede.brief', 121], ['Charon', 160]])
   assert.deepEqual(dropped, ['Nobody=150', 'Kore=0', 'Kore=oops', 'Aoede.fast=130'])
+})
+
+test('isListenable accepts short words and rejects emoji, punctuation, cards, images, and code-only replies', () => {
+  for (const yes of ['Yes.', '42', '50%', '👍 Done!', 'Pick one:\n\n```card\n<button>2pm</button>\n```', 'See below:\n\n![Shot](a.png)']) {
+    assert.equal(isListenable(yes), true, `expected listenable: ${JSON.stringify(yes)}`)
+  }
+  for (const no of ['', '   ', '👍', '🎉 ✨', '1️⃣', '...', '---', '~~never mind~~',
+    '```card Pick a time\n<button>2pm</button>\n```',
+    '[Read aloud](https://loam.example/?modal=market&listing=read-aloud)',
+    '[Foundry](https://loam.example/?modal=market&install=https%3A%2F%2Fgithub.com%2Fo%2Fr)',
+    '![](shot.png)', '![Desktop screenshot](shot.png)', '![[98_ATTACHMENTS/shot.png]]',
+    '```js\nconsole.log(1)\n```']) {
+    assert.equal(isListenable(no), false, `expected not listenable: ${JSON.stringify(no)}`)
+  }
+  assert.equal(speakable('Pick one:\n\n```card\n<button>2pm</button>\n```'), 'Pick one:')
+  assert.equal(speakable('See below:\n\n![Shot](a.png)'), 'See below:')
+  assert.equal(isListenable('a | b\n---|---\n1 | 2', { describe: false }), false)
+  assert.equal(isListenable('a | b\n---|---\n1 | 2', { describe: true }), true)
 })
 
 test('spoken length expands identifiers, acronyms, numbers and dimensions without changing prose', () => {

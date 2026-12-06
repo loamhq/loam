@@ -86,6 +86,11 @@ class FakeNode {
   append(...children) {
     for (const child of children) this.appendChild(child)
   }
+
+  replaceChildren(...children) {
+    while (this.childNodes.length) this.removeChild(this.childNodes[0])
+    for (const child of children) this.appendChild(typeof child === 'string' ? new FakeText(child) : child)
+  }
 }
 
 class FakeText extends FakeNode {

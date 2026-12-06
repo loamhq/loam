@@ -63,12 +63,17 @@ Version 1.2 adds an optional OpenAI key and a connection to api.openai.com. Brow
 
 ### Settings
 
-Settings › Plugins › Read aloud: when Listen and Brief are offered (Listen
-from 50 words, Brief from 200, unless you change them), the reading rate, the
-Files voice and whether tables and diagrams are described. They are kept in
-this browser, so each device has its own, and they stay if you turn the
-plugin off and on again. A take is made once and kept, so playing it again
-is instant. Agent voices are on each agent's profile.
+Settings › Plugins › Read aloud shows the active speech provider and holds
+this device's reading preferences: the Files voice and whether tables and
+diagrams are described (when using a server key), plus a sample preview.
+Listen is offered on every agent reply with words to read, and Brief is
+offered on replies of 200 words or more when a server key is set; audio is
+only generated when you tap. Playback speed is toggled on the player and
+kept in this browser along with your reading preferences, so each device has
+its own and they stay if you turn the plugin off and on again. A take is
+made once and kept, so playing it again is instant. Agent voices are on each
+agent's profile, and you can ask an agent to customize its style (accent,
+tone, or pace).
 
 ### Install from the Market
 

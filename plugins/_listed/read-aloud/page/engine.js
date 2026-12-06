@@ -4,6 +4,7 @@ const SERVER = '/x/read-aloud/'
 // Mounted once. Cross-module state and operations are explicit host services.
 import { BrowserAudio } from './browser-audio.js'
 import { openAIVoices } from './openai-voices.js'
+import { isListenable } from './speakable.js'
 export function mount(host) {
 const { agentLook, onNode, h, icon, kept, wave, morph, authExpired, fetch, DOCUMENT_STYLE, documentWords, documentStops, VOICE_SAMPLE, fileNameOf, takeLine, barWho, rateLabel, speechClock, nextRate, menuSurface, markdown } = host
 
@@ -140,10 +141,12 @@ function takeState(t) {
 
 
 
-// The modes this device's thresholds offer on a set.
+// Listen is offered on every reply with words to read (or a table/diagram the
+// server can describe); Brief keeps its length threshold.
 function setModes(set) {
-  const out = []
-  if (set.words >= host.state.speech.listenFrom) out.push('verbatim')
+  const describe = host.state.provider !== 'browser' && host.store?.readAloud?.describeTablesAndDiagrams !== false
+  if (!isListenable(set.text, { describe })) return []
+  const out = ['verbatim']
   if (host.state.provider !== 'browser' && set.words >= host.state.speech.briefFrom) out.push('brief')
   return out
 }

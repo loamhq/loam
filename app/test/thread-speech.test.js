@@ -85,7 +85,12 @@ test('each consecutive reply owns a glyph inside its last prose footer, before t
   } })
   fixture.emit('a-quieter-week', { type: 'message.done', message: { id: 'system-after', author: 'system', kind: 'system', text: 'A separate notice.' } })
   fixture.emit('a-quieter-week', { type: 'message.done', message: { id: 'short-after', author: 'sprout', kind: 'message', text: 'A short reply.' } })
-  await until(() => all(root, 'tt-message').some((node) => node.getAttribute('data-message-id') === 'short-after'))
+  fixture.emit('a-quieter-week', { type: 'message.done', message: { id: 'one-word', author: 'sprout', kind: 'message', text: 'Yes.' } })
+  fixture.emit('a-quieter-week', { type: 'message.done', message: { id: 'emoji-only', author: 'sprout', kind: 'message', text: '👍' } })
+  fixture.emit('a-quieter-week', { type: 'message.done', message: { id: 'card-only', author: 'sprout', kind: 'message', text: '```card Pick one\n<button>2pm</button>\n```' } })
+  fixture.emit('a-quieter-week', { type: 'message.done', message: { id: 'market-card-only', author: 'sprout', kind: 'message', text: '[Read aloud](https://example.com/?modal=market&listing=read-aloud)' } })
+  fixture.emit('a-quieter-week', { type: 'message.done', message: { id: 'image-only', author: 'sprout', kind: 'message', text: '![Desktop screenshot](shot.png)' } })
+  await until(() => all(root, 'tt-message').some((node) => node.getAttribute('data-message-id') === 'image-only'))
   for (const id of ['anchored-1', 'anchored-2']) {
     const node = all(root, 'tt-message').find((node) => node.getAttribute('data-message-id') === id)
     const prose = all(node, 'say'), footer = find(node, 'tt-reply-footer')
@@ -95,8 +100,19 @@ test('each consecutive reply owns a glyph inside its last prose footer, before t
     assert.ok(find(footer, 'speakbtn'))
     assert.match(text(node.childNodes.at(-1)), /1 step/, 'the final tool fold remains after the prose and its footer')
   }
-  const short = all(root, 'tt-message').find((node) => node.getAttribute('data-message-id') === 'short-after')
-  assert.equal(all(short, 'speakbtn').length, 0, 'device threshold still applies')
+  for (const id of ['short-after', 'one-word']) {
+    const node = all(root, 'tt-message').find((node) => node.getAttribute('data-message-id') === id)
+    assert.equal(all(node, 'speakbtn').length, 1, `${id} gets the Listen button`)
+    click(find(node, 'speakbtn')); await until(() => find(root, 'speakmenu'))
+    const menuText = text(find(root, 'speakmenu'))
+    assert.match(menuText, /Listen/)
+    assert.doesNotMatch(menuText, /Brief/, `${id} stays below the Brief threshold`)
+    page.press('Escape'); await until(() => !find(root, 'speakmenu'))
+  }
+  for (const id of ['emoji-only', 'card-only', 'market-card-only', 'image-only']) {
+    const node = all(root, 'tt-message').find((node) => node.getAttribute('data-message-id') === id)
+    assert.equal(all(node, 'speakbtn').length, 0, `${id} has nothing to read`)
+  }
   assert.equal(all(root, 'tt-author-run').filter((node) => all(node, 'tt-message').some((m) => m.getAttribute('data-message-id') === 'anchored-1')).length, 1)
   const run = all(root, 'tt-author-run').find((node) => all(node, 'tt-message').some((m) => m.getAttribute('data-message-id') === 'anchored-1'))
   assert.equal(all(run, 'tt-speaker').length, 1, 'consecutive messages share one author line')

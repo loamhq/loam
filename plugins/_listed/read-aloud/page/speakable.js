@@ -32,6 +32,7 @@ export const READ_CODE_BLOCKS = false
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const DIAGRAM = /^(?:mermaid|plantuml|puml|dot|graphviz)$/i
 const VISUAL = /^visual$/i
+const CARD = /^card$/i
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/
 const RULE = /^ {0,3}([-*_])(\s*\1){2,}\s*$/
 const SETEXT = /^ {0,3}(=+|-+)\s*$/
@@ -39,12 +40,35 @@ const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
 const QUOTE = /^ {0,3}>\s?(.*)$/
 const TABLE_RULE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/
 const LINK_DEFINITION = /^ {0,3}\[[^\]]+\]:\s*\S+/
+const MARKET_CARD_LINE = /^\s{0,3}\[[^\[\]\n]{1,120}\]\(\s*<?(https?:\/\/[^\s()<>]+?)>?\s*\)\s*$/
 const HTML_COMMENT = /<!--[\s\S]*?-->/g
+const SPEAKABLE_WORD = /[\p{L}\p{N}]/u
+
+function isMarketCardLine(line) {
+  const m = MARKET_CARD_LINE.exec(line)
+  if (!m) return false
+  let url
+  try { url = new URL(m[1]) } catch { return false }
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hash) return false
+  if (url.pathname !== '/' && url.pathname !== '') return false
+  const keys = [...url.searchParams.keys()]
+  return keys.length === 2 && url.searchParams.get('modal') === 'market' &&
+    (keys.includes('listing') || keys.includes('install'))
+}
 
 // → plain prose, paragraphs separated by one blank line. Empty when there is
 // nothing in the reply a voice could say.
 export function speakable(markdown) {
   return speakableBlocks(markdown).map((block, i) => (i ? block.joinWith : '') + block.text).join('')
+}
+
+// True when a reply has words a voice can actually read (or a table/diagram
+// the server can describe). Replies that are only emoji, punctuation, cards,
+// images, or plain code blocks have nothing to read aloud.
+export function isListenable(markdown, { describe = false } = {}) {
+  return speakableBlocks(markdown).some((block) =>
+    block.description ? describe : block.kind !== 'code' && SPEAKABLE_WORD.test(block.text),
+  )
 }
 
 // Keep document seams beside the plain text. No markers reach the voice.
@@ -102,6 +126,9 @@ function blocks(lines) {
       while (i < lines.length && !new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(lines[i])) {
         body.push(lines[i])
         i++
+      }
+      if (CARD.test(language)) {
+        continue
       }
       if (VISUAL.test(language)) {
         const title = inline(info.slice(language.length).trim())
@@ -170,6 +197,10 @@ function blocks(lines) {
     }
 
     if (LINK_DEFINITION.test(line)) continue
+    if (isMarketCardLine(line)) {
+      flush()
+      continue
+    }
 
     const item = ITEM.exec(line)
     if (item) {
@@ -199,8 +230,9 @@ function inline(text) {
 
   let s = text
     .replace(/(`+)\s?([^`]|[^`][\s\S]*?[^`])\s?\1(?!`)/g, (_, __, code) => keep(code))
-    // Images: their alt text, which is what a screen reader says too.
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, alt) => alt)
+    // Images and image wiki-embeds are visual attachments, not spoken prose.
+    .replace(/!\[[^\]]*\]\(\s*(?:<[^>\n]+>|(?:[^()]|\([^)]*\))*)\s*\)/g, '')
+    .replace(/!\[\[[^\]|]+?\.(?:png|jpe?g|webp|gif|avif|svg)(?:\|[^\]]*)?\]\]/gi, '')
     // Wiki-links and embeds: the alias, else the target without its heading.
     .replace(/!?\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g, (_, target, alias) =>
       keep((alias ?? target.replace(/#\^?/g, ' ')).trim()),
@@ -245,8 +277,9 @@ function inline(text) {
 // selectors, joiners, skin tones, flags' letters, the keycap.
 function dropEmoji(s) {
   return s
+    .replace(/[#*0-9]\uFE0F?\u20E3/g, '')
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}]/gu, '')
-    .replace(/[︎️‍⃣]/g, '')
+    .replace(/[\uFE0E\uFE0F\u200D\u20E3]/g, '')
     .replace(/[ \t]{2,}/g, ' ')
 }
 
