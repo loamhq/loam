@@ -13,19 +13,22 @@
   loam market link <any GitHub link> [--json]
       What a link someone shared holds, read as the app's install sheet reads
       it, installing nothing: a repository's address is enough (owner/repo,
-      a .git address, a /tree/, /blob/ or release link all work). It finds the
-      newest release and the plugin's folder; a branch is read at the commit
-      it is on now, and `note` says so. The answer carries `card`, the line
-      that shows an install card for it in a reply (a line of its own); a
-      repository of several plugins answers each, with its own card.
+      a .git address, a /tree/, /blob/ or release link all work). One plugin
+      per repository, at its root: it finds the newest plain release tag
+      (v<version>); a branch is read at the commit it is on now, and `note`
+      says so. A repository holding several plugins is refused. The answer
+      carries `card`, the line that shows an install card for it in a reply (a
+      line of its own).
   loam market share <plugin id> <owner/name> [--public] [--json]
-      Share a plugin from the owner's plugins folder by link: its folder is
-      pushed to that GitHub repository as <id>/ at the tag v<version>, through
-      the GitHub account connected in Settings › Connections › GitHub. When
-      the repository does not exist yet, Loam creates it on the connected
+      Share a plugin from the owner's plugins folder by link: its files are
+      pushed to the root of that GitHub repository (so PLUGIN.md and README.md
+      are top-level) at the tag v<version>, through the GitHub account
+      connected in Settings › Connections › GitHub. One plugin per repository:
+      a repository holding multiple plugins or another plugin id is refused.
+      When the repository does not exist yet, Loam creates it on the connected
       account — private by default, or public with --public (only on the
       owner's direct yes, since public is on the open web). The answer is the
-      link anyone installs it by.
+      link anyone installs it by (https://github.com/<owner>/<name>/tree/v<version>).
   loam market request <link at a tag> --description "one sentence" [--json]
       The listing for the plugin at that link, read from the plugin itself,
       and a link to GitHub that proposes it to the marketplace as a pull
@@ -154,17 +157,6 @@ def main(argv: list[str]) -> int:
             return 2
         if args.json:
             print(json.dumps(out, indent=2, ensure_ascii=False))
-            return 0
-        if out.get("choose"):
-            print(f"github.com/{out['repo']} holds {len(out['choose'])} plugins:")
-            for c in out["choose"]:
-                print(f"\n{c['name']} ({c.get('id') or c['path']})"
-                      + (f", version {c['version']}" if c.get("version") else "")
-                      + (" · its PLUGIN.md cannot be read" if c.get("broken") else ""))
-                if c.get("description"):
-                    print(f"  {c['description']}")
-                if c.get("card"):
-                    print(f"  card: {c['card']}")
             return 0
         print(f"{out['name']} ({out['id']}) {out['version']}, by {out['author']} · "
               f"{', '.join(out['kind'] or [])}")

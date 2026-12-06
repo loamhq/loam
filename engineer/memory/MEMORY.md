@@ -3929,5 +3929,23 @@ listener for immediate notification in an open page.
   outside contributor's own `Signed-off-by:` does not trip the deny list, but
   on a gated repo both `settle_commits()` and `push_gate()` currently enforce
   that `author` equals the resolved job identity as well as `committer`.
+- **2026-12-06 — One plugin per repository, at its root.**
+  `loam market share` pushes plugin files directly to the repository root (so
+  `PLUGIN.md` and `README.md` are top-level), returns
+  `https://github.com/<owner>/<repo>/tree/v<version>`, refuses repositories
+  that hold multiple plugins or another plugin id, and `loam_market_asset.publish`
+  archives `repo` root rather than `repo / pid`. Multi-plugin `choose` pickers
+  (`lib/loam_plugins.py`, `lib/loam_marketplace.py`, `bin/loam-market`,
+  `app/public/page/market.js`, `app/public/market.css`) and `<id>-v<version>`
+  tag discovery (`RELEASE`, `newest_tag`) are removed; multi-plugin repositories
+  return HTTP 422 with `reason: "multiple-plugins"`. Explicit legacy pinned
+  links naming both a ref and a folder holding `PLUGIN.md` (such as archived
+  `loamhq/plugins` in `lib/loam_listed_themes.py`) and older single-plugin
+  subfolder tags continue to install. `loam_plugin_review.market_origin()` and
+  `matches()` compare `(id, repo)` without requiring `path` equality,
+  `loam_plugin_updates.tag_link()` omits legacy `source.path`, `market_tag()`
+  locates the single plugin folder per historical tag, and `REVIEW_FORMAT` is
+  `7` so subfolder-installed copies auto-update cleanly to root-layout releases.
+
 
 

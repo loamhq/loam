@@ -399,13 +399,13 @@ def main() -> int:
               (1, "loam-pocket-pets", True))
         check("share returns created=True, public=False and install link",
               (out["created"], out["public"], out["link"]),
-              (True, False, "https://github.com/octo/loam-pocket-pets/tree/v1.0.0/pocket-pets"))
+              (True, False, "https://github.com/octo/loam-pocket-pets/tree/v1.0.0"))
         listed = subprocess.run(
             ["git", "-C", str(hub / "octo" / "loam-pocket-pets.git"),
              "ls-tree", "-r", "--name-only", "v1.0.0"],
             capture_output=True, text=True, check=True).stdout.split()
-        check("new repo holds the tagged plugin folder",
-              listed, ["pocket-pets/PLUGIN.md", "pocket-pets/entry.js"])
+        check("new repo holds the tagged plugin files at the repository root",
+              listed, ["PLUGIN.md", "entry.js"])
         commit_who = subprocess.run(
             ["git", "-C", str(hub / "octo" / "loam-pocket-pets.git"),
              "log", "-1", "--format=%an <%ae> | %cn <%ce>", "v1.0.0"],

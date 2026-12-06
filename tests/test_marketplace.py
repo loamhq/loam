@@ -285,7 +285,9 @@ try:
     plugin.mkdir(parents=True)
     (plugin / "PLUGIN.md").write_text("---\nid: dusk\nname: Dusk\nversion: 1.0.0\napi: 0\n"
                                       "kind: [theme]\nauthor: Sam\n---\nA warm dark theme.\n")
+    (plugin / "README.md").write_text("# Dusk\n")
     (plugin / "theme.css").write_text(":root { --paper: #222; }\n")
+    (plugin / "obsolete.css").write_text("/* remove in 1.1.0 */\n")
     try:
         mk.share("dusk", "sam/loam-dusk")
         check("share refuses without a connected GitHub identity", "no error", "commit identity")
@@ -296,8 +298,8 @@ try:
                  "email": "5150+sam@users.noreply.github.com"}
     with patch.object(mk, "_share_identity", return_value=sam_ident):
         shared = mk.share("dusk", "sam/loam-dusk")
-        check("share answers the link to install it by", shared["link"],
-              "https://github.com/sam/loam-dusk/tree/v1.0.0/dusk")
+        check("share answers the root link to install it by", shared["link"],
+              "https://github.com/sam/loam-dusk/tree/v1.0.0")
         bare = hub / "sam" / "loam-dusk.git"
         commit_who = subprocess.run(
             ["git", "-C", str(bare), "log", "-1", "--format=%an <%ae> | %cn <%ce>", "v1.0.0"],
@@ -312,10 +314,28 @@ try:
               tagger_who, "Sam Example <5150+sam@users.noreply.github.com>")
         listed = subprocess.run(["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "v1.0.0"],
                                 capture_output=True, text=True).stdout.split()
-        check("the tag holds the plugin's folder by its id", listed, ["dusk/PLUGIN.md", "dusk/theme.css"])
-        check("and the link parses as an install link",
+        check("the tag holds the plugin's files at the repository root", listed,
+              ["PLUGIN.md", "README.md", "obsolete.css", "theme.css"])
+        check("and the link parses as a root install link",
               loam_plugins.parse_source({"url": shared["link"]}),
-              {"repo": "sam/loam-dusk", "ref": "v1.0.0", "path": "dusk"})
+              {"repo": "sam/loam-dusk", "ref": "v1.0.0", "path": ""})
+        # Verify release archiving produces a flat tarball matching the root tree.
+        import loam_market_asset as _asset_check
+        _arch = TMP / "dusk-root.tar"
+        _unpacked = TMP / "dusk-unpacked"
+        subprocess.run(["git", "-C", str(bare), "archive", "--format=tar", "-o", str(_arch), "v1.0.0"],
+                       check=True, capture_output=True)
+        _asset_check.unpack(_arch, _unpacked)
+        check("release archive unpacks root files matching the plugin folder",
+              loam_plugins.fingerprint(_unpacked), loam_plugins.fingerprint(plugin))
+        # Verify installing directly from the root link returned by share().
+        with patch.dict(os.environ, LOAM_PLUGIN_GIT_BASE=f"file://{hub}/",
+                        LOAM_PLUGINS_DIR=str(TMP / "install-from-root"), LOAM_PLUGIN_UNITS="0"):
+            root_prev = loam_plugins.install({"url": shared["link"]})
+            root_done = loam_plugins.install({"url": shared["link"], "confirm": root_prev["confirm"]})
+            check("install from shared root link records empty path",
+                  (root_done["installed"], root_done["source"]["path"], root_done["plugin"]["version"]),
+                  (True, "", "1.0.0"))
         check("retrying the identical share resumes the existing tag", mk.share("dusk", "sam/loam-dusk")["commit"],
               shared["commit"])
         (plugin / "theme.css").write_text(":root { --paper: #333; }\n")
@@ -328,9 +348,69 @@ try:
                 check(f"share refuses: {why}", "no error", why)
             except mk.ShareError as exc:
                 check(f"share refuses: {why}", why in str(exc), True)
+        (plugin / "obsolete.css").unlink()
         (plugin / "PLUGIN.md").write_text((plugin / "PLUGIN.md").read_text().replace("1.0.0", "1.1.0"))
         check("a new version is a new tag beside the old",
               mk.share("dusk", "sam/loam-dusk")["tag"], "v1.1.0")
+        listed_v11 = subprocess.run(["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "v1.1.0"],
+                                    capture_output=True, text=True).stdout.split()
+        check("removing a file drops it from the root on the next share", listed_v11,
+              ["PLUGIN.md", "README.md", "theme.css"])
+        # Transitioning a repo previously published in <id>/ replaces the subfolder with root files.
+        sub_work = TMP / "sub-seed"
+        (sub_work / "dusk").mkdir(parents=True)
+        (sub_work / "dusk" / "PLUGIN.md").write_text(
+            "---\nid: dusk\nname: Dusk\nversion: 1.0.0\napi: 0\nkind: [theme]\nauthor: Sam\n---\nOld.\n")
+        (sub_work / "dusk" / "theme.css").write_text(":root{}\n")
+        subprocess.run(["git", "init", "-q", "-b", "main", str(sub_work)], check=True)
+        subprocess.run(["git", "-C", str(sub_work), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(sub_work), "commit", "-qm", "old"], check=True)
+        subprocess.run(["git", "-C", str(sub_work), "tag", "v1.0.0"], check=True)
+        sub_bare = hub / "sam" / "loam-dusk-sub.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(sub_work), str(sub_bare)], check=True)
+        migrated = mk.share("dusk", "sam/loam-dusk-sub")
+        sub_v11 = subprocess.run(["git", "-C", str(sub_bare), "ls-tree", "-r", "--name-only", "v1.1.0"],
+                                 capture_output=True, text=True).stdout.split()
+        check("sharing over a legacy <id>/ repo moves files to root and drops <id>/",
+              (migrated["link"], sub_v11),
+              ("https://github.com/sam/loam-dusk-sub/tree/v1.1.0", ["PLUGIN.md", "README.md", "theme.css"]))
+        # Refusing share into a repo holding another plugin or multiple plugins.
+        other_plugin = TMP / "plugins" / "other"
+        other_plugin.mkdir(parents=True)
+        (other_plugin / "PLUGIN.md").write_text(
+            "---\nid: other\nname: Other\nversion: 1.0.0\napi: 0\nkind: [theme]\nauthor: Sam\n---\nOther.\n")
+        (other_plugin / "theme.css").write_text(":root{}\n")
+        try:
+            mk.share("other", "sam/loam-dusk")
+            check("share refuses repo holding another plugin", "no error", "ShareError")
+        except mk.ShareError as exc:
+            check("share refuses repo holding another plugin",
+                  "already holds the plugin 'dusk'" in str(exc), True)
+        multi_work = TMP / "multi-seed"
+        for name in ("alpha", "beta"):
+            (multi_work / name).mkdir(parents=True)
+            (multi_work / name / "PLUGIN.md").write_text(
+                f"---\nid: {name}\nname: {name.title()}\nversion: 1.0.0\napi: 0\nkind: [theme]\nauthor: Sam\n---\n")
+            (multi_work / name / "theme.css").write_text(":root{}\n")
+        subprocess.run(["git", "init", "-q", "-b", "main", str(multi_work)], check=True)
+        subprocess.run(["git", "-C", str(multi_work), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(multi_work), "commit", "-qm", "multi"], check=True)
+        multi_bare = hub / "sam" / "bundle.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(multi_work), str(multi_bare)], check=True)
+        try:
+            mk.share("other", "sam/bundle")
+            check("share refuses multi-plugin repo", "no error", "ShareError")
+        except mk.ShareError as exc:
+            check("share refuses multi-plugin repo", "one plugin per repository" in str(exc), True)
+        with patch.dict(os.environ, LOAM_PLUGIN_GIT_BASE=f"file://{hub}/"):
+            for label_fn, fn in (("read_link", lambda: mk.read_link("sam/bundle")),
+                                 ("listing_request", lambda: mk.listing_request("sam/bundle", "A bundle."))):
+                try:
+                    fn()
+                    check(f"{label_fn} refuses multi-plugin repo", "no error", "PluginError")
+                except loam_plugins.PluginError as exc:
+                    check(f"{label_fn} refuses multi-plugin repo",
+                          exc.detail.get("reason"), "multiple-plugins")
     os.environ.pop("LOAM_SHARE_GIT_BASE")
 
     # Listing detail

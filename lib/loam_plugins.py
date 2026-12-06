@@ -2299,13 +2299,15 @@ def _staging() -> Path:
 # something, they should be able to do it fairly easily"): a repository's
 # address, `owner/repo`, a `.git` or `git@` address, a `/tree/<ref>[/<folder>]`,
 # a `/blob/…/PLUGIN.md`, a `/commit/<sha>`, a release page, with or without a
-# trailing slash, query or fragment. What the link leaves out is worked out:
-# with no tag, the newest release tag for that plugin (`<id>-v1.2.0`, else a
-# plain `v1.2.0`), else the commit the default branch is on; with no folder,
-# the one plugin in the repository, or the ones to pick from. A branch is
-# installed at the commit it points at now, and the answer says so in `note`.
-# Every refusal is a sentence a person can act on, with a `reason`
-# (empty, not-github, unreachable, timeout, no-folder, no-plugin, manifest,
+# trailing slash, query or fragment. One plugin lives in one repository, at
+# its root (older single-plugin subfolder tags still install; a repository
+# holding more than one plugin is refused). What the link leaves out is worked
+# out: with no tag, the newest plain release tag (`v1.2.0` or `1.2.0`), else
+# the commit the default branch is on; with no folder, the repository root (or
+# the single subfolder holding `PLUGIN.md`). A branch is installed at the
+# commit it points at now, and the answer says so in `note`. Every refusal is
+# a sentence a person can act on, with a `reason` (empty, not-github,
+# unreachable, timeout, no-folder, no-plugin, multiple-plugins, manifest,
 # short-commit, no-ref) for a page to draw by.
 #
 # What is installed stays pinned: the source records the tag or the commit,
@@ -2319,11 +2321,9 @@ RAW = re.compile(r"^(?:https?://)?raw\.githubusercontent\.com/([A-Za-z0-9_.-]+)/
 SSH = re.compile(r"^(?:ssh://)?git@github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)"
                  r"(?:\.git)?/?$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
-# A release tag: a version, alone or after the plugin's name (`v1.2.0`,
-# `1.2`, `foundry-v1.0.1`, `foundry@1.0.1`). A pre-release is never newest.
-RELEASE = re.compile(r"^(?:(?P<name>.+?)[-_@/])?v?(?P<ver>\d+(?:\.\d+){0,3})$")
+# A release tag: a plain version (`v1.2.0`, `1.2`). A pre-release is never newest.
+RELEASE = re.compile(r"^v?(?P<ver>\d+(?:\.\d+){0,3})$")
 FIND_DEPTH = 3
-CHOICES_MAX = 24
 LINK_PICTURE_MAX = 600 * 1024
 
 
@@ -2489,24 +2489,17 @@ def _refs(text: str) -> dict:
     return {"tags": tags, "heads": heads, "default": default}
 
 
-def newest_tag(tags, names=()) -> str | None:
-    """The newest release tag: of one of ``names`` (`<name>-v1.2.0`) if any
-    is, else a plain version (`v1.2.0`); None when there is neither."""
-    named, plain = [], []
-    wanted = {n.lower() for n in names if n}
+def newest_tag(tags) -> str | None:
+    """The newest plain release tag (`v1.2.0`, `1.2`), or None when there is none."""
+    plain = []
     for tag in tags:
         m = RELEASE.match(tag)
         if not m:
             continue
         key = tuple(int(x) for x in m.group("ver").split("."))
         key = key + (0,) * (4 - len(key))
-        name = (m.group("name") or "").lower()
-        if not name:
-            plain.append((key, tag))
-        elif name in wanted:
-            named.append((key, tag))
-    pick = named or plain
-    return max(pick)[1] if pick else None
+        plain.append((key, tag))
+    return max(plain)[1] if plain else None
 
 
 def _ref_of(src: dict, refs: dict) -> tuple[str, str, str, str, str | None]:
@@ -2610,16 +2603,12 @@ def pictures_of(folder: Path, manifest: dict) -> dict:
     return out
 
 
-def _choice(folder: Path, rel: str) -> dict:
-    try:
-        m = read_folder(folder, None)["manifest"]
-    except ManifestError:
-        return {"path": rel, "id": None, "name": rel.rsplit("/", 1)[-1] or rel,
-                "broken": True}
-    icon = pictures_of(folder, m).get("icon")
-    return {"path": rel, "id": m["id"], "name": m["name"], "version": m["version"],
-            "author": m["author"], "kind": m["kind"],
-            "description": m.get("description"), **({"icon": icon} if icon else {})}
+def _multiple_plugins(repo: str, found: list[str]) -> PluginError:
+    shown = ", ".join(found[:6]) + ("…" if len(found) > 6 else "")
+    return PluginError(
+        f"github.com/{repo} holds {len(found)} plugins ({shown}). "
+        "Loam supports one plugin per repository, at its root.",
+        422, {"reason": "multiple-plugins", "repo": repo, "plugins": found})
 
 
 def _folder_of(base: Path, path: str) -> str:
@@ -2633,8 +2622,8 @@ def _folder_of(base: Path, path: str) -> str:
 
 def fetch(src: dict, into: Path) -> dict:
     """The plugin a link names, checked out under ``into``: ``{"folder",
-    "source", "note"}``; or, when the repository holds several plugins and
-    the link names none of them, ``{"choose": [...], "repo", "ref"}``."""
+    "source", "note"}``. Refuses repositories that hold more than one plugin
+    (``reason: "multiple-plugins"``)."""
     url, env = _remote(src)
     refs = _refs(env.pop("_refs"))
     note = None
@@ -2647,49 +2636,25 @@ def fetch(src: dict, into: Path) -> dict:
             raise PluginError("GitHub sent a different commit than the link names. "
                               "Try again in a moment.", 502, {"reason": "unreachable"})
     else:
-        # No ref: read the default branch to see what is there, then go to
-        # the newest release of the plugin found.
-        branch = refs["default"]
-        if not branch:
-            raise PluginError(f"github.com/{src['repo']} is empty: there’s nothing in "
-                              "it to install yet.", 404, {"reason": "no-plugin"})
-        look = into / "look"
-        head = _checkout(url, env, refs["heads"][branch], look)
-        path = _folder_of(look, path)
-        if path and not (look / path).is_dir():
-            raise PluginError(f"github.com/{src['repo']} has no folder {path}.", 404,
-                              {"reason": "no-folder"})
-        found = [f"{path}/{f}".strip("/") for f in plugin_folders(look / path)]
-        if len(found) > 1:
-            choices = [_choice(look / f, f) for f in found[:CHOICES_MAX]]
-            for c in choices:
-                # Each one's own newest release, as a link that names it.
-                tag = newest_tag(refs["tags"], [c["path"].rsplit("/", 1)[-1], c.get("id")])
-                c["link"] = f"https://github.com/{src['repo']}/tree/{tag or head}/{c['path']}"
-            return {"choose": choices, "repo": src["repo"], "ref": None}
-        if found:
-            path = found[0]
-        names = [src["repo"].split("/")[1], path.rsplit("/", 1)[-1]]
-        if found:
-            try:
-                names.append(read_folder(look / path, None)["manifest"]["id"])
-            except ManifestError:
-                pass
-        tag = newest_tag(refs["tags"], names)
+        tag = newest_tag(refs["tags"])
         if tag:
             ref, ref_kind = tag, "tag"
-            if refs["tags"][tag] == head:
-                os.replace(look, into / "repo")
-            else:
-                head = _checkout(url, env, f"refs/tags/{tag}", into / "repo")
-                shutil.rmtree(look, ignore_errors=True)
+            head = _checkout(url, env, f"refs/tags/{tag}", into / "repo")
         else:
+            branch = refs["default"]
+            if not branch:
+                raise PluginError(f"github.com/{src['repo']} is empty: there’s nothing in "
+                                  "it to install yet.", 404, {"reason": "no-plugin"})
+            head = _checkout(url, env, refs["heads"][branch], into / "repo")
             ref, ref_kind = head, "commit"
-            os.replace(look, into / "repo")
             note = (f"It has no release yet, so this installs the newest commit on "
                     f"{branch} ({head[:7]}). It stays at that commit until you "
                     "install it again.")
     repo_dir = into / "repo"
+    if not src["ref"]:
+        all_found = plugin_folders(repo_dir)
+        if len(all_found) > 1:
+            raise _multiple_plugins(src["repo"], all_found)
     path = _folder_of(repo_dir, path)
     if path and not (repo_dir / path).is_dir():
         raise PluginError(f"github.com/{src['repo']} has no folder {path} at "
@@ -2698,17 +2663,8 @@ def fetch(src: dict, into: Path) -> dict:
     if not (repo_dir / path / "PLUGIN.md").is_file() \
             and not (repo_dir / path / "manifest.json").is_file():
         found = [f"{path}/{f}".strip("/") for f in plugin_folders(repo_dir / path) if f]
-        # A tag named for one of them (`foundry-v1.0.1`) is that one's.
-        named = RELEASE.match(ref) if ref_kind == "tag" else None
-        mine = [f for f in found if named and named.group("name")
-                and named.group("name").lower() == f.rsplit("/", 1)[-1].lower()]
-        if len(mine) == 1:
-            found = mine
         if len(found) > 1:
-            choices = [_choice(repo_dir / f, f) for f in found[:CHOICES_MAX]]
-            for c in choices:
-                c["link"] = f"https://github.com/{src['repo']}/tree/{ref}/{c['path']}"
-            return {"choose": choices, "repo": src["repo"], "ref": ref}
+            raise _multiple_plugins(src["repo"], found)
         if not found:
             where = f"{path} in github.com/{src['repo']}" if path \
                 else f"github.com/{src['repo']}"
@@ -2791,11 +2747,6 @@ def install(body: dict, by: str | None = None, *, automatic: dict | None = None)
         folder = None
         if prepared is None:
             got = fetch(src, work)
-            if "choose" in got:
-                if confirm is not None:
-                    raise PluginError("That repository holds several plugins; pick one first.",
-                                      409, {"reason": "choose", **got})
-                return {"installed": False, **got}
             folder = got["folder"]
             prepared = _install_input(got)
         found, source = prepared["found"], prepared["source"]

@@ -1,11 +1,12 @@
 // Install from a link against a fixture broker (2026-11-18): the Market's
 // fixture (test/market-fixture.mjs) with POST /v1/plugins answering links as
 // lib/loam_plugins.install does (tests/test_plugins.py proves those answers
-// against real git repositories): a repository of several plugins is a
-// `choose`; a pick, or a link to one, is a preview with its pictures as
-// data: addresses; a branch or a repository with no release says so in
-// `note`; and each refusal is a sentence with its `reason`. The plugins are
-// Loam's own listed ones (plugins/_listed/), whose pictures are here.
+// against real git repositories): one plugin per repository at its root
+// returns a preview with its pictures as data: addresses; a repository holding
+// several plugins is refused (`reason: 'multiple-plugins'`); a branch or a
+// repository with no release says so in `note`; and each refusal is a sentence
+// with its `reason`. The plugins are Loam's own listed ones (plugins/_listed/),
+// whose pictures are here.
 import { readFile } from 'node:fs/promises'
 import { marketFixture } from './market-fixture.mjs'
 import { linkShape } from '../public/market.js'
@@ -20,14 +21,14 @@ const none = { network: [], record: 'none', memory: 'none', server: false }
 export const REPO = 'loamhq/plugins'
 export async function linkPlugins() {
   return [
-    { path: 'autumn', id: 'autumn', name: 'Autumn', version: '1.0.1', kind: ['theme'], description: 'Rust, amber and paper.', tag: 'autumn-v1.0.1',
+    { repo: 'friend/loam-autumn', path: '', id: 'autumn', name: 'Autumn', version: '1.0.1', kind: ['theme'], description: 'Rust, amber and paper.', tag: 'v1.0.1',
       declaration: { touches: none, overrides: [], page_code: false }, pictures: { cover: await webp('autumn/cover.webp'), cover_dark: await webp('autumn/cover-dark.webp') } },
-    { path: 'foundry', id: 'foundry', name: 'Foundry', version: '1.0.1', kind: ['theme'], description: 'Iron, soot and a warm forge light.', tag: 'foundry-v1.0.1',
+    { repo: 'friend/loam-foundry', path: '', id: 'foundry', name: 'Foundry', version: '1.0.1', kind: ['theme'], description: 'Iron, soot and a warm forge light.', tag: 'v1.0.1',
       declaration: { touches: none, overrides: [], page_code: false }, pictures: { cover: await webp('foundry/cover.webp') } },
-    { path: 'dictation', id: 'dictation', name: 'Dictation', version: '1.0.0', kind: ['extension'], description: 'Speak instead of typing: what you say is written into the composer.', tag: 'dictation-v1.0.0',
+    { repo: 'friend/loam-dictation', path: '', id: 'dictation', name: 'Dictation', version: '1.0.0', kind: ['extension'], description: 'Speak instead of typing: what you say is written into the composer.', tag: 'v1.0.0',
       declaration: { touches: { network: [{ host: 'generativelanguage.googleapis.com', why: 'Sends recorded microphone audio for transcription and cleanup' }], record: 'read', memory: 'none', server: false,
         keys: [{ provider: 'google', name: 'Google', why: 'Transcribes and tidies what you record' }] }, overrides: [], page_code: true }, pictures: {} },
-    { path: 'vault-sync', id: 'vault-sync', name: 'Vault Sync', version: '1.0.0', kind: ['extension'], description: 'Keeps the vault in step with your other devices.', tag: 'vault-sync-v1.0.0',
+    { repo: 'friend/loam-vault-sync', path: '', id: 'vault-sync', name: 'Vault Sync', version: '1.0.0', kind: ['extension'], description: 'Keeps the vault in step with your other devices.', tag: 'v1.0.0',
       declaration: { touches: { network: [{ host: 'your own devices', why: 'syncs vault files between them' }], record: 'none', memory: 'none', server: true }, overrides: [], page_code: false },
       pictures: { icon: SYNC_ICON } },
   ]
@@ -37,10 +38,12 @@ const refusal = {
   'friend/secret-plugin': [404, 'unreachable', 'Nothing could be read at github.com/friend/secret-plugin. Check the link. If the repository is private, connect GitHub in Settings › Connections first, then try again.'],
   'friend/notes': [422, 'no-plugin', 'There’s no Loam plugin in github.com/friend/notes. A Loam plugin is a folder with a PLUGIN.md in it; check the link with whoever shared it.'],
   'friend/half-done': [422, 'manifest', 'The plugin in half-done has a PLUGIN.md Loam can’t read, so it can’t be installed until its maker fixes it: PLUGIN.md line 3: `version` is not major.minor.patch.'],
+  'loamhq/plugins': [422, 'multiple-plugins', 'github.com/loamhq/plugins holds 4 plugins (autumn, foundry, dictation, vault-sync). Loam supports one plugin per repository, at its root.'],
 }
 
 export async function linkFixture(options = {}) {
   const app = await marketFixture(options), plugins = await linkPlugins(), delay = { ms: options.slow ?? 250 }
+  const byRepo = new Map(plugins.map(p => [p.repo, p]))
   const market = app.routes['POST /v1/plugins']
   const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
   const installedRows = new Map()
@@ -53,7 +56,7 @@ export async function linkFixture(options = {}) {
   app.routes['POST /v1/plugins'] = async (req, res, url, raw) => {
     const body = JSON.parse(raw)
     const shape = linkShape(body.url)
-    if (!shape?.ok || ![REPO, 'friend/lantern', ...Object.keys(refusal)].includes(shape.repo)) return market(req, res, url, raw)
+    if (!shape?.ok || ![...byRepo.keys(), 'friend/lantern', ...Object.keys(refusal)].includes(shape.repo)) return market(req, res, url, raw)
     app.writes.push({ method: 'POST', path: '/v1/plugins', body, link: true })
     await new Promise(resolve => setTimeout(resolve, delay.ms))
     if (refusal[shape.repo]) { const [status, reason, error] = refusal[shape.repo]; return json(res, status, { error, reason, repo: shape.repo }) }
@@ -64,17 +67,16 @@ export async function linkFixture(options = {}) {
       note = 'It has no release yet, so this installs the newest commit on main (9c1e0d4). It stays at that commit until you install it again.'
     } else {
       const tree = /\/tree\/([^/?#]+)(?:\/([^?#]+))?/.exec(body.url)
-      const path = body.path ?? tree?.[2]?.replace(/\/$/, '') ?? (tree?.[1]?.match(/^(.+)-v\d/)?.[1]) ?? ''
-      plugin = plugins.find(p => p.path === path)
-      if (!plugin) return json(res, 200, { installed: false, repo: REPO, ref: null, choose: plugins.map(({ path, id, name, version, kind, description, pictures }) => ({ path, id, name, version, kind, author: 'Loam contributors', description, ...(pictures.icon ? { icon: pictures.icon } : {}) })) })
+      plugin = byRepo.get(shape.repo)
       ref = body.ref ?? plugin.tag
       if (tree?.[1] === 'main') { ref = '0fa482df374d64a21e62a52b3ba15f80fce19078'; refKind = 'commit'; note = 'main is a branch, so this installs the commit it is on now (0fa482d). It stays at that commit until you install it again.' }
     }
     const repo = shape.repo
-    const source = { kind: 'link', repo, path: plugin.path, ref, ref_kind: refKind, commit: refKind === 'commit' ? ref : 'c'.repeat(40), url: `https://github.com/${repo}/tree/${'c'.repeat(40)}/${plugin.path}` }
+    const suffix = plugin.path ? `/${plugin.path}` : ''
+    const source = { kind: 'link', repo, path: plugin.path, ref, ref_kind: refKind, commit: refKind === 'commit' ? ref : 'c'.repeat(40), url: `https://github.com/${repo}/tree/${'c'.repeat(40)}${suffix}` }
     const preview = { installed: false, id: plugin.id, name: plugin.name, version: plugin.version, author: 'Loam contributors', api: 0, kind: plugin.kind, places: [], source,
       declaration: plugin.declaration, added: {}, replaces: installedRows.has(plugin.id) ? { version: installedRows.get(plugin.id).version, source: installedRows.get(plugin.id).source, edited: false, broken: null } : null,
-      shadows: null, warnings: [], description: plugin.description, note, request: { url: repo, path: plugin.path, ref }, link: `https://github.com/${repo}/tree/${ref}/${plugin.path}`,
+      shadows: null, warnings: [], description: plugin.description, note, request: { url: repo, path: plugin.path, ref }, link: `https://github.com/${repo}/tree/${ref}${suffix}`,
       pictures: plugin.pictures, confirm: `ok-${plugin.id}-${ref}` }
     if (!body.confirm) return json(res, 200, preview)
     if (body.confirm !== preview.confirm) return json(res, 409, { error: 'It changed.', preview })

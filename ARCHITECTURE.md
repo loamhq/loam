@@ -178,7 +178,10 @@ Entry points: `bin/loam-plugin`, `bin/loam-market`, `bin/plugin-gateway`,
 Plugins live in two layers: **Shipped** (`plugins/` in this repo) and **Yours**
 (the install's plugins folder, untouched by Loam updates). Server plugins run
 as separate supervised user units beside Loam, reached through the plugin
-gateway at `/x/<id>/`.
+gateway at `/x/<id>/`. Shared and Market plugins follow a strict **one plugin
+per repository** rule (one-to-one), with `PLUGIN.md` and `README.md` at the
+repository root and plain `v<version>` tags; multi-plugin repositories are not
+supported and are refused on install and share.
 
 - `lib/loam_plugins.py`, `lib/loam_contributions.py`, `lib/loam_plugin_servers.py`,
   `lib/loam_plugin_env.py`, `lib/loam_plugin_updates.py`,
