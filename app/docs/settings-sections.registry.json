@@ -144,7 +144,7 @@
         "dictation": {
           "loam-ui.dictation": [
             "mode",
-            "polish",
+            "style",
             "maxMinutes",
             "deviceId",
             "terms"

@@ -1,53 +1,50 @@
-// Dictation that is recorded whole and cleaned up once: the audio a person
-// took on the page goes to Gemini's transcription model and comes back as the
-// words they said, with the ums and the false starts taken out.
+// Dictation that is recorded whole and transcribed once:
 //
-// The key is this plugin's server's and stays here. The browser posts bytes
-// to `/x/dictation/transcribe` and gets text back; it never learns which service did it,
-// and it never holds anything it could spend.
+// - **Google (primary):** one pass on Gemini Flash (`gemini-3.8-flash` by
+//   default, overridable via `DICTATION_MODEL` or `DICTATION_POLISH_MODEL`)
+//   with the audio, the style prompt (`said`, `clean` or `rewrite`), and the
+//   full terms list (`store: false`). If Flash misses its ceiling, returns an
+//   error, returns nothing, or trips the reply guard, the server automatically
+//   falls back to `gemini-3.5-transcribe` in `verbatim` mode with the custom
+//   vocabulary (up to 1,000 terms) and the browser's language code — never
+//   `smart` mode, which can drop meaning-changing walk-backs.
+// - **OpenAI:** `gpt-transcribe` directly for `said`; `gpt-transcribe` plus a
+//   guarded `gpt-6-luna` text pass (`store: false`) for `clean` and `rewrite`.
 //
-// **What the model is asked to do is smart mode and nothing else.** Smart mode
-// is Gemini's own cleanup — disfluencies, inline self-corrections, light
-// formatting — and it is what "true to the words" means here: no prompt, no
-// instruction to summarise or rephrase, nothing that would give the model
-// licence to write something the person did not say.
-//
-// **Polish is a second, separate call**, after the words are in hand and only
-// when the page asks for it (`polish.js`): a text model reads the
-// transcript with the whole terms list and fixes the spelling of names and the
-// grammar, behind a guard that hands back the transcript as heard when the
-// answer is anything but the same words, tidied. A take never fails for it.
+// The key stays on this plugin's server. The browser posts bytes to
+// `/x/dictation/transcribe` and gets text back; it never holds a key.
 
-// The largest take this route accepts, in bytes, and the one number that says
-// so. A five-minute take in Opus at the 32 kbit/s the page asks for is about
-// 1.2 MB; a browser that ignores the bitrate and records at 128 kbit/s makes
-// about 4.8 MB. Twelve is room for either and for a longer cap later, and it is
-// still well under Gemini's inline request ceiling once base64 has made it a
-// third bigger.
 import { keyFrom } from './http.js'
 import { transcribeOpenAI, openAIPolisher, MODEL as OPENAI_MODEL } from './openai.js'
-import { createPolisher, polishLevel, polishTranscript } from './polish.js'
+import {
+  DEFAULT_FLASH_MODEL,
+  WHY_TOO_SLOW,
+  WHY_UNREACHABLE,
+  WHY_UNREADABLE,
+  dictationStyle,
+  flashBody,
+  flashFailure,
+  guardAudio,
+  polishTranscript,
+  unwrap,
+} from './polish.js'
 
+// The largest take this route accepts, in bytes. A five-minute take in Opus at
+// 32 kbit/s is about 1.2 MB; at 128 kbit/s about 4.8 MB. Twelve MB fits up to
+// 15 minutes and stays under Gemini's inline request ceiling after base64.
 export const TRANSCRIBE_MAX_BYTES = 12 * 1024 * 1024
 
+export const FLASH_MODEL = DEFAULT_FLASH_MODEL
 export const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe'
 
-// Custom vocabulary: Gemini takes up to a thousand terms and does best with
-// about a hundred. The page lets a person keep a thousand and sends as many as
-// fit its header's byte cap, so the server's cap is the API's own ceiling —
-// the same number as the page's — and nothing a person added is dropped here.
+// `gemini-3.5-transcribe` accepts up to 1,000 custom vocabulary entries.
+// One-pass Flash receives every cleaned term in its system prompt with no cap.
 export const VOCABULARY_MAX_TERMS = 1000
 const VOCABULARY_MAX_TERM_CHARS = 80
 
-// How long Gemini is given, which grows with the take. A phone waiting on a
-// transcription is better told "that took too long" than left waiting for ever,
-// but a fifteen-minute take — the top of the page's range — is not a
-// two-minute job.
-//
-// The take's length is read off its size, at the bitrate the page asks the
-// recorder for (32 kbit/s, so 240 kB a minute). A browser that records at a
-// higher rate reads as a longer take than it is and gets more time, never
-// less. Fifteen minutes is 120 s + 15 × 30 s = 570 s, under the cap.
+// How long fallback transcription (and OpenAI) is given, scaling with take
+// length at the 32 kbit/s bitrate the recorder asks for (240 kB/min).
+// A 15-minute take gets 120 s + 15 × 30 s = 570 s, under the 600 s cap.
 export const GEMINI_TIMEOUT_FLOOR_MS = 120_000
 export const GEMINI_TIMEOUT_PER_MINUTE_MS = 30_000
 export const GEMINI_TIMEOUT_MAX_MS = 600_000
@@ -58,10 +55,25 @@ export function geminiTimeoutMs(bytes) {
   return Math.min(GEMINI_TIMEOUT_MAX_MS, Math.round(GEMINI_TIMEOUT_FLOOR_MS + minutes * GEMINI_TIMEOUT_PER_MINUTE_MS))
 }
 
-// What a browser's recorder names its container, as Gemini names it. The
-// codec parameter is dropped (`audio/webm;codecs=opus` is `audio/webm`), and a
-// Safari that records AAC in an MP4 container is sent as `audio/m4a`, which is
-// the same container under the name Gemini's list uses.
+// How long one-pass Gemini Flash is allowed to wait before falling back to
+// `gemini-3.5-transcribe` verbatim. Short takes get a tight ceiling (~7–10 s)
+// so occasional thinking spikes don't stall the composer; long takes scale up
+// (12 s per minute of 32 kbit/s audio: ~18 s at 1 min, ~66 s at 5 min, ~186 s
+// at 15 min) so Flash finishes cleanly instead of timing out every long take.
+export const FLASH_TIMEOUT_FLOOR_MS = 6_000
+export const FLASH_TIMEOUT_PER_MINUTE_MS = 12_000
+export const FLASH_TIMEOUT_MAX_MS = 300_000
+
+export function flashTimeoutMs(bytes) {
+  const minutes = Math.max(0, Number(bytes) || 0) / AUDIO_BYTES_PER_MINUTE
+  return Math.min(
+    FLASH_TIMEOUT_MAX_MS,
+    geminiTimeoutMs(bytes),
+    Math.round(FLASH_TIMEOUT_FLOOR_MS + minutes * FLASH_TIMEOUT_PER_MINUTE_MS),
+  )
+}
+
+// What a browser's recorder names its container, as Gemini names it.
 const AUDIO_TYPES = new Map([
   ['audio/webm', 'audio/webm'],
   ['audio/ogg', 'audio/ogg'],
@@ -79,9 +91,17 @@ export function geminiType(contentType) {
   return AUDIO_TYPES.get(bare) ?? null
 }
 
-// The terms the page sent, cleaned: strings only, trimmed, no repeats, none
-// too long to be a name, and no more than the cap. Polish reads them all and
-// asks for no cap.
+// First valid BCP-47 language tag (from `navigator.language` or `Accept-Language`),
+// or null when missing or malformed.
+export function cleanLanguage(value) {
+  if (typeof value !== 'string') return null
+  const first = value.split(',')[0].split(';')[0].trim().replace(/_/g, '-')
+  if (!first || first.length > 35) return null
+  return /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(first) ? first : null
+}
+
+// The terms the page sent, cleaned: strings only, trimmed, deduplicated in any
+// case, none too long to be a name, and capped at `max`.
 export function cleanVocabulary(terms, max = VOCABULARY_MAX_TERMS) {
   if (!Array.isArray(terms)) return []
   const out = []
@@ -99,13 +119,13 @@ export function cleanVocabulary(terms, max = VOCABULARY_MAX_TERMS) {
   return out
 }
 
-// The request, whole. Inline rather than through the Files API: a take under
-// the cap above is small enough to go in the body, and inline is one request
-// where the Files API is an upload, a reference and a file left on Google's
-// side to expire. The Interactions API takes an audio item with base64 `data`.
-export function geminiRequest({ audio, mimeType, vocabulary }) {
-  const transcription = { mode: 'smart' }
+// Fallback request to `gemini-3.5-transcribe` in verbatim mode with vocabulary
+// and optional BCP-47 `language_codes`.
+export function geminiRequest({ audio, mimeType, vocabulary = [], language = null }) {
+  const transcription = { mode: 'verbatim' }
   if (vocabulary.length > 0) transcription.custom_vocabulary = vocabulary
+  const lang = cleanLanguage(language)
+  if (lang) transcription.language_codes = [lang]
   return {
     model: TRANSCRIBE_MODEL,
     input: [{ type: 'audio', mime_type: mimeType, data: Buffer.from(audio).toString('base64') }],
@@ -113,21 +133,29 @@ export function geminiRequest({ audio, mimeType, vocabulary }) {
   }
 }
 
-// The words, out of the interaction. Only the model's own output: the steps
-// can also carry the input back, and an audio item read as text would be
-// nothing, or worse.
+// The model's text out of a Gemini interaction. Ignores `user_input` and
+// `thought` steps; falls back to `outputs` if `steps` has no text.
 export function transcriptOf(interaction) {
-  const parts = []
-  for (const step of interaction?.steps ?? []) {
+  const steps = []
+  for (const step of Array.isArray(interaction?.steps) ? interaction.steps : []) {
     if (step?.type !== 'model_output') continue
-    for (const item of step.content ?? []) {
-      if (item?.type === 'text' && typeof item.text === 'string') parts.push(item.text)
+    let chunk = ''
+    for (const item of Array.isArray(step.content) ? step.content : []) {
+      if (item?.type === 'text' && typeof item.text === 'string') chunk += item.text
     }
+    if (chunk !== '') steps.push(chunk)
   }
-  return parts.join('\n').trim()
+  if (steps.length > 0) return steps.join('\n').trim()
+  if (Array.isArray(interaction?.outputs)) {
+    let chunk = ''
+    for (const item of interaction.outputs) {
+      if (item?.type === 'text' && typeof item.text === 'string') chunk += item.text
+    }
+    return chunk.trim()
+  }
+  return ''
 }
 
-// A refusal as a sentence the page can show, and the status to send it with.
 class Refusal extends Error {
   constructor(status, message, outcome = 'error') {
     super(message)
@@ -136,7 +164,22 @@ class Refusal extends Error {
   }
 }
 
-export function createTranscriber(config, { fetchImpl = fetch, getKey = async () => config.geminiApiKey || '', getOpenAIKey = keyFrom(config.keysFile, 'OPENAI_API_KEY'), polisher = createPolisher(config, { fetchImpl, getKey }) } = {}) {
+function isTimeoutError(err) {
+  return err?.name === 'TimeoutError' || err?.name === 'AbortError'
+}
+
+function redactWhy(why) {
+  return typeof why === 'string' && why.startsWith('the answer had "') ? 'a name that wasn’t said' : why
+}
+
+export function createTranscriber(
+  config = {},
+  {
+    fetchImpl = fetch,
+    getKey = async () => config.geminiApiKey || '',
+    getOpenAIKey = keyFrom(config.keysFile, 'OPENAI_API_KEY'),
+  } = {},
+) {
   const endpoint = `${config.geminiUrl}/v1beta/interactions`
 
   async function provider() {
@@ -154,7 +197,7 @@ export function createTranscriber(config, { fetchImpl = fetch, getKey = async ()
         signal: AbortSignal.timeout(timeoutMs),
       })
     } catch (err) {
-      if (err?.name === 'TimeoutError') {
+      if (isTimeoutError(err)) {
         throw new Refusal(504, 'Gemini took too long to transcribe this. Try again, or send a shorter take.')
       }
       throw new Refusal(502, `Gemini could not be reached: ${err?.message ?? err}`)
@@ -164,7 +207,7 @@ export function createTranscriber(config, { fetchImpl = fetch, getKey = async ()
     try {
       parsed = JSON.parse(text)
     } catch {
-      /* an error page that is not JSON; the status says enough */
+      /* non-JSON error page; status says enough */
     }
     return { status: res.status, ok: res.ok, body: parsed }
   }
@@ -173,39 +216,48 @@ export function createTranscriber(config, { fetchImpl = fetch, getKey = async ()
     return /vocab/i.test(String(out.body?.error?.message ?? ''))
   }
 
+  function saysLanguage(out) {
+    return /language/i.test(String(out.body?.error?.message ?? ''))
+  }
+
   return {
     provider,
     get configured() {
       return Boolean(config.geminiApiKey)
     },
 
-    // → `{ status, body, report }`, always, never a throw: every way this can
-    // go wrong is a sentence for the page. `report` is the take's log line —
-    // counts, timings and the outcome, and nothing that was said or sent.
-    //
-    // `polish` is the level the page asked for, `off` when it asked for none.
-    // The answer's `polish` says what happened, when it was asked for:
-    // `{level, ran}`, and `why` when it fell back, a reason to show beside
-    // words that landed anyway.
-    async transcribe({ audio, contentType, vocabulary, polish = 'off', expectedProvider }) {
+    // → `{ status, body, report }`, always, never a throw.
+    // `report` carries counts, timings and outcomes — never audio, words or terms.
+    async transcribe({ audio, contentType, vocabulary, style, polish, language, expectedProvider }) {
+      const chosenStyle = dictationStyle(style ?? polish)
+      const lang = cleanLanguage(language)
       const report = {
         bytes: audio?.length ?? 0,
         mime: contentType ?? null,
+        provider: null,
+        model: null,
+        style: chosenStyle,
+        language: lang,
         gemini_ms: null,
         gemini_status: null,
+        flash_ms: null,
+        flash_status: null,
+        flash_timeout_ms: null,
         timeout_ms: null,
+        fallback: false,
+        fallback_why: null,
         chars: null,
         biased: false,
         terms: 0,
         retried_without_terms: false,
-        polish: polishLevel(polish),
+        retried_without_language: false,
         polish_ms: null,
         polish_ran: null,
         polish_why: null,
         outcome: 'ok',
       }
-      // The calls to Gemini, timed together: a retry is part of the same take.
-      const timed = async (body) => {
+
+      const timedFallback = async (body) => {
         const started = performance.now()
         try {
           const out = await call(body, report.timeout_ms)
@@ -215,9 +267,13 @@ export function createTranscriber(config, { fetchImpl = fetch, getKey = async ()
           report.gemini_ms = (report.gemini_ms ?? 0) + Math.round(performance.now() - started)
         }
       }
+
       try {
         const selected = await provider()
-        if (expectedProvider && expectedProvider !== selected) throw new Refusal(409, 'The speech provider changed. Start a new recording.')
+        report.provider = selected
+        if (expectedProvider && expectedProvider !== selected) {
+          throw new Refusal(409, 'The speech provider changed. Start a new recording.')
+        }
         if (selected === 'browser') {
           throw new Refusal(503, 'Dictation needs a Gemini API key. Add a Google key under API keys, in Settings › Connections.')
         }
@@ -231,64 +287,134 @@ export function createTranscriber(config, { fetchImpl = fetch, getKey = async ()
         if (!mimeType) {
           throw new Refusal(415, `This browser recorded ${contentType || 'an unnamed type'}, which cannot be transcribed.`)
         }
-        const terms = cleanVocabulary(vocabulary)
-        report.terms = terms.length
+
+        const allTerms = cleanVocabulary(vocabulary, Infinity)
+        const cappedTerms = allTerms.slice(0, VOCABULARY_MAX_TERMS)
+        report.terms = allTerms.length
         report.timeout_ms = geminiTimeoutMs(audio.length)
 
-        let text, biased
-        let polishWith = polisher
         if (selected === 'openai') {
           const key = await getOpenAIKey()
+          let raw, biased
           try {
-            ;({ text, biased } = await transcribeOpenAI({ audio, mimeType, terms, key, timeout: report.timeout_ms, fetchImpl }))
+            ;({ text: raw, biased } = await transcribeOpenAI({ audio, mimeType, terms: cappedTerms, key, timeout: report.timeout_ms, fetchImpl }))
           } catch (err) {
             throw new Refusal(err.status === 429 ? 429 : 502, err.status ? err.message : 'OpenAI could not finish the transcription.')
           }
-          polishWith = openAIPolisher(key, fetchImpl)
-        } else {
-          let out = await timed(geminiRequest({ audio, mimeType, vocabulary: terms }))
-          biased = terms.length > 0
+          report.model = OPENAI_MODEL
           report.biased = biased
-          // Smart mode and custom vocabulary are documented as going together;
-          // should the model ever refuse the pair, the cleanup is the thing to
-          // keep, so the take is sent again without the terms rather than lost.
-          if (out.status === 400 && biased && saysVocabulary(out)) {
-            out = await timed(geminiRequest({ audio, mimeType, vocabulary: [] }))
-            biased = false
-            report.biased = false
-            report.retried_without_terms = true
+          report.chars = raw.length
+          if (raw === '') {
+            throw new Refusal(422, 'OpenAI heard no words in this recording.', 'heard-no-words')
           }
-          if (!out.ok) {
-            const said = out.body?.error?.message
-            if (out.status === 429) {
-              throw new Refusal(429, `Gemini is refusing more transcriptions for now${said ? `: ${said}` : '.'}`)
+          const started = performance.now()
+          const polished = await polishTranscript(openAIPolisher(key, fetchImpl), raw, chosenStyle, allTerms)
+          if (polished.why) polished.why = polished.why.replace(/^Gemini/, 'OpenAI')
+          if (chosenStyle !== 'said') {
+            report.polish_ms = Math.round(performance.now() - started)
+            report.polish_ran = polished.ran
+            if (!polished.ran) {
+              report.polish_why = redactWhy(polished.why)
+              report.fallback = true
+              report.fallback_why = report.polish_why
             }
-            throw new Refusal(502, `Gemini could not transcribe this (${out.status})${said ? `: ${said}` : '.'}`)
           }
-          if (out.body?.status && out.body.status !== 'completed') {
-            throw new Refusal(502, `Gemini did not finish transcribing this (${out.body.status}).`)
-          }
-          text = transcriptOf(out.body)
+          report.chars = polished.text.length
+          const body = { text: polished.text, biased, model: OPENAI_MODEL, style: chosenStyle }
+          if (!polished.ran) body.fallback = { why: polished.why }
+          return { status: 200, body, report }
         }
+
+        // Google: one pass on Gemini Flash; fall back to `gemini-3.5-transcribe`
+        // verbatim on timeout, error, incomplete interaction, empty text, or a
+        // reply that talks to the speaker instead of transcribing.
+        const flashModel = String(config.flashModel ?? config.polishModel ?? '').trim() || DEFAULT_FLASH_MODEL
+        const flashLimit = Number.isFinite(config.flashTimeoutMs) && config.flashTimeoutMs > 0
+          ? config.flashTimeoutMs
+          : flashTimeoutMs(audio.length)
+        report.flash_timeout_ms = flashLimit
+
+        let fallbackWhy = null
+        const flashStarted = performance.now()
+        try {
+          const out = await call(flashBody({ model: flashModel, style: chosenStyle, audio, mimeType, terms: allTerms }), flashLimit)
+          report.flash_status = out.status
+          report.gemini_status = out.status
+          if (!out.ok) {
+            fallbackWhy = flashFailure(out.status, out.body, flashModel)
+          } else if (out.body?.status && out.body.status !== 'completed') {
+            fallbackWhy = WHY_UNREADABLE
+          } else {
+            const candidate = unwrap(transcriptOf(out.body))
+            const guardWhy = guardAudio(candidate)
+            if (guardWhy === null) {
+              const elapsed = Math.round(performance.now() - flashStarted)
+              report.flash_ms = elapsed
+              report.gemini_ms = elapsed
+              report.model = flashModel
+              report.biased = allTerms.length > 0
+              report.chars = candidate.length
+              return {
+                status: 200,
+                body: { text: candidate, biased: report.biased, model: flashModel, style: chosenStyle },
+                report,
+              }
+            }
+            fallbackWhy = guardWhy
+          }
+        } catch (err) {
+          if (err instanceof Refusal) {
+            fallbackWhy = err.status === 504 ? WHY_TOO_SLOW : WHY_UNREACHABLE
+          } else {
+            throw err
+          }
+        } finally {
+          if (report.flash_ms === null) {
+            const elapsed = Math.round(performance.now() - flashStarted)
+            report.flash_ms = elapsed
+            report.gemini_ms = elapsed
+          }
+        }
+
+        // Fallback: `gemini-3.5-transcribe` verbatim with vocabulary and language.
+        report.fallback = true
+        report.fallback_why = redactWhy(fallbackWhy)
+        let vocab = cappedTerms
+        let useLang = lang
+        let out = await timedFallback(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
+        if (out.status === 400 && vocab.length > 0 && saysVocabulary(out)) {
+          vocab = []
+          report.retried_without_terms = true
+          out = await timedFallback(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
+        }
+        if (out.status === 400 && useLang && saysLanguage(out)) {
+          useLang = null
+          report.retried_without_language = true
+          out = await timedFallback(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
+        }
+        const biased = vocab.length > 0
         report.biased = biased
+        report.model = TRANSCRIBE_MODEL
+        if (!out.ok) {
+          const said = out.body?.error?.message
+          if (out.status === 429) {
+            throw new Refusal(429, `Gemini is refusing more transcriptions for now${said ? `: ${said}` : '.'}`)
+          }
+          throw new Refusal(502, `Gemini could not transcribe this (${out.status})${said ? `: ${said}` : '.'}`)
+        }
+        if (out.body?.status && out.body.status !== 'completed') {
+          throw new Refusal(502, `Gemini did not finish transcribing this (${out.body.status}).`)
+        }
+        const text = transcriptOf(out.body)
         report.chars = text.length
         if (text === '') {
-          throw new Refusal(422, selected === 'openai' ? 'OpenAI heard no words in this recording.' : 'Gemini heard no words in this recording.', 'heard-no-words')
+          throw new Refusal(422, 'Gemini heard no words in this recording.', 'heard-no-words')
         }
-        const level = polishLevel(polish)
-        const started = performance.now()
-        const polished = await polishTranscript(polishWith, text, level, cleanVocabulary(vocabulary, Infinity))
-        if (selected === 'openai' && polished.why) polished.why = polished.why.replace(/^Gemini/, 'OpenAI')
-        if (level !== 'off') {
-          report.polish_ms = Math.round(performance.now() - started)
-          report.polish_ran = polished.ran
-          // The reason, unless it would quote a word of the answer: the log
-          // line holds nothing that was said.
-          if (!polished.ran) report.polish_why = polished.why.startsWith('the answer had "') ? 'a name that wasn’t said' : polished.why
+        return {
+          status: 200,
+          body: { text, biased, model: TRANSCRIBE_MODEL, style: chosenStyle, fallback: { why: fallbackWhy } },
+          report,
         }
-        const body = { text: polished.text, biased, model: selected === 'openai' ? OPENAI_MODEL : TRANSCRIBE_MODEL }
-        if (level !== 'off') body.polish = polished.ran ? { level, ran: true } : { level, ran: false, why: polished.why }
-        return { status: 200, body, report }
       } catch (err) {
         if (err instanceof Refusal) {
           report.outcome = err.outcome

@@ -215,7 +215,7 @@ test('4. dictation without a key explains browser speech and opens the key setti
   }
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { language: 'en-GB', mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }), enumerateDevices: async () => [], addEventListener() {}, removeEventListener() {} } } })
   const field = h('textarea')
-  const state = { rec: null, takeNotice: null, dictation: { mode: 'record', maxMinutes: 5, deviceId: null, polish: 'light', terms: [] }, mics: { loaded: false, list: [], named: false, error: '' },
+  const state = { rec: null, takeNotice: null, dictation: { mode: 'record', maxMinutes: 5, deviceId: null, style: 'clean', terms: [] }, mics: { loaded: false, list: [], named: false, error: '' },
     termsNote: { loaded: true, found: false, path: null, vaultPath: null, terms: [], readAt: null, error: '' } }
   const host = { ...helpers, h, icon: new Proxy({}, { get: () => () => h('span') }), draft: field, editorDraft: field, fileField: field, root: h('div'), state, store: { dictation: state.dictation },
     schedule() {}, captureStarted() {}, audioSessionType() {}, sense() {}, screen: { hold() {}, release() {}, shown() {} }, caretPoint: () => ({ x: 0, y: 0 }), readField: (f) => ({ value: f.value, caret: f.value.length }), setMarkdown() {},

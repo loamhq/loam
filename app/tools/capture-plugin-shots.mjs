@@ -155,7 +155,7 @@ const SAID = 'Could we add a little bench by the herbs, facing the sunflowers? S
 const dictationRoutes = {
   '**/x/dictation/status': r => r.fulfill({ json: { provider: 'google' } }),
   '**/x/dictation/terms': r => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ found: true, path: 'Loam/dictation terms.md', terms: ['Sprout', 'Quill', 'sunflowers'] }) }),
-  '**/x/dictation/transcribe': async r => { await new Promise(res => setTimeout(res, 1800)); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ text: SAID, polish: { ran: true, level: 'light' } }) }) },
+  '**/x/dictation/transcribe': async r => { await new Promise(res => setTimeout(res, 1800)); return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ text: SAID, style: 'clean' }) }) },
 }
 await run('dictation', { plugins: ['dictation'], title: 'Spring garden', messages: GARDEN, routes: dictationRoutes }, async ({ page, shot, open }) => {
   await open()
@@ -176,9 +176,9 @@ await run('dictation', { plugins: ['dictation'], title: 'Spring garden', message
   await page.evaluate(() => { const n = document.querySelector('.plugin-preferences'); const sc = n.closest('.app-modal-body') ?? n.closest('.setmain'); sc.scrollTop += n.getBoundingClientRect().top - sc.getBoundingClientRect().top - 24 })
   await page.waitForTimeout(400)
   await page.mouse.move(0, 0)
-  const polishCard = page.locator('.card').filter({ has: page.getByText('Polish', { exact: true }) }).last()
-  await polishCard.scrollIntoViewIfNeeded()
-  await shot('polish', "() => [...document.querySelectorAll('.card')].find(n => n.querySelector('.kicker')?.textContent === 'Polish')", { x: 'left' })
+  const styleCard = page.locator('.card').filter({ has: page.getByText('Style', { exact: true }) }).last()
+  await styleCard.scrollIntoViewIfNeeded()
+  await shot('style', "() => [...document.querySelectorAll('.card')].find(n => n.querySelector('.kicker')?.textContent === 'Style')", { x: 'left' })
 })
 
 // ---------------------------------------------------------------- Read aloud

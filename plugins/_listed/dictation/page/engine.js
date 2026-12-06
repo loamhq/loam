@@ -436,16 +436,19 @@ async function transcribeTake() {
   let words = null
   let failed = null
   let needsKey = false
+  let fallback = null
   let polish = null
   try {
     const form = new FormData()
     form.append('audio', take.audio, 'take')
     form.append('terms', JSON.stringify(vocabularyNow(take.noteTerms)))
-    form.append('polish', host.state.dictation.polish)
+    form.append('style', host.state.dictation.style ?? 'clean')
+    if (globalThis.navigator?.language) form.append('language', globalThis.navigator.language)
     const res = await fetch(`${SERVER}transcribe`, { method: 'POST', headers: take.provider ? { 'x-speech-provider': take.provider } : {}, body: form, signal: abort?.signal })
     const body = await res.json().catch(() => null)
     if (res.ok) {
       words = String(body?.text ?? '').trim()
+      fallback = body?.fallback ?? null
       polish = body?.polish ?? null
     }
     // The server's own answer for a take with nothing said in it.
@@ -474,10 +477,10 @@ async function transcribeTake() {
     restoreField(take)
   } else {
     land(take, words)
-    // Polish that fell back has still landed the words, as heard; the quiet
-    // line says why it did not run, and offers nothing.
-    if (polish && polish.ran === false) {
-      host.state.takeNotice = { text: `Polish did not run: ${polish.why ?? 'no reason given'}`, offer: null, quiet: true }
+    // When the server fell back to verbatim transcription (or skipped the
+    // OpenAI cleanup pass), the words still land and a quiet line notes it.
+    if (fallback || (polish && polish.ran === false)) {
+      host.state.takeNotice = { text: 'Used a simpler transcription.', detail: fallback?.why ?? polish?.why ?? null, offer: null, quiet: true }
     }
   }
 }
@@ -816,7 +819,7 @@ function takeNoticeLine() {
   const notice = host.state.takeNotice
   if (!notice) return null
   const offer = notice.offer, tone = notice.quiet || offer?.act === 'again' ? 'quiet' : 'bad'
-  return h('div', { class: 'noticerow takenote ' + tone, role: 'status', title: offer?.detail ?? null },
+  return h('div', { class: 'noticerow takenote ' + tone, role: 'status', title: notice.detail ?? offer?.detail ?? null },
     h('span', { text: notice.text + (offer ? ' · ' : '') }), offer ? h('button', { class: 'noticerow-act', type: 'button', text: offer.label, onclick: actOnNotice }) : null)
 }
 
@@ -871,12 +874,12 @@ const MODES = [
 
 
 
-// Polish, the second pass over a recorded take on the server (`src/polish.js`):
-// the same three levels and the same words as the Obsidian plugin Spoken.
-const POLISH = [
-  { id: 'off', label: 'Off', note: 'Keep your words, with fillers removed.' },
-  { id: 'light', label: 'Light', note: 'Tidy grammar and names, keeping every sentence.' },
-  { id: 'full', label: 'Full', note: 'Tidy and organize sentences, paragraphs and lists.' },
+// Style controls how a recorded take is written down (single Gemini Flash pass
+// on Google, or transcript / guarded text pass on OpenAI).
+const STYLES = [
+  { id: 'said', label: 'As I said it', note: 'Your words, punctuated. Drops only um and uh.' },
+  { id: 'clean', label: 'Clean', note: 'Drops fillers, repeats and false starts.' },
+  { id: 'rewrite', label: 'Rewrite', note: 'Smooths phrasing into clear paragraphs and lists.' },
 ]
 
 function setDictation(change) {
@@ -1100,10 +1103,10 @@ function settingsDictation({ back = true } = {}) {
   return [...cards,
     h(
       'div',
-      { class: 'card', key: 'dictation-polish' },
-      h('div', { class: 'kicker', text: 'Polish' }),
-      segmentedControl({ label: 'Polish', options: POLISH, value: d.polish, choose: id => setDictation({ polish: id }) }),
-      h('div', { class: 'note', text: POLISH.find(p => p.id === d.polish).note }),
+      { class: 'card', key: 'dictation-style' },
+      h('div', { class: 'kicker', text: 'Style' }),
+      segmentedControl({ label: 'Style', options: STYLES, value: d.style, choose: id => setDictation({ style: id }) }),
+      h('div', { class: 'note', text: (STYLES.find(s => s.id === d.style) ?? STYLES[1]).note }),
     ),
 
     h(
@@ -1204,7 +1207,7 @@ return Object.defineProperties({}, {
     takeNoticeLine: { enumerable: true, get: () => takeNoticeLine },
     micButton: { enumerable: true, get: () => micButton },
     MODES: { enumerable: true, get: () => MODES },
-    POLISH: { enumerable: true, get: () => POLISH },
+    STYLES: { enumerable: true, get: () => STYLES },
     setDictation: { enumerable: true, get: () => setDictation },
     RECORD_CAP_NOTE: { enumerable: true, get: () => RECORD_CAP_NOTE },
     loadMicrophones: { enumerable: true, get: () => loadMicrophones },

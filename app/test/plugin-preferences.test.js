@@ -43,6 +43,7 @@ test('pre-existing audio preferences survive first activation, off/on and a fres
     'loam-ui.speech': { listenFrom: 80, briefFrom: 350, rate: 1.5 },
     'loam-ui.dictation': { mode: 'record', polish: 'full', maxMinutes: 9, deviceId: 'studio', terms: ['Previous term'] },
   }
+  const expectedDictation = { mode: 'record', style: 'rewrite', maxMinutes: 9, deviceId: 'studio', terms: ['Previous term'] }
   const data = new Map(Object.entries(before).map(([key, value]) => [key, JSON.stringify(value)])), writes = []
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => { writes.push(key); data.set(key, value) } }
   let rows = ['read-aloud', 'dictation'].map(id => ({ id, layer: 'shipped', api: 0, effective: true, on: true, switch: 'plugin', has: { page_main: true } }))
@@ -60,7 +61,7 @@ test('pre-existing audio preferences survive first activation, off/on and a fres
   const check = () => {
     assert.deepEqual(stores['read-aloud'].readAloud, before['loam-ui.read-aloud'])
     assert.deepEqual(stores['read-aloud'].speech, before['loam-ui.speech'])
-    assert.deepEqual(stores.dictation.dictation, before['loam-ui.dictation'])
+    assert.deepEqual(stores.dictation.dictation, expectedDictation)
   }
   check()
   for (const id of ['read-aloud', 'dictation']) { await loader.toggle(id, false); await loader.toggle(id, true) }

@@ -20,7 +20,7 @@ and renders manifest-declared secret fields once. See the
 | Control | New home | Existing storage / route |
 | --- | --- | --- |
 | Dictation mode: Record first / As you speak | Plugins → Dictation | `loam-ui.dictation.mode`, browser |
-| Polish: Off / Light / Full | Plugins → Dictation | `loam-ui.dictation.polish`, browser |
+| Style: As I said it / Clean / Rewrite | Plugins → Dictation | `loam-ui.dictation.style`, browser (reads legacy `polish`: `off`→`said`, `light`→`clean`, `full`→`rewrite`) |
 | Longest recording | Plugins → Dictation | `loam-ui.dictation.maxMinutes`, browser |
 | Microphone choice and Allow microphone | Plugins → Dictation | `loam-ui.dictation.deviceId`, browser; permission is the browser’s |
 | Names and terms note/link/status | Plugins → Dictation | `GET /api/dictation-terms` → host `/v1/dictation-terms`; note stays on host |
