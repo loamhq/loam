@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Headless Blender 4.x script to model, shade, and render Loam's default
-3D update icon: a single seamless organic plump green two-leaf sprout
-(soft soft vinyl finish with curved bending stem and thick cupped leaves)
-emerging from a lumpy, hand-shaped milk-chocolate block of loam soil with
-dusty lighter-brown dry top patches and raised sculpted soil crumbs.
+3D update icon: a single seamless organic 4-leaf young green plant (soft vinyl
+finish with a tall gently S-curved bending stem, rounded lower cotyledons, and
+slightly smaller gently pointed upper true leaves rotated in 3D) emerging from
+a lumpy, hand-shaped milk-chocolate block of loam soil with dusty lighter-brown
+dry top patches and raised sculpted soil crumbs.
 
 Usage:
   blender --background --factory-startup -t 3 --python render-sprout.py -- \
@@ -23,12 +24,16 @@ ARRIVAL_FRAMES = 50  # 2.5 s at 20 fps
 LOOP_FRAMES = 120    # 6.0 s at 20 fps
 FPS = 20
 
-# Proportions: the plant leads, rising from a smaller, lower loam soil base (~58% rendered width).
-SOIL_SCALE_XY = 0.555
-SOIL_SCALE_Z = 0.49
+# Proportions: a taller young 4-leaf plant (rounded lower cotyledons + slightly smaller,
+# gently pointed upper true leaves turned in 3D) rising from a well-grounded milk-chocolate
+# loam soil block (~235 px wide at 512, slightly up from 0ca232c's 205 px).
+SOIL_SCALE_XY = 0.61
+SOIL_SCALE_Z = 0.51
 STEM_Z0 = -0.11
-STEM_DZ = 0.55       # fork at z = 0.44 above anchor (was 0.29 -> ~1.52x taller graceful curve)
-LEAF_SCALE = 1.31    # paired with closer reframing -> ~2.05-2.15x rendered leaf area
+STEM_DZ = 1.06       # exposed stem 0..0.95 (clear lower shaft + clear upper internode between pairs)
+STEM_LOW_S = 0.50    # normalized parameter s of the lower cotyledon node (z ~ 0.42)
+LOW_LEAF_SCALE = 0.86   # ~65% of 0ca232c's 1.31 leaf size (soft rounded first pair / cotyledons)
+TOP_LEAF_SCALE = 0.74   # slightly smaller again (~86% of lower pair), gently pointed true leaves
 
 
 def parse_args():
@@ -220,7 +225,7 @@ def make_loam_material(name="LoamMat"):
 
     # Inversely scale procedural noise frequencies so the smaller block retains the exact
     # same earthy dusty patch and clod character as the full-size loam cube.
-    tex_inv = 1.0 / 0.66
+    tex_inv = 1.0 / 0.72
 
     # Macro dusty patch noise across top
     n_dust = nt.nodes.new("ShaderNodeTexNoise")
@@ -663,11 +668,11 @@ def build_loam_block(mat):
         # (undo normalized nest first so there is zero wide crater on the smaller top!)
         wr_center = math.sqrt(wx * wx + wy * wy)
         wz -= nest * SOIL_SCALE_Z
-        wz += -0.052 * math.exp(-(wr_center / 0.125) ** 2) * top_w
+        wz += -0.050 * math.exp(-(wr_center / 0.115) ** 2) * top_w
         if wz < 0.0:
             wz = 0.0
-        # Keep subtle top mound relief crisp on the lower block
-        wz += top_disp * SOIL_SCALE_Z * 0.22
+        # Keep subtle top mound relief crisp on the compact block
+        wz += top_disp * SOIL_SCALE_Z * 0.20
 
         v.co = Vector((wx, wy, wz))
 
@@ -676,7 +681,7 @@ def build_loam_block(mat):
             0.34 + terrain * 4.8 + 0.38 * (n_clod_up - 0.16) + 0.24 * left_rough - 0.62 * crumb_zone,
             0.0, 1.0,
         )
-        stem_shadow = 0.72 * math.exp(-(wr_center / 0.138) ** 2) * top_w
+        stem_shadow = 0.72 * math.exp(-(wr_center / 0.128) ** 2) * top_w
         soil_masks.append((clamp(top_w, 0.0, 1.0), dry_ridge, clamp(stem_shadow, 0.0, 1.0), 1.0))
 
     bm.normal_update()
@@ -733,10 +738,11 @@ def build_crumb(name, radius, scale_xyz, seed, mat):
 
 
 def stem_centerline(s):
-    """Smooth gently curved organic stem spine in camera-aligned space.
-    s in [0, 1]: taller graceful curve so the plant leads and spine bending reads at 56 px."""
-    x = -0.072 * (s ** 1.65) + 0.030 * math.sin(s * math.pi)
-    y = 0.012 * math.sin(s * math.pi)
+    """Smooth gently S-curved organic stem spine in camera-aligned space.
+    s in [0, 1]: longer visible young-plant stem sweeping subtly left through the
+    lower cotyledon node and straightening gracefully upward into the upper crown."""
+    x = -0.056 * math.sin(s * math.pi * 1.15) - 0.022 * (s ** 1.5) + 0.036 * math.sin(s * math.pi * 2.0) * (s ** 0.8)
+    y = 0.016 * math.sin(s * math.pi)
     z = STEM_Z0 + STEM_DZ * s
     return Vector((x, y, z))
 
@@ -768,25 +774,36 @@ def build_primitive_tube(bm, points_and_radii, segs=22, cap_start=True, cap_end=
         bm.faces.new(rings[-1])
 
 
-def add_chubby_leaf_to_bm(bm, origin, rot_eul, length, max_width, thickness, arch, cup):
-    """Append a thick, chubby, soft-edged soft vinyl cotyledon leaf (plus seamless
-    flared petiole neck) directly into `bm`, ready to be voxel-welded into one
-    continuous organic sprout mesh."""
+def add_chubby_leaf_to_bm(bm, origin, rot_eul, length, max_width, thickness, arch, cup,
+                          stalk_r=0.062, pointed=0.0):
+    """Append a thick, chubby, soft-edged soft vinyl leaf (plus seamless flared
+    petiole neck) directly into `bm`, ready to be voxel-welded into one
+    continuous organic plant mesh.
+      pointed = 0.0 -> plush rounded baby cotyledon (soft round oval nose)
+      pointed = 1.0 -> slightly narrower, gently pointed young true leaf (still plump soft vinyl)"""
     rot_m = Euler(rot_eul, "XYZ").to_matrix()
     nu = 34
     nv = 24
     rings = []
     for i in range(1, nu):
-        u = i / nu
-        # Plump rounded oval-almond cotyledon matching sprout-look-1.jpg (soft rounded nose, no sharp corner)
-        stalk_w = 0.082 * (1.0 - smoothstep(0.0, 0.24, u))
-        blade = (math.sin(u * math.pi) ** 0.82) * (0.94 + 0.30 * math.sin(u * math.pi * 0.90))
-        half_w = max_width * 0.5 * blade * (0.24 + 0.76 * smoothstep(0.03, 0.24, u)) + stalk_w
-        half_w = max(half_w, 0.024)
+        # Slightly denser sampling near the rounded tip so cotyledons keep a smooth pillowy nose
+        u_lin = i / nu
+        u = u_lin if pointed > 0.5 else math.sin(u_lin * math.pi * 0.5) ** 1.15
+        u = clamp(u, 0.01, 0.992)
+        stalk_w = stalk_r * (1.0 - smoothstep(0.0, 0.24, u))
+        # Plump rounded oval cotyledon (pointed=0) vs gently pointed soft-vinyl ovate true leaf (pointed=1)
+        blade_round = (math.sin(u * math.pi) ** 0.56) * (0.94 + 0.18 * math.sin(u * math.pi * 0.95))
+        tip_taper = 1.0 - 0.28 * (smoothstep(0.55, 1.0, u) ** 1.35)
+        blade_point = (math.sin(clamp(u ** 0.88, 0.0, 1.0) * math.pi) ** 0.84) * (1.04 + 0.18 * math.sin(u * math.pi * 0.78)) * tip_taper
+        blade = blade_round * (1.0 - pointed) + blade_point * pointed
 
-        # CHUBBY soft vinyl thickness tapering softly into pillowy rounded rims
-        stalk_t = 0.082 * (1.0 - smoothstep(0.0, 0.24, u))
-        blade_t = thickness * (0.68 + 0.42 * math.sin(u * math.pi)) * (1.0 - 0.34 * smoothstep(0.70, 1.0, u))
+        half_w = max_width * 0.5 * blade * (0.24 + 0.76 * smoothstep(0.03, 0.24, u)) + stalk_w
+        half_w = max(half_w, 0.022)
+
+        # CHUBBY soft vinyl thickness tapering softly into pillowy rounded rims (no sharp needle tips!)
+        stalk_t = stalk_r * (1.0 - smoothstep(0.0, 0.24, u))
+        tip_thin = 0.30 + 0.10 * pointed
+        blade_t = thickness * (0.70 + 0.40 * math.sin(u * math.pi)) * (1.0 - tip_thin * smoothstep(0.68, 1.0, u))
         half_t = max(blade_t, stalk_t)
 
         cx = u * length
@@ -794,6 +811,8 @@ def add_chubby_leaf_to_bm(bm, origin, rot_eul, length, max_width, thickness, arc
         cz = arch * math.sin(u * math.pi * 0.88) - 0.055 * (u ** 2.2) * length
 
         blade_mask = smoothstep(0.10, 0.30, u) * (1.0 - smoothstep(0.84, 1.0, u))
+        crease_top = thickness * (0.24 + 0.05 * pointed)
+        crease_bot = thickness * 0.20
         row = []
         for j in range(nv):
             phi = 2.0 * math.pi * j / nv
@@ -810,17 +829,17 @@ def add_chubby_leaf_to_bm(bm, origin, rot_eul, length, max_width, thickness, arc
 
             # Soft gentle rounded midrib crease on upper face + plush keel underneath
             if sp > 0.0:
-                z_pill -= 0.042 * math.exp(-((abs_cp) / 0.26) ** 2) * sp * blade_mask
+                z_pill -= crease_top * math.exp(-((abs_cp) / 0.26) ** 2) * sp * blade_mask
             else:
-                z_pill -= 0.034 * math.exp(-((abs_cp) / 0.30) ** 2) * (-sp) * blade_mask
+                z_pill -= crease_bot * math.exp(-((abs_cp) / 0.30) ** 2) * (-sp) * blade_mask
 
             local_p = Vector((cx, y, cz + z_pill + z_cup))
             row.append(bm.verts.new(origin + rot_m @ local_p))
         rings.append(row)
 
-    base_v = bm.verts.new(origin + rot_m @ Vector((-0.04, 0.0, -0.01)))
+    base_v = bm.verts.new(origin + rot_m @ Vector((-0.035, 0.0, -0.008)))
     tip_z = arch * math.sin(math.pi * 0.88) - 0.055 * length
-    tip_v = bm.verts.new(origin + rot_m @ Vector((length * 1.005, 0.0, tip_z)))
+    tip_v = bm.verts.new(origin + rot_m @ Vector((length * 1.002, 0.0, tip_z)))
 
     for j in range(nv):
         jn = (j + 1) % nv
@@ -836,74 +855,143 @@ def add_chubby_leaf_to_bm(bm, origin, rot_eul, length, max_width, thickness, arc
 
 
 def build_seamless_sprout(mat):
-    """Sculpt the curved plump stem, organic Y-fork saddle, left thick leaf,
-    and right slightly smaller turned thick leaf, then voxel-weld and smooth
-    them into ONE SINGLE continuous seamless soft vinyl mesh!
+    """Sculpt a young 4-leaf plant: one continuous plump gently S-curved stem,
+    a lower pair of soft rounded cotyledons (~64% of 0ca232c's leaf size), and
+    a slightly smaller, gently more pointed pair of upper true leaves rotated in
+    3D cross-angle at the crown, voxel-welded into ONE seamless soft vinyl mesh!
 
-    Returns `(obj, rig_data)` where `rig_data` carries precomputed rest vertex
-    positions and smooth analytic spine/leaf deformation weights so the stem
-    bends smoothly along its curve during both arrival and loop."""
-    fork_pt = stem_centerline(1.0)
+    Returns `(obj, rig_data)` with generalized per-leaf skinning weights and
+    smooth rest spine coordinates so the entire plant bends continuously as one
+    living thing with trailing upper-stem lag."""
+    low_pt = stem_centerline(STEM_LOW_S)
+    top_pt = stem_centerline(1.0)
 
-    # Leaf specifications in camera-aligned sprout space (+X right, +Y back, +Z up)
-    # Matching sprout-look-1.jpg closely:
-    #   - Left leaf: lush, plump, broad teardrop arching up-left, slightly forward
-    #   - Right leaf: slightly smaller & lower, turned more outward/toward viewer for broad creamy highlight
-    left_spec = {
-        "origin": fork_pt + Vector((-0.026, 0.008, 0.004)),
-        "eul": (math.radians(-30.0), math.radians(-38.0), math.radians(152.0)),
-        "length": 0.94 * LEAF_SCALE,
-        "width": 0.65 * LEAF_SCALE,
-        "thick": 0.128 * 1.30,
-        "arch": 0.16 * 1.36,
-        "cup": 0.24,
-    }
-    right_spec = {
-        "origin": fork_pt + Vector((0.026, -0.008, -0.038)),
-        "eul": (math.radians(31.0), math.radians(-24.0), math.radians(16.0)),
-        "length": 0.83 * LEAF_SCALE,
-        "width": 0.57 * LEAF_SCALE,
-        "thick": 0.120 * 1.30,
-        "arch": 0.15 * 1.36,
-        "cup": 0.25,
-    }
+    # 4 leaves in camera-aligned sprout space (+X right, +Y away/back, +Z up).
+    # True 3D spiral/decussate twist (~40-50 deg cross-angle between lower & upper pairs)
+    # chosen so all 4 leaves catch distinct light AND retain clean air gaps at 56 px:
+    #   - low_l: front-left rounded cotyledon (y < 0 drops screen y cleanly below top_l)
+    #   - low_r: right/slightly-back rounded cotyledon (gentle low arch)
+    #   - top_l: back-left true leaf, steeper reach, slightly smaller & gently pointed
+    #   - top_r: slightly front-right true leaf, higher & steeper reach, gently pointed
+    leaf_specs = [
+        {
+            "name": "low_l",
+            "tier": "low",
+            "side": -1.0,
+            "node_s": STEM_LOW_S,
+            "node_z": low_pt.z,
+            "origin": low_pt + Vector((-0.026, -0.008, 0.004)),
+            "eul": (math.radians(-18.0), math.radians(-11.0), math.radians(192.0)),
+            "length": 0.92 * LOW_LEAF_SCALE,
+            "width": 0.70 * LOW_LEAF_SCALE,
+            "thick": 0.114,
+            "arch": 0.118,
+            "cup": 0.22,
+            "stalk_r": 0.056,
+            "pointed": 0.0,
+            "glow_lat": 0.48,
+            "glow_mul": 0.84,
+            "u_bias": 0.0,
+        },
+        {
+            "name": "low_r",
+            "tier": "low",
+            "side": 1.0,
+            "node_s": STEM_LOW_S - 0.025,
+            "node_z": stem_centerline(STEM_LOW_S - 0.025).z,
+            "origin": stem_centerline(STEM_LOW_S - 0.025) + Vector((0.026, 0.006, -0.006)),
+            "eul": (math.radians(20.0), math.radians(-6.0), math.radians(6.0)),
+            "length": 0.84 * LOW_LEAF_SCALE,
+            "width": 0.64 * LOW_LEAF_SCALE,
+            "thick": 0.108,
+            "arch": 0.110,
+            "cup": 0.23,
+            "stalk_r": 0.054,
+            "pointed": 0.0,
+            "glow_lat": 0.56,
+            "glow_mul": 0.92,
+            "u_bias": 0.0,
+        },
+        {
+            "name": "top_l",
+            "tier": "top",
+            "side": -1.0,
+            "node_s": 1.0,
+            "node_z": top_pt.z,
+            "origin": top_pt + Vector((-0.018, 0.010, 0.002)),
+            "eul": (math.radians(-28.0), math.radians(-37.0), math.radians(146.0)),
+            "length": 0.94 * TOP_LEAF_SCALE,
+            "width": 0.58 * TOP_LEAF_SCALE,
+            "thick": 0.102,
+            "arch": 0.118,
+            "cup": 0.24,
+            "stalk_r": 0.048,
+            "pointed": 0.90,
+            "glow_lat": 0.44,
+            "glow_mul": 0.86,
+            "u_bias": 0.03,
+        },
+        {
+            "name": "top_r",
+            "tier": "top",
+            "side": 1.0,
+            "node_s": 0.975,
+            "node_z": stem_centerline(0.975).z,
+            "origin": stem_centerline(0.975) + Vector((0.020, -0.008, -0.006)),
+            "eul": (math.radians(28.0), math.radians(-37.0), math.radians(-10.0)),
+            "length": 0.86 * TOP_LEAF_SCALE,
+            "width": 0.53 * TOP_LEAF_SCALE,
+            "thick": 0.098,
+            "arch": 0.112,
+            "cup": 0.25,
+            "stalk_r": 0.046,
+            "pointed": 0.90,
+            "glow_lat": 0.50,
+            "glow_mul": 0.94,
+            "u_bias": 0.03,
+        },
+    ]
 
     bm = bmesh.new()
 
-    # 1. Curved plump organic stem widening smoothly toward the Y-fork saddle
+    # 1. Longer, plump, organically tapered S-curved stem (sturdy at soil -> tender at top crown)
     stem_pts = []
-    for i in range(26):
-        s = i / 25.0
+    for i in range(36):
+        s = i / 35.0
         pt = stem_centerline(s)
-        # Slightly plump & tapering softly upward, then flaring gently into the fork
-        r_base = 0.098 * (1.0 - 0.13 * s)
-        fork_flare = 0.032 * (smoothstep(0.58, 1.0, s) ** 1.4)
-        rx = r_base + fork_flare * 1.45
-        ry = r_base + fork_flare * 0.45
+        r_base = 0.086 * (1.0 - 0.34 * (s ** 0.92))  # 0.086 at root -> ~0.070 at low node -> 0.057 at crown
+        # Gentle organic swell right at lower cotyledon node and top apical fork
+        low_swell = 0.016 * math.exp(-((s - STEM_LOW_S) / 0.085) ** 2)
+        top_flare = 0.018 * (smoothstep(0.82, 1.0, s) ** 1.3)
+        rx = r_base + (low_swell + top_flare) * 1.35
+        ry = r_base + (low_swell + top_flare) * 0.55
         stem_pts.append((pt, rx, ry))
     build_primitive_tube(bm, stem_pts, segs=24)
 
-    # 2. Smooth organic curved left & right branching petiole stalks merging out of the stem
-    for sp, side_sign in ((left_spec, -1.0), (right_spec, 1.0)):
+    # 2. Smooth organic curved branching petiole stalks merging out of the stem at each node
+    for sp in leaf_specs:
         rot_m = Euler(sp["eul"], "XYZ").to_matrix()
         leaf_dir = rot_m @ Vector((1.0, 0.0, 0.0))
-        p_start = stem_centerline(0.68) + Vector((0.012 * side_sign, 0.0, 0.0))
-        p_mid = sp["origin"] + leaf_dir * 0.06
-        p_end = sp["origin"] + leaf_dir * 0.26
+        s_start = clamp(sp["node_s"] - (0.14 if sp["tier"] == "low" else 0.12), 0.10, 0.96)
+        p_start = stem_centerline(s_start) + Vector((0.008 * sp["side"], 0.0, 0.0))
+        p_mid = sp["origin"] + leaf_dir * 0.045
+        p_end = sp["origin"] + leaf_dir * (0.19 if sp["tier"] == "low" else 0.16)
+        rad0 = sp["stalk_r"] * 1.08
         stalk = []
         for k in range(12):
             t = k / 11.0
             mt = 1.0 - t
             pt = p_start * (mt * mt) + p_mid * (2.0 * mt * t) + p_end * (t * t)
-            rad = 0.092 * (1.0 - 0.08 * t)
-            stalk.append((pt, rad * 1.06, rad * 0.96))
-        build_primitive_tube(bm, stalk, segs=20)
+            rad = rad0 * (1.0 - 0.10 * t)
+            stalk.append((pt, rad * 1.05, rad * 0.95))
+        build_primitive_tube(bm, stalk, segs=18)
 
-    # 3. Left & right thick, chubby, cupped cotyledon leaves
-    for sp in (left_spec, right_spec):
+    # 3. Lower rounded cotyledons + upper gently pointed true leaves
+    for sp in leaf_specs:
         add_chubby_leaf_to_bm(
             bm, sp["origin"], sp["eul"],
             sp["length"], sp["width"], sp["thick"], sp["arch"], sp["cup"],
+            stalk_r=sp["stalk_r"], pointed=sp["pointed"],
         )
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
@@ -914,19 +1002,18 @@ def build_seamless_sprout(mat):
     obj = bpy.data.objects.new("SproutPlant", mesh)
     bpy.context.collection.objects.link(obj)
 
-    # Weld stem + branching stalks + BOTH leaves into ONE single seamless soft vinyl form!
+    # Weld full stem + 4 branching stalks + 4 leaves into ONE single seamless soft vinyl form!
     remesh = obj.modifiers.new("WeldRemesh", "REMESH")
     remesh.mode = "VOXEL"
-    remesh.voxel_size = 0.014
+    remesh.voxel_size = 0.0115
     remesh.adaptivity = 0.0
     remesh.use_smooth_shade = True
 
-    # Smooth the Y-fork fillets into silky soft Airbnb organic curvature!
+    # Silky soft organic fillets at both nodes without over-rounding the pointed upper tips!
     sm = obj.modifiers.new("FilletSmooth", "SMOOTH")
-    sm.factor = 0.58
-    sm.iterations = 18
+    sm.factor = 0.54
+    sm.iterations = 14
 
-    # Bake modifiers once onto the mesh so per-frame analytic spine/leaf deformation is blazing fast
     deps = bpy.context.evaluated_depsgraph_get()
     eval_obj = obj.evaluated_get(deps)
     baked_mesh = bpy.data.meshes.new_from_object(eval_obj)
@@ -937,81 +1024,102 @@ def build_seamless_sprout(mat):
     bpy.data.meshes.remove(old_mesh)
     set_smooth(baked_mesh)
 
-    # Precompute smooth analytic PlantMask vertex colors AND soft bend/unfurl skinning weights
-    rot_l_inv = Euler(left_spec["eul"], "XYZ").to_matrix().transposed()
-    rot_r_inv = Euler(right_spec["eul"], "XYZ").to_matrix().transposed()
-    orig_l = left_spec["origin"]
-    orig_r = right_spec["origin"]
-    len_l = left_spec["length"]
-    len_r = right_spec["length"]
-    wid_l = left_spec["width"]
-    wid_r = right_spec["width"]
+    # Precompute matrices, smooth per-leaf ownership weights, rest spine_z, and PlantMask colors
+    leaves_rig = []
+    for sp in leaf_specs:
+        rot = Euler(sp["eul"], "XYZ").to_matrix()
+        leaves_rig.append({
+            "name": sp["name"],
+            "tier": sp["tier"],
+            "origin": sp["origin"].copy(),
+            "rot": rot,
+            "rot_inv": rot.transposed(),
+            "node_z": sp["node_z"],
+            "length": sp["length"],
+            "width": sp["width"],
+            "glow_lat": sp["glow_lat"],
+            "glow_mul": sp["glow_mul"],
+            "u_bias": sp["u_bias"],
+        })
 
+    n_leaves = len(leaves_rig)
     rest_data = []
     mask_flat = []
 
     for v in baked_mesh.vertices:
         p = v.co.copy()
-        # Local coordinates inside left & right leaf frames
-        pl = rot_l_inv @ (p - orig_l)
-        pr = rot_r_inv @ (p - orig_r)
-
-        ul = clamp(pl.x / len_l, 0.0, 1.0)
-        ur = clamp(pr.x / len_r, 0.0, 1.0)
-
-        # Signed distance proxy to left leaf core vs right leaf core vs stem
-        dl = math.sqrt((max(0.0, -pl.x)) ** 2 + (max(0.0, pl.x - len_l)) ** 2 + (pl.y * 0.65) ** 2 + (pl.z * 0.9) ** 2)
-        dr = math.sqrt((max(0.0, -pr.x)) ** 2 + (max(0.0, pr.x - len_r)) ** 2 + (pr.y * 0.65) ** 2 + (pr.z * 0.9) ** 2)
-
-        # Stem parameter s in [0, 1] from base STEM_Z0 to fork STEM_Z0 + STEM_DZ
         stem_s = clamp((p.z - STEM_Z0) / STEM_DZ, 0.0, 1.0)
+        sc_here = stem_centerline(stem_s)
+        d_stem = math.sqrt((p.x - sc_here.x) ** 2 + (p.y - sc_here.y) ** 2 + max(0.0, p.z - top_pt.z) ** 2)
 
-        # Smooth leaf ownership weights blending effortlessly through the Y-fork saddle!
-        side_bias = smoothstep(-0.11, 0.11, p.x - fork_pt.x)
-        wl = smoothstep(0.0, 0.27, pl.x) * (1.0 - side_bias * smoothstep(0.0, 0.21, pr.x))
-        wr = smoothstep(0.0, 0.27, pr.x) * (1.0 - (1.0 - side_bias) * smoothstep(0.0, 0.21, pl.x))
-        w_sum = wl + wr
+        # Evaluate local frame & distance proxy to each of the 4 leaves
+        pls = []
+        ds = []
+        for lr in leaves_rig:
+            pl = lr["rot_inv"] @ (p - lr["origin"])
+            ln = lr["length"]
+            dl = math.sqrt(
+                (max(0.0, -pl.x)) ** 2
+                + (max(0.0, pl.x - ln)) ** 2
+                + (pl.y * 0.68) ** 2
+                + (pl.z * 0.92) ** 2
+            )
+            pls.append(pl)
+            ds.append(dl)
+
+        # Soft partition ownership across leaves using inverse-distance softmax gated by radial emergence from stem
+        best_k = min(range(n_leaves), key=lambda k: ds[k])
+        d_min = ds[best_k]
+        raw_w = [0.0] * n_leaves
+        for k, lr in enumerate(leaves_rig):
+            pl = pls[k]
+            reach = 0.19 if lr["tier"] == "low" else 0.16
+            along = smoothstep(0.015, reach, pl.x)
+            # Suppress ownership on vertices belonging tightly to the main stem shaft
+            stem_clear = smoothstep(0.048, 0.135, d_stem) if p.z <= top_pt.z + 0.03 else 1.0
+            if lr["tier"] == "low" and p.z > low_pt.z + 0.24:
+                # Never let lower leaf weight bleed onto the upper stem
+                along *= 1.0 - smoothstep(low_pt.z + 0.24, low_pt.z + 0.34, p.z)
+            prox = math.exp(-((ds[k] - d_min) / 0.048) ** 2)
+            raw_w[k] = along * stem_clear * prox
+
+        w_sum = sum(raw_w)
         if w_sum > 1.0:
-            wl /= w_sum
-            wr /= w_sum
+            inv_s = 1.0 / w_sum
+            raw_w = [w * inv_s for w in raw_w]
+            w_sum = 1.0
 
-        # Clamp stem_w = 1 on stem below fork, fading smoothly to 0 as vertex moves into either leaf
-        w_stem_color = 1.0 - smoothstep(0.06, 0.32, max(pl.x if dl <= dr else -1.0, pr.x if dr < dl else -1.0))
-        w_stem_color *= 1.0 - smoothstep(fork_pt.z - 0.02, fork_pt.z + 0.14, p.z)
+        # Smooth rest spine_z: stem vertices use their own p.z; leaf blades smoothly ride their node_z
+        # so neither lower nor upper leaves shear when the curved stem bends!
+        clamped_z = clamp(p.z, STEM_Z0, top_pt.z)
+        spine_z = clamped_z * (1.0 - w_sum) + sum(raw_w[k] * leaves_rig[k]["node_z"] for k in range(n_leaves))
+
+        # Stem color weight: 1 on pure stem, smoothly blending to 0 into all 4 leaves
+        pl_b = pls[best_k]
+        lr_b = leaves_rig[best_k]
+        w_stem_color = 1.0 - smoothstep(0.04, 0.20, pl_b.x) * smoothstep(0.050, 0.125, d_stem if p.z <= top_pt.z + 0.02 else 1.0)
+        if p.z > top_pt.z + 0.06:
+            w_stem_color *= 1.0 - smoothstep(top_pt.z + 0.06, top_pt.z + 0.14, p.z)
 
         # Shader progression (R) & soft luminous chartreuse-cream midrib glow (G)
-        if dl <= dr:
-            u_prog = ul
-            half_w_est = max(0.06, wid_l * 0.5 * (math.sin(clamp(ul, 0.05, 0.95) * math.pi) ** 0.75))
-            v_lat = abs(pl.y) / half_w_est
-            is_top = smoothstep(-0.04, 0.06, pl.z)
-            glow = (
-                (1.0 - smoothstep(0.0, 0.46, v_lat))
-                * smoothstep(0.12, 0.36, ul)
-                * (1.0 - smoothstep(0.74, 0.98, ul))
-                * (0.28 + 0.72 * is_top)
-                * 0.86
-            )
-        else:
-            u_prog = ur
-            half_w_est = max(0.06, wid_r * 0.5 * (math.sin(clamp(ur, 0.05, 0.95) * math.pi) ** 0.75))
-            v_lat = abs(pr.y) / half_w_est
-            is_top = smoothstep(-0.04, 0.06, pr.z)
-            # Slightly warmer broader sunlit central glow on the turned right leaf like sprout-look-1.jpg
-            glow = (
-                (1.0 - smoothstep(0.0, 0.56, v_lat))
-                * smoothstep(0.10, 0.32, ur)
-                * (1.0 - smoothstep(0.76, 0.99, ur))
-                * (0.30 + 0.70 * is_top)
-            )
-
-        r_val = u_prog * (1.0 - w_stem_color) + stem_s * w_stem_color
+        u_prog = clamp(pl_b.x / lr_b["length"], 0.0, 1.0)
+        half_w_est = max(0.045, lr_b["width"] * 0.5 * (math.sin(clamp(u_prog, 0.05, 0.95) * math.pi) ** 0.72))
+        v_lat = abs(pl_b.y) / half_w_est
+        is_top = smoothstep(-0.035, 0.05, pl_b.z)
+        glow = (
+            (1.0 - smoothstep(0.0, lr_b["glow_lat"], v_lat))
+            * smoothstep(0.11, 0.34, u_prog)
+            * (1.0 - smoothstep(0.75, 0.98, u_prog))
+            * (0.28 + 0.72 * is_top)
+            * lr_b["glow_mul"]
+        )
+        u_col = clamp(u_prog + lr_b["u_bias"] * smoothstep(0.08, 0.40, u_prog), 0.0, 1.0)
+        r_val = u_col * (1.0 - w_stem_color) + stem_s * w_stem_color
         g_val = glow * (1.0 - w_stem_color)
         mask_flat.extend((clamp(r_val, 0.0, 1.0), clamp(g_val, 0.0, 1.0), clamp(w_stem_color, 0.0, 1.0), 1.0))
 
-        # Store spine-bend parameter: vertices on stem bend progressively along [0..1],
-        # vertices above fork ride the exact tangent frame at s = 1.0!
-        rest_data.append((p.x, p.y, p.z, stem_s, wl, wr))
+        # Store compact tuple: (x, y, z, spine_z, w0, w1, w2, w3)
+        rest_data.append((p.x, p.y, p.z, spine_z, raw_w[0], raw_w[1], raw_w[2], raw_w[3]))
 
     pattr = baked_mesh.color_attributes.new(name="PlantMask", type="FLOAT_COLOR", domain="POINT")
     pattr.data.foreach_set("color", mask_flat)
@@ -1020,101 +1128,172 @@ def build_seamless_sprout(mat):
     rig_data = {
         "obj": obj,
         "rest": rest_data,
-        "fork_pt": fork_pt,
-        "orig_l": orig_l,
-        "orig_r": orig_r,
-        "rot_l": Euler(left_spec["eul"], "XYZ").to_matrix(),
-        "rot_l_inv": rot_l_inv,
-        "rot_r": Euler(right_spec["eul"], "XYZ").to_matrix(),
-        "rot_r_inv": rot_r_inv,
+        "low_pt": low_pt,
+        "top_pt": top_pt,
+        "leaves": leaves_rig,
     }
     return obj, rig_data
 
 
-def deform_sprout(rig_data, bend_x, bend_y, left_delta_eul, right_delta_eul,
-                  left_scale=1.0, right_scale=1.0, grow_z=1.0, grow_xy=1.0, z_shift=0.0,
-                  stem_lift=0.0):
-    """Deform the single seamless sprout mesh smoothly:
-      1. Rotate/scale left & right leaves cleanly around their petiole origins
-         with soft Y-fork blend weights (zero cracks, organic elastic stretch).
-      2. Bend the curved stem continuously along its spine (exact integral arc:
-         fixed at soil root s=0, curving smoothly to tangent angle (bend_x, bend_y)
-         at s=1; leaves above fork ride the exact bent tip frame, C0/C1 continuous
-         at pz == fork.z even under wide sway!)."""
+def _build_spine_lut(z0, stem_len, bend_x_base, bend_y_base, bend_x_upper, bend_y_upper, stem_lift, n_steps=64):
+    """Integrate the exact arc-length-preserving 3D bent stem centerline in a fast lookup table."""
+    ds = 1.0 / n_steps
+    dx = 0.0
+    dy = 0.0
+    dz = 0.0
+    lut = [(0.0, 0.0, 0.0, 0.0, 0.0)]  # (dx, dy, dz_disp, ang_x, ang_y)
+    for i in range(1, n_steps + 1):
+        sm = (i - 0.5) * ds
+        ax_m = bend_x_base * (sm ** 1.25) + bend_x_upper * (sm ** 2.6)
+        ay_m = bend_y_base * (sm ** 1.25) + bend_y_upper * (sm ** 2.6)
+        # Tangent of Euler((ax, ay, 0), 'XYZ') applied to (0, 0, 1): (sin(ay)*cos(ax), -sin(ax), cos(ay)*cos(ax))
+        cax, sax = math.cos(ax_m), math.sin(ax_m)
+        cay, say = math.cos(ay_m), math.sin(ay_m)
+        seg = stem_len * ds
+        dx += say * cax * seg
+        dy += -sax * seg
+        dz += (cay * cax - 1.0) * seg
+        s = i * ds
+        ax = bend_x_base * (s ** 1.25) + bend_x_upper * (s ** 2.6)
+        ay = bend_y_base * (s ** 1.25) + bend_y_upper * (s ** 2.6)
+        lut.append((dx, dy, dz + stem_lift * (s ** 1.6), ax, ay))
+    return lut
+
+
+def deform_sprout(rig_data, bend_x_base, bend_y_base, bend_x_upper, bend_y_upper,
+                  leaf_deltas, leaf_scales=None, grow_z=1.0, grow_xy=1.0,
+                  z_shift=0.0, stem_lift=0.0, top_grow=1.0):
+    """Deform the seamless 4-leaf young plant continuously along its entire curved spine:
+      1. Rotate/scale each leaf cleanly around its petiole origin with soft node weights.
+      2. Integrate an exact inextensible 3D beam curve with phase-lagged upper-stem whip
+         so lower cotyledons sway smoothly with mid-stem and upper true leaves follow
+         with organic trailing lag — zero cracks or shear at either node.
+      3. Optional `top_grow` (in [0..1], exact 1.0 in loop & at arrival end) lets the upper
+         internode shoot up a beat after the lower cotyledons open during arrival."""
     mesh = rig_data["obj"].data
     verts = mesh.vertices
-    fork = rig_data["fork_pt"]
-    ol = rig_data["orig_l"]
-    or_ = rig_data["orig_r"]
-    rl = rig_data["rot_l"]
-    rli = rig_data["rot_l_inv"]
-    rr = rig_data["rot_r"]
-    rri = rig_data["rot_r_inv"]
+    leaves = rig_data["leaves"]
+    low_z = rig_data["low_pt"].z
+    top_z = rig_data["top_pt"].z
+    scales = leaf_scales if leaf_scales is not None else (1.0, 1.0, 1.0, 1.0)
 
-    # Local-frame delta matrices for left & right leaf unfurl/flutter/stretch
-    dl_m = rl @ Euler(left_delta_eul, "XYZ").to_matrix() @ rli
-    dr_m = rr @ Euler(right_delta_eul, "XYZ").to_matrix() @ rri
+    # Precompute world-space delta matrices and origin tuples for all 4 leaves
+    dmats = []
+    origs = []
+    for k, lr in enumerate(leaves):
+        dm = lr["rot"] @ Euler(leaf_deltas[k], "XYZ").to_matrix() @ lr["rot_inv"]
+        dmats.append((
+            dm[0][0], dm[0][1], dm[0][2],
+            dm[1][0], dm[1][1], dm[1][2],
+            dm[2][0], dm[2][1], dm[2][2],
+        ))
+        o = lr["origin"]
+        origs.append((o.x, o.y, o.z))
 
-    # Precompute tip displacement & rotation for continuous curved spine bend.
-    # angle(s) = bend * s^1.35 -> integral_0^s s'^1.35 ds' = s^2.35 / 2.35 (0.42553)
-    # so cross-sections remain perpendicular to the bent centerline with zero shear!
     z0 = -0.04
-    stem_len = fork.z - z0
-    tip_rx = bend_x
-    tip_ry = bend_y
-    bend_mag = math.sqrt(bend_x * bend_x + bend_y * bend_y)
-    tip_dx = math.sin(bend_y) * stem_len * (1.0 / 2.35)
-    tip_dy = -math.sin(bend_x) * stem_len * (1.0 / 2.35)
-    tip_dz = -(1.0 - math.cos(bend_mag)) * stem_len * 0.40 + stem_lift
-    tip_rot = Euler((tip_rx, tip_ry, 0.0), "XYZ").to_matrix()
+    stem_len = top_z - z0
+    inv_stem_len = 1.0 / stem_len
+    n_steps = 64
+    lut = _build_spine_lut(z0, stem_len, bend_x_base, bend_y_base, bend_x_upper, bend_y_upper, stem_lift, n_steps)
+
+    # Sample lower-node anchor point on the bent curve when top_grow < 1.0
+    use_top_grow = top_grow < 0.999999
+    if use_top_grow:
+        s_low = clamp((low_z - z0) * inv_stem_len, 0.0, 1.0)
+        fl = s_low * n_steps
+        il = min(int(fl), n_steps - 1)
+        tl = fl - il
+        l0, l1 = lut[il], lut[il + 1]
+        sc_low = stem_centerline(STEM_LOW_S)
+        low_bx = sc_low.x + l0[0] + (l1[0] - l0[0]) * tl
+        low_by = sc_low.y + l0[1] + (l1[1] - l0[1]) * tl
+        low_bz = low_z + l0[2] + (l1[2] - l0[2]) * tl
+        inv_top_span = 1.0 / max(top_z - low_z, 1e-4)
 
     coords = [0.0] * (len(rig_data["rest"]) * 3)
-    for idx, (rx, ry, rz, stem_s, wl, wr) in enumerate(rig_data["rest"]):
+    inv_dz = 1.0 / STEM_DZ
+    m0, m1, m2, m3 = dmats
+    o0, o1, o2, o3 = origs
+    sc0, sc1, sc2, sc3 = scales
+
+    for idx, (rx, ry, rz, spine_z, w0, w1, w2, w3) in enumerate(rig_data["rest"]):
         px, py, pz = rx, ry, rz
 
-        # 1. Softly weighted organic leaf unfurl / secondary breeze flutter / reach
-        if wl > 1e-4:
-            dx, dy, dz = (rx - ol.x) * left_scale, (ry - ol.y) * left_scale, (rz - ol.z) * left_scale
-            tx = ol.x + dl_m[0][0] * dx + dl_m[0][1] * dy + dl_m[0][2] * dz
-            ty = ol.y + dl_m[1][0] * dx + dl_m[1][1] * dy + dl_m[1][2] * dz
-            tz = ol.z + dl_m[2][0] * dx + dl_m[2][1] * dy + dl_m[2][2] * dz
-            px += (tx - rx) * wl
-            py += (ty - ry) * wl
-            pz += (tz - rz) * wl
-        if wr > 1e-4:
-            dx, dy, dz = (rx - or_.x) * right_scale, (ry - or_.y) * right_scale, (rz - or_.z) * right_scale
-            tx = or_.x + dr_m[0][0] * dx + dr_m[0][1] * dy + dr_m[0][2] * dz
-            ty = or_.y + dr_m[1][0] * dx + dr_m[1][1] * dy + dr_m[1][2] * dz
-            tz = or_.z + dr_m[2][0] * dx + dr_m[2][1] * dy + dr_m[2][2] * dz
-            px += (tx - rx) * wr
-            py += (ty - ry) * wr
-            pz += (tz - rz) * wr
+        # 1. Softly weighted per-leaf unfurl / secondary breeze flutter / light-reach open
+        if w0 > 1e-4:
+            dx, dy, dz = (rx - o0[0]) * sc0, (ry - o0[1]) * sc0, (rz - o0[2]) * sc0
+            px += (o0[0] + m0[0] * dx + m0[1] * dy + m0[2] * dz - rx) * w0
+            py += (o0[1] + m0[3] * dx + m0[4] * dy + m0[5] * dz - ry) * w0
+            pz += (o0[2] + m0[6] * dx + m0[7] * dy + m0[8] * dz - rz) * w0
+        if w1 > 1e-4:
+            dx, dy, dz = (rx - o1[0]) * sc1, (ry - o1[1]) * sc1, (rz - o1[2]) * sc1
+            px += (o1[0] + m1[0] * dx + m1[1] * dy + m1[2] * dz - rx) * w1
+            py += (o1[1] + m1[3] * dx + m1[4] * dy + m1[5] * dz - ry) * w1
+            pz += (o1[2] + m1[6] * dx + m1[7] * dy + m1[8] * dz - rz) * w1
+        if w2 > 1e-4:
+            dx, dy, dz = (rx - o2[0]) * sc2, (ry - o2[1]) * sc2, (rz - o2[2]) * sc2
+            px += (o2[0] + m2[0] * dx + m2[1] * dy + m2[2] * dz - rx) * w2
+            py += (o2[1] + m2[3] * dx + m2[4] * dy + m2[5] * dz - ry) * w2
+            pz += (o2[2] + m2[6] * dx + m2[7] * dy + m2[8] * dz - rz) * w2
+        if w3 > 1e-4:
+            dx, dy, dz = (rx - o3[0]) * sc3, (ry - o3[1]) * sc3, (rz - o3[2]) * sc3
+            px += (o3[0] + m3[0] * dx + m3[1] * dy + m3[2] * dz - rx) * w3
+            py += (o3[1] + m3[3] * dx + m3[4] * dy + m3[5] * dz - ry) * w3
+            pz += (o3[2] + m3[6] * dx + m3[7] * dy + m3[8] * dz - rz) * w3
 
-        # 2. Continuous curved stem bending along spine (s=0 anchored firmly inside soil!)
-        if pz <= fork.z:
-            s = clamp((pz - z0) / stem_len, 0.0, 1.0)
-            s_pow = s ** 2.35  # zero slope & zero curvature at soil emergence; exact integral of s^1.35
-            ang_x = bend_x * (s ** 1.35)
-            ang_y = bend_y * (s ** 1.35)
-            s_geom = clamp((pz - STEM_Z0) / STEM_DZ, 0.0, 1.0)
-            sc = stem_centerline(s_geom)
-            ox = px - sc.x
-            oy = py - sc.y
-            cy, sy = math.cos(ang_y), math.sin(ang_y)
-            cx, sx = math.cos(ang_x), math.sin(ang_x)
-            # Exact Euler((ang_x, ang_y, 0), 'XYZ') rotation of (ox, oy, 0) -> exact match at pz == fork.z
-            nx = sc.x + tip_dx * s_pow + cy * ox + sy * sx * oy
-            ny = sc.y + tip_dy * s_pow + cx * oy
-            nz = pz + tip_dz * s_pow - sy * ox + cy * sx * oy
-            px, py, pz = nx, ny, nz
-        else:
-            # Above fork: ride the exact bent stem tip frame cleanly without distorting chubby leaves
-            ox = px - fork.x
-            oy = py - fork.y
-            oz = pz - fork.z
-            px = fork.x + tip_dx + tip_rot[0][0] * ox + tip_rot[0][1] * oy + tip_rot[0][2] * oz
-            py = fork.y + tip_dy + tip_rot[1][0] * ox + tip_rot[1][1] * oy + tip_rot[1][2] * oz
-            pz = fork.z + tip_dz + tip_rot[2][0] * ox + tip_rot[2][1] * oy + tip_rot[2][2] * oz
+        # 2. Continuous exact curved-spine bending evaluated at smooth vertex `spine_z`
+        s = (spine_z - z0) * inv_stem_len
+        if s < 0.0:
+            s = 0.0
+        elif s > 1.0:
+            s = 1.0
+        fs = s * n_steps
+        ii = int(fs)
+        if ii >= n_steps:
+            ii = n_steps - 1
+        ft = fs - ii
+        a0, a1 = lut[ii], lut[ii + 1]
+        bdx = a0[0] + (a1[0] - a0[0]) * ft
+        bdy = a0[1] + (a1[1] - a0[1]) * ft
+        bdz = a0[2] + (a1[2] - a0[2]) * ft
+        ang_x = a0[3] + (a1[3] - a0[3]) * ft
+        ang_y = a0[4] + (a1[4] - a0[4]) * ft
+
+        sg = (spine_z - STEM_Z0) * inv_dz
+        if sg < 0.0:
+            sg = 0.0
+        elif sg > 1.0:
+            sg = 1.0
+        scx = -0.056 * math.sin(sg * math.pi * 1.15) - 0.022 * (sg ** 1.5) + 0.036 * math.sin(sg * math.pi * 2.0) * (sg ** 0.8)
+        scy = 0.016 * math.sin(sg * math.pi)
+
+        ox = px - scx
+        oy = py - scy
+        oz = pz - spine_z
+
+        # Optional arrival upper-internode elongation above lower cotyledon node
+        bx = scx + bdx
+        by = scy + bdy
+        bz = spine_z + bdz
+        if use_top_grow and spine_z > low_z:
+            u_seg = (spine_z - low_z) * inv_top_span
+            if u_seg > 1.0:
+                u_seg = 1.0
+            bx = low_bx + (bx - low_bx) * top_grow
+            by = low_by + (by - low_by) * top_grow
+            bz = low_bz + (bz - low_bz) * top_grow
+            # Slightly slenderize the emerging upper shoot as it pushes out
+            if w2 + w3 < 0.99:
+                shoot_r = 1.0 - (1.0 - top_grow) * 0.28 * u_seg * (1.0 - (w2 + w3))
+                ox *= shoot_r
+                oy *= shoot_r
+
+        cy, sy = math.cos(ang_y), math.sin(ang_y)
+        cx, sx = math.cos(ang_x), math.sin(ang_x)
+        # Exact Euler((ang_x, ang_y, 0), 'XYZ') = Ry(ang_y) @ Rx(ang_x)
+        px = bx + cy * ox + sy * sx * oy + sy * cx * oz
+        py = by + cx * oy - sx * oz
+        pz = bz - sy * ox + cy * sx * oy + cy * cx * oz
 
         # 3. Arrival growth scaling anchored at soil surface z = 0
         px *= grow_xy
@@ -1248,12 +1427,12 @@ def build_scene():
     # (scaled to read clearly on the smaller loam base, nudged slightly outward from the wider stem).
     bpy.context.view_layer.update()
     cs = SOIL_SCALE_XY
-    cr = 0.72  # slightly larger than cs so the 3 raised pebbles stay distinct and legible
+    cr = 0.78  # distinct plump pebbles balanced on the grounded soil block
     crumb_specs = [
         # (name, rest_xy, start_xy, radius, scale_xyz, hop_h, t0, t1, spin_deg, seed, mat)
-        ("CrumbBig",  (0.41 * cs + 0.03, -0.15 * cs - 0.02), (0.31 * cs + 0.01, -0.10 * cs - 0.01), 0.108 * cr, (1.16, 0.94, 0.72), 0.075, 0.14, 0.56, (26, -32, 38), 401, crumb_mat_big),
-        ("CrumbMed",  (0.19 * cs + 0.02, -0.31 * cs - 0.03), (0.12 * cs + 0.01, -0.18 * cs - 0.02), 0.078 * cr, (1.12, 0.92, 0.72), 0.095, 0.11, 0.49, (-38, 30, -45), 402, crumb_mat_med),
-        ("CrumbTiny", (0.43 * cs + 0.03, -0.35 * cs - 0.03), (0.38 * cs + 0.02, -0.29 * cs - 0.02), 0.049 * cr, (1.08, 0.96, 0.76), 0.055, 0.20, 0.58, (22, 18, -32), 403, crumb_mat_med),
+        ("CrumbBig",  (0.41 * cs + 0.02, -0.15 * cs - 0.015), (0.31 * cs + 0.01, -0.10 * cs - 0.01), 0.108 * cr, (1.16, 0.94, 0.72), 0.075, 0.14, 0.52, (26, -32, 38), 401, crumb_mat_big),
+        ("CrumbMed",  (0.19 * cs + 0.02, -0.31 * cs - 0.020), (0.12 * cs + 0.01, -0.18 * cs - 0.015), 0.078 * cr, (1.12, 0.92, 0.72), 0.095, 0.11, 0.46, (-38, 30, -45), 402, crumb_mat_med),
+        ("CrumbTiny", (0.43 * cs + 0.02, -0.35 * cs - 0.020), (0.38 * cs + 0.015, -0.29 * cs - 0.015), 0.049 * cr, (1.08, 0.96, 0.76), 0.055, 0.19, 0.54, (22, 18, -32), 403, crumb_mat_med),
     ]
     crumbs = []
     for name, (rx, ry), (sx, sy), rad, sc, hop, t0, t1, spin, seed, cmat in crumb_specs:
@@ -1295,8 +1474,8 @@ def build_scene():
     cam_data.sensor_width = 36.0
     cam = bpy.data.objects.new("Camera", cam_data)
     bpy.context.collection.objects.link(cam)
-    cam_target = Vector((-0.02, 0.0, 0.80))
-    cam.location = Vector((-0.02, -5.00, 3.94))
+    cam_target = Vector((-0.06, 0.0, 0.87))
+    cam.location = Vector((-0.06, -4.80, 3.74))
     cam.rotation_euler = (cam_target - cam.location).to_track_quat("-Z", "Y").to_euler()
     scene.camera = cam
 
@@ -1369,118 +1548,140 @@ def build_scene():
 
 def apply_loop_pose(handles, t):
     """Seamless 6.0 s periodic loop pose for t in [0, 1).
-    Stem bends continuously along its taller curved spine at ~2x amplitude;
-    leaves follow with symmetric, zero-mean staggered lag; once per loop
-    (centered at t = 0.52) the leaves gently open wider and lift as if reaching
-    for light, then settle smoothly back (zero bounce, zero overall scale change);
-    soft glossy sheen glides across the leaves only."""
+    The taller S-curved stem sways smoothly with a trailing upper-stem wave;
+    lower cotyledons sway moderately and upper true leaves follow with extra lag
+    so the 4-leaf plant moves like one living thing. One smooth C2 stretch beat
+    per loop (peaking around t = 0.53) opens and lifts the leaves toward the light
+    (zero bounce, zero overall scale change); glossy-only sheen sweeps the leaves."""
     t_mod = t % 1.0
     theta = 2.0 * math.pi * t_mod
     one_minus_cos = 0.5 * (1.0 - math.cos(theta))  # 0 at t=0, 1 at t=0.5, 0 at t=1
 
-    # Keep the smaller soil base calm and grounded so the plant's motion leads
+    # Keep the grounded soil base calm so the plant's stem and tiered leaves lead
     rig = handles["rig"]
-    rig.location = Vector((0.0, 0.0, 0.022 * one_minus_cos))
+    rig.location = Vector((0.0, 0.0, 0.020 * one_minus_cos))
     rig.scale = Vector((1.0, 1.0, 1.0))
     rig.rotation_euler = Euler((
-        math.radians(0.45 * math.sin(theta)),
-        math.radians(0.60 * math.sin(theta)),
-        handles["base_yaw"] + math.radians(0.75 * math.sin(theta)),
+        math.radians(0.40 * math.sin(theta)),
+        math.radians(0.55 * math.sin(theta)),
+        handles["base_yaw"] + math.radians(0.70 * math.sin(theta)),
     ), "XYZ")
 
-    sc = 1.0 - 0.024 * one_minus_cos
+    sc = 1.0 - 0.022 * one_minus_cos
     handles["shadow_card"].scale = Vector((sc, sc, 1.0))
-    handles["shadow_op"].outputs[0].default_value = handles["shadow_base"] * (1.0 - 0.09 * one_minus_cos)
+    handles["shadow_op"].outputs[0].default_value = handles["shadow_base"] * (1.0 - 0.08 * one_minus_cos)
 
     for c in handles["crumbs"]:
         c["obj"].location = c["rest"].copy()
         c["obj"].rotation_euler = Euler(c["rest_rot"], "XYZ")
 
-    # Single smooth C2 light-reach beat per loop (no pulse, no bounce, no scale change).
-    # Compactly supported on t in (0.28, 0.78), peaking cleanly around t = 0.53 as the
-    # stem passes upright through center beneath the overhead sheen sweep.
-    if 0.28 < t_mod < 0.78:
-        st_u = (t_mod - 0.28) / 0.50
-        stretch = (0.5 * (1.0 - math.cos(2.0 * math.pi * st_u))) ** 1.35
+    # Single smooth C2 light-reach beat per loop (upper crown swells a tiny beat behind lower pair).
+    if 0.27 < t_mod < 0.77:
+        st_low = (0.5 * (1.0 - math.cos(2.0 * math.pi * (t_mod - 0.27) / 0.50))) ** 1.35
     else:
-        stretch = 0.0
+        st_low = 0.0
+    if 0.30 < t_mod < 0.80:
+        st_top = (0.5 * (1.0 - math.cos(2.0 * math.pi * (t_mod - 0.30) / 0.50))) ** 1.35
+    else:
+        st_top = 0.0
 
-    # Continuous curved spine bend (~2x previous 7.2 deg amplitude; zero at t=0 and t=1!)
+    # Continuous full-spine sway with symmetric zero-mean phase-lagged upper-stem whip!
     sway = math.sin(theta)
     sway2 = math.sin(2.0 * theta)
-    bend_y = math.radians(14.8 * sway + 2.4 * stretch)
-    bend_x = math.radians(3.8 * sway2)
-    stem_lift = 0.056 * stretch
+    lag_stem_top = sway - 0.36 * sway2  # exact 0 at t=0, trails base peak by ~0.35 s
 
-    # Symmetric, zero-mean staggered secondary lag (exact 0 at t=0, trailing stem peak)
-    lag_l = math.sin(theta) - 0.30 * math.sin(2.0 * theta)
-    lag_r = math.sin(theta) - 0.42 * math.sin(2.0 * theta)
+    bend_y_base = math.radians(13.5 * sway + 1.4 * st_low)
+    bend_y_upper = math.radians(10.5 * lag_stem_top + 1.0 * st_top)
+    bend_x_base = math.radians(3.0 * sway2)
+    bend_x_upper = math.radians(2.6 * (sway2 - 0.25 * math.sin(3.0 * theta)))
+    stem_lift = 0.068 * (0.45 * st_low + 0.55 * st_top)
 
-    # During stretch: leaves open wider (+dRz left / -dRz right), lift cleanly upward
-    # (-dRy both, enough to overcome dRz vertical drop), and roll blades skyward toward light.
-    left_delta = (
-        math.radians(3.8 * lag_l + 8.5 * stretch),
-        math.radians(7.2 * lag_l - 13.5 * stretch),
-        math.radians(2.8 * sway + 9.5 * stretch),
-    )
-    right_delta = (
-        math.radians(-3.4 * lag_r - 8.0 * stretch),
-        math.radians(-6.6 * lag_r - 14.5 * stretch),
-        math.radians(-2.6 * sway - 9.5 * stretch),
+    # Tiered symmetric zero-mean leaf lag: upper true leaves follow slightly behind lower cotyledons
+    lag_ll = sway - 0.22 * sway2
+    lag_lr = sway - 0.30 * sway2
+    lag_tl = sway - 0.46 * sway2
+    lag_tr = sway - 0.56 * sway2
+
+    leaf_deltas = (
+        # low_l (rounded cotyledon: gentle sway + open wider & lift on stretch)
+        (
+            math.radians(3.4 * lag_ll + 7.5 * st_low),
+            math.radians(6.8 * lag_ll - 10.5 * st_low),
+            math.radians(2.6 * sway + 10.0 * st_low),
+        ),
+        # low_r (rounded cotyledon)
+        (
+            math.radians(-3.2 * lag_lr - 7.0 * st_low),
+            math.radians(-6.4 * lag_lr - 11.0 * st_low),
+            math.radians(-2.4 * sway - 10.0 * st_low),
+        ),
+        # top_l (true leaf — wider trailing lag & expressive upward reach toward light)
+        (
+            math.radians(5.0 * lag_tl + 9.5 * st_top),
+            math.radians(10.2 * lag_tl - 14.5 * st_top),
+            math.radians(3.8 * lag_stem_top + 13.0 * st_top),
+        ),
+        # top_r (true leaf)
+        (
+            math.radians(-4.6 * lag_tr - 9.0 * st_top),
+            math.radians(-9.6 * lag_tr - 15.0 * st_top),
+            math.radians(-3.6 * lag_stem_top - 13.0 * st_top),
+        ),
     )
     deform_sprout(
         handles["plant_rig"],
-        bend_x=bend_x,
-        bend_y=bend_y,
-        left_delta_eul=left_delta,
-        right_delta_eul=right_delta,
-        left_scale=1.0,
-        right_scale=1.0,
+        bend_x_base=bend_x_base,
+        bend_y_base=bend_y_base,
+        bend_x_upper=bend_x_upper,
+        bend_y_upper=bend_y_upper,
+        leaf_deltas=leaf_deltas,
+        leaf_scales=(1.0, 1.0, 1.0, 1.0),
         grow_z=1.0,
         grow_xy=1.0,
         z_shift=0.0,
         stem_lift=stem_lift,
+        top_grow=1.0,
     )
 
     # Broad soft glossy highlight drifting across the soft vinyl leaves only (0 at seam)
     sheen = handles["sheen_light"]
     sweep_x = -3.8 + 7.6 * t_mod
     sweep_y = -3.6 + 0.5 * math.cos(theta)
-    sweep_z = 4.4 + 0.6 * math.sin(theta)
+    sweep_z = 4.6 + 0.6 * math.sin(theta)
     sheen.location = Vector((sweep_x, sweep_y, sweep_z))
-    sheen.rotation_euler = (Vector((0.0, 0.0, 1.48)) - sheen.location).to_track_quat("-Z", "Y").to_euler()
+    sheen.rotation_euler = (Vector((0.0, 0.0, 1.42)) - sheen.location).to_track_quat("-Z", "Y").to_euler()
     sheen.data.energy = 600.0 * (math.sin(math.pi * t_mod) ** 1.8)
 
 
 def apply_arrival_pose(handles, u):
     """One-shot 2.5 s arrival for u in [0, 1]: gentle soil anticipation squash,
-    raised crumbs hop & roll into their resting trio, and the seamless taller
-    curved sprout visibly grows out of the earth with folded chubby leaves that
-    unfurl cleanly into the EXACT apply_loop_pose(handles, 0.0) state at u = 1.0."""
+    raised crumbs hop & roll into their resting trio, stem rises smoothly out of
+    the soil, lower cotyledons open first, then the upper internode shoots up and
+    the top true leaves unfold a beat later — ending on EXACT loop frame 0 at u=1."""
     u = clamp(u, 0.0, 1.0)
     if u >= 1.0:
         apply_loop_pose(handles, 0.0)
         return
 
     rig = handles["rig"]
-    squash = math.exp(-((u - 0.14) / 0.10) ** 2) * 0.044
-    pop = math.exp(-((u - 0.34) / 0.15) ** 2) * 0.026
+    squash = math.exp(-((u - 0.13) / 0.095) ** 2) * 0.042
+    pop = math.exp(-((u - 0.32) / 0.14) ** 2) * 0.024
     sz = 1.0 - squash + pop
     sxy = 1.0 / math.sqrt(sz)
-    settle_fade = 1.0 - smoothstep(0.68, 0.94, u)
+    settle_fade = 1.0 - smoothstep(0.66, 0.94, u)
     sz = 1.0 + (sz - 1.0) * settle_fade
     sxy = 1.0 + (sxy - 1.0) * settle_fade
-    lift = math.exp(-((u - 0.34) / 0.14) ** 2) * 0.026 * settle_fade
+    lift = math.exp(-((u - 0.32) / 0.13) ** 2) * 0.024 * settle_fade
     rig.location = Vector((0.0, 0.0, lift))
     rig.scale = Vector((sxy, sxy, sz))
     rig.rotation_euler = Euler((0.0, 0.0, handles["base_yaw"]), "XYZ")
 
-    lift_frac = lift / 0.026 if lift > 0 else 0.0
+    lift_frac = lift / 0.024 if lift > 0 else 0.0
     sh_s = sxy * (1.0 - 0.03 * lift_frac)
     handles["shadow_card"].scale = Vector((sh_s, sh_s, 1.0))
-    handles["shadow_op"].outputs[0].default_value = handles["shadow_base"] * (1.0 - 0.09 * lift_frac)
+    handles["shadow_op"].outputs[0].default_value = handles["shadow_base"] * (1.0 - 0.08 * lift_frac)
 
-    # Front-right sculpted crumbs hop and roll softly outward as the sprout breaks through
+    # Front-right sculpted crumbs hop and roll softly outward as the stem breaks through
     for c in handles["crumbs"]:
         p = clamp((u - c["t0"]) / (c["t1"] - c["t0"]))
         pe = ease_out_cubic(p)
@@ -1499,63 +1700,77 @@ def apply_arrival_pose(handles, u):
             c["rest_rot"][2] - c["spin"][2] * inv,
         ), "XYZ")
 
-    # Seedling emerges slowly and visibly from inside the smaller loam block (~0.53 tall),
-    # staying cleanly concealed inside the soil (never poking out top or bottom) for u < 0.08,
-    # and using the full 2.5 s arc to rise, unfurl, and ease smoothly into loop frame 0 at u=1.
-    vis = smoothstep(0.05, 0.34, u)
-    rise_raw = clamp((u - 0.08) / 0.68)
-    rise = ease_out_back(rise_raw, s=0.82)
-    rise = rise + (1.0 - rise) * smoothstep(0.84, 1.0, u)
-    grow_z = max(0.002, vis * (0.20 + 0.80 * rise))
-    grow_xy = max(0.002, vis * (1.0 - 0.05 * max(0.0, rise - 1.0)))
-    z_shift = -0.22 * (1.0 - clamp(vis * rise, 0.0, 1.0))
+    # Stage 1 (u = 0.05..0.58): seedling emerges cleanly from inside the loam block
+    # (fully hidden below top & safely above bottom for u <= 0.08).
+    vis = smoothstep(0.05, 0.28, u)
+    rise_raw = clamp((u - 0.08) / 0.56)
+    rise = ease_out_back(rise_raw, s=0.72)
+    rise = rise + (1.0 - rise) * smoothstep(0.80, 1.0, u)
+    grow_z = max(0.002, vis * (0.22 + 0.78 * rise))
+    grow_xy = max(0.002, vis * (1.0 - 0.04 * max(0.0, rise - 1.0)))
+    z_shift = -0.24 * (1.0 - clamp(vis * rise, 0.0, 1.0))
 
-    # Gentle organic bending wiggle along the curved stem as it rises, damped smoothly to 0 at u=1
-    wiggle = math.sin(u * math.pi * 2.5) * (1.0 - smoothstep(0.60, 1.0, u)) * smoothstep(0.16, 0.40, u)
-    bend_y = math.radians(10.5 * wiggle)
-    bend_x = math.radians(2.8 * math.sin(u * math.pi * 2.0) * (1.0 - smoothstep(0.56, 1.0, u)))
+    # Stage 2 (u = 0.26..0.78): upper internode elongates a beat after the lower stem emerges!
+    top_grow = 0.18 + 0.82 * smoothstep(0.24, 0.78, u)
 
-    # Chubby leaves emerge folded upright together and gracefully unfurl across nearly the full 2.5 s
-    ul = clamp((u - 0.20) / 0.72)
-    ur = clamp((u - 0.27) / 0.70)
-    open_l = ease_out_back(ul, s=0.88)
-    open_r = ease_out_back(ur, s=0.88)
-    open_l = open_l + (1.0 - open_l) * smoothstep(0.88, 1.0, u)
-    open_r = open_r + (1.0 - open_r) * smoothstep(0.90, 1.0, u)
+    # Gentle traveling wiggle along the rising curved stem, damped smoothly to 0 at u=1
+    wig_env = (1.0 - smoothstep(0.62, 1.0, u)) * smoothstep(0.16, 0.36, u)
+    bend_y_base = math.radians(8.5 * math.sin(u * math.pi * 2.4) * wig_env)
+    bend_y_upper = math.radians(7.0 * math.sin(u * math.pi * 2.4 - 0.55) * wig_env * smoothstep(0.28, 0.55, u))
+    bend_x_base = math.radians(2.2 * math.sin(u * math.pi * 2.0) * (1.0 - smoothstep(0.56, 1.0, u)))
+    bend_x_upper = math.radians(1.8 * math.sin(u * math.pi * 2.0 - 0.5) * (1.0 - smoothstep(0.60, 1.0, u)))
 
-    fold_l = 1.0 - open_l
-    fold_r = 1.0 - open_r
-    left_delta = (
-        math.radians(22.0 * clamp(fold_l, -0.18, 1.0)),
-        math.radians(-48.0 * fold_l),
-        math.radians(10.0 * clamp(fold_l, 0.0, 1.0)),
+    # First pair (lower cotyledons) opens FIRST (u = 0.18..0.68)
+    ull = clamp((u - 0.18) / 0.48)
+    ulr = clamp((u - 0.23) / 0.48)
+    open_ll = ease_out_back(ull, s=0.76)
+    open_lr = ease_out_back(ulr, s=0.76)
+    open_ll = open_ll + (1.0 - open_ll) * smoothstep(0.76, 0.98, u)
+    open_lr = open_lr + (1.0 - open_lr) * smoothstep(0.78, 0.98, u)
+
+    # Top pair (true leaves) unfolds A BEAT LATER (u = 0.42..0.95)
+    utl = clamp((u - 0.40) / 0.52)
+    utr = clamp((u - 0.46) / 0.50)
+    open_tl = ease_out_back(utl, s=0.84)
+    open_tr = ease_out_back(utr, s=0.84)
+    open_tl = open_tl + (1.0 - open_tl) * smoothstep(0.88, 1.0, u)
+    open_tr = open_tr + (1.0 - open_tr) * smoothstep(0.90, 1.0, u)
+
+    f_ll, f_lr = 1.0 - open_ll, 1.0 - open_lr
+    f_tl, f_tr = 1.0 - open_tl, 1.0 - open_tr
+
+    leaf_deltas = (
+        (math.radians(20.0 * clamp(f_ll, -0.15, 1.0)), math.radians(-68.0 * f_ll), math.radians(10.0 * clamp(f_ll, 0.0, 1.0))),
+        (math.radians(-20.0 * clamp(f_lr, -0.15, 1.0)), math.radians(-70.0 * f_lr), math.radians(-10.0 * clamp(f_lr, 0.0, 1.0))),
+        (math.radians(22.0 * clamp(f_tl, -0.15, 1.0)), math.radians(-50.0 * f_tl), math.radians(10.0 * clamp(f_tl, 0.0, 1.0))),
+        (math.radians(-22.0 * clamp(f_tr, -0.15, 1.0)), math.radians(-54.0 * f_tr), math.radians(-10.0 * clamp(f_tr, 0.0, 1.0))),
     )
-    right_delta = (
-        math.radians(-24.0 * clamp(fold_r, -0.18, 1.0)),
-        math.radians(-54.0 * fold_r),
-        math.radians(-10.0 * clamp(fold_r, 0.0, 1.0)),
+    leaf_scales = (
+        clamp(0.28 + 0.72 * smoothstep(0.14, 0.52, u), 0.28, 1.0),
+        clamp(0.26 + 0.74 * smoothstep(0.19, 0.56, u), 0.26, 1.0),
+        clamp(0.14 + 0.86 * smoothstep(0.34, 0.78, u), 0.14, 1.0),
+        clamp(0.14 + 0.86 * smoothstep(0.39, 0.82, u), 0.14, 1.0),
     )
-    sl = clamp(0.28 + 0.72 * smoothstep(0.16, 0.62, u), 0.28, 1.0)
-    sr = clamp(0.26 + 0.74 * smoothstep(0.22, 0.68, u), 0.26, 1.0)
 
     deform_sprout(
         handles["plant_rig"],
-        bend_x=bend_x,
-        bend_y=bend_y,
-        left_delta_eul=left_delta,
-        right_delta_eul=right_delta,
-        left_scale=sl,
-        right_scale=sr,
+        bend_x_base=bend_x_base,
+        bend_y_base=bend_y_base,
+        bend_x_upper=bend_x_upper,
+        bend_y_upper=bend_y_upper,
+        leaf_deltas=leaf_deltas,
+        leaf_scales=leaf_scales,
         grow_z=grow_z,
         grow_xy=grow_xy,
         z_shift=z_shift,
+        top_grow=top_grow,
     )
 
-    # Gentle sunrise leaf glint as leaves unfurl, tapering cleanly to 0 before u=1
+    # Gentle sunrise leaf glint as the top true leaves finish opening, tapering to 0 before u=1
     sheen = handles["sheen_light"]
-    sheen.location = Vector((-2.2 + 3.0 * u, -3.4, 4.5))
-    sheen.rotation_euler = (Vector((0.0, 0.0, 1.48)) - sheen.location).to_track_quat("-Z", "Y").to_euler()
-    sheen.data.energy = 250.0 * math.exp(-((u - 0.66) / 0.17) ** 2) * (1.0 - smoothstep(0.82, 0.98, u))
+    sheen.location = Vector((-2.2 + 3.0 * u, -3.4, 4.6))
+    sheen.rotation_euler = (Vector((0.0, 0.0, 1.42)) - sheen.location).to_track_quat("-Z", "Y").to_euler()
+    sheen.data.energy = 250.0 * math.exp(-((u - 0.72) / 0.16) ** 2) * (1.0 - smoothstep(0.84, 0.99, u))
 
 
 def snapshot_state(handles):
@@ -1618,11 +1833,11 @@ def main():
         configure_render(scene, args.beauty_size, args.beauty_samples)
         apply_loop_pose(handles, 0.0)
         render_frame(scene, os.path.join(args.out, "sprout-beauty-rest.png"))
-        apply_loop_pose(handles, 0.53)
+        apply_loop_pose(handles, 0.54)
         render_frame(scene, os.path.join(args.out, "sprout-beauty-sheen.png"))
-        apply_arrival_pose(handles, 0.44)
+        apply_arrival_pose(handles, 0.42)
         render_frame(scene, os.path.join(args.out, "sprout-beauty-arrival-mid.png"))
-        apply_arrival_pose(handles, 0.22)
+        apply_arrival_pose(handles, 0.62)
         render_frame(scene, os.path.join(args.out, "sprout-beauty-arrival-pop.png"))
         return
 
