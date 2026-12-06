@@ -1135,9 +1135,12 @@ def walled(project: eng.Project, record: dict, job_dir: Path,
     script = wall_script(project, record, job_dir, list(protect))
     if project.platform:
         # sudo resets PATH to its secure_path and may reset HOME; both are
-        # put back for the CLI by name rather than trusted to survive.
+        # put back for the CLI by name rather than trusted to survive. Fall
+        # back to the inherited PATH/HOME when sudo-rs ignores bare
+        # --preserve-env so PATH is never cleared to empty.
         back = (f"exec setpriv --reuid={uid} --regid={gid} --init-groups -- "
-                f"env PATH=\"$LOAM_WALL_PATH\" HOME=\"$LOAM_WALL_HOME\" "
+                f"env PATH=\"${{LOAM_WALL_PATH:-$PATH}}\" "
+                f"HOME=\"${{LOAM_WALL_HOME:-$HOME}}\" "
                 f"LOAM_WALLED=platform \"$@\"")
         prefix = ["sudo", "-n", "--preserve-env", "unshare", "-m",
                   "--propagation", "private"]
