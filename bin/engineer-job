@@ -2875,6 +2875,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             model=job_model, effort=job_effort,
             mcp_servers=contributions.lane_servers("engineer"),
             platform=project.platform,
+            suppress_project_docs=(project.platform or project.lane_of == "Loam"),
             # Read-only where the repository does not track the harness. A
             # project that commits its harness re-renders it by its own
             # engineer's commit (check-drift says so), so there it stays
@@ -3415,7 +3416,10 @@ def platform_walls(project: eng.Project, runtime: str, tree: Path,
                if (workdir / name).exists()
                and not wt.tracked(tree, str((workdir / name).relative_to(tree)))]
     protect += codex_job.platform_protect()
-    dirs = [d for d in (eng.AGENTS, eng.VAULT, eng.AI_LABS, lc.PLUGINS) if d.is_dir()]
+    # Omit eng.AGENTS (the canonical checkout): the job already works in its own
+    # clone, and adding the canonical checkout to Antigravity's --add-dir would
+    # load root AGENTS.md twice (once from the worktree, once from canonical).
+    dirs = [d for d in (eng.VAULT, eng.AI_LABS, lc.PLUGINS) if d.is_dir()]
     return protect, dirs
 
 

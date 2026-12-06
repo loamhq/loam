@@ -1,9 +1,13 @@
 **What must be true after this**, and why:
 
-**How it was checked** (the command and what it printed; `python3 tests/run-all`, and `npm test` in `app/` for a change to the app):
+**How it was checked** (commands and results: `python3 tests/run-all`, and `npm test` in `app/` for app changes):
+
+**Changed screens** (if any — attach phone and desktop screenshots in light and dark from `?threads=fixture`):
 
 - [ ] One purpose in this change.
+- [ ] Every commit is signed off (`git commit -s`, DCO 1.1).
 - [ ] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.
+- [ ] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.
 
-<!-- A fix your Loam's engineer made can be sent as a patch in an issue
-instead (`loam report bug --patch`). See CONTRIBUTING.md. -->
+<!-- A fix your Loam's engineer made can still be sent as a patch in an issue
+(`loam report bug --patch`). See CONTRIBUTING.md. -->

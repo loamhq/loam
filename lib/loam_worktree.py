@@ -1,4 +1,4 @@
-"""Prepare isolated job clones and land their branch tips. See CONTRIBUTING.md.
+"""Prepare isolated job clones and land their branch tips. See docs/maintainers.md.
 
 A job runs outside the canonical checkout so its harness loads only the job's
 instructions. The canonical checkout owns the project's refs and remotes.
@@ -1706,7 +1706,7 @@ def _land_pr_locked(project, repo, tree, branch, keep_tree, result, say,
         remove_tree(project, record, delete_branch=False)
 
 
-# If only the memory note fails to land, retain its patch with the job. See CONTRIBUTING.md.
+# If only the memory note fails to land, retain its patch with the job. See docs/maintainers.md.
 
 MEMORY_PATCH = "memory-note.patch"
 MEMORY_COMMIT = "Engineer memory (committed by the landing)"
@@ -2300,7 +2300,7 @@ def stop_for_cancel(cancelled, result: dict, say) -> bool:
     return True
 
 
-# Test the merge before taking the lock and recheck both tips inside it. See CONTRIBUTING.md.
+# Test the merge before taking the lock and recheck both tips inside it. See docs/maintainers.md.
 
 # Attempts outside the live lock before the landing tests under it.
 OUTSIDE_TRIES = 3

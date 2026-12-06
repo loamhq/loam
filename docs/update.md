@@ -42,7 +42,7 @@ Told apart by the checkout, not by a setting:
   update merges the tag into the branch. The local commits stay, and the
   merge commit is named `Merge Loam release <v>`. A box that develops
   Loam itself has `origin` at the development repository: its landings
-  push `main` there (through the push gate, `CONTRIBUTING.md`), and the
+  push `main` there (through the push gate, [docs/maintainers.md](maintainers.md)), and the
   update reads only `origin`'s release tags, never its `main`. A tag the box
   cut itself is already in its `main`, so it reads as not newer.
 

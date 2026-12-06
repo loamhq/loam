@@ -1,0 +1,93 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sign-off:
+    name: Commit sign-off (DCO)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check Signed-off-by on every commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          out = subprocess.check_output(
+              ["git", "log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", f"{base}..{head}"],
+              text=True,
+          )
+          dco_re = re.compile(r"^Signed-off-by:\s+\S.+\s+<[^<>\s]+@[^<>\s]+>\s*$", re.MULTILINE)
+          commits = [entry for entry in out.split("\x1e") if entry.strip()]
+          missing = []
+          for entry in commits:
+              sha, subject, body = entry.strip().split("\x1f", 2)
+              if not dco_re.search(body):
+                  missing.append((sha[:12], subject))
+          if missing:
+              print("ERROR: Every commit in a pull request must carry a DCO Signed-off-by line.")
+              print("See CONTRIBUTING.md and DCO for details.\n")
+              for sha, subject in missing:
+                  print(f"  missing Signed-off-by: {sha}  {subject}")
+              print("\nTo sign off your commits:")
+              print("  git rebase --signoff origin/main")
+              print("  git push --force-with-lease")
+              sys.exit(1)
+          print(f"OK: {len(commits)} commit(s) carry a valid Signed-off-by line.")
+          PY
+
+  app-tests:
+    name: App tests (npm test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run app test suite
+        working-directory: app
+        run: npm test
+
+  runtime-tests:
+    name: Runtime tests (tests/run-all)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cache MCP virtualenv
+        id: mcp-venv-cache
+        uses: actions/cache@v4
+        with:
+          path: mcp/.venv
+          key: mcp-venv-py312-${{ hashFiles('mcp/requirements.txt') }}
+      - name: Create MCP virtualenv
+        if: steps.mcp-venv-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv mcp/.venv
+          mcp/.venv/bin/pip install --upgrade pip
+          mcp/.venv/bin/pip install -r mcp/requirements.txt
+      - name: Run runtime test suite
+        run: python3 tests/run-all

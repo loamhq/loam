@@ -1,5 +1,7 @@
 # Loam
 
+[![Checks](https://github.com/loamhq/loam/actions/workflows/checks.yml/badge.svg)](https://github.com/loamhq/loam/actions/workflows/checks.yml)
+
 AI agents that are yours, not the model company's. Each agent's personality,
 instructions, skills and memory are plain files on your own server, which you
 can read and edit by hand or ask an agent to change. Claude, ChatGPT,
@@ -97,9 +99,10 @@ The eleven steps, and what each one leaves on the server, are in
 
 ## Working on it
 
-The runtime's tests are `python3 tests/run-all`; the app's are `npm test` in
-`app/`. [CONTRIBUTING.md](CONTRIBUTING.md) says how a change reaches `main`,
-and [SECURITY.md](SECURITY.md) how to report a vulnerability.
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the
+guide and [ARCHITECTURE.md](ARCHITECTURE.md) for a map of the codebase. The
+runtime's tests are `python3 tests/run-all`; the app's are `npm test` in
+`app/`. Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
 
 | Folder | What |
 |---|---|

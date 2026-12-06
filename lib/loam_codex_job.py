@@ -174,7 +174,8 @@ def argv(*, workdir: Path, tree: Path, job_dir: Path, prompt: str,
          extra_dirs: list[Path], fork_from: str | None,
          instructions_text: str, protected: list[Path] = (),
          model: str | None = None, effort: str | None = None,
-         mcp_servers: dict | None = None, platform: bool = False) -> list[str]:
+         mcp_servers: dict | None = None, platform: bool = False,
+         suppress_project_docs: bool | None = None) -> list[str]:
     """The ``codex exec`` command line. ``--ignore-user-config`` because
     ``CODEX_HOME/config.toml`` is the broker's, rewritten at every persona
     thread start; a job's whole configuration is on this line.
@@ -217,6 +218,12 @@ def argv(*, workdir: Path, tree: Path, job_dir: Path, prompt: str,
         *[f for name, spec in sorted((mcp_servers or {}).items())
           for f in mcp_flags(name, spec)],
         "-c", f"developer_instructions={toml_string(instructions_text)}",
+        # Loam's own engineers (platform and app-scope) already receive their
+        # rendered harness through developer_instructions; skip root AGENTS.md
+        # so contributor guidance never collides with or double-loads into them.
+        *(("-c", "project_doc_max_bytes=0")
+          if (platform if suppress_project_docs is None else suppress_project_docs)
+          else ()),
         # No `-C`: `exec fork` does not take it (0.159.3), and the launcher
         # starts the process in the work directory either way.
         "-o", str(job_dir / LAST_MESSAGE),

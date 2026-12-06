@@ -97,9 +97,12 @@ try:
     check("...the rest of the line a project job has",
           all(f in plat for f in ("--strict-config", "--ignore-user-config",
                                   'approval_policy="never"', "-o")), True)
-    check("a project job's line unchanged: Codex's write sandbox",
+    check("platform on Codex suppresses root AGENTS.md loading",
+          "project_doc_max_bytes=0" in plat, True)
+    check("a project job's line unchanged: Codex's write sandbox and project docs",
           ('sandbox_mode="workspace-write"' in proj,
-           'sandbox_mode="danger-full-access"' in proj), (True, False))
+           'sandbox_mode="danger-full-access"' in proj,
+           "project_doc_max_bytes=0" in proj), (True, False, False))
     agy = aj.argv(prompt="p", job_dir=jd, conversation=None,
                   extra_dirs=[eng.VAULT, eng.AI_LABS])
     check("platform on Antigravity: the vault and workspaces added",
@@ -147,8 +150,9 @@ try:
           False)
     check("...the transcripts and the list of public apps",
           [eng.VAULT / "15_CONVERSATIONS", Path("/etc/loam/public")] == protect[-2:], True)
-    check("...the directories its Claude settings add",
-          all(d in (eng.AGENTS, eng.VAULT, eng.AI_LABS, job.lc.PLUGINS) for d in dirs), True)
+    check("...the directories its Claude settings add (without canonical checkout)",
+          all(d in (eng.VAULT, eng.AI_LABS, job.lc.PLUGINS) for d in dirs)
+          and eng.AGENTS not in dirs, True)
     check("on Antigravity: the same",
           job.platform_walls(loam, "antigravity", tree, workdir), (protect, dirs))
 

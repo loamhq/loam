@@ -16,7 +16,7 @@ release.
 ## What a release is
 
 A release is a git tag named for its version (`0.3.0`), on `main`, equal to
-the `version` in `manifest.json` (CONTRIBUTING.md). Signed, it is an
+the `version` in `manifest.json` ([docs/maintainers.md](maintainers.md)). Signed, it is an
 annotated tag carrying an SSH signature (`git tag -s` with
 `gpg.format=ssh`). The signature covers the tag object, which names the
 commit, so it covers the whole tree of that commit.
@@ -119,7 +119,7 @@ the check.
 ## Cutting a release
 
 The release step stays what it was: a landing that asks for a tag
-(`release-tag`, CONTRIBUTING.md). When the landed tree or the previous
+(`release-tag`, [docs/maintainers.md](maintainers.md)). When the landed tree or the previous
 release carries a key, the landing signs the tag as part of that step:
 
 - **This checkout has a signing key** (`git config user.signingKey`, an SSH
@@ -137,7 +137,7 @@ release carries a key, the landing signs the tag as part of that step:
   ```
 
   It checks the commit is on `main`, its manifest says `0.3.0`, and its
-  release notes have a section for the agent (`CONTRIBUTING.md`). It shows
+  release notes have a section for the agent ([docs/maintainers.md](maintainers.md)). It shows
   what it is about to sign and asks. On a yes it signs, checks the signature
   as the installs will, and pushes the tag.
 

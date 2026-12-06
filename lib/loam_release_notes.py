@@ -360,7 +360,7 @@ def requirement(repo: Path, commit: str, version: str) -> str | None:
         capture_output=True, text=True, errors="replace", timeout=30,
     )
     if notes.returncode or not for_agent(notes.stdout):
-        return f"add {path} with a nonempty '{AGENT_HEADING}' section (CONTRIBUTING.md)"
+        return f"add {path} with a nonempty '{AGENT_HEADING}' section (docs/maintainers.md)"
     if not parse_app_notes(notes.stdout):
-        return f"add a nonempty '{APP_HEADING}' section to {path} (CONTRIBUTING.md)"
+        return f"add a nonempty '{APP_HEADING}' section to {path} (docs/maintainers.md)"
     return None

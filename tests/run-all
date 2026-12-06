@@ -38,7 +38,9 @@ finally:
     else:
         os.environ["LOAM_TEST_INSTALL_CONFIG"] = _prev_allow
 
-VENV = loam_config.MCP_VENV / "bin" / "python"
+VENV = (loam_config.MCP_VENV / "bin" / "python"
+        if (loam_config.MCP_VENV / "bin" / "python").exists()
+        else ROOT / "mcp" / ".venv" / "bin" / "python")
 PER_TEST_TIMEOUT = int(os.environ.get("LOAM_PER_TEST_TIMEOUT") or 600)
 
 _running_lock = threading.Lock()
@@ -69,7 +71,7 @@ FIXTURE = {
 MACHINE = {
     "user": loam_config.USER,
     "paths": {"home": str(loam_config.HOME), "root": str(ROOT),
-              "mcp_venv": str(loam_config.MCP_VENV),
+              "mcp_venv": str(VENV.parent.parent),
               "pycache": str(loam_config.PYCACHE)},
 }
 
@@ -328,10 +330,18 @@ def main() -> int:
             test, code, text, took = fut.result()
             if code == "interrupted":
                 continue
-            mark = "ok  " if code == 0 else "FAIL"
+            skips = ([ln.strip() for ln in text.splitlines()
+                      if ln.lstrip().startswith("SKIP ")]
+                     if code == 0 else [])
+            whole_skip = bool(skips) and not any(
+                ln.lstrip().startswith("PASS ") for ln in text.splitlines())
+            mark = "skip" if whole_skip else ("ok  " if code == 0 else "FAIL")
             if only:
                 print(text, flush=True)
             print(f"{mark} {test.name} ({took:.0f} s)", flush=True)
+            if skips and not only:
+                for line in skips:
+                    print(f"      {line}", flush=True)
             if code != 0:
                 failed.append(test.name)
                 lines = text.rstrip().splitlines()
