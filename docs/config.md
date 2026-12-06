@@ -54,6 +54,8 @@ place on a particular machine. Added 2026-11-14 (first release, job L1).
 | `app.avatar_colours` | avatar colour overrides (a table of agent id = palette token), passed by `bin/deploy` to the app | absent: no override |
 | `app.speech_voices` | the install's agents' read-aloud voices (`agent=Voice:character;...`), read once since 0.2.12 to seed Read aloud's own `voices` setting (`lib/loam_to_market.py`); change voices there, or on an agent's profile | absent: Iris's voice |
 | `feedback.repo` | the repository whose new-issue page `loam report` links a bug, a feature request or an idea to (lib/loam_feedback.py) | absent: `loamhq/loam` |
+| `feedback.relay` | full HTTPS intake URL for one-tap account-free report sending (`lib/loam_report_delivery.py`); set to `""` to disable direct relay sending and use GitHub links only | absent: the makers' report relay (`https://report.<BASE_DOMAIN>/v1/reports`, derived from `lib/loam_install.py`) when `feedback.repo` is `loamhq/loam` (else off) |
+| `feedback.maker` | boolean; when `true`, marks a maintainer's own install so unsolicited engineer fix-report drafts and persona `loam report offer` checks (outside `market:*`) stay quiet while explicit owner-requested reports still work (`lib/loam_feedback.py`) | absent: `false` |
 | `keys.providers` | provider definitions for this host’s plugins, including optional key checks and named projects (docs/plugins.md, “Keys”) | empty |
 | `marketplace.list`, `marketplace.repo` | the marketplace's list (an https URL; `""` turns the section off) and the repository a listing is asked for in (docs/plugins.md, "The marketplace") | absent: `loamhq/marketplace`'s `list.json` on `main` |
 | `edge.*` | an install's name on the web: its domain, address, the app at the domain itself, the records it serves, how DNS is asked, local certificates for a rehearsal, the DNS gate, and `own_domain` when the domain is the owner's own rather than a hosted name under Loam's domain (first release L12; 0.2.8; docs/install.md) | absent: the deploy layer reads `deploy/loam.toml` and serves every record, as the first install always has |
@@ -190,9 +192,22 @@ through the attention queue (`lib/loam_attention.py`).
 
 ### Makers' report relay
 
-`feedback.relay` is the full HTTPS intake URL. Leave it absent until a
-maintainer operates an approved endpoint. The default preview offers the
-owner's GitHub link. For a private rehearsal use HTTP on loopback.
+`feedback.relay` is the full HTTPS intake URL. When absent and `feedback.repo`
+is the stock `loamhq/loam`, it defaults to the makers' report relay
+(`https://report.<BASE_DOMAIN>/v1/reports`, derived from `lib/loam_install.py`'s
+single `BASE_DOMAIN` constant, so owners can send an approved report with one
+tap on the built-in report card, no GitHub account required). Set
+`feedback.relay = ""` to turn off relay sending and use the owner's GitHub link
+only. Custom `feedback.repo` forks stay link-only unless they set their own
+`feedback.relay`. For a private rehearsal use HTTP on loopback.
+
+`feedback.maker = true` marks a maintainer's own install. It ships off
+(`false`/absent) everywhere else. On a maker's install, platform engineer jobs
+omit the end-of-job `loam report bug --patch` step, personas get a short line
+skipping unsolicited report offers, error handoffs omit the report suggestion,
+and `loam report offer` returns “Maker's install. Stay quiet…” for non-`market:`
+topics. Explicit `loam report` drafts/cards requested by the owner and `market:*`
+offers keep working as normal.
 
 On the maintainers’ install, `bin/report-relay` binds only to 127.0.0.1
 and prints its URL. It dry-runs issue creation by default.
@@ -203,7 +218,9 @@ relay creates missing labels when it receives the first approved report. The rel
 accepts a versioned Loam preview, rechecks privacy, and limits the UTF-8
 request to 64 KiB, five submissions per random install ID per day and
 200 total per day. A public client format cannot authenticate an install.
-No route, service, or DNS entry is created by installing Loam.
+No route, service, or DNS entry is created by installing Loam (on the
+maintainers' box, a host-only `loam-report-relay.service` listens on loopback
+and is exposed at its `report.` host `/v1/reports` route via `[[landing]]`).
 
 Requests are recorded in the maintainer's state under `report-relay/`.
 A retry returns the original issue. If GitHub's response was lost, the

@@ -62,7 +62,8 @@ _STRIP_REQ_HEADERS = frozenset({
 })
 
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_SEND_TOKEN_RE = re.compile(r'send=(?:"([^"]*)"|\'([^\']*)\'|(\S+))|\S+', re.IGNORECASE)
+_INFO_TOKEN_RE = re.compile(r'(send|report|topic)=(?:"([^"]*)"|\'([^\']*)\'|(\S+))|\S+', re.IGNORECASE)
+_REPORT_ID_RE = re.compile(r"^[0-9a-f]{8,32}$", re.IGNORECASE)
 _HOST_TOKEN_RE = re.compile(
     r"^(?:\[[0-9a-f:]+\]|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::\d{1,5})?$",
@@ -152,36 +153,61 @@ def _split_host_port(host: str) -> tuple[str, int | None]:
     return s, None
 
 
+def normalize_report_id(raw: str | None) -> str:
+    s = str(raw or "").strip().strip("'\"").strip().lower()
+    return s if _REPORT_ID_RE.fullmatch(s) else ""
+
+
+def normalize_report_topic(raw: str | None) -> str:
+    s = str(raw or "").strip().strip("'\"").strip()
+    if not s or len(s) > 200 or any(ord(c) < 32 or ord(c) == 127 or c == "`" for c in s):
+        return ""
+    return s
+
+
 def parse_card_info(lang: str | None) -> dict[str, Any]:
     trimmed = (lang or "").strip()
     if not is_card_lang(trimmed):
-        return {"title": "", "hosts": []}
+        return {"title": "", "hosts": [], "report": "", "topic": ""}
     rest = trimmed[4:].strip()
     if not rest:
-        return {"title": "", "hosts": []}
+        return {"title": "", "hosts": [], "report": "", "topic": ""}
     hosts: list[str] = []
     seen: set[str] = set()
     title_parts: list[str] = []
-    for m in _SEND_TOKEN_RE.finditer(rest):
-        send_val = m.group(1) if m.group(1) is not None else (
-            m.group(2) if m.group(2) is not None else m.group(3)
+    report_id = ""
+    report_topic = ""
+    for m in _INFO_TOKEN_RE.finditer(rest):
+        key = (m.group(1) or "").lower()
+        val = m.group(2) if m.group(2) is not None else (
+            m.group(3) if m.group(3) is not None else m.group(4)
         )
-        if send_val is not None:
-            for piece in send_val.split(","):
+        if key == "send" and val is not None:
+            for piece in val.split(","):
                 h = normalize_host(piece)
                 if h and h not in seen:
                     seen.add(h)
                     hosts.append(h)
+        elif key == "report" and val is not None:
+            rid = normalize_report_id(val)
+            if rid and not report_id:
+                report_id = rid
+        elif key == "topic" and val is not None:
+            t = normalize_report_topic(val)
+            if t and not report_topic:
+                report_topic = t
         else:
             title_parts.append(m.group(0))
     title = " ".join(title_parts).strip()[:120]
-    return {"title": title, "hosts": hosts}
+    return {"title": title, "hosts": hosts, "report": report_id, "topic": report_topic}
 
 
 def card_title(lang: str | None, html: str = "") -> str:
     info = parse_card_info(lang)
     if info["title"]:
         return info["title"]
+    if info["report"]:
+        return "Report to Loam’s makers"
     src = html or ""
     if not src:
         return ""
@@ -229,6 +255,8 @@ def parse_card_blocks(text: str | None) -> list[dict[str, Any]]:
                     "lang": lang,
                     "title": card_title(lang, html),
                     "hosts": info["hosts"],
+                    "report": info["report"],
+                    "topic": info["topic"],
                     "html": html,
                 })
             continue
@@ -638,7 +666,10 @@ def find_inline_card(thread_id: str, card_id: str, *,
         "index": idx,
         "persona": target.get("author") or "",
         "at": target.get("at") or "",
+        "lang": block["lang"],
         "title": block["title"],
+        "report": block.get("report") or "",
+        "topic": block.get("topic") or "",
         "html": block["html"],
         "declared_hosts": list(block["hosts"]),
         "outside_hosts": outside_hosts(block["hosts"], apps_domain=domain, app_host=app_host),
@@ -670,6 +701,13 @@ def thread_card_states(thread_id: str, msgs: list[dict[str, Any]] | None = None)
             **({"message_id": st["message_id"]} if st.get("message_id") else {}),
             **({"key_id": st["key_id"]} if st.get("key_id") else {}),
             **({"key_label": st["key_label"]} if st.get("key_label") else {}),
+            **({"report_id": st["report_id"]} if st.get("report_id") else {}),
+            **({"issue_url": st["issue_url"]} if st.get("issue_url") else {}),
+            **({"issue_number": st["issue_number"]} if st.get("issue_number") else {}),
+            **({"repo": st["repo"]} if st.get("repo") else {}),
+            **({"report_title": st["report_title"]} if st.get("report_title") else {}),
+            **({"report_kind": st["report_kind"]} if st.get("report_kind") else {}),
+            **({"topic": st["topic"]} if st.get("topic") else {}),
             **({"waiting": True} if st.get("waiting") else {}),
             **({"updated_at": st["updated_at"]} if st.get("updated_at") else {}),
         }
@@ -681,7 +719,7 @@ def set_inline_closed(thread_id: str, card_id: str, closed: bool) -> dict[str, A
     card = find_inline_card(thread_id, card_id)
     if card["status"] == "answered":
         raise CardError("This card has already been answered.", 409)
-    if not closed and card["moved_on"]:
+    if not closed and card["moved_on"] and not card.get("report"):
         raise CardError("This card can no longer be reopened because the agent has moved on.", 409)
     now = _now_iso()
     with _locked():
@@ -699,7 +737,8 @@ def set_inline_closed(thread_id: str, card_id: str, closed: bool) -> dict[str, A
 
 def mark_inline_answered(thread_id: str, card_id: str, *, kind: str,
                          summary: str = "", message_id: str | None = None,
-                         key_id: str | None = None, key_label: str | None = None) -> dict[str, Any]:
+                         key_id: str | None = None, key_label: str | None = None,
+                         extra: dict[str, Any] | None = None) -> dict[str, Any]:
     now = _now_iso()
     with _locked():
         all_states = _read_json(_inline_path(), {})
@@ -718,6 +757,10 @@ def mark_inline_answered(thread_id: str, card_id: str, *, kind: str,
             cur["key_id"] = key_id
         if key_label:
             cur["key_label"] = key_label
+        if isinstance(extra, dict):
+            for ek in ("report_id", "issue_url", "issue_number", "repo", "report_title", "report_kind", "topic"):
+                if extra.get(ek) is not None and extra.get(ek) != "":
+                    cur[ek] = extra[ek]
         tmap[card_id] = cur
         _write_json(_inline_path(), all_states)
     return cur
@@ -1550,7 +1593,27 @@ def list_pending_cards(*, thread_id: str | None = None,
                     continue
                 block = blocks[idx]
                 st = tmap[cid]
-                out_hosts = outside_hosts(block["hosts"], apps_domain=domain, app_host=app_host)
+                declared = list(block["hosts"])
+                title = block["title"]
+                report_id = block.get("report") or ""
+                report_topic = block.get("topic") or ""
+                if report_id:
+                    try:
+                        import loam_report_delivery as report_delivery  # noqa: PLC0415
+                        rstat = report_delivery.status_for_card(report_id, report_topic or None)
+                        if rstat["state"] != "open":
+                            stale_keys.append((tid, cid))
+                            continue
+                        if rstat.get("relay_host") and rstat["relay_host"] not in declared:
+                            declared.append(rstat["relay_host"])
+                        rtitle = (rstat.get("report") or {}).get("title") or ""
+                        if rtitle:
+                            title = rtitle
+                        if rstat.get("topic") and not report_topic:
+                            report_topic = rstat["topic"]
+                    except Exception:  # noqa: BLE001
+                        pass
+                out_hosts = outside_hosts(declared, apps_domain=domain, app_host=app_host)
                 out.append({
                     "id": f"inline:{tid}:{cid}",
                     "card_id": cid,
@@ -1559,9 +1622,12 @@ def list_pending_cards(*, thread_id: str | None = None,
                     "thread_title": meta.get("title") or tid,
                     "message_id": msg_id,
                     "persona": msg.get("author") or "",
-                    "title": block["title"],
+                    "lang": block["lang"],
+                    "title": title,
+                    **({"report": report_id} if report_id else {}),
+                    **({"topic": report_topic} if report_topic else {}),
                     "html": block["html"],
-                    "send": list(block["hosts"]),
+                    "send": declared,
                     "outside_hosts": out_hosts,
                     "status": "pending",
                     "closed": False,

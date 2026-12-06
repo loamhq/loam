@@ -545,12 +545,22 @@ keep the list of changes out of the conversation.
 
 **Settings › What’s new** gives the owner a calm, offline release feed parsed directly from this install’s own `docs/releases/<version>.md` files (using each release’s short `## In the app` section, with cropped offline stills in `docs/releases/images/` for screen-visible changes, **Where** pointers, **Show me** deep links, and **Ask my agent about it** draft starters for Major items; one-line Small items for the current release; Major items only for up to four earlier releases; title-only fallback for older releases without `## In the app`; and a **Full notes** link to each release’s tagged file on GitHub). Whenever this box moves to a newer Loam version — automatically or by hand — a single quiet banner appears at the top of the Chats list (`Loam updated to <version> · See what’s new`) styled with the active theme’s tokens and a rendered, offline 3D update icon that plays a one-shot arrival animation followed by a continuous seamless loop (falling back to a crisp still frame under `prefers-reduced-motion`); the same icon appears at the top of **Settings › What’s new** and replays its arrival there. By default, every theme gets a 3D green sprout growing from a block of loam (`app/public/assets/update-icon/`). Any shipped or plugin theme can override it with an optional `update_icon` field in its `PLUGIN.md` (`still`, optional `loop`, optional `arrival`, optional `arrival_ms`, and optional `when` map matching declared theme options; assets stay inside the theme’s folder). **Latte & Newspaper** supplies a 3D glazed ceramic latte cup whose rosetta pours in with rising steam only when the owner picks `latte-art` for its `agent-shapes` option (`appearance.*.options.latte.agent-shapes = latte-art`); every other Latte shape and every other theme without a declaration shows the sprout. Tapping the banner opens **Settings › What’s new**, and either opening What’s new or dismissing with `×` clears the banner once per version across all of the owner’s devices (persisted in `<state>/update/whats_new.json` and synced live over the thread-list event stream). If multiple updates arrive before the owner checks, one banner shows for the newest version; no notification or push is ever sent for it.
 
-An agent that encounters a Loam fault offers once to tell its makers. You
-see the exact report, including scrubbed bug diagnostics and any proposed
-fix, before deciding. The preview says whether account-free sending is
-available and offers a GitHub link for your own account. Your agent can
-let you know when a maker replies or a fix ships
-(`loam-filing-a-bug-or-feature`).
+An agent that encounters a Loam fault offers once to tell its makers (quiet on
+a maintainer's own install when `feedback.maker = true`) using Loam's built-in
+report card (` ```card report=<ID> topic=<TOPIC> ` — agents never hand-draw
+their own report card). The card shows Loam's **Leaves Loam** mark, the exact
+scrubbed report (including bug diagnostics and any proposed fix), what was
+taken out, **Send**, **Not now**, and a **File on GitHub** link. By default
+(`feedback.relay` defaults to the makers' report relay via `loam_report_delivery.DEFAULT_RELAY` when
+reporting to `loamhq/loam`; set `""` to disable), tapping **Send** files the
+public issue through the makers' relay with no GitHub account required (via
+Loam's bot, with a random install ID for rate limiting) and updates the card
+to show the clickable issue link. If the relay is unreachable or turned off,
+the draft stays saved for retry and **File on GitHub** (plus **Copy text**
+for long drafts) handles submission from the owner's own account. Tapping
+**Not now** remembers the decline for that topic so it is not offered again.
+Loam checks tracked public issues nightly and tells the owner when a maker
+replies or a tagged release fixes it (`loam-filing-a-bug-or-feature`).
 
 Plugins can add a single update line above the agents in Chats and draw
 their own icon in Apps. New installs start with Garden enabled in Apps, pinned

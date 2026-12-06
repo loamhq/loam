@@ -7,7 +7,7 @@ import sqlite3
 import time
 import urllib.parse
 from contextlib import closing
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import loam_feedback as fb
 from loam_report_delivery import FORMAT, MAX_BYTES, issue_url
@@ -71,13 +71,16 @@ def file_issue(repository, payload):
     return issue["number"]
 
 
-class Relay(HTTPServer):
+class Relay(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
     def __init__(self, port, repository, database, submit=None):
         self.repository = repository
         self.database = database
         self.submit = submit
         database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with closing(sqlite3.connect(database)) as db, db:
+        with closing(sqlite3.connect(database, timeout=30)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS requests (
                 id TEXT PRIMARY KEY, install TEXT, created INTEGER, result TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS by_time ON requests(created)")
@@ -87,7 +90,7 @@ class Relay(HTTPServer):
         payload = validate(packet, self.repository)
         install = hashlib.sha256(packet["install"].encode()).hexdigest()
         key = hashlib.sha256(json.dumps(packet, sort_keys=True).encode()).hexdigest()
-        with closing(sqlite3.connect(self.database)) as db, db:
+        with closing(sqlite3.connect(self.database, timeout=30)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute("SELECT result FROM requests WHERE id=?", (key,)).fetchone()
             if existing:
@@ -119,17 +122,34 @@ class Relay(HTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 8
+    server_version = "loam-report-relay"
+    sys_version = ""
 
     def log_message(self, *args):
         pass  # no report text or installation identifier in access logs
 
-    def respond(self, code, value):
+    def respond(self, code, value, *, head_only=False, allow=None):
         body = json.dumps(value).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if allow:
+            self.send_header("Allow", allow)
         self.end_headers()
-        self.wfile.write(body)
+        if not head_only:
+            self.wfile.write(body)
+
+    def _method_not_allowed(self, head_only=False):
+        if self.path != "/v1/reports":
+            self.respond(404, {"error": "unknown route"}, head_only=head_only)
+        else:
+            self.respond(405, {"error": "use POST /v1/reports"}, head_only=head_only, allow="POST")
+
+    def do_GET(self):
+        self._method_not_allowed()
+
+    def do_HEAD(self):
+        self._method_not_allowed(head_only=True)
 
     def do_POST(self):
         try:
@@ -140,9 +160,13 @@ class Handler(BaseHTTPRequestHandler):
             length = self.headers.get("Content-Length", "")
             if not re.fullmatch(r"[0-9]{1,12}", length) or "Transfer-Encoding" in self.headers:
                 raise Rejected(411, "expected a content length")
-            if int(length) > MAX_BYTES:
+            expected = int(length)
+            if expected > MAX_BYTES:
                 raise Rejected(413, "report too large")
-            packet = json.loads(self.rfile.read(int(length)))
+            raw = self.rfile.read(expected)
+            if len(raw) != expected:
+                raise Rejected(400, "incomplete request body")
+            packet = json.loads(raw)
             result = self.server.accept_report(packet)
         except Rejected as exc:
             self.respond(exc.status, {"error": str(exc)})

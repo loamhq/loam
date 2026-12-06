@@ -113,9 +113,86 @@ repo = "test/loam"
             for i in range(4):
                 assert post(url, json.dumps(dict(packet, title=f"Timer {i}")).encode())[0] == 200
             assert post(url, json.dumps(dict(packet, title="Limit")).encode())[0] == 429
-            print("PASS  retry creates one issue; oversized 413, non-Loam 400, privacy 422, rate 429")
+            # GET /v1/reports -> 405 JSON with Allow: POST, no Python version leak
+            try:
+                urllib.request.urlopen(url)
+                raise AssertionError("GET /v1/reports should return 405")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 405 and exc.headers.get("Allow") == "POST"
+                assert "Python" not in (exc.headers.get("Server") or "")
+                assert "POST" in json.load(exc)["error"]
+            try:
+                urllib.request.urlopen(url.replace("/v1/reports", "/other"))
+                raise AssertionError("GET /other should return 404")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 404
+            # Ready card CLI & status_for_card
+            card_out = cli("card", ident, "--topic", "report:timer-stopped").strip()
+            assert card_out == f"```card report={ident} topic=report:timer-stopped\n```", card_out
+            assert draft["card"] == f"```card report={ident}\n```", draft["card"]
+            assert "no saved preview" in cli("card", "000000000000", ok=False)
+            topic_draft = json.loads(cli("idea", "--title", "Group alerts", "--body", "Bundle nightly news.",
+                                         "--topic", "report:group-alerts", "--json"))
+            assert topic_draft["topic"] == "report:group-alerts"
+            assert topic_draft["card"] == f"```card report={topic_draft['id']} topic=report:group-alerts\n```"
+            assert cli("card", topic_draft["id"]).strip() == topic_draft["card"]
+            assert delivery.status_for_card(ident)["state"] == "sent"
+            assert delivery.status_for_card(topic_draft["id"])["state"] == "open"
+            cli("decline", "report:group-alerts")
+            assert delivery.status_for_card(topic_draft["id"])["state"] == "declined"
+            assert delivery.status_for_card("deadbeef1234")["state"] == "missing"
+            print("PASS  retry creates one issue; oversized 413, non-Loam 400, privacy 422, rate 429, card CLI")
             server.shutdown()
             thread.join()
+
+        # Default relay applies for stock loamhq/loam; "" disables; maker = true quiets report offers only.
+        stock_cfg = folder / "stock.toml"
+        stock_cfg.write_text(f'''[paths]
+home = "{folder}"
+root = "{folder}/checkout"
+vault = "{folder}/vault"
+workspaces = "{folder}/workspaces"
+state = "{folder}/stock-state"
+logs = "{folder}/logs"
+plugins = "{folder}/plugins"
+''')
+        stock_env = {**os.environ, "LOAM_CONFIG": str(stock_cfg)}
+        stock_idea = json.loads(subprocess.run(
+            [str(ROOT / "bin/loam"), "report", "idea", "--title", "Default relay", "--body", "Works.", "--json"],
+            env=stock_env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=30,
+        ).stdout)
+        assert stock_idea["relay"] == delivery.DEFAULT_RELAY, stock_idea["relay"]
+
+        off_cfg = folder / "off.toml"
+        off_cfg.write_text(f'''[paths]
+home = "{folder}"
+root = "{folder}/checkout"
+vault = "{folder}/vault"
+workspaces = "{folder}/workspaces"
+state = "{folder}/off-state"
+logs = "{folder}/logs"
+plugins = "{folder}/plugins"
+[feedback]
+relay = ""
+maker = true
+''')
+        off_env = {**os.environ, "LOAM_CONFIG": str(off_cfg)}
+        off_idea = json.loads(subprocess.run(
+            [str(ROOT / "bin/loam"), "report", "idea", "--title", "Explicit off", "--body", "Link only.", "--json"],
+            env=off_env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=30,
+        ).stdout)
+        assert off_idea["relay"] is None, off_idea["relay"]
+        maker_report_offer = subprocess.run(
+            [str(ROOT / "bin/loam"), "report", "offer", "report:noisy-bug"],
+            env=off_env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=30,
+        ).stdout
+        assert "Maker's install" in maker_report_offer and "Stay quiet" in maker_report_offer, maker_report_offer
+        maker_market_offer = subprocess.run(
+            [str(ROOT / "bin/loam"), "report", "offer", "market:my-plugin"],
+            env=off_env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=30,
+        ).stdout
+        assert "Offer once" in maker_market_offer, maker_market_offer
+        print("PASS  default relay ships for loamhq/loam, empty disables, feedback.maker quiets report offers only")
         issue = {"state": "closed", "comments": 1, "labels": [], "user": {"id": 1}}
         comments = [{"id": 17, "author_association": "MEMBER", "user": {"id": 2, "type": "User"}}]
         def get(path):

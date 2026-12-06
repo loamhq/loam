@@ -3854,4 +3854,28 @@ listener for immediate notification in an open page.
   saving the local folder's exact `v2:` fingerprint in `installed.json` so
   post-install edit checks remain strict and existing `v2:` records stay unchanged.
 
+- **2026-12-06 — Report relay default, built-in report card, and `feedback.maker`.**
+  `loam_report_delivery.DEFAULT_RELAY` derives `https://report.<BASE_DOMAIN>/v1/reports`
+  from `loam_install.BASE_DOMAIN` (`"report"` added to `loam_install.RESERVED`)
+  when `feedback.repo` is the default `loamhq/loam` (explicit `feedback.relay = ""`
+  disables relay delivery; custom `feedback.repo` forks stay link-only unless
+  configured). `loam_report_relay.Relay` uses `ThreadingHTTPServer` with SQLite
+  `timeout=30`, clean JSON `404`/`405` on `GET`/`HEAD`, full `Content-Length`
+  read check, and suppressed Python version banner, keeping the 64 KiB, re-scrub
+  (`422`), 5/install/24h (`429`), 200/day (`429`), and SHA-256 idempotency rules.
+  Built-in report cards use the two-line `card` fence
+  `` ```card report=<id> [topic=<topic>] `` (`loam report card ID [--topic T]`,
+  also printed by `loam report bug|feature|idea` and `preview`), rendered by
+  `app/public/report-card.js` directly inside `.thread-card` (avoiding sandbox
+  iframe popup blocking for GitHub links and rendering verbatim body in a `<div>`
+  rather than `<pre>` so `.md pre` code-block styling never washes out light-mode
+  text) backed by `GET`/`POST /v1/threads/<tid>/cards/<cid>/report` in
+  `bin/session-broker` (classified in `PAGE_RELAY`). `feedback.maker = true`
+  (absent/`false` by default) suppresses the platform engineer end-of-job
+  `loam report bug --patch` prompt, unsolicited error-handoff report line,
+  persona report offers (`loam report offer` on non-`market:` topics), and adds
+  a one-line maker note in `bin/provision`'s `CLAUDE.md`, while leaving explicit
+  owner-requested reports and `market:*` offers active.
+
+
 

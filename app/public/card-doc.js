@@ -5,6 +5,18 @@
 import { VISUAL_BASE_CSS } from './visual-doc.js'
 
 const HOST_TOKEN_RE = /^(?:\[[0-9a-f:]+\]|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)(?::\d{1,5})?$/i
+const REPORT_ID_RE = /^[0-9a-f]{8,32}$/i
+
+export function normalizeReportId(raw) {
+  const s = String(raw ?? '').trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase()
+  return REPORT_ID_RE.test(s) ? s : ''
+}
+
+export function normalizeReportTopic(raw) {
+  const s = String(raw ?? '').trim().replace(/^['"]|['"]$/g, '').trim()
+  if (!s || s.length > 200 || /[\u0000-\u001f\u007f`]/.test(s)) return ''
+  return s
+}
 
 // Matches ```card or ```card Optional title send=host.example (case-insensitive first token).
 // Never matches ```cardboard, ```html, ```svg, ```visual, etc.
@@ -59,28 +71,37 @@ function splitHostPort(host) {
   return { hostname: s, port: '' }
 }
 
-// Parse ```card <optional title> send=<host[,host...]> ...
-// `send=` tokens may appear anywhere after `card` and may be quoted or repeated.
+// Parse ```card <optional title> send=<host[,host...]> report=<id> topic=<topic> ...
+// Tokens may appear anywhere after `card` and may be quoted or repeated.
 export function parseCardInfo(lang) {
   const trimmed = String(lang ?? '').trim()
-  if (!isCardLang(trimmed)) return { title: '', hosts: [] }
+  if (!isCardLang(trimmed)) return { title: '', hosts: [], report: '', topic: '' }
   const rest = trimmed.slice(4).trim()
-  if (!rest) return { title: '', hosts: [] }
+  if (!rest) return { title: '', hosts: [], report: '', topic: '' }
   const hosts = []
   const seen = new Set()
   const titleParts = []
-  const tokenRe = /send=(?:"([^"]*)"|'([^']*)'|(\S+))|\S+/gi
+  let report = ''
+  let topic = ''
+  const tokenRe = /(send|report|topic)=(?:"([^"]*)"|'([^']*)'|(\S+))|\S+/gi
   let m
   while ((m = tokenRe.exec(rest)) !== null) {
-    const sendVal = m[1] ?? m[2] ?? m[3]
-    if (sendVal !== undefined) {
-      for (const piece of sendVal.split(',')) {
+    const key = (m[1] || '').toLowerCase()
+    const val = m[2] ?? m[3] ?? m[4]
+    if (key === 'send' && val !== undefined) {
+      for (const piece of val.split(',')) {
         const h = normalizeHost(piece)
         if (h && !seen.has(h)) {
           seen.add(h)
           hosts.push(h)
         }
       }
+    } else if (key === 'report' && val !== undefined) {
+      const rid = normalizeReportId(val)
+      if (rid && !report) report = rid
+    } else if (key === 'topic' && val !== undefined) {
+      const t = normalizeReportTopic(val)
+      if (t && !topic) topic = t
     } else {
       titleParts.push(m[0])
     }
@@ -88,6 +109,8 @@ export function parseCardInfo(lang) {
   return {
     title: titleParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 120),
     hosts,
+    report,
+    topic,
   }
 }
 
@@ -205,8 +228,9 @@ function decodeBasicEntities(text) {
 }
 
 export function cardTitle(lang, html = '') {
-  const { title } = parseCardInfo(lang)
-  if (title) return title
+  const info = parseCardInfo(lang)
+  if (info.title) return info.title
+  if (info.report) return 'Report to Loam’s makers'
   const src = String(html ?? '')
   if (!src) return ''
   const clean = (raw) =>

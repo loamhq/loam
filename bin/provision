@@ -119,6 +119,12 @@ def claude_md(display: str, workspace: Path) -> str:
     loaded.append(f"and your map (`{loam_loading.MAP}`)")
     import_block = "\n\n".join(imports)
     loaded_line = "; ".join(loaded[:-1]) + "; " + loaded[-1]
+    import loam_feedback as fb  # noqa: PLC0415
+    maker_note = (
+        f"\n**Maker's install:** Skip unsolicited upstream bug or fix report drafts and offers "
+        f"to Loam's makers; still draft or offer a report whenever {lc.OWNER_NAME} asks.\n"
+        if fb.is_maker() else ""
+    )
     return f"""You are {display}.
 
 {import_block}
@@ -144,7 +150,7 @@ edit; what the owner's plugins add is at the end of this file:
 @{loam_loading.reach_import(REACH)}
 
 {skills_line()}
-
+{maker_note}
 **If you are already a subagent, call `Agent` synchronously or not at all.**
 A background subagent that launches background children ends before they
 do and returns a hollow report.

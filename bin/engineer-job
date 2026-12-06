@@ -2795,10 +2795,13 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         note += (f"\nYou can write deliverables named in the brief under {vault_dir}. "
                  "The launcher keeps them there even for read-only briefs.")
     if project.platform:
-        note += ("\nIf this job fixes a defect in Loam itself, end the receipt with the exact "
-                 "scrubbed report preview, including `loam report bug --patch BASE..FIX` "
-                 "for just that fix and the saved preview ID. The briefing agent offers it "
-                 "once using loam-filing-a-bug-or-feature. Only the owner can approve sending.")
+        import loam_feedback as fb  # noqa: PLC0415
+        if not fb.is_maker():
+            note += ("\nIf this job fixes a defect in Loam itself, end the receipt with the exact "
+                     "scrubbed report preview, including `loam report bug --patch BASE..FIX` "
+                     "for just that fix and the saved preview ID. The briefing agent offers it "
+                     "once with the ready report card using loam-filing-a-bug-or-feature. "
+                     "Only the owner can approve sending.")
     if meta["read_only"]:
         note += READ_ONLY_NOTE
         if not vault_dir:
