@@ -30,17 +30,20 @@ because a seam is missing, adding that seam is a welcome core contribution.
   using synthetic sample data. Run the app's tests with `npm test` in `app/`.
 - **Runtime test suite (`tests/`).** Run `python3 tests/run-all` from the
   repository root. The suite is sealed and offline: each test file gets its own
-  temporary scratch install ([tests/README.md](tests/README.md)). Three MCP
+  temporary scratch install ([tests/README.md](tests/README.md)). It needs
+  Python 3.11+ with `pyyaml`, `cryptography` and `uv` (plus Node 22+ for
+  `test_app.py`), and `mcp/.venv` built from `mcp/requirements.txt` for the MCP
   server tests (`test_files_server.py`, `test_move_symlink.py`,
-  `test_delete_symlink.py`) run with `mcp/.venv/bin/python`; build that
-  environment from `mcp/requirements.txt`:
+  `test_delete_symlink.py`):
   ```sh
-  python3 -m venv mcp/.venv
-  mcp/.venv/bin/pip install -r mcp/requirements.txt
+  python3 -m pip install pyyaml cryptography uv
+  uv venv mcp/.venv
+  uv pip install --python mcp/.venv/bin/python -r mcp/requirements.txt
   ```
   `tests/test_schedule.py` starts a private systemd user manager
   (`tests/private_systemd.py`) on Linux systems with systemd and never touches
-  your running units.
+  your running units; where a host cannot run a private user manager (such as
+  GitHub's hosted runner), it skips visibly.
 - **Developing the full runtime.** Today the full runtime needs a Linux server;
   the simplest place to develop Loam end-to-end is a running Loam install, by
   asking its engineer.

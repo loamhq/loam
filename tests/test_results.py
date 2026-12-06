@@ -72,7 +72,8 @@ ws = TMP / "ai-labs" / AGENT
 vault = TMP / "vault"
 (vault / "00_INBOX" / "from-agents").mkdir(parents=True)
 (ws / "agent.json").write_text(json.dumps({"name": AGENT, "workspace": str(ws),
-                                           "vault": str(vault)}))
+                                           "vault": str(vault),
+                                           "provider": "claude-code"}))
 (ws / "map.md").write_text("Reflect.\n")
 (ws / "crons" / "watch.md").write_text("---\nschedule: daily at 09:00\n---\nWATCH-THE-BOX\n")
 cli = TMP / "claude-cli"
