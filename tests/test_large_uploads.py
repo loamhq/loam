@@ -619,7 +619,12 @@ async def run_suite() -> None:
 
         finally:
             srv.close()
-            await srv.wait_closed()
+            if hasattr(srv, "close_clients"):
+                srv.close_clients()
+            try:
+                await asyncio.wait_for(srv.wait_closed(), timeout=2.0)
+            except asyncio.TimeoutError:
+                pass
             cfg.VAULT = orig_vault
             cfg.ATTACHMENT_ROOT = orig_att
             cfg.LARGE_FILES_ROOT = orig_large

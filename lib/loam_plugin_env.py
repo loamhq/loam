@@ -169,7 +169,7 @@ def _find_uv() -> str | None:
         return override if (override and os.access(override, os.X_OK)) else None
     if lc.UV_BIN.is_file() and os.access(lc.UV_BIN, os.X_OK):
         return str(lc.UV_BIN)
-    return shutil.which("uv", path=lc.UNIT_PATH)
+    return shutil.which("uv", path=lc.UNIT_PATH) or shutil.which("uv")
 
 
 def _find_python_recipe(folder: Path, venv_dir: Path) -> dict | None:

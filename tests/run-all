@@ -120,6 +120,29 @@ def fixture_config(scratch: Path) -> str:
     table.update(json.loads(json.dumps({k: v for k, v in MACHINE.items()
                                         if k != "paths"})))
     paths = dict(MACHINE["paths"])
+    # On a clean checkout (CI or a contributor's laptop without live provider CLIs
+    # or logins), supply synthetic claude/codex stubs and a synthetic login inside
+    # this test's scratch home so tests that assume a ready default provider stay
+    # self-contained; tests that exercise empty-host routing (test_provider_defaults)
+    # override HOME/LOAM_CONFIG with their own scratch home.
+    if not (loam_config.CLAUDE_BIN.is_file()
+            and loam_config.CODEX_BIN.is_file()
+            and (loam_config.CLAUDE_HOME / ".credentials.json").is_file()):
+        fake_home = scratch / "home"
+        fake_bin = fake_home / ".local" / "bin"
+        fake_bin.mkdir(parents=True, exist_ok=True)
+        for cli in ("claude", "codex"):
+            stub = fake_bin / cli
+            stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            stub.chmod(0o755)
+        fake_claude = fake_home / ".claude"
+        fake_claude.mkdir(parents=True, exist_ok=True)
+        (fake_claude / ".credentials.json").write_text(
+            json.dumps({"claudeAiOauth": {
+                "accessToken": "test-synthetic-token",
+                "expiresAt": 4102444800000,
+            }}) + "\n", encoding="utf-8")
+        paths["home"] = str(fake_home)
     for key, rel in SCRATCH_PATHS.items():
         paths[key] = str(scratch / rel)
     table["paths"] = paths

@@ -71,9 +71,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -86,7 +88,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: mcp/.venv
-          key: mcp-venv-py312-${{ hashFiles('mcp/requirements.txt') }}
+          key: mcp-venv-py313-${{ hashFiles('mcp/requirements.txt') }}
       - name: Create MCP virtualenv
         if: steps.mcp-venv-cache.outputs.cache-hit != 'true'
         run: |

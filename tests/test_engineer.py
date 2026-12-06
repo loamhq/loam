@@ -188,6 +188,15 @@ BRIEFER = eng.lc.LEAD_AGENT
 _cfg_dir = tempfile.mkdtemp(prefix="test-engineer-config-")
 CONFIG = Path(_cfg_dir) / "loam.toml"
 _live = eng.lc.CONFIG_FILE.read_text() if eng.lc.CONFIG_FILE.is_file() else ""
+_eng_root = eng.lc.ROOT
+if not (_eng_root / "engineer" / "agent.json").is_file():
+    _eng_root = Path(_cfg_dir) / "root"
+    (_eng_root / "engineer").mkdir(parents=True)
+    (_eng_root / "engineer" / "agent.json").write_text(
+        json.dumps({"name": "engineer", "kind": "engineer"}) + "\n", encoding="utf-8")
+    _live = "\n".join(
+        f'"root" = "{_eng_root}"' if l.strip().startswith(('"root" =', "root =")) else l
+        for l in _live.splitlines())
 CONFIG.write_text(_live if eng.lc.get("engineer.briefers") == [BRIEFER]
                   else "\n".join(l for l in _live.splitlines()
                                  if not l.strip().startswith("briefers"))
@@ -201,7 +210,7 @@ def launcher(argv: list[str], stdin: str = "",
     return subprocess.run(
         [LAUNCHER, *argv], input=stdin, capture_output=True, text=True,
         check=False, timeout=60,
-        env={"PATH": f"/usr/bin:/bin:{eng.lc.LOCAL_BIN}",
+        env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:{eng.lc.LOCAL_BIN}",
              "HOME": str(eng.lc.HOME), "LOAM_AGENT": agent,
              "LOAM_CONFIG": str(CONFIG),
              **({"LOAM_WAKE": lane} if lane else {})},
@@ -224,7 +233,7 @@ jobs_before = sorted(JOBS.iterdir()) if JOBS.is_dir() else []
 old = launcher(["no-such-project", "20260907-000000-abcd1234"])
 check("positional, unknown name: exit 64", old.returncode, 64)
 check("positional, unknown name: names the known", "Loam" in old.stderr, True)
-old = launcher([f"{eng.lc.ROOT}/engineer", "../escape"])
+old = launcher([f"{_eng_root}/engineer", "../escape"])
 check("positional, by path, bad id: exit 64", old.returncode, 64)
 check("positional, by path, bad id: says so", "not a job id" in old.stderr, True)
 
