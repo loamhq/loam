@@ -18,7 +18,9 @@ See [Git attribution](attribution.md).
 Before any push to this repository, the landing's push gate checks every
 commit the repository does not have yet. Its author and committer must
 match the resolved identity. The gate scans added lines, paths and commit
-messages against the install's deny list of private names. The landing holds a
+messages against the install's deny list of private names (ignoring an
+exact `Signed-off-by:` trailer line for that resolved identity, which is
+already public in the commit's metadata). The landing holds a
 commit that fails (`push_gate` in `lib/loam_worktree.py`).
 A branch that changes only the engineer's memory folder still goes through merge
 and the push gate, and skips the project's test suite unless a release tag is

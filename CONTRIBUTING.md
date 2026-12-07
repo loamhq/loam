@@ -73,8 +73,8 @@ Loam's own engineer works to:
   explicitly and say what happens to installs on the previous version.
 - **Nothing personal:** no real names, email addresses, hosts, keys or captured
   sessions from a real install. All fixtures must be synthetic.
-- **Signed-off commits:** every commit carries a `Signed-off-by:` line (see
-  Terms below).
+- **Signed-off commits:** every commit in a pull request carries a
+  `Signed-off-by:` line (see Terms below).
 
 ## How to send a change
 

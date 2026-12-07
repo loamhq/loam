@@ -444,6 +444,119 @@ try:
     shown = wt.git(bin_repo, "show", "--format=", "-U0", "--text", sha, check=False)
     check("a binary file's diff is read, not a crash",
           (shown.returncode, "\ufffd" in shown.stdout), (0, True))
+    # -- Signed-off-by trailers when the resolved identity matches the deny list.
+    so_name, so_email = "Secretname Person", "42+secretlogin@users.noreply.github.com"
+    so_want = f"{so_name} <{so_email}>"
+    so_deny = root / "signoff-deny"
+    so_deny.write_text("# guarded\n\\bSecretname\\b\n\\bPerson\\b\n\\bsecretlogin\\b\nbox-only-host\n")
+    proj, origin = make("signoff")
+    git(proj.root, "config", "user.name", so_name)
+    git(proj.root, "config", "user.email", so_email)
+    git(proj.root, "config", "loam.pushGate", "true")
+    git(proj.root, "config", "loam.pushDeny", str(so_deny))
+
+    def signed_commit(record: dict, path: str, text: str, msg: str,
+                      *, signoff: bool = False) -> str:
+        tree = Path(record["path"])
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text(text)
+        git(tree, "add", "-A")
+        flags = ["-s", "-qm", msg] if signoff else ["-qm", msg]
+        git(tree, "commit", *flags)
+        return git(tree, "rev-parse", "HEAD")
+
+    # 1. Own Signed-off-by trailer via `git commit -s` passes and lands unsquashed.
+    r = start(proj, "20261206-100000-00000020")
+    signed_commit(r, "signed.txt", "clean content\n", "add signed file", signoff=True)
+    result, _ = land(proj, r)
+    landed_msg = git(proj.root, "log", "-1", "--format=%B", "main")
+    check("sign-off: own Signed-off-by trailer lands unsquashed and pushes",
+          (result["state"], result["pushed"], "squashed" in result,
+           f"Signed-off-by: {so_want}" in landed_msg,
+           origin_main(origin) == git(proj.root, "rev-parse", "main")),
+          ("landed", True, False, True, True))
+
+    # 2. Memory-only branch with own Signed-off-by lands directly (never dropped).
+    r = start(proj, "20261206-100000-00000021")
+    signed_commit(r, "memory/MEMORY.md", "- synthetic lesson\n", "record lesson", signoff=True)
+    result, _ = land(proj, r)
+    check("sign-off: memory-only branch with own sign-off lands and pushes",
+          (result["state"], result["pushed"], result.get("notes_only"),
+           "memory_held" in result,
+           (proj.root / "memory" / "MEMORY.md").read_text()),
+          ("landed", True, True, False, "- synthetic lesson\n"))
+
+    # 3. Own Signed-off-by beside an outside contributor's Signed-off-by passes.
+    r = start(proj, "20261206-100000-00000022")
+    carry_msg = (
+        "Carry contributor fix\n\n"
+        "(cherry picked from commit 0123456789abcdef)\n"
+        "Signed-off-by: Ada Lovelace <ada@example.org>\n"
+        f"Signed-off-by: {so_want}\n"
+    )
+    signed_commit(r, "carried.txt", "contrib\n", carry_msg)
+    result, _ = land(proj, r)
+    check("sign-off: contributor sign-off plus own sign-off passes and lands",
+          (result["state"], result["pushed"], "squashed" in result),
+          ("landed", True, False))
+
+    # 4. Guarded word elsewhere in message is still held, even with own sign-off.
+    r = start(proj, "20261206-100000-00000023")
+    sha = signed_commit(r, "s1.txt", "x\n", "Fix Secretname bug", signoff=True)
+    held = wt.push_gate(proj.root, "main", head=sha, objects=Path(r["path"]),
+                        expected=(so_name, so_email))
+    check("sign-off: guarded word in subject is still held alongside own sign-off",
+          held, [f"{sha[:7]}: its message names 'Secretname'"])
+
+    sha = signed_commit(
+        r, "s2.txt", "x\n",
+        f"Fix bug\n\nPer Secretname's note.\n\nSigned-off-by: {so_want}\n",
+    )
+    held = wt.push_gate(proj.root, f"{sha}~1", head=sha, objects=Path(r["path"]),
+                        expected=(so_name, so_email))
+    check("sign-off: guarded word in body prose is still held alongside own sign-off",
+          held, [f"{sha[:7]}: its message names 'Secretname'"])
+
+    # 5. Any sign-off that is not the resolved identity's exact trailer is still held.
+    bad_msgs = [
+        ("wrong email in sign-off",
+         f"Fix bug\n\nSigned-off-by: {so_name} <private@example.invalid>\n"),
+        ("different person with guarded name",
+         "Fix bug\n\nSigned-off-by: Other Secretname <other@example.org>\n"),
+        ("different trailer key (Co-authored-by)",
+         f"Fix bug\n\nCo-authored-by: {so_want}\n"),
+        ("extra text on sign-off line",
+         f"Fix bug\n\nSigned-off-by: {so_want} (extra)\n"),
+        ("indented sign-off line",
+         f"Fix bug\n\n  Signed-off-by: {so_want}\n"),
+        ("sign-off used as subject line",
+         f"Signed-off-by: {so_want}\n\nBody text.\n"),
+        ("sign-off in middle of body (not trailing block)",
+         f"Fix bug\n\nSigned-off-by: {so_want}\n\nMore prose below.\n"),
+    ]
+    for idx, (label, msg) in enumerate(bad_msgs):
+        sha = signed_commit(r, f"bad-{idx}.txt", "x\n", msg)
+        held = wt.push_gate(proj.root, f"{sha}~1", head=sha, objects=Path(r["path"]),
+                            expected=(so_name, so_email))
+        check(f"sign-off: still held ({label})",
+              any("its message names 'Secretname'" in h for h in held), True)
+    check("sign-off: single-paragraph sign-off is never stripped",
+          wt._strip_own_signoff(f"Signed-off-by: {so_want}\n", so_want),
+          f"Signed-off-by: {so_want}\n")
+
+    # 6. Guarded added line or path is still held even with own sign-off.
+    r_line = start(proj, "20261206-100000-00000024")
+    signed_commit(r_line, "leak.txt", "hello Secretname\n", "clean msg", signoff=True)
+    result, _ = land(proj, r_line)
+    check("sign-off: guarded added line is still held even with own sign-off",
+          (result["state"], result["reason"]), ("not_landed", "gate"))
+
+    r_path = start(proj, "20261206-100000-00000025")
+    signed_commit(r_path, "box-only-host/x.txt", "x\n", "clean msg", signoff=True)
+    result, _ = land(proj, r_path)
+    check("sign-off: guarded path is still held even with own sign-off",
+          (result["state"], result["reason"]), ("not_landed", "gate"))
+
 finally:
     wt.WORKTREES, loam_lock.LOCK_DIR = saved
     shutil.rmtree(root, ignore_errors=True)

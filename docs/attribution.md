@@ -83,8 +83,10 @@ The job's commits and the launcher's merge commit use the same identity
 for author and committer. On shared checkouts with `loam.pushGate` enabled,
 the gate checks both metadata fields against that resolved identity. The
 deny list still scans commit messages, paths and added lines for private
-names and other local details. A name approved for commit metadata can
-still be held when it appears in those places.
+names and other local details, ignoring only an exact `Signed-off-by:`
+trailer line for that resolved identity (already public in the commit's
+metadata). A name approved for commit metadata is still held anywhere else
+in a commit message, path or diff.
 
 ## Provider attribution
 

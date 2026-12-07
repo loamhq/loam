@@ -204,6 +204,32 @@ def deny_rules(repo: Path, deny: Path | None = None
     return big, allows, problems
 
 
+def _strip_own_signoff(body: str, want: str) -> str:
+    """Return `body` without an exact `Signed-off-by: <want>` trailer line in
+    the final non-empty paragraph (after a blank line), so the gate ignores a
+    job's own sign-off trailer while still scanning every other line."""
+    if not body or not want:
+        return body
+    lines = body.splitlines()
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    if end == 0:
+        return body
+    start = end
+    while start > 0 and lines[start - 1].strip():
+        start -= 1
+    if start == 0 or not any(ln.strip() for ln in lines[:start]):
+        return body
+    own = f"Signed-off-by: {want}"
+    changed = False
+    for i in range(start, end):
+        if lines[i] == own:
+            lines[i] = ""
+            changed = True
+    return "\n".join(lines) if changed else body
+
+
 def push_gate(repo: Path, since: str | None, deny: Path | None = None,
               head: str = MAIN, objects: Path | None = None, *,
               expected: tuple[str, str] | None = None) -> list[str]:
@@ -234,7 +260,8 @@ def push_gate(repo: Path, since: str | None, deny: Path | None = None,
                 problems.append(f"{sha[:7]}: {role} is {who!r}, expected {want!r}")
         if not big:
             continue
-        for m in big.finditer(body):
+        scan_body = _strip_own_signoff(body, want) if (name and email) else body
+        for m in big.finditer(scan_body):
             problems.append(f"{sha[:7]}: its message names {m.group(0)!r}")
         diff = git(objects, "show", "--format=", "-U0", "--no-color", "--no-renames",
                    "--no-ext-diff", "--text", sha, check=False).stdout
