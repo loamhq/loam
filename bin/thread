@@ -176,9 +176,9 @@ def main() -> int:
                                         **({"reply_to": reply_to} if reply_to else {}),
                                         **({"attachments": images} if images else {}),
                                         **occasion)
-        told = tell_broker(args.thread, msg["id"], by) if made and not args.bulletin else None
+        told = tell_broker(args.thread, msg["id"], by) if made else None
         print(json.dumps({"ok": True, "thread": args.thread, "message": msg,
-                          **({"woke": told.get("woke", [])} if told else {})}))
+                          **({"woke": told.get("woke", [])} if told and not args.bulletin else {})}))
         return 0
     except threads.ThreadError as exc:
         print(json.dumps({"ok": False, "error": exc.message}))

@@ -5339,6 +5339,7 @@ hours on; an idle one ended and resumed by id).
 | `GET /v1/threads/:id/steps[?message=<msg id>]` | `{thread, steps: [entry]}`: the full record, one entry per reply, for the whole thread or one message (`404` for a message with none) (2026-11-10) |
 | `GET /v1/threads/writer` | the record writer's counts since the broker started: `{since, replies, late_recovered, late_prompt, fanout, parallel, delivered_while_waiting, reply_to, carried, rotated, steps_written, steps_failed, last_failure}` (2026-11-10; `rotated` 2026-11-11: turns that started a fresh session because the old one passed the context threshold). `parallel`: turns started while another member's ran; `late_prompt`: replies the after-result watch posted as they finished; `fanout`: turns `@all` made beyond its message's own mentions |
 | `GET /v1/threads/imported[?session=<id>]` | classic chats imported as threads (2026-11-11, below): `{imported: {session id: thread id}}`, or for one session `{session, thread}` and `404` for one never imported. What a link or bookmark to a classic chat is sent through. Each imported thread's row also carries `imported_from` (the session id) and `source` (its transcript, vault-relative); both null on every other thread |
+| `POST /v1/threads/:id/dismiss-mark {persona?: persona\|null}` | persistently clears that member's (or the thread's own, when `persona` is null/empty) turn mark from `marks.json` and broadcasts `turn.mark` with `text: null` to thread SSE clients → `{ok, cleared, marks}` |
 | `GET /v1/threads/:id/events?after=<msg id>[&steps=full]` | SSE: `thread.snapshot{turn, turns, marks, pending, members}`, `members{members, background, working}` (2026-11-10), `turn.started{persona, engine}`, `message.delta{persona, text, draft}`, `turn.step{persona, label, steps, after_result?}`, `message.done{message}` (with `message.steps` on `?steps=full`), `member.joined{persona, by}`, `thread.changed{summary}`, `turn.waiting{persona, text}`, `turn.mark{persona, text, at}` (2026-11-19), `turn.finished{persona}`, and `broker.permission_request`/`broker.permission_resolved` with `persona` and `session_id`, answered on `POST /v1/sessions/<session_id>/permissions/<request_id>` as today |
 
 The stream opens with `thread.snapshot`: `turns` is every turn in flight,
@@ -5374,8 +5375,11 @@ message: `ThreadEngine.mark(thread, persona, text)` keeps it in
 `<threads state>/marks.json` (one per member; the thread's own, `persona:
 null`, for "Nobody to reach" and the agent-chain pause), streams
 `turn.mark{persona, text, at}`, and `GET` and `thread.snapshot` carry
-`marks`. A member's mark goes when its next turn starts (`turn.mark` with
-`text: null`); the thread's own when the owner next writes. The marks: a
+`marks`. A member's mark goes when its next turn starts, when that member posts
+into the thread out of band (`POST /v1/threads/:id/posted` or recovered late
+reply), or when the owner dismisses it (`POST /v1/threads/:id/dismiss-mark`)
+— each streaming `turn.mark` with `text: null`; the thread's own mark goes when
+the owner next writes or dismisses it. The marks: a
 seat that never came, "X is archived, so it won't answer…", "X's turn
 failed: …", "X's turn ended: …", "X's turn ended without a reply", "Paused
 after N turns between agents…". Lines recording what someone did ("Sam

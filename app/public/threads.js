@@ -2144,12 +2144,38 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       redraw()
     }
   }
+  async function dismissMark(m) {
+    const o = st.open
+    if (!o || !m?.mark) return
+    const key = m.persona ?? ''
+    if (o.dismissingMarks?.has(key)) return
+    o.dismissingMarks ??= new Set()
+    o.dismissingMarks.add(key)
+    o.error = ''
+    redraw()
+    try {
+      const res = await transport('POST', `${path(o.thread.id)}/dismiss-mark`, {
+        persona: m.persona ?? null,
+      })
+      if (st.open === o) {
+        if (Array.isArray(res?.marks)) o.marks = res.marks
+        else o.marks = (o.marks ?? []).filter((mark) => (mark.persona ?? null) !== (m.persona ?? null))
+      }
+    } catch (e) {
+      if (st.open === o) o.error = e.message
+    } finally {
+      o.dismissingMarks?.delete(key)
+      if (st.open === o) redraw()
+    }
+  }
   // A turn that failed with the provider's error is a system line, not the
   // agent speaking it: what happened, where to fix it, the raw words behind
   // Details (failedTurnInfo).
   function failedTurnLine(m, info) {
     const o = st.open
-    const busy = Boolean(o?.retrying || o?.sending)
+    const canDismiss = Boolean(m.mark)
+    const dismissing = Boolean(canDismiss && o?.dismissingMarks?.has(m.persona ?? ''))
+    const busy = Boolean(o?.retrying || o?.sending || dismissing)
     const ask = info.kind !== 'setup' ? askAgentButton({
       message: [info.summary, info.note].filter(Boolean).join(' '),
       detail: info.raw || undefined,
@@ -2161,7 +2187,16 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       variant: 'pill',
       className: 'tt-failed-ask',
     }) : null
-    return h('div', { class: 'exitline tt-system tt-system-failed', key: m.id, 'data-message-id': m.id, 'data-failure': info.kind },
+    const dismissLabel = info.agent ? `Dismiss ${info.agent}’s error notice` : 'Dismiss notice'
+    return h('div', { class: `exitline tt-system tt-system-failed${canDismiss ? ' has-dismiss' : ''}`, key: m.id, 'data-message-id': m.id, 'data-failure': info.kind },
+      canDismiss ? h('button', {
+        type: 'button',
+        class: 'tt-failed-dismiss',
+        'aria-label': dismissLabel,
+        title: 'Dismiss',
+        disabled: dismissing || o?.retrying === m.persona,
+        onclick: () => dismissMark(m),
+      }, h('span', { 'aria-hidden': 'true', text: '×' })) : null,
       h('p', { class: 'tt-failed-summary', text: info.summary }),
       info.note ? h('p', { class: 'tt-failed-note', text: info.note }) : null,
       h('div', { class: 'tt-failed-actions' },

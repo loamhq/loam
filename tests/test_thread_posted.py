@@ -190,6 +190,136 @@ async def main():
           (0, True, ["@cleo from the command", "@cleo from the command"], 2))
     stub.shutdown()
 
+    # --- Stale failure mark clearing on out-of-band posts & persistent dismiss ---
+    tid2 = threads.create("ada", "Failure marks", members=["ada", "cleo"])["id"]
+    stream2 = asyncio.Queue()
+    engine.listeners.setdefault(tid2, set()).add(stream2)
+
+    def drain(q):
+        out_ev = []
+        while not q.empty():
+            out_ev.append(q.get_nowait())
+        return out_ev
+
+    # 1. Both Ada and Cleo have persisted failed-turn marks on tid2.
+    m_owner = threads.append(tid2, OWNER, "Both of you, check this.")
+    engine.mark(tid2, "ada", "Ada's turn failed: provider error",
+                kind="provider_error", provider="antigravity",
+                error="bad flag", message_id=m_owner["id"], retryable=True)
+    engine.mark(tid2, "cleo", "Cleo's turn failed: provider error",
+                kind="provider_error", provider="codex",
+                error="503", message_id=m_owner["id"], retryable=True)
+    drain(stream2)
+
+    # Ada posts out of band -> clears Ada's mark and broadcasts turn.mark(text=None),
+    # while leaving Cleo's mark untouched.
+    ada_post = threads.append(tid2, "ada", "Answered out of band.", reply_to=m_owner["id"])
+    code, body = await route(server, "POST", f"/v1/threads/{tid2}/posted",
+                             {"message": ada_post["id"], "by": "ada"})
+    evs = drain(stream2)
+    check("out-of-band post clears posting persona's mark only",
+          (code, [m["persona"] for m in engine.marks_for(tid2)]),
+          (200, ["cleo"]))
+    check("out-of-band post broadcasts turn.mark removal over SSE",
+          [(e.get("persona"), e.get("text")) for e in evs if e.get("type") == "turn.mark"],
+          [("ada", None)])
+    # Persisted on disk across reload.
+    reloaded = engine_mod.ThreadEngine(server.broker)
+    check("mark removal on post persists on disk",
+          [m["persona"] for m in reloaded.marks_for(tid2)], ["cleo"])
+
+    # 2. A failure mark created AFTER an earlier post remains visible, even if
+    # a late /posted notification arrives for an older post.
+    old_ada = threads.append(tid2, "ada", "Earlier post.")
+    m_owner2 = threads.append(tid2, OWNER, "Follow up question")
+    engine.mark(tid2, "ada", "Ada's turn failed: later error",
+                kind="provider_error", provider="claude-code",
+                error="timeout", message_id=m_owner2["id"], retryable=True)
+    drain(stream2)
+    code, _ = await route(server, "POST", f"/v1/threads/{tid2}/posted",
+                          {"message": old_ada["id"], "by": "ada"})
+    check("late /posted for an earlier post does not clear a newer failure mark",
+          (code, sorted(m["persona"] for m in engine.marks_for(tid2))),
+          (200, ["ada", "cleo"]))
+    check("...and broadcasts no turn.mark clear",
+          [e for e in drain(stream2) if e.get("type") == "turn.mark"], [])
+
+    # 3. A wake bulletin (--bulletin) clears the poster's stale mark and wakes nobody.
+    turns.clear()
+    bul = threads.append(tid2, "ada", "@cleo quick wake note", kind="bulletin")
+    code, body = await route(server, "POST", f"/v1/threads/{tid2}/posted",
+                             {"message": bul["id"], "by": "ada"})
+    evs = drain(stream2)
+    check("bulletin post clears poster's stale mark and wakes nobody",
+          (code, body["woke"], turns, [m["persona"] for m in engine.marks_for(tid2)]),
+          (200, [], [], ["cleo"]))
+    check("bulletin post broadcasts turn.mark clear and message.done",
+          ([e.get("type") for e in evs if e.get("type") in ("turn.mark", "message.done")]),
+          ["turn.mark", "message.done"])
+
+    # 4. Dismissing Cleo's mark via POST /v1/threads/<id>/dismiss-mark clears it
+    # persistently across reloads and broadcasts over SSE.
+    code, body = await route(server, "POST", f"/v1/threads/{tid2}/dismiss-mark",
+                             {"persona": "cleo"})
+    evs = drain(stream2)
+    check("POST /dismiss-mark returns ok, cleared=True, empty marks",
+          (code, body["ok"], body["cleared"], body["marks"]),
+          (200, True, True, []))
+    check("dismiss broadcasts turn.mark removal over SSE",
+          [(e.get("persona"), e.get("text")) for e in evs if e.get("type") == "turn.mark"],
+          [("cleo", None)])
+    reloaded2 = engine_mod.ThreadEngine(server.broker)
+    check("dismiss persists across reloads", reloaded2.marks_for(tid2), [])
+
+    # Idempotent second dismiss.
+    code, body = await route(server, "POST", f"/v1/threads/{tid2}/dismiss-mark",
+                             {"persona": "cleo"})
+    check("repeating dismiss is idempotent (cleared=False, 200)",
+          (code, body["ok"], body["cleared"]), (200, True, False))
+
+    # 405 on wrong method, 404 on unknown thread.
+    try:
+        await route(server, "GET", f"/v1/threads/{tid2}/dismiss-mark")
+        wrong_method = 200
+    except broker_mod.BrokerError as exc:
+        wrong_method = exc.status
+    check("GET /dismiss-mark returns 405", wrong_method, 405)
+    try:
+        await route(server, "POST", "/v1/threads/no-such-thread/dismiss-mark", {"persona": "ada"})
+        missing_code = 200
+    except broker_mod.BrokerError as exc:
+        missing_code = exc.status
+    check("POST /dismiss-mark on missing thread returns 404", missing_code, 404)
+
+    # 5. bin/thread post --bulletin notifies the broker too.
+    told_bul = []
+
+    class StubBul(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            told_bul.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            out_b = json.dumps({"woke": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out_b)))
+            self.end_headers()
+            self.wfile.write(out_b)
+
+        def log_message(self, *a):
+            pass
+
+    stub_bul = http.server.HTTPServer(("127.0.0.1", 0), StubBul)
+    threading.Thread(target=stub_bul.serve_forever, daemon=True).start()
+    cfg.BIND_ADDR, cfg.PORT, cfg.read_token = "127.0.0.1", stub_bul.server_address[1], lambda: "t"
+    out = io.StringIO()
+    sys.argv = ["thread", "post", tid2, "Woke up.", "--bulletin", "--by", "ada"]
+    with contextlib.redirect_stdout(out):
+        brc = cli.main()
+    bprinted = json.loads(out.getvalue())
+    check("bin/thread post --bulletin tells the broker too",
+          (brc, len(told_bul), told_bul[0][0], told_bul[0][1], "woke" in bprinted),
+          (0, 1, f"/v1/threads/{tid2}/posted",
+           {"message": bprinted["message"]["id"], "by": "ada"}, False))
+    stub_bul.shutdown()
+
 
 asyncio.run(main())
 shutil.rmtree(TMP, ignore_errors=True)

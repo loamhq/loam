@@ -1,0 +1,166 @@
+[
+  {
+    "width": 390,
+    "mode": "light",
+    "layout": {
+      "overflow": 0,
+      "navVisible": false,
+      "btnRect": {
+        "left": 328.8125,
+        "right": 372.8125,
+        "top": 498.640625,
+        "bottom": 542.640625,
+        "width": 44,
+        "height": 44
+      },
+      "sumRect": {
+        "left": 113.390625,
+        "right": 276.609375,
+        "top": 507.640625,
+        "bottom": 525.265625,
+        "width": 163.21875,
+        "height": 17.625
+      },
+      "noteRect": {
+        "left": 60.375,
+        "right": 329.625,
+        "top": 530.65625,
+        "bottom": 564.59375,
+        "width": 269.25,
+        "height": 33.9375
+      },
+      "overlapsSummary": false,
+      "overlapsNote": false,
+      "overlapsActions": false,
+      "hasModel": true,
+      "hasRetry": true,
+      "hasAsk": true,
+      "hasDetails": true
+    },
+    "dismissCalls": 1,
+    "errors": []
+  },
+  {
+    "width": 390,
+    "mode": "dark",
+    "layout": {
+      "overflow": 0,
+      "navVisible": false,
+      "btnRect": {
+        "left": 328.8125,
+        "right": 372.8125,
+        "top": 498.640625,
+        "bottom": 542.640625,
+        "width": 44,
+        "height": 44
+      },
+      "sumRect": {
+        "left": 113.390625,
+        "right": 276.609375,
+        "top": 507.640625,
+        "bottom": 525.265625,
+        "width": 163.21875,
+        "height": 17.625
+      },
+      "noteRect": {
+        "left": 60.375,
+        "right": 329.625,
+        "top": 530.65625,
+        "bottom": 564.59375,
+        "width": 269.25,
+        "height": 33.9375
+      },
+      "overlapsSummary": false,
+      "overlapsNote": false,
+      "overlapsActions": false,
+      "hasModel": true,
+      "hasRetry": true,
+      "hasAsk": true,
+      "hasDetails": true
+    },
+    "dismissCalls": 1,
+    "errors": []
+  },
+  {
+    "width": 1440,
+    "mode": "light",
+    "layout": {
+      "overflow": 0,
+      "navVisible": false,
+      "btnRect": {
+        "left": 1103.40625,
+        "right": 1147.40625,
+        "top": 593.65625,
+        "bottom": 637.65625,
+        "width": 44,
+        "height": 44
+      },
+      "sumRect": {
+        "left": 836.390625,
+        "right": 999.609375,
+        "top": 602.65625,
+        "bottom": 620.28125,
+        "width": 163.21875,
+        "height": 17.625
+      },
+      "noteRect": {
+        "left": 731.78125,
+        "right": 1104.21875,
+        "top": 625.671875,
+        "bottom": 659.609375,
+        "width": 372.4375,
+        "height": 33.9375
+      },
+      "overlapsSummary": false,
+      "overlapsNote": false,
+      "overlapsActions": false,
+      "hasModel": true,
+      "hasRetry": true,
+      "hasAsk": true,
+      "hasDetails": true
+    },
+    "dismissCalls": 1,
+    "errors": []
+  },
+  {
+    "width": 1440,
+    "mode": "dark",
+    "layout": {
+      "overflow": 0,
+      "navVisible": false,
+      "btnRect": {
+        "left": 1103.40625,
+        "right": 1147.40625,
+        "top": 593.65625,
+        "bottom": 637.65625,
+        "width": 44,
+        "height": 44
+      },
+      "sumRect": {
+        "left": 836.390625,
+        "right": 999.609375,
+        "top": 602.65625,
+        "bottom": 620.28125,
+        "width": 163.21875,
+        "height": 17.625
+      },
+      "noteRect": {
+        "left": 731.78125,
+        "right": 1104.21875,
+        "top": 625.671875,
+        "bottom": 659.609375,
+        "width": 372.4375,
+        "height": 33.9375
+      },
+      "overlapsSummary": false,
+      "overlapsNote": false,
+      "overlapsActions": false,
+      "hasModel": true,
+      "hasRetry": true,
+      "hasAsk": true,
+      "hasDetails": true
+    },
+    "dismissCalls": 1,
+    "errors": []
+  }
+]
