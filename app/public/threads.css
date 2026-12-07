@@ -266,7 +266,14 @@
 .tt-agent-created-copy strong { font-size:15px; line-height:1.3; overflow-wrap:anywhere; }
 .tt-agent-created-label { color:var(--paper-ink-2); font-size:12px; }
 .tt-agent-created .pillbtn { flex:none; min-height:44px; }
-.tt-system-failed { display:flex; flex-direction:column; align-items:center; gap:6px; margin:14px auto; max-width:520px; padding:14px 18px; border-radius:16px; background:var(--paper-raised); border:1px solid var(--paper-rule); color:var(--paper-ink-2); font-size:13.5px; }
+.tt-system-failed { position:relative; display:flex; flex-direction:column; align-items:center; gap:6px; margin:14px auto; max-width:520px; padding:14px 18px; border-radius:16px; background:var(--paper-raised); border:1px solid var(--paper-rule); color:var(--paper-ink-2); font-size:13.5px; }
+.tt-system-failed.has-dismiss .tt-failed-summary, .tt-system-failed.has-dismiss .tt-failed-note { margin-inline:34px; }
+.tt-failed-dismiss { position:absolute; top:4px; right:4px; display:inline-flex; align-items:center; justify-content:center; width:max(44px, calc(44px / var(--ui-scale, 1))); height:max(44px, calc(44px / var(--ui-scale, 1))); padding:0; border:0; border-radius:12px; background:transparent; color:var(--paper-ink-3); font:inherit; font-size:20px; line-height:1; cursor:pointer; touch-action:manipulation; transition:background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
+@media (hover: hover) { .tt-failed-dismiss:hover:not(:disabled) { background:var(--paper-hover); color:var(--paper-ink); } }
+.tt-failed-dismiss:active:not(:disabled) { background:var(--paper-pressed); color:var(--paper-ink); }
+.tt-failed-dismiss:focus-visible { outline:2px solid var(--latte-espresso); outline-offset:1px; background:var(--paper-hover); color:var(--paper-ink); }
+.tt-failed-dismiss:disabled { opacity:0.45; cursor:default; }
+@media (prefers-reduced-motion: reduce) { .tt-failed-dismiss { transition:none; } }
 .tt-failed-summary { margin:0; color:var(--paper-ink); font-weight:500; }
 .tt-failed-note { margin:0; color:var(--paper-ink-2); font-size:13px; line-height:1.45; }
 .tt-failed-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px 10px; margin-top:4px; }

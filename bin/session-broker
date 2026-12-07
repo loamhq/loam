@@ -4082,6 +4082,14 @@ class Server:
             writer.write(response(200, summary))
             await writer.drain()
             return
+        if rest == ["dismiss-mark"] and method == "POST":
+            try:
+                body = engine.dismiss_mark(thread_id, payload.get("persona"))
+            except threads_rec.ThreadError as exc:
+                raise BrokerError(exc.status, str(exc))
+            writer.write(response(200, body))
+            await writer.drain()
+            return
         if rest == ["branch"] and method == "POST":
             persona = payload.get("persona")
             if persona is not None and not isinstance(persona, str):
@@ -4187,7 +4195,7 @@ class Server:
                                      full=params.get("steps") == "full")
             return
         known = (not rest or (len(rest) == 2 and rest[0] == "files") or
-                 (len(rest) == 1 and rest[0] in {"answer", "branch", "attachments", "messages", "posted", "steps", "events"}))
+                 (len(rest) == 1 and rest[0] in {"answer", "retry", "dismiss-mark", "branch", "attachments", "messages", "posted", "steps", "events"}))
         raise BrokerError(405 if known else 404, f"no route for {method} /v1/threads/" + "/".join(tail))
 
     async def thread_list_stream(self, writer: asyncio.StreamWriter,
@@ -4285,6 +4293,11 @@ class Server:
                 newer = (m for m in messages if number(m) > sent
                          and (before is None or number(m) < before))
                 for message in sorted(newer, key=number):
+                    who = message.get("author")
+                    if (message.get("kind") in ("message", "bulletin")
+                            and isinstance(who, str) and who
+                            and who != "system" and not threads_rec.is_owner(who)):
+                        self.threads._clear_stale_mark_for_post(thread_id, who, message)
                     await send({"type": "message.done", "thread": thread_id,
                                 "message": message})
                     sent = number(message)

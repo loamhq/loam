@@ -3456,7 +3456,7 @@ class ThreadEngine:
     # (``marks_for``) and streamed as ``turn.mark``.
 
     def _marks_all(self) -> dict:
-        if self._marks is None:
+        if getattr(self, "_marks", None) is None:
             try:
                 self._marks = json.loads(
                     (threads.STATE / MARKS).read_text(encoding="utf-8"))
@@ -3502,6 +3502,45 @@ class ThreadEngine:
         self._marks_save()
         self.publish(thread_id, {"type": "turn.mark", "persona": persona or None,
                                  "text": None})
+
+    def _clear_stale_mark_for_post(self, thread_id: str, persona: str,
+                                   msg: dict | None = None) -> bool:
+        """Clear a persona's persisted turn mark when that persona posts a
+        message after (or at the same instant as) the mark. Never clears
+        another persona's mark, a thread-level mark, or a mark created after
+        an earlier post."""
+        who = (persona or "").strip().lower()
+        if not who:
+            return False
+        existing = (self._marks_all().get(thread_id) or {}).get(who)
+        if not isinstance(existing, dict):
+            return False
+        if isinstance(msg, dict):
+            mark_mid = existing.get("message_id")
+            msg_mid = msg.get("id")
+            if isinstance(mark_mid, str) and isinstance(msg_mid, str) \
+                    and threads.is_message_id(mark_mid) and threads.is_message_id(msg_mid):
+                if threads._num(msg_mid) < threads._num(mark_mid):
+                    return False
+            mark_at = existing.get("at")
+            msg_at = msg.get("at")
+            if isinstance(mark_at, str) and mark_at and isinstance(msg_at, str) and msg_at:
+                if msg_at < mark_at:
+                    return False
+        self.clear_mark(thread_id, who)
+        return True
+
+    def dismiss_mark(self, thread_id: str, persona: str | None = None) -> dict:
+        """Persistently clear a turn mark on a thread and notify SSE clients."""
+        threads.read(thread_id)
+        if persona is not None and not isinstance(persona, str):
+            raise threads.ThreadError(400, "`persona` is a string or null")
+        key = (persona or "").strip().lower()
+        had = key in (self._marks_all().get(thread_id) or {})
+        if had:
+            self.clear_mark(thread_id, key)
+            steps.log(f"{thread_id} {key or '-'}: mark dismissed")
+        return {"ok": True, "cleared": had, "marks": self.marks_for(thread_id)}
 
     def marks_for(self, thread_id: str) -> list[dict]:
         rows = (self._marks_all().get(thread_id) or {}).values()
@@ -3770,6 +3809,7 @@ class ThreadEngine:
         threads.remember_session(turn.thread_id, turn.persona, session.id,
                                  engine, read, seq=seq if seq is not None else getattr(session, "seq", None),
                                  context=session_context(session), summary_due=self.summary_due(turn, session))
+        self._clear_stale_mark_for_post(turn.thread_id, turn.persona, msg)
         self.publish(turn.thread_id, {"type": "message.done", "message": msg})
         if raw_title is not None and turn.auto_title:
             self._finish_auto_title(turn.thread_id, turn.persona, raw_title)
@@ -3979,6 +4019,7 @@ class ThreadEngine:
                 steps.write(turn.thread_id, steps.entry(
                     msg, turn.thread_id, session.id, chunk, ended="late",
                     **({"auto_title": True} if raw_title is not None else {})))
+            self._clear_stale_mark_for_post(turn.thread_id, turn.persona, msg)
             self.publish(turn.thread_id, {"type": "message.done", "message": msg})
             if raw_title is not None:
                 self._finish_auto_title(turn.thread_id, turn.persona, raw_title)
@@ -4108,11 +4149,15 @@ class ThreadEngine:
         if (thread_id, message_id) in seen:
             return {"woke": [], "already": True}
         seen.add((thread_id, message_id))
+        self._clear_stale_mark_for_post(thread_id, by, msg)
         self.publish(thread_id, {"type": "message.done", "message": msg})
         active = self.turns.get((thread_id, by)) or {}
         card_notified = self._handle_message_cards(thread_id, msg, external=True)
         if not active.pop("notified", False) and not card_notified:
             self._schedule_auto_notify(thread_id, msg)
+        if msg.get("kind") == "bulletin":
+            steps.log(f"{thread_id} {by}: bulletin {message_id} outside a turn; no turn given")
+            return {"woke": []}
         text = msg.get("text") or ""
         live = self.turn_live.get((thread_id, by))
         since = 0

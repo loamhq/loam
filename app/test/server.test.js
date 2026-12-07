@@ -690,3 +690,30 @@ test('the two paths GitHub sends the browser back to are the page, and the page 
   }
   assert.equal((await fetch(`${app.url}/integrations/github/other`)).status, 404)
 })
+
+test('dismiss-mark route relays POST with body and rejects non-POST', async (t) => {
+  const reply = (body, status = 200) => (req, res) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  const broker = await fakeBroker({
+    'POST /v1/threads/t-abc/dismiss-mark': reply({ ok: true, cleared: true, marks: [] }),
+  })
+  const app = await appAgainst(broker)
+  t.after(closing(broker, app))
+
+  const res = await fetch(`${app.url}/api/threads/t-abc/dismiss-mark`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ persona: 'ada' }),
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), { ok: true, cleared: true, marks: [] })
+  const seen = broker.seen.find((c) => c.path === '/v1/threads/t-abc/dismiss-mark')
+  assert.ok(seen, 'dismiss-mark reached the broker')
+  assert.equal(seen.method, 'POST')
+  assert.deepEqual(JSON.parse(seen.body), { persona: 'ada' })
+
+  const bad = await fetch(`${app.url}/api/threads/t-abc/dismiss-mark`, { method: 'GET' })
+  assert.equal(bad.status, 405)
+})
