@@ -3877,5 +3877,57 @@ listener for immediate notification in an open page.
   a one-line maker note in `bin/provision`'s `CLAUDE.md`, while leaving explicit
   owner-requested reports and `market:*` offers active.
 
+- **2026-12-06 — Contributor foundations, root `AGENTS.md`, `ARCHITECTURE.md`, and hosted CI.**
+  Added `.github/workflows/checks.yml` (plain `pull_request` + `push` on `main`,
+  `contents: read`, no secrets: DCO `Signed-off-by:` check on PRs, `npm test` in
+  `app/`, and `python3 tests/run-all` on `ubuntu-latest`), `ARCHITECTURE.md`
+  guarded mechanically by `tests/test_architecture_map.py` (all `lib/*.py`,
+  `mcp/*.py`, `hooks/*.py`, and shipped `plugins/*/`), outsider-first
+  `CONTRIBUTING.md` (with maintainer landing and release-note rules moved to
+  `docs/maintainers.md`), `DCO` (1.1), `CODE_OF_CONDUCT.md`, and root `AGENTS.md`.
+  **Why `AGENTS.md` only (no root `CLAUDE.md` or `GEMINI.md`):** root `CLAUDE.md`
+  clashes with `bin/provision` `ADOPT_CLASHES` and `lib/loam_worktree.py`
+  `HARNESS_IN_COMMITS` and would walk up into `engineer/`, `app/`, and `reviewer/`
+  Claude lanes; root `GEMINI.md` double-loads beside `AGENTS.md` on Antigravity.
+  In a plain clone all four providers load root `AGENTS.md` natively (Claude Code
+  defaults to `claude-md-or-agents-md`, which yields to `engineer/CLAUDE.md`,
+  `app/CLAUDE.md`, and `reviewer/CLAUDE.md` on an install). On Loam's own engineer
+  lanes: OpenCode already sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`, Codex now sets
+  `-c project_doc_max_bytes=0` for `platform` and `Loam` app-scope jobs
+  (`lib/loam_codex_job.py`), and `bin/engineer-job` omits the canonical checkout
+  from `platform_walls`'s `dirs` so Antigravity does not double-load `AGENTS.md`
+  from both the worktree and canonical checkout. **Three hosted-runner lessons:**
+  (1) `lib/loam_worktree.py`'s `platform_argv()` only bind-mounts tracked top-level
+  entries that already exist in the canonical checkout, so a brand-new top-level
+  file and a test that reads it cannot land in the same single commit unless the
+  top-level file lands first; (2) Ubuntu's `sudo-rs` ignores bare `--preserve-env`,
+  so `walled()` uses `${LOAM_WALL_PATH:-$PATH}` and `${LOAM_WALL_HOME:-$HOME}` to
+  avoid clearing `PATH` to empty; (3) `tests/run-all` falls back to `ROOT/mcp/.venv`,
+  surfaces `SKIP` lines visibly, and seeds synthetic `claude`/`codex` stubs plus a
+  synthetic `.credentials.json` inside the test's scratch `home` when the host
+  lacks live CLIs/logins (`test_provider_defaults.py` still overrides its own empty
+  scratch `HOME`). `app/tools/run-tests.mjs` uses `timeoutMs: 60000` because
+  `test/acme-integration.test.js` runs ~28 s by construction and Node 22 applies
+  `--test-timeout` to the whole file.
+
+- **2026-12-06 — `Signed-off-by:` trailers and the push gate.**
+  When a gated install's resolved commit identity (`user.name` / `user.email`)
+  contains words also listed in `loam.pushDeny`, running `git commit -s`
+  appends `Signed-off-by: <name> <<email>>` to the commit message, which
+  previously tripped `push_gate()`'s message scan: normal branches were
+  silently squashed into one commit via `without_memory()` (dropping commit
+  history detail and any memory note), and memory-only branches were dropped
+  as `memory-note.patch`. `lib/loam_worktree.py` (`_strip_own_signoff`) now
+  omits only an exact `Signed-off-by: <name> <<email>>` line matching the
+  resolved identity in the commit message's final non-empty paragraph (after a
+  blank line) before scanning against `loam.pushDeny`; every other use of a
+  guarded word (subject, body prose, non-trailing paragraphs, added lines,
+  paths, or any other sign-off / trailer) stays held. `AGENTS.md` and
+  `CONTRIBUTING.md` also state plainly that `git commit -s` DCO sign-off is
+  for pull requests to `loamhq/loam` and not required for commits landing on
+  an install's own `main`. Note for future contributor carry-over work: an
+  outside contributor's own `Signed-off-by:` does not trip the deny list, but
+  on a gated repo both `settle_commits()` and `push_gate()` currently enforce
+  that `author` equals the resolved job identity as well as `committer`.
 
 
