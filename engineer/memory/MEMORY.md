@@ -3946,6 +3946,15 @@ listener for immediate notification in an open page.
   `loam_plugin_updates.tag_link()` omits legacy `source.path`, `market_tag()`
   locates the single plugin folder per historical tag, and `REVIEW_FORMAT` is
   `7` so subfolder-installed copies auto-update cleanly to root-layout releases.
+- **2026-12-06 — `loam_market_asset.publish` uses the owner's user token.**
+  `lib/loam_market_asset.publish()` previously requested an installation token
+  from `loam_github.ask_broker("token", ...)`, so GitHub showed the GitHub App
+  bot (`<slug>[bot]`) as release author and asset uploader. It now resolves
+  the routed slot's user token via `loam_github_app.route()` +
+  `user_token(org=slot.get("org"))` (retrying once with `force_refresh=True`
+  on HTTP 401 without duplicating an already-created draft release, and
+  refusing with 409 when no user token is saved). `UPLOADS` is a module
+  constant (`https://uploads.github.com`) for loopback-HTTP tests.
 
 
 

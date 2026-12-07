@@ -757,9 +757,283 @@ def main() -> int:
         ) = saved
         shutil.rmtree(tmp, ignore_errors=True)
 
+    _test_market_asset_publish_uses_user_token()
+
     failed = results.count(False)
     print(f"\n{'OK' if not failed else 'FAILED'}: {failed} failure(s)")
     return 1 if failed else 0
+
+
+def _test_market_asset_publish_uses_user_token() -> None:
+    """loam_market_asset.publish uses the routed connection's user token (never
+    the installation token / broker token route), handles org apps and added
+    installations, refreshes once on 401 without duplicating a draft release,
+    and refuses when no user authorization exists."""
+    import hashlib
+    import urllib.parse
+
+    src_text = (ROOT / "lib" / "loam_market_asset.py").read_text(encoding="utf-8")
+    check("loam_market_asset.py never asks the broker for an installation token",
+          "ask_broker" not in src_text and "installation_token" not in src_text, True)
+
+    tmp = Path(tempfile.mkdtemp(prefix="loam-asset-pub-"))
+    repo = tmp / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "Octo"],
+        ["config", "user.email", "424242+octo@users.noreply.github.com"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    (repo / "PLUGIN.md").write_text(
+        "---\nid: sample\nname: Sample\nversion: 1.0.0\napi: 0\nkind: [extension]\n---\nHi.\n",
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text("# Sample\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "Sample 1.0.0"], check=True)
+    commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+    state = {
+        "valid_tokens": {"ghu_personal_1", "ghu_org_1"},
+        "next_id": 100,
+        "releases": {},
+        "calls": [],
+        "fail_upload_once_for": None,
+        "refresh_count": 0,
+    }
+
+    class ReleaseHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, payload):
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _auth_tok(self):
+            hdr = self.headers.get("Authorization") or ""
+            return hdr.removeprefix("Bearer ").strip()
+
+        def do_GET(self):
+            tok = self._auth_tok()
+            state["calls"].append(("GET", self.path, tok))
+            if tok not in state["valid_tokens"]:
+                return self._send(401, {"message": "Bad credentials"})
+            parts = self.path.split("/")
+            # /repos/<owner>/<repo>/releases/tags/<tag>
+            if len(parts) == 7 and parts[4] == "releases" and parts[5] == "tags":
+                key = (f"{parts[2]}/{parts[3]}", urllib.parse.unquote(parts[6]))
+                rel = state["releases"].get(key)
+                if rel and not rel["draft"]:
+                    return self._send(200, rel)
+                return self._send(404, {"message": "Not Found"})
+            return self._send(404, {"message": "unexpected GET"})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length) if length else b""
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/login/oauth/access_token":
+                form = urllib.parse.parse_qs(raw.decode("utf-8"))
+                rt = (form.get("refresh_token") or [""])[0]
+                state["refresh_count"] += 1
+                new_tok = f"ghu_refreshed_{rt}_{state['refresh_count']}"
+                state["valid_tokens"].add(new_tok)
+                state["calls"].append(("POST", parsed.path, rt))
+                return self._send(200, {
+                    "access_token": new_tok,
+                    "expires_in": 28800,
+                    "refresh_token": f"{rt}_next",
+                    "refresh_token_expires_in": 15897600,
+                })
+            tok = self._auth_tok()
+            state["calls"].append(("POST", parsed.path, tok))
+            parts = parsed.path.split("/")
+            # /repos/<owner>/<repo>/releases/<id>/assets?name=...
+            if len(parts) == 7 and parts[4] == "releases" and parts[6] == "assets":
+                if state["fail_upload_once_for"] == tok:
+                    state["fail_upload_once_for"] = None
+                    state["valid_tokens"].discard(tok)
+                    return self._send(401, {"message": "Expired during upload"})
+                if tok not in state["valid_tokens"]:
+                    return self._send(401, {"message": "Bad credentials"})
+                rid = int(parts[5])
+                qs = urllib.parse.parse_qs(parsed.query)
+                aname = (qs.get("name") or [""])[0]
+                digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+                asset_obj = {
+                    "id": rid * 10 + 1,
+                    "name": aname,
+                    "state": "uploaded",
+                    "size": len(raw),
+                    "digest": digest,
+                    "browser_download_url": f"https://github.com/{parts[2]}/{parts[3]}/releases/download/tag/{aname}",
+                }
+                for rel in state["releases"].values():
+                    if rel["id"] == rid:
+                        rel["assets"].append(asset_obj)
+                        return self._send(201, asset_obj)
+                return self._send(404, {"message": "release missing"})
+            if tok not in state["valid_tokens"]:
+                return self._send(401, {"message": "Bad credentials"})
+            if len(parts) == 5 and parts[4] == "releases":
+                body = json.loads(raw.decode("utf-8"))
+                state["next_id"] += 1
+                rid = state["next_id"]
+                rel = {
+                    "id": rid,
+                    "tag_name": body["tag_name"],
+                    "name": body["name"],
+                    "draft": bool(body.get("draft")),
+                    "assets": [],
+                }
+                state["releases"][(f"{parts[2]}/{parts[3]}", body["tag_name"])] = rel
+                return self._send(201, rel)
+            return self._send(404, {"message": "unexpected POST"})
+
+        def do_PATCH(self):
+            tok = self._auth_tok()
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            state["calls"].append(("PATCH", self.path, tok))
+            if tok not in state["valid_tokens"]:
+                return self._send(401, {"message": "Bad credentials"})
+            rid = int(self.path.rsplit("/", 1)[-1])
+            for rel in state["releases"].values():
+                if rel["id"] == rid:
+                    rel["draft"] = bool(body.get("draft", rel["draft"]))
+                    return self._send(200, rel)
+            return self._send(404, {"message": "release missing"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), ReleaseHandler)
+    port = srv.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    saved = (gh.STORE_DIR, gh.STORE_PATH, gh.LOCK_PATH, gh.API, gh.WEB,
+             loam_market_asset.UPLOADS, gh.installation_token, loam_github.ask_broker)
+    try:
+        gh.STORE_DIR = tmp / "gh"
+        gh.STORE_PATH = gh.STORE_DIR / "integration.json"
+        gh.LOCK_PATH = gh.STORE_DIR / "integration.lock"
+        gh.API = base
+        gh.WEB = base
+        loam_market_asset.UPLOADS = base
+
+        def forbid(*a, **kw):
+            raise AssertionError(f"installation token must not be used: {a} {kw}")
+
+        gh.installation_token = forbid
+        loam_github.ask_broker = forbid
+
+        def write_integration(*, personal_tok="ghu_personal_1", personal_rt="rt_p",
+                              org_tok="ghu_org_1", org_rt="rt_o", added_org=None):
+            data = {
+                "app": {"id": 1, "slug": "test-app", "client_id": "cid_p",
+                        "client_secret": "sec_p", "pem": "unused"},
+                "installation": {"installation_id": 11, "account": "octo"},
+                "org_apps": {
+                    "acme-org": {
+                        "org": "acme-org",
+                        "app": {"id": 2, "slug": "org-app", "client_id": "cid_o",
+                                "client_secret": "sec_o", "pem": "unused"},
+                        "installation": {"installation_id": 22, "account": "acme-org"},
+                    }
+                },
+            }
+            if added_org:
+                data["added_installations"] = [{"installation_id": 33, "account": added_org}]
+            if personal_tok:
+                data["user"] = {
+                    "login": "octo", "token": personal_tok,
+                    "token_expires_at": "2099-01-01T00:00:00Z",
+                    "refresh_token": personal_rt,
+                    "refresh_expires_at": "2099-01-01T00:00:00Z",
+                }
+            if org_tok:
+                data["org_apps"]["acme-org"]["user"] = {
+                    "login": "octo", "token": org_tok,
+                    "token_expires_at": "2099-01-01T00:00:00Z",
+                    "refresh_token": org_rt,
+                    "refresh_expires_at": "2099-01-01T00:00:00Z",
+                }
+            gh.save(data)
+
+        # 1. Personal repository uses personal user token for API + upload.
+        write_integration(added_org="shared-org")
+        state["calls"].clear()
+        w1 = tmp / "w1"
+        w1.mkdir()
+        url = loam_market_asset.publish("octo/loam-sample", "v1.0.0", "sample", repo, commit, w1)
+        tokens_used = {tok for _, _, tok in state["calls"]}
+        check("publish personal repo uses personal user token for all release + upload calls",
+              (url.endswith("/loam-sample.tar"), tokens_used,
+               state["releases"][("octo/loam-sample", "v1.0.0")]["draft"]),
+              (True, {"ghu_personal_1"}, False))
+
+        # 2. Organization with its own GitHub App uses that org app's user token.
+        state["calls"].clear()
+        w2 = tmp / "w2"
+        w2.mkdir()
+        loam_market_asset.publish("acme-org/loam-sample", "v1.0.0", "sample", repo, commit, w2)
+        check("publish org-app repo uses org app user token, not personal or installation token",
+              {tok for _, _, tok in state["calls"]}, {"ghu_org_1"})
+
+        # 3. Organization added as installation of personal app uses personal user token.
+        state["calls"].clear()
+        w3 = tmp / "w3"
+        w3.mkdir()
+        loam_market_asset.publish("shared-org/loam-sample", "v1.0.0", "sample", repo, commit, w3)
+        check("publish added-installation org repo uses personal user token",
+              {tok for _, _, tok in state["calls"]}, {"ghu_personal_1"})
+
+        # 4. 401 on GET refreshes user token once and succeeds.
+        write_integration(personal_tok="ghu_stale_get", personal_rt="rt_get")
+        state["calls"].clear()
+        w4 = tmp / "w4"
+        w4.mkdir()
+        loam_market_asset.publish("octo/loam-sample", "v1.0.1", "sample", repo, commit, w4)
+        oauth_calls = [c for c in state["calls"] if c[1] == "/login/oauth/access_token"]
+        check("publish refreshes user token once on 401 GET",
+              (len(oauth_calls), state["releases"][("octo/loam-sample", "v1.0.1")]["draft"]),
+              (1, False))
+
+        # 5. 401 during upload refreshes user token once and reuses the same draft release id.
+        state["valid_tokens"].add("ghu_expire_upload")
+        state["fail_upload_once_for"] = "ghu_expire_upload"
+        write_integration(personal_tok="ghu_expire_upload", personal_rt="rt_up")
+        state["calls"].clear()
+        w5 = tmp / "w5"
+        w5.mkdir()
+        loam_market_asset.publish("octo/loam-sample", "v1.0.2", "sample", repo, commit, w5)
+        post_releases = [c for c in state["calls"] if c[0] == "POST" and c[1].endswith("/releases")]
+        check("publish refreshes on upload 401 without duplicating draft release",
+              (len(post_releases), state["releases"][("octo/loam-sample", "v1.0.2")]["draft"]),
+              (1, False))
+
+        # 6. Refuses without user authorization (both personal and org app).
+        write_integration(personal_tok=None, org_tok=None)
+        for target_repo in ("octo/loam-sample", "acme-org/loam-sample"):
+            w6 = tmp / f"w6-{target_repo.split('/')[0]}"
+            w6.mkdir()
+            got_err = None
+            try:
+                loam_market_asset.publish(target_repo, "v1.0.3", "sample", repo, commit, w6)
+            except gh.IntegrationError as exc:
+                got_err = (exc.status, str(exc))
+            check(f"publish refuses {target_repo} when no user token is stored",
+                  got_err[0] if got_err else None, 409)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        (gh.STORE_DIR, gh.STORE_PATH, gh.LOCK_PATH, gh.API, gh.WEB,
+         loam_market_asset.UPLOADS, gh.installation_token, loam_github.ask_broker) = saved
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

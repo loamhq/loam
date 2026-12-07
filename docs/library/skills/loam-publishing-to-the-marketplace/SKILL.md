@@ -28,9 +28,14 @@ listing is withdrawn.
 What the owner needs: a GitHub account connected (with user sign-in finished) in
 **Settings › Connections › GitHub** — Loam uses it to create the repository,
 attribute every commit and tag to the owner's own name and GitHub no-reply
-address read from `/user`, and push for them. If that identity cannot be read,
-or if the commit message or tag names a tool (`Loam`, `Claude`, `Codex`) or a
-job id, `loam market share` refuses instead of falling back.
+address read from `/user`, publish the GitHub Release and release asset under
+the owner's own user token (never the app bot), and push for them. If that
+identity or user token cannot be read, or if the commit message or tag names a
+tool (`Loam`, `Claude`, `Codex`) or a job id, `loam market share` refuses
+instead of falling back. If committing or tagging a plugin or theme repository
+directly instead of via `loam market share`, always set the owner's own name
+and verified GitHub `/user` no-reply address (`<id>+<login>@users.noreply.github.com`)
+and never invent a `@users.noreply.github.com` or local address.
 
 ## Share it by link
 
