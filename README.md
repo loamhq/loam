@@ -123,3 +123,5 @@ change between releases, and each release's notes say what moved.
 Loam is free software under the GNU Affero General Public License, version 3
 only (AGPL-3.0-only). If you run a modified Loam for other people over a
 network, you offer them its source. The full text is in [LICENSE](LICENSE).
+
+<!-- temporary CLA check proof -->
