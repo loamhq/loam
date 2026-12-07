@@ -284,7 +284,7 @@ async def main():
            agy_mod.split_model("gemini-pro-orchestrator-neon")),
           (("gemini-4-neon", "xhigh"), ("claude-opus-5-5", "medium"),
            ("gemini-pro-orchestrator-neon", None)))
-    check("agy.efforts_for returns sorted per-family levels and EFFORTS for orchestrator",
+    check("agy.efforts_for returns sorted per-family levels and [] for level-less orchestrator",
           (agy_mod.efforts_for("gemini-4-neon-high", AGY_MODELS),
            agy_mod.efforts_for("gemini-4-carbon-medium", AGY_MODELS),
            agy_mod.efforts_for("claude-opus-5-5-low", AGY_MODELS),
@@ -292,21 +292,24 @@ async def main():
           (["low", "medium", "high", "xhigh"],
            ["low", "medium", "high"],
            ["low", "medium", "high"],
-           list(agy_mod.EFFORTS)))
-    check("agy.resolve_variant maps (variant/base, effort) to concrete ID with cli_effort=None",
+           []))
+    check("agy.resolve_variant maps variant/base to concrete ID, drops effort on level-less orchestrator",
           (agy_mod.resolve_variant("gemini-4-neon-high", "xhigh", AGY_MODELS),
            agy_mod.resolve_variant("gemini-4-neon", "low", AGY_MODELS),
            agy_mod.resolve_variant("gemini-pro-orchestrator-neon", "xhigh", AGY_MODELS)),
           (("gemini-4-neon-xhigh", None),
            ("gemini-4-neon-low", None),
-           ("gemini-pro-orchestrator-neon", "xhigh")))
-    check("agy.argv resolves level-encoded variant and omits --effort, keeps --effort on orchestrator",
-          ("--model" in agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh"),
-           agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh")[
-               agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh").index("--model") + 1],
-           "--effort" in agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh"),
-           "--effort" in agy_mod.argv("hi", None, "gemini-pro-orchestrator-neon", "xhigh")),
-          (True, "gemini-4-neon-xhigh", False, True))
+           ("gemini-pro-orchestrator-neon", None)))
+    argv_variant = agy_mod.argv("hi", None, "gemini-4-neon-high", "xhigh")
+    argv_family = agy_mod.argv("hi", None, "gemini-4-neon", "low")
+    argv_orch = agy_mod.argv("hi", None, "gemini-pro-orchestrator-neon", "xhigh")
+    check("agy.argv: level-suffixed, family, and level-less orchestrator all omit --effort",
+          (argv_variant[argv_variant.index("--model") + 1], "--effort" in argv_variant,
+           argv_family[argv_family.index("--model") + 1], "--effort" in argv_family,
+           argv_orch[argv_orch.index("--model") + 1], "--effort" in argv_orch),
+          ("gemini-4-neon-xhigh", False,
+           "gemini-4-neon-low", False,
+           "gemini-pro-orchestrator-neon", False))
 
     await call("PATCH", f"/v1/threads/{tid}", {"add": ["cleo"]})
     # Cleo's profile is gemini-4-neon-high; overriding ONLY Thinking to xhigh keeps model=None
@@ -360,21 +363,26 @@ async def main():
            cleo_reply3.get("model"), cleo_reply3.get("effort")),
           (200, None, None, "gemini-4-neon-high", "high"))
 
-    # Non-suffixed Antigravity model (Orchestrator) still accepts separate effort up to max
-    code_orch, r_orch = await call("PATCH", f"/v1/threads/{tid}", {
+    # Level-less Antigravity model (Orchestrator) refuses effort and runs with effort=None
+    code_orch_bad, _ = await call("PATCH", f"/v1/threads/{tid}", {
         "model": {"cleo": "gemini-pro-orchestrator-neon"},
         "effort": {"cleo": "max"},
     })
+    code_orch, r_orch = await call("PATCH", f"/v1/threads/{tid}", {
+        "model": {"cleo": "gemini-pro-orchestrator-neon"},
+    })
     cleo_orch = next(m for m in r_orch["members"] if m["persona"] == "cleo")
-    await call("POST", f"/v1/threads/{tid}/messages", {"text": "@cleo orchestrator max"})
+    await call("POST", f"/v1/threads/{tid}/messages", {"text": "@cleo orchestrator turn"})
     await settle(tid)
     _, got7 = await call("GET", f"/v1/threads/{tid}")
     cleo_reply4 = [m for m in got7["messages"] if m["author"] == "cleo"][-1]
-    check("Antigravity Orchestrator accepts separate effort max and runs with it",
-          (code_orch, cleo_orch["model"], cleo_orch["effort"],
+    check("Antigravity Orchestrator refuses effort and runs with effort=None",
+          (code_orch_bad, code_orch, cleo_orch["model"], cleo_orch["effort"],
+           broker.start_calls[-1]["model"], broker.start_calls[-1]["effort"],
            cleo_reply4.get("model"), cleo_reply4.get("effort")),
-          (200, "gemini-pro-orchestrator-neon", "max",
-           "gemini-pro-orchestrator-neon", "max"))
+          (400, 200, "gemini-pro-orchestrator-neon", None,
+           "gemini-pro-orchestrator-neon", None,
+           "gemini-pro-orchestrator-neon", None))
 
     # Antigravity Claude variants behave identically (low/medium/high; xhigh refused)
     code_ac, r_ac = await call("PATCH", f"/v1/threads/{tid}", {

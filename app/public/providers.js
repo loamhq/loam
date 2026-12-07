@@ -302,6 +302,7 @@ export function effortsOf(provider, model = null) {
     const catalog = antigravityGroups(provider)
     const group = catalog?.byConcrete.get(model) ?? catalog?.byBase.get(model)
     if (group?.isVariant) return choicesOf(group.efforts)
+    if (group && !group.isVariant) return []
     if (!group) {
       const parsed = parseModelEffort(model)
       if (parsed.encoded) return choicesOf([parsed.level])
@@ -335,7 +336,7 @@ export function splitTurnModelAndEffort(provider, modelId, recordedEffort = null
     modelName = listed ? stripEffortTag(listed) : (modelLabel(provider, modelId).name ?? rawName)
   }
   const entry = modelEntry(provider, modelId)
-  const explicitlyNoEffort = provider?.id !== 'antigravity'
+  const explicitlyNoEffort = !isAgyVariant
     && entry && Array.isArray(entry.efforts) && entry.efforts.length === 0
   let effort = null
   if (!explicitlyNoEffort) {

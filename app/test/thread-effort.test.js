@@ -43,9 +43,9 @@ const PROVIDERS = [
       { id: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)', efforts: ['low', 'medium', 'high', 'xhigh'] },
       { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', efforts: ['low', 'medium', 'high', 'xhigh'] },
       { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)', efforts: ['low', 'medium', 'high', 'xhigh'] },
-      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: [] },
+      { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: [] },
+      { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)', efforts: [] },
       { id: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)', efforts: ['low', 'medium', 'high'] },
       { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', efforts: ['low', 'medium', 'high'] },
       { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)', efforts: ['low', 'medium', 'high'] },
@@ -86,7 +86,7 @@ test('generic parsing, deduplication, and variant resolution for Antigravity mod
   assert.deepEqual(effortsOf(agy, 'gemini-4-neon').map((e) => e.id), ['low', 'medium', 'high', 'xhigh'])
   assert.deepEqual(effortsOf(agy, 'gemini-4-carbon-medium').map((e) => e.id), ['low', 'medium', 'high'])
   assert.deepEqual(effortsOf(agy, 'claude-opus-5-5-low').map((e) => e.id), ['low', 'medium', 'high'])
-  assert.deepEqual(effortsOf(agy, 'gemini-pro-orchestrator-neon').map((e) => e.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(effortsOf(agy, 'gemini-pro-orchestrator-neon'), [])
 
   // Works even on an older broker catalog that still sends efforts: [] on variant entries
   const legacyAgy = {
@@ -145,10 +145,10 @@ test('composerModel formats Gemini base model and thinking level separately just
     composerModel({ persona: 'cleo', engine: 'antigravity', model: null, default_model: 'gemini-4-neon-high', effort: 'xhigh', default_effort: null }, [], PROVIDERS),
     { name: 'Gemini 4 Neon · xhigh', title: null, effort: 'xhigh' },
   )
-  // Gemini Orchestrator supports separate efforts
+  // Gemini Orchestrator is level-less and omits effort even if one was left over
   assert.deepEqual(
     composerModel({ persona: 'orch', engine: 'antigravity', model: 'gemini-pro-orchestrator-neon', effort: 'xhigh' }, [], PROVIDERS),
-    { name: 'Orchestrator (Neon) · xhigh', title: null, effort: 'xhigh' },
+    { name: 'Orchestrator (Neon)', title: null },
   )
   assert.deepEqual(
     composerModel({ persona: 'orch', engine: 'antigravity', model: 'gemini-pro-orchestrator-neon', effort: null }, [], PROVIDERS),

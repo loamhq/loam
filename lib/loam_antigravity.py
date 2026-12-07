@@ -293,6 +293,13 @@ def _variant_map(base_id: str, models: list[dict]) -> dict[str, str]:
     return variants
 
 
+def _has_model(model_id: str, models: list[dict]) -> bool:
+    for row in models or ():
+        if isinstance(row, dict) and row.get("id") == model_id:
+            return True
+    return False
+
+
 def variant_efforts(model: str | None, models: list[dict] | None = None) -> list[str] | None:
     """For a level-encoded Antigravity model (concrete variant ID or base ID),
     return its catalog thinking levels in ascending order. Return ``None`` when
@@ -315,6 +322,9 @@ def efforts_for(model: str | None = None, models: list[dict] | None = None) -> l
         levels = variant_efforts(model, models)
         if levels is not None:
             return levels
+        catalog = known_models() if models is None else models
+        if _has_model(model.strip(), catalog):
+            return []
     return list(EFFORTS)
 
 
@@ -324,7 +334,9 @@ def resolve_variant(model: str | None, effort: str | None = None,
 
     Level-encoded variant models resolve to their concrete variant ID with
     ``cli_effort=None`` (so ``agy`` never receives a conflicting ``--effort``).
-    Non-variant models (e.g. Orchestrator) pass through unchanged.
+    Level-less concrete catalog models (e.g. Orchestrator) return
+    ``(model, None)`` because ``agy`` refuses ``--effort`` for them. Bare
+    family IDs without a loaded catalog pass through with ``effort`` intact.
     """
     if not isinstance(model, str) or not model.strip():
         return model, effort
@@ -346,6 +358,8 @@ def resolve_variant(model: str | None, effort: str | None = None,
         if "medium" in variants:
             return variants["medium"], None
         return next(iter(variants.values())), None
+    if _has_model(clean, catalog):
+        return clean, None
     return clean, effort
 
 
