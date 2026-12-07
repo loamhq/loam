@@ -286,31 +286,51 @@ try:
     (plugin / "PLUGIN.md").write_text("---\nid: dusk\nname: Dusk\nversion: 1.0.0\napi: 0\n"
                                       "kind: [theme]\nauthor: Sam\n---\nA warm dark theme.\n")
     (plugin / "theme.css").write_text(":root { --paper: #222; }\n")
-    shared = mk.share("dusk", "sam/loam-dusk")
-    check("share answers the link to install it by", shared["link"],
-          "https://github.com/sam/loam-dusk/tree/v1.0.0/dusk")
-    bare = hub / "sam" / "loam-dusk.git"
-    listed = subprocess.run(["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "v1.0.0"],
-                            capture_output=True, text=True).stdout.split()
-    check("the tag holds the plugin's folder by its id", listed, ["dusk/PLUGIN.md", "dusk/theme.css"])
-    check("and the link parses as an install link",
-          loam_plugins.parse_source({"url": shared["link"]}),
-          {"repo": "sam/loam-dusk", "ref": "v1.0.0", "path": "dusk"})
-    check("retrying the identical share resumes the existing tag", mk.share("dusk", "sam/loam-dusk")["commit"],
-          shared["commit"])
-    (plugin / "theme.css").write_text(":root { --paper: #333; }\n")
-    for args, why in ((("dusk", "sam/loam-dusk"), "already has the tag v1.0.0"),
-                      (("ghost", "sam/loam-dusk"), "no plugin 'ghost'"),
-                      (("dusk", "not a repo"), "is not a repository"),
-                      (("dusk", "sam/missing"), "could not be read")):
-        try:
-            mk.share(*args)
-            check(f"share refuses: {why}", "no error", why)
-        except mk.ShareError as exc:
-            check(f"share refuses: {why}", why in str(exc), True)
-    (plugin / "PLUGIN.md").write_text((plugin / "PLUGIN.md").read_text().replace("1.0.0", "1.1.0"))
-    check("a new version is a new tag beside the old",
-          mk.share("dusk", "sam/loam-dusk")["tag"], "v1.1.0")
+    try:
+        mk.share("dusk", "sam/loam-dusk")
+        check("share refuses without a connected GitHub identity", "no error", "commit identity")
+    except mk.ShareError as exc:
+        check("share refuses without a connected GitHub identity",
+              "commit identity" in str(exc) and "Settings › Connections › GitHub" in str(exc), True)
+    sam_ident = {"source": "github", "login": "sam", "name": "Sam Example",
+                 "email": "5150+sam@users.noreply.github.com"}
+    with patch.object(mk, "_share_identity", return_value=sam_ident):
+        shared = mk.share("dusk", "sam/loam-dusk")
+        check("share answers the link to install it by", shared["link"],
+              "https://github.com/sam/loam-dusk/tree/v1.0.0/dusk")
+        bare = hub / "sam" / "loam-dusk.git"
+        commit_who = subprocess.run(
+            ["git", "-C", str(bare), "log", "-1", "--format=%an <%ae> | %cn <%ce>", "v1.0.0"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        check("share commit carries resolved identity over ambient GIT_AUTHOR_*",
+              commit_who,
+              "Sam Example <5150+sam@users.noreply.github.com> | Sam Example <5150+sam@users.noreply.github.com>")
+        tagger_who = subprocess.run(
+            ["git", "-C", str(bare), "for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/v1.0.0"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        check("share annotated tag carries resolved identity",
+              tagger_who, "Sam Example <5150+sam@users.noreply.github.com>")
+        listed = subprocess.run(["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "v1.0.0"],
+                                capture_output=True, text=True).stdout.split()
+        check("the tag holds the plugin's folder by its id", listed, ["dusk/PLUGIN.md", "dusk/theme.css"])
+        check("and the link parses as an install link",
+              loam_plugins.parse_source({"url": shared["link"]}),
+              {"repo": "sam/loam-dusk", "ref": "v1.0.0", "path": "dusk"})
+        check("retrying the identical share resumes the existing tag", mk.share("dusk", "sam/loam-dusk")["commit"],
+              shared["commit"])
+        (plugin / "theme.css").write_text(":root { --paper: #333; }\n")
+        for args, why in ((("dusk", "sam/loam-dusk"), "already has the tag v1.0.0"),
+                          (("ghost", "sam/loam-dusk"), "no plugin 'ghost'"),
+                          (("dusk", "not a repo"), "is not a repository"),
+                          (("dusk", "sam/missing"), "could not be read")):
+            try:
+                mk.share(*args)
+                check(f"share refuses: {why}", "no error", why)
+            except mk.ShareError as exc:
+                check(f"share refuses: {why}", why in str(exc), True)
+        (plugin / "PLUGIN.md").write_text((plugin / "PLUGIN.md").read_text().replace("1.0.0", "1.1.0"))
+        check("a new version is a new tag beside the old",
+              mk.share("dusk", "sam/loam-dusk")["tag"], "v1.1.0")
     os.environ.pop("LOAM_SHARE_GIT_BASE")
 
     # Listing detail

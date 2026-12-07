@@ -124,6 +124,20 @@ def make_api(token: str):
     return call
 
 
+def _commit_identity(api) -> dict[str, str]:
+    """Resolve ``{"name", "email"}`` from the token's own ``GET /user``.
+    Raises ``PinSyncError`` if the identity cannot be established."""
+    import loam_git_identity as git_id  # noqa: PLC0415
+
+    _, user = api("GET", "/user")
+    try:
+        ident = git_id.from_github(user)
+    except git_id.IdentityError as exc:
+        raise PinSyncError(
+            f"could not establish GitHub commit identity from /user: {exc}") from None
+    return {"name": ident["name"], "email": ident["email"]}
+
+
 def _latest_checks(check_runs: list[dict]) -> dict[str, dict]:
     """Map check name -> most recent run dict (highest id)."""
     by_name: dict[str, dict] = {}
@@ -241,6 +255,8 @@ def sync_pin(tag: str, sha: str, *,
                            f"{', '.join(required_checks)}, and merge on pass"),
             }
 
+        ident = _commit_identity(api)
+
         _, main_ref = api("GET", f"/repos/{marketplace}/git/ref/heads/main")
         main_sha = main_ref["object"]["sha"]
 
@@ -257,8 +273,8 @@ def sync_pin(tag: str, sha: str, *,
             "content": base64.b64encode(new_text.encode("utf-8")).decode("ascii"),
             "sha": cfg_file["sha"],
             "branch": branch,
-            "committer": {"name": "loam-marketplace", "email": "marketplace@users.noreply.github.com"},
-            "author": {"name": "loam-marketplace", "email": "marketplace@users.noreply.github.com"},
+            "committer": dict(ident),
+            "author": dict(ident),
         })
         pr_head_sha = put_res["commit"]["sha"]
 

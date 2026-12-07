@@ -37,22 +37,31 @@ def check(label: str, got, want) -> None:
 class FakeGitHub:
     """In-memory mock of the GitHub REST endpoints used by sync_pin."""
 
-    def __init__(self, initial_cfg: dict, check_sequences: list[list[dict]]):
+    def __init__(self, initial_cfg: dict, check_sequences: list[list[dict]], *,
+                 user: dict | None = None, user_error: str | None = None):
         self.cfg = initial_cfg
         self.cfg_sha = "f" * 40
         self.main_sha = "1" * 40
+        self.user = ({"id": 1815, "login": "ada", "name": "Ada Lovelace"}
+                     if user is None else user)
+        self.user_error = user_error
         self.branches: dict[str, str] = {"main": self.main_sha}
         self.prs: list[dict] = []
         self.comments: list[tuple[int, str]] = []
         self.merged: list[tuple[int, dict]] = []
         self.deleted_branches: list[str] = []
         self.written_configs: list[dict] = []
+        self.written_bodies: list[dict] = []
         self.check_sequences = list(check_sequences)
         self.check_poll = 0
         self.calls: list[tuple[str, str]] = []
 
     def __call__(self, method: str, path: str, body=None, ok=(200, 201, 204)):
         self.calls.append((method, path))
+        if method == "GET" and path == "/user":
+            if self.user_error:
+                raise pin.PinSyncError(self.user_error)
+            return 200, dict(self.user)
         if method == "GET" and path.endswith(f"/contents/{pin.CONFIG_PATH}?ref=main"):
             encoded = base64.b64encode(json.dumps(self.cfg).encode()).decode()
             return 200, {"content": encoded, "sha": self.cfg_sha}
@@ -76,6 +85,7 @@ class FakeGitHub:
         if method == "PUT" and path.endswith(f"/contents/{pin.CONFIG_PATH}"):
             written = json.loads(base64.b64decode(body["content"]).decode())
             self.written_configs.append(written)
+            self.written_bodies.append(dict(body))
             head = "9" * 40
             self.branches[body["branch"]] = head
             return 200, {"commit": {"sha": head}}
@@ -155,6 +165,36 @@ try:
            fg_ok.deleted_branches, fg_ok.written_configs[0]["loam"]),
           ("updated", 42, 1, "9" * 40, ["loam-pin/0.2.29"],
            {"repo": "loamhq/loam", "version": "0.2.29", "commit": NEW_SHA}))
+    want_id = {"name": "Ada Lovelace", "email": "1815+ada@users.noreply.github.com"}
+    check("pin commit carries connected /user author and committer",
+          (fg_ok.written_bodies[0]["author"], fg_ok.written_bodies[0]["committer"]),
+          (want_id, want_id))
+
+    # -- blank profile name falls back to login; missing/failing /user refuses ------
+    fg_login = FakeGitHub(BASE_CFG, [
+        [{"id": 1, "name": "test", "status": "completed", "conclusion": "success", "html_url": "https://gh/1"},
+         {"id": 2, "name": "proof", "status": "completed", "conclusion": "success", "html_url": "https://gh/2"}],
+    ], user={"id": 99, "login": "sam", "name": ""})
+    ok_login = pin.sync_pin("0.2.29", NEW_SHA, api=fg_login, poll_interval=0.0)
+    check("pin commit uses login when profile name is empty",
+          (ok_login["state"], fg_login.written_bodies[0]["author"], fg_login.written_bodies[0]["committer"]),
+          ("updated",
+           {"name": "sam", "email": "99+sam@users.noreply.github.com"},
+           {"name": "sam", "email": "99+sam@users.noreply.github.com"}))
+
+    fg_no_id = FakeGitHub(BASE_CFG, [], user={"login": "ada"})
+    res_no_id = pin.sync_pin("0.2.29", NEW_SHA, api=fg_no_id, poll_interval=0.0)
+    check("missing /user id refuses before creating branch or committing",
+          (res_no_id["state"], "commit identity" in res_no_id["detail"],
+           list(fg_no_id.branches), fg_no_id.written_bodies, fg_no_id.prs),
+          ("failed", True, ["main"], [], []))
+
+    fg_err = FakeGitHub(BASE_CFG, [], user_error="GitHub GET /user failed (403): Resource not accessible")
+    res_err = pin.sync_pin("0.2.29", NEW_SHA, api=fg_err, poll_interval=0.0)
+    check("failing /user refuses before creating branch or committing",
+          (res_err["state"], "403" in res_err["detail"],
+           list(fg_err.branches), fg_err.written_bodies, fg_err.prs),
+          ("failed", True, ["main"], [], []))
     check("release_section reports moved pin cleanly",
           "Market reviewer pin moved to `0.2.29`" in wt.release_section({
               "tag": "0.2.29", "state": "pushed", "sha": NEW_SHA,
