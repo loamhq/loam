@@ -566,13 +566,17 @@ engineer changes Loam's own code and GitHub is connected, `loam report pr`
 prepares that single change on a clean branch from the running release (holding
 if anything personal appears inside a commit message, path or added line, and
 leaving commits unsigned until approved) and renders it in the same two-line
-ready card (` ```card report=<ID> topic=<TOPIC> `) with full description, full
-diff, removal list, fork notice, and the `Signed-off-by:` line (DCO 1.1) added
-only when the owner taps **Send** (fast-forward updates use `Updates #N`
+ready card (` ```card report=<ID> topic=<TOPIC> `) in plain language (**Offer
+to Loam's makers**, rendered description, changed files, removal list, and a
+plain-language agreement whose **Details** disclosure shows the repository,
+copy/branch, exact `Signed-off-by:` line, `DCO 1.1` and `AGPL-3.0-only`, added
+only when the owner taps **Send**; fast-forward updates use `Updates #N`
 through a fresh card). Where GitHub does not allow a personal GitHub App to
 call `POST /pulls` on `loamhq/loam`, the signed-off branch is pushed to the
-owner's fork and the card opens GitHub's prefilled compare page, then finds and
-follows the pull request automatically. Without GitHub connected, the card
+owner's fork and the card shows **One more step on GitHub** (**Finish on
+GitHub**), then finds the opened pull request automatically when the owner
+returns to Loam and switches to **Sent to Loam's makers** (**See it on
+GitHub**). Without GitHub connected, the card
 offers **Connect GitHub** and `loam report bug --patch` via the relay still
 works (`loam-filing-a-bug-or-feature`).
 

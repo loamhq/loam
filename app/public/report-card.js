@@ -5,12 +5,28 @@
 // same `.thread-card` surface and "Leaves Loam" chrome as inline cards, and
 // opens real clickable GitHub links without iframe popup restrictions.
 import { h, kept } from './ui.js'
+import { markdown } from './markdown.js'
 
 const KIND_LABELS = {
   bug: 'Bug',
   feature: 'Feature',
   idea: 'Idea',
   pr: 'Pull request',
+}
+
+function signerName(report) {
+  const name = String(report?.identity?.name || '').trim()
+  if (name) return name
+  const m = /^Signed-off-by:\s+(.+?)\s+<[^>]+>\s*$/i.exec(String(report?.signoff || '').trim())
+  if (m) return m[1].trim()
+  return report?.account ? `@${report.account}` : ''
+}
+
+function renderMarkdownNode(mdText, expanded) {
+  const nodes = markdown(String(mdText ?? ''), { onLink: false })
+  return h('div', {
+    class: `report-card-body report-card-md${expanded ? ' is-expanded' : ''}`,
+  }, ...nodes)
 }
 
 function safeGithubUrl(raw) {
@@ -128,6 +144,7 @@ export function createReportCardWidget({
     'data-report-id': reportId,
   })
   const popId = `loam-rc-pop-${++popSerial}`
+  const detailsId = `loam-rc-det-${popSerial}`
   const rec = {
     api,
     basePath,
@@ -142,12 +159,14 @@ export function createReportCardWidget({
     loaded: false,
     loadError: '',
     busy: '',
+    autoDiscovering: false,
     error: '',
     discoverNote: '',
     forkUrl: '',
     fallbackGithub: false,
     errorCode: '',
     popOpen: false,
+    detailsOpen: false,
     expanded: false,
     diffExpanded: false,
     sentExpanded: false,
@@ -156,6 +175,11 @@ export function createReportCardWidget({
     overflows: false,
     diffOverflows: false,
     enteredOpen: false,
+    awaitingReturn: false,
+    returnWatchOn: false,
+    lastAutoCheckAt: 0,
+    retryTimer: null,
+    didLoadAutoCheck: false,
     destroyed: false,
     fetchSerial: 0,
   }
@@ -172,6 +196,34 @@ export function createReportCardWidget({
     if (rec.data?.state === 'open') return 'open'
     if (rec.loadError) return 'load-error'
     return 'loading'
+  }
+
+  function onReturnFromTab() {
+    if (rec.destroyed || effectiveOutcome() !== 'pushed') return
+    if (globalThis.document?.visibilityState === 'hidden') return
+    const now = Date.now()
+    const minGap = rec.awaitingReturn ? 1000 : 4000
+    if (now - rec.lastAutoCheckAt < minGap) return
+    doDiscover({ auto: true })
+  }
+
+  function syncReturnWatch(shouldWatch) {
+    const want = Boolean(shouldWatch) && !rec.destroyed
+    if (want === rec.returnWatchOn) return
+    rec.returnWatchOn = want
+    const doc = globalThis.document
+    const win = globalThis.window
+    if (want) {
+      doc?.addEventListener?.('visibilitychange', onReturnFromTab)
+      win?.addEventListener?.('focus', onReturnFromTab)
+      win?.addEventListener?.('pageshow', onReturnFromTab)
+    } else {
+      doc?.removeEventListener?.('visibilitychange', onReturnFromTab)
+      win?.removeEventListener?.('focus', onReturnFromTab)
+      win?.removeEventListener?.('pageshow', onReturnFromTab)
+      clearTimeout(rec.retryTimer)
+      rec.retryTimer = null
+    }
   }
 
   async function loadDraft({ force = false } = {}) {
@@ -192,6 +244,10 @@ export function createReportCardWidget({
       rec.loaded = true
       rec.loading = false
       render()
+      if (effectiveOutcome() === 'pushed' && !rec.didLoadAutoCheck) {
+        rec.didLoadAutoCheck = true
+        doDiscover({ auto: true })
+      }
     } catch (err) {
       if (rec.destroyed || seq !== rec.fetchSerial) return
       rec.loading = false
@@ -286,18 +342,31 @@ export function createReportCardWidget({
     }
   }
 
-  async function doDiscover() {
-    if (rec.busy || !rec.api || !rec.basePath) return
-    rec.busy = 'discover'
-    rec.error = ''
-    rec.discoverNote = ''
-    render()
+  async function doDiscover({ auto = false } = {}) {
+    if (rec.destroyed || rec.busy || rec.autoDiscovering || !rec.api || !rec.basePath) return
+    if (effectiveOutcome() !== 'pushed') return
+    const wasAwaiting = rec.awaitingReturn
+    if (auto) {
+      rec.autoDiscovering = true
+      rec.lastAutoCheckAt = Date.now()
+    } else {
+      rec.busy = 'discover'
+      rec.error = ''
+      rec.discoverNote = ''
+      render()
+    }
     try {
       const res = await rec.api('POST', `${rec.basePath}/report`, { action: 'discover' })
       if (rec.destroyed) return
-      rec.busy = ''
+      if (auto) rec.autoDiscovering = false
+      else rec.busy = ''
       rec.data = { ...(rec.data || {}), ...res }
       if (res?.found && res?.state === 'sent') {
+        rec.awaitingReturn = false
+        rec.discoverNote = ''
+        rec.error = ''
+        clearTimeout(rec.retryTimer)
+        rec.retryTimer = null
         rec.state = res?.card_state || {
           status: 'answered',
           kind: 'report_sent',
@@ -313,14 +382,31 @@ export function createReportCardWidget({
         rec.onStateChange?.({ cardId, state: rec.state, response: res })
         return
       }
-      rec.discoverNote = res?.message || 'No pull request found for that branch yet — press Create pull request on GitHub, then check again.'
-      render()
+      if (auto) {
+        if (wasAwaiting) {
+          rec.awaitingReturn = false
+          clearTimeout(rec.retryTimer)
+          rec.retryTimer = setTimeout(() => {
+            rec.retryTimer = null
+            if (!rec.destroyed && effectiveOutcome() === 'pushed' && globalThis.document?.visibilityState !== 'hidden') {
+              doDiscover({ auto: true })
+            }
+          }, 3000)
+        }
+      } else {
+        rec.discoverNote = 'Not on GitHub yet — press the button on the GitHub page, then come back here.'
+        render()
+      }
     } catch (err) {
       if (rec.destroyed) return
-      rec.busy = ''
-      const body = err?.body && typeof err.body === 'object' ? err.body : null
-      rec.error = body?.error || err?.message || 'Could not check GitHub right now. Try again.'
-      render()
+      if (auto) {
+        rec.autoDiscovering = false
+      } else {
+        rec.busy = ''
+        const body = err?.body && typeof err.body === 'object' ? err.body : null
+        rec.error = body?.error || err?.message || 'Could not check GitHub right now. Try again.'
+        render()
+      }
     }
   }
 
@@ -401,8 +487,69 @@ export function createReportCardWidget({
         : null)
   }
 
+  function buildPrDetailsNode({
+    repoName,
+    baseBranch = 'main',
+    baseLabel = '',
+    updatesPr = null,
+    issueNum = null,
+    forkRepo = '',
+    headBranch = '',
+    signoffLine = '',
+    signoffNote = '',
+    standalone = false,
+  }) {
+    const destText = issueNum
+      ? `${repoName}#${issueNum}${baseBranch ? ` · ${baseBranch}` : ''}`
+      : (updatesPr
+          ? `${repoName}#${updatesPr} · ${baseBranch}`
+          : [repoName, baseBranch, baseLabel ? `from ${baseLabel}` : ''].filter(Boolean).join(' · '))
+    const copyTextVal = [forkRepo, headBranch].filter(Boolean).join(' · ')
+    const rows = [
+      h('div', { class: 'report-card-dl-row' },
+        h('dt', { text: 'Repository' }),
+        h('dd', { text: destText })),
+    ]
+    if (copyTextVal) {
+      rows.push(
+        h('div', { class: 'report-card-dl-row' },
+          h('dt', { text: 'Your copy' }),
+          h('dd', { text: copyTextVal })),
+      )
+    }
+    if (signoffLine) {
+      rows.push(
+        h('div', { class: 'report-card-dl-row' },
+          h('dt', { text: 'Sign-off line' }),
+          h('dd', { class: 'report-card-dl-mono' },
+            h('span', { text: signoffLine }),
+            h('button', {
+              class: 'report-card-copy',
+              type: 'button',
+              text: rec.copiedKey === 'signoff' ? 'Copied' : 'Copy',
+              onclick: (e) => { e.stopPropagation(); copyText(signoffLine, 'signoff') },
+            }))),
+      )
+    }
+    rows.push(
+      h('div', { class: 'report-card-dl-row' },
+        h('dt', { text: 'Certificate & licence' }),
+        h('dd', {},
+          h('span', { text: 'DCO 1.1 · AGPL-3.0-only' }),
+          h('p', {
+            class: 'report-card-dl-note',
+            text: signoffNote || 'Signing off certifies under DCO 1.1 that you have the right to submit this change under Loam’s licence (AGPL-3.0-only).',
+          }))),
+    )
+    return h('div', {
+      class: `report-card-details${standalone ? ' is-standalone' : ''}`,
+      id: standalone ? undefined : detailsId,
+    }, h('dl', { class: 'report-card-dl' }, ...rows))
+  }
+
   function render() {
     const mode = effectiveOutcome()
+    syncReturnWatch(mode === 'pushed')
     root.dataset.cardState = mode
     root.className = 'thread-card-wrap report-card-wrap'
 
@@ -430,13 +577,16 @@ export function createReportCardWidget({
     if (mode === 'pushed') {
       const report = rec.data?.report || null
       const repoName = rec.data?.repo || report?.repo || 'loamhq/loam'
+      const baseBranch = report?.base_branch || 'main'
+      const baseLabel = report?.base_label || ''
       const forkRepo = rec.data?.fork_repo || report?.fork_repo || ''
       const headBranch = rec.data?.head_branch || report?.head_branch || ''
       const compareUrl = safeGithubUrl(rec.data?.compare_url || '')
       const compareFits = rec.data?.compare_fits !== false
-      const rTitle = report?.title || rec.data?.report_title || title || 'Pull request'
+      const rTitle = report?.title || rec.data?.report_title || title || 'Offer to Loam’s makers'
       const bodyText = typeof report?.body === 'string' ? report.body : ''
       const diffText = typeof report?.diff === 'string' ? report.diff : ''
+      const files = Array.isArray(report?.files) ? report.files : []
       const signoffLine = report?.signoff || ''
       const metaNode = buildContextNode()
       const closeBtn = rec.canClose
@@ -458,95 +608,108 @@ export function createReportCardWidget({
             href: compareUrl,
             target: '_blank',
             rel: 'noopener noreferrer',
-          }, h('span', { text: 'Open pull request on GitHub' }), arrowSvg()),
+            onclick: () => {
+              rec.awaitingReturn = true
+              rec.lastAutoCheckAt = 0
+            },
+          }, h('span', { text: 'Finish on GitHub' }), arrowSvg()),
         )
       }
-      pushedActions.push(
-        h('button', {
-          class: 'report-card-btn',
-          type: 'button',
-          disabled: Boolean(rec.busy),
-          text: rec.busy === 'discover' ? 'Checking…' : 'Check if opened',
-          onclick: (e) => { e.stopPropagation(); doDiscover() },
-        }),
-      )
       if (!compareFits && bodyText) {
         pushedActions.push(
           h('button', {
             class: 'report-card-copy-link',
             type: 'button',
-            text: rec.copiedKey === 'body' ? 'Copied description' : 'Copy description',
+            text: rec.copiedKey === 'body' ? 'Copied' : 'Copy what it says',
             onclick: (e) => { e.stopPropagation(); copyText(bodyText, 'body') },
           }),
         )
       }
+      const changesLabel = files.length
+        ? `What changes · ${files.length} ${files.length === 1 ? 'file' : 'files'}`
+        : 'What changes'
       const card = h('section', {
         class: 'thread-card report-card is-pushed',
         role: 'status',
-        'aria-label': `Pushed pull request branch: ${rTitle}`,
+        'aria-label': `One more step on GitHub: ${rTitle}`,
       },
         h('div', { class: 'thread-card-head' },
           h('div', { class: 'thread-card-head-left' }, metaNode, outTag),
           closeBtn),
         h('div', { class: 'report-card-sent-inner flush-top' },
           h('div', { class: 'report-card-status' },
-            h('span', { class: 'report-card-badge', 'aria-hidden': 'true' }, checkSvg()),
-            h('span', { class: 'report-card-status-text', text: 'Signed off and pushed' }),
-            h('span', { class: 'report-card-kind-sep', text: '· Pull request' })),
+            h('span', { class: 'report-card-badge is-step', 'aria-hidden': 'true' }, arrowSvg()),
+            h('span', { class: 'report-card-status-text', text: 'One more step on GitHub' })),
           h('h3', { class: 'report-card-title is-settled', text: rTitle }),
-          forkRepo
-            ? h('p', {
-                class: 'report-card-meta',
-                text: `${forkRepo} (${headBranch}) → ${repoName}`,
-              })
-            : null,
           h('p', {
             class: 'report-card-hint is-pushed-hint',
             text: compareFits
-              ? `GitHub asks for one click in your browser to open a pull request on ${repoName}. Everything is signed off and pushed — once you submit it there, Loam finds and follows it automatically.`
-              : `GitHub asks for one click in your browser to open a pull request on ${repoName}. The description is too long for a URL — copy it below, paste it on GitHub, and Loam will find and follow the pull request automatically.`,
+              ? 'GitHub asks you to press a button there. Loam takes it from here.'
+              : 'GitHub asks you to press a button there. Copy what it says below to paste it in — Loam takes it from here.',
           }),
           rec.error
             ? h('div', { class: 'report-card-error', role: 'alert', 'data-error-handoff': 'skip', text: rec.error })
             : null,
           rec.discoverNote
-            ? h('p', { class: 'report-card-hint', text: rec.discoverNote })
+            ? h('p', { class: 'report-card-hint is-discover-note', text: rec.discoverNote })
             : null,
           h('div', { class: 'report-card-actions' }, ...pushedActions),
-          (bodyText || diffText)
-            ? h('div', { class: 'report-card-issue-row' },
-                h('button', {
+          h('div', { class: 'report-card-issue-row' },
+            h('button', {
+              class: 'report-card-toggle report-card-check',
+              type: 'button',
+              disabled: Boolean(rec.busy),
+              text: rec.busy === 'discover' ? 'Checking GitHub…' : 'Already pressed it? Check now',
+              onclick: (e) => { e.stopPropagation(); doDiscover({ auto: false }) },
+            }),
+            (bodyText || diffText || signoffLine)
+              ? h('button', {
                   class: 'report-card-toggle',
                   type: 'button',
                   'aria-expanded': String(rec.sentExpanded),
-                  text: rec.sentExpanded ? 'Hide details' : 'Show what was pushed',
+                  text: rec.sentExpanded ? 'Hide details' : 'Details',
                   onclick: (e) => {
                     e.stopPropagation()
                     rec.sentExpanded = !rec.sentExpanded
                     render()
                   },
-                }))
-            : null,
+                })
+              : null),
           rec.sentExpanded && bodyText
             ? h('div', { class: 'report-card-preview is-sent-preview' },
                 h('div', { class: 'report-card-preview-bar' },
-                  h('span', { class: 'report-card-preview-label', text: 'Description' }),
+                  h('span', { class: 'report-card-preview-label', text: 'What it says' }),
                   h('button', {
                     class: 'report-card-copy',
                     type: 'button',
-                    text: rec.copiedKey === 'body' ? 'Copied' : 'Copy text',
+                    text: rec.copiedKey === 'body' ? 'Copied' : 'Copy',
                     onclick: (e) => { e.stopPropagation(); copyText(bodyText, 'body') },
                   })),
-                h('div', { class: 'report-card-body is-expanded', text: bodyText }))
+                renderMarkdownNode(bodyText, true))
             : null,
           rec.sentExpanded && diffText
             ? h('div', { class: 'report-card-preview is-sent-preview is-diff' },
                 h('div', { class: 'report-card-preview-bar' },
-                  h('span', { class: 'report-card-preview-label', text: 'Diff' })),
+                  h('span', { class: 'report-card-preview-label', text: changesLabel }),
+                  h('button', {
+                    class: 'report-card-copy',
+                    type: 'button',
+                    text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy',
+                    onclick: (e) => { e.stopPropagation(); copyText(diffText, 'diff') },
+                  })),
                 renderDiffNode(diffText, true))
             : null,
-          rec.sentExpanded && signoffLine
-            ? h('p', { class: 'report-card-followup report-card-signoff-inline', text: signoffLine })
+          rec.sentExpanded
+            ? buildPrDetailsNode({
+                repoName,
+                baseBranch,
+                baseLabel,
+                forkRepo,
+                headBranch,
+                signoffLine,
+                signoffNote: report?.signoff_note,
+                standalone: true,
+              })
             : null))
       root.replaceChildren(card)
       return
@@ -560,21 +723,25 @@ export function createReportCardWidget({
       const issueUrl = safeGithubUrl(rec.data?.pr_url || rec.data?.issue_url || rec.state?.pr_url || rec.state?.issue_url)
       const repoName = rec.data?.repo || report?.repo || rec.state?.repo || 'loamhq/loam'
       const issueNum = rec.data?.pr_number || rec.data?.issue_number || rec.state?.pr_number || rec.state?.issue_number || null
-      const rTitle = report?.title || rec.data?.report_title || rec.state?.report_title || title || (isPr ? 'Pull request' : 'Report')
-      const rKind = KIND_LABELS[kindCode] || ''
+      const rTitle = report?.title || rec.data?.report_title || rec.state?.report_title || title || (isPr ? 'Offer to Loam’s makers' : 'Report')
+      const rKind = !isPr ? (KIND_LABELS[kindCode] || '') : ''
       const bodyText = typeof report?.body === 'string' ? report.body : ''
       const diffText = isPr && typeof report?.diff === 'string' ? report.diff : ''
+      const files = isPr && Array.isArray(report?.files) ? report.files : []
       const signoffLine = isPr && report?.signoff ? report.signoff : ''
       const replyRes = rec.data?.reply_result || rec.state?.reply || null
       const statusText = isPr
-        ? (isUpdated ? 'Pull request updated' : 'Pull request opened')
+        ? (isUpdated ? 'Update sent to Loam’s makers' : 'Sent to Loam’s makers')
         : 'Sent to Loam’s makers'
       const followupText = isPr
-        ? 'Loam will let you know when a maker replies, asks for a change, merges, or closes it.'
+        ? 'Loam will tell you when they reply.'
         : 'Loam will let you know when a maker replies or a release fixes it.'
+      const changesLabel = files.length
+        ? `What changes · ${files.length} ${files.length === 1 ? 'file' : 'files'}`
+        : 'What changes'
 
       const card = h('section', {
-        class: 'thread-card report-card is-sent',
+        class: `thread-card report-card is-sent${isPr ? ' is-sent-pr' : ''}`,
         role: 'status',
         'aria-label': `${statusText}: ${rTitle}`,
       },
@@ -591,14 +758,15 @@ export function createReportCardWidget({
                   href: issueUrl,
                   target: '_blank',
                   rel: 'noopener noreferrer',
-                }, h('span', { text: issueShortLabel(repoName, issueNum, issueUrl) }), arrowSvg())
+                  title: isPr ? issueShortLabel(repoName, issueNum, issueUrl) : undefined,
+                }, h('span', { text: isPr ? 'See it on GitHub' : issueShortLabel(repoName, issueNum, issueUrl) }), arrowSvg())
               : h('span', { class: 'report-card-meta', text: repoName }),
-            (bodyText || diffText)
+            (bodyText || diffText || (isPr && signoffLine))
               ? h('button', {
                   class: 'report-card-toggle',
                   type: 'button',
                   'aria-expanded': String(rec.sentExpanded),
-                  text: rec.sentExpanded ? 'Hide text' : 'Show what was sent',
+                  text: rec.sentExpanded ? (isPr ? 'Hide details' : 'Hide text') : 'Show what was sent',
                   onclick: (e) => {
                     e.stopPropagation()
                     rec.sentExpanded = !rec.sentExpanded
@@ -609,27 +777,54 @@ export function createReportCardWidget({
           replyRes?.state === 'manual' && replyRes.text
             ? h('div', { class: 'report-card-preview is-sent-preview' },
                 h('div', { class: 'report-card-preview-bar' },
-                  h('span', { class: 'report-card-preview-label', text: 'Reply not posted automatically — copy to GitHub' }),
+                  h('span', { class: 'report-card-preview-label', text: 'Reply to paste on GitHub' }),
                   h('button', {
                     class: 'report-card-copy',
                     type: 'button',
                     text: rec.copiedKey === 'reply' ? 'Copied' : 'Copy reply',
                     onclick: (e) => { e.stopPropagation(); copyText(replyRes.text, 'reply') },
                   })),
-                h('div', { class: 'report-card-body is-expanded', text: replyRes.text }))
+                renderMarkdownNode(replyRes.text, true))
             : null,
           rec.sentExpanded && bodyText
-            ? h('div', { class: 'report-card-preview is-sent-preview' },
-                h('div', { class: 'report-card-body is-expanded', text: bodyText }))
+            ? (isPr
+                ? h('div', { class: 'report-card-preview is-sent-preview' },
+                    h('div', { class: 'report-card-preview-bar' },
+                      h('span', { class: 'report-card-preview-label', text: 'What it says' }),
+                      h('button', {
+                        class: 'report-card-copy',
+                        type: 'button',
+                        text: rec.copiedKey === 'body' ? 'Copied' : 'Copy',
+                        onclick: (e) => { e.stopPropagation(); copyText(bodyText, 'body') },
+                      })),
+                    renderMarkdownNode(bodyText, true))
+                : h('div', { class: 'report-card-preview is-sent-preview' },
+                    h('div', { class: 'report-card-body is-expanded', text: bodyText })))
             : null,
           rec.sentExpanded && diffText
             ? h('div', { class: 'report-card-preview is-sent-preview is-diff' },
                 h('div', { class: 'report-card-preview-bar' },
-                  h('span', { class: 'report-card-preview-label', text: 'Diff' })),
+                  h('span', { class: 'report-card-preview-label', text: changesLabel }),
+                  h('button', {
+                    class: 'report-card-copy',
+                    type: 'button',
+                    text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy',
+                    onclick: (e) => { e.stopPropagation(); copyText(diffText, 'diff') },
+                  })),
                 renderDiffNode(diffText, true))
             : null,
-          rec.sentExpanded && signoffLine
-            ? h('p', { class: 'report-card-followup report-card-signoff-inline', text: signoffLine })
+          rec.sentExpanded && isPr
+            ? buildPrDetailsNode({
+                repoName,
+                baseBranch: report?.base_branch || 'main',
+                baseLabel: report?.base_label || '',
+                issueNum,
+                forkRepo: rec.data?.fork_repo || report?.fork_repo || '',
+                headBranch: rec.data?.head_branch || report?.head_branch || '',
+                signoffLine,
+                signoffNote: report?.signoff_note,
+                standalone: true,
+              })
             : null,
           h('p', {
             class: 'report-card-followup',
@@ -714,11 +909,10 @@ export function createReportCardWidget({
       const canSend = connected && !blocked
       const commits = Array.isArray(report.commits) ? report.commits : []
       const files = Array.isArray(report.files) ? report.files : []
-      const ins = Number(report.insertions || 0)
-      const dels = Number(report.deletions || 0)
       const forkRepo = report.fork_repo || ''
       const headBranch = report.head_branch || ''
       const willFork = Boolean(report.will_create_fork && connected && !updatesPr)
+      const ownerName = signerName(report)
 
       const metaNode = buildContextNode()
       const outBtn = h('button', {
@@ -736,30 +930,30 @@ export function createReportCardWidget({
         class: 'thread-card-pop',
         id: popId,
         role: 'region',
-        'aria-label': 'Where this pull request goes',
+        'aria-label': 'Where this offer goes',
         hidden: !rec.popOpen,
       },
         h('div', { class: 'thread-card-pop-main' },
           ...(connected
             ? [
-                'When you tap Send, Loam signs each commit as ',
-                h('strong', { text: `@${report.account}` }),
-                ' and pushes the exact branch below to ',
-                h('strong', { text: 'github.com' }),
                 updatesPr
-                  ? ` to update ${repoName}#${updatesPr}.`
-                  : ` for a public pull request on ${repoName}.`,
+                  ? 'When you tap Send, this update is sent to '
+                  : 'When you tap Send, this change and description are sent to ',
+                h('strong', { text: 'github.com' }),
+                ' under ',
+                h('strong', { text: `@${report.account}` }),
+                updatesPr
+                  ? ' for your open offer to Loam’s makers.'
+                  : ' for Loam’s makers to review.',
               ]
             : [
-                'Sending a pull request pushes a public branch to ',
+                'Offering this under your name sends it publicly to ',
                 h('strong', { text: 'github.com' }),
-                ' for ',
-                h('strong', { text: repoName }),
-                '. Connect GitHub first.',
+                ' for Loam’s makers to review. Connect GitHub first.',
               ])),
         h('small', {
           text: willFork
-            ? `Creates a public fork of ${repoName} under @${report.account} the first time. Nothing leaves your Loam until you tap Send.`
+            ? `The first time, GitHub makes a public copy of Loam under @${report.account}. Nothing leaves your Loam until you tap Send.`
             : 'Nothing leaves your Loam until you tap Send.',
         }))
       const closeBtn = rec.canClose
@@ -776,25 +970,24 @@ export function createReportCardWidget({
         h('div', { class: 'thread-card-head-left' }, metaNode, outBtn),
         closeBtn)
 
-      const metaParts = [
-        updatesPr ? `${repoName}#${updatesPr} (${baseBranch})` : `${repoName} · ${baseBranch}`,
-        baseLabel && !updatesPr ? `from ${baseLabel}` : '',
-        connected ? `from @${report.account}` : 'GitHub not connected',
-      ].filter(Boolean)
+      const subtitleText = connected
+        ? (updatesPr
+            ? `Updates your offer on GitHub, from your account @${report.account}.`
+            : `Goes to Loam on GitHub, from your account @${report.account}.`)
+        : (nowConnected
+            ? `Goes to Loam on GitHub, from your account @${nowLogin}.`
+            : 'Goes to Loam on GitHub under your name.')
 
-      const descEl = h('div', {
-        class: `report-card-body${rec.expanded ? ' is-expanded' : ''}`,
-        text: report.body || '',
-      })
+      const descEl = renderMarkdownNode(report.body || '', rec.expanded)
       const descWrap = h('div', {
         class: `report-card-preview${rec.expanded ? ' is-expanded' : ''}${rec.overflows && !rec.expanded ? ' has-overflow' : ''}`,
       },
         h('div', { class: 'report-card-preview-bar' },
-          h('span', { class: 'report-card-preview-label', text: 'Exact description to be sent' }),
+          h('span', { class: 'report-card-preview-label', text: 'What it says' }),
           h('button', {
             class: 'report-card-copy',
             type: 'button',
-            text: rec.copiedKey === 'body' ? 'Copied' : 'Copy text',
+            text: rec.copiedKey === 'body' ? 'Copied' : 'Copy',
             onclick: (e) => { e.stopPropagation(); copyText(report.body || '', 'body') },
           })),
         h('div', { class: 'report-card-body-clip' }, descEl),
@@ -803,7 +996,7 @@ export function createReportCardWidget({
           type: 'button',
           hidden: !rec.overflows && !rec.expanded,
           'aria-expanded': String(rec.expanded),
-          text: rec.expanded ? 'Show less' : 'Show full description',
+          text: rec.expanded ? 'Show less' : 'Show all',
           onclick: (e) => {
             e.stopPropagation()
             rec.expanded = !rec.expanded
@@ -818,7 +1011,7 @@ export function createReportCardWidget({
               h('span', { class: 'report-card-commit-subj', text: c.subject || c.sha || '' }))))
         : null
 
-      const diffLabel = `Exact diff to be pushed · ${files.length} ${files.length === 1 ? 'file' : 'files'} (+${ins} −${dels})`
+      const diffLabel = `What changes · ${files.length} ${files.length === 1 ? 'file' : 'files'}`
       const diffEl = renderDiffNode(report.diff || '', rec.diffExpanded)
       const diffWrap = h('div', {
         class: `report-card-preview is-diff${rec.diffExpanded ? ' is-expanded' : ''}${rec.diffOverflows && !rec.diffExpanded ? ' has-overflow' : ''}`,
@@ -828,7 +1021,7 @@ export function createReportCardWidget({
           h('button', {
             class: 'report-card-copy',
             type: 'button',
-            text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy diff',
+            text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy',
             onclick: (e) => { e.stopPropagation(); copyText(report.diff || '', 'diff') },
           })),
         commitSummary,
@@ -838,7 +1031,7 @@ export function createReportCardWidget({
           type: 'button',
           hidden: !rec.diffOverflows && !rec.diffExpanded,
           'aria-expanded': String(rec.diffExpanded),
-          text: rec.diffExpanded ? 'Show less' : 'Show full diff',
+          text: rec.diffExpanded ? 'Show less' : 'Show all',
           onclick: (e) => {
             e.stopPropagation()
             rec.diffExpanded = !rec.diffExpanded
@@ -849,45 +1042,76 @@ export function createReportCardWidget({
       const replyWrap = report.reply
         ? h('div', { class: 'report-card-preview' },
             h('div', { class: 'report-card-preview-bar' },
-              h('span', { class: 'report-card-preview-label', text: 'Review reply comment' })),
-            h('div', { class: 'report-card-body is-expanded', text: report.reply }))
+              h('span', { class: 'report-card-preview-label', text: 'Reply to the makers' }),
+              h('button', {
+                class: 'report-card-copy',
+                type: 'button',
+                text: rec.copiedKey === 'reply' ? 'Copied' : 'Copy',
+                onclick: (e) => { e.stopPropagation(); copyText(report.reply || '', 'reply') },
+              })),
+            renderMarkdownNode(report.reply, true))
         : null
 
-      const forkNote = connected
+      const firstTimeNote = willFork
         ? h('p', {
             class: 'report-card-fork-note',
-            text: willFork
-              ? `Creates a public fork ${forkRepo} under @${report.account} the first time (${headBranch}).`
-              : (updatesPr
-                  ? `Fast-forwards ${forkRepo} (${headBranch}) on pull request #${updatesPr}.`
-                  : `Pushes branch ${headBranch} to ${forkRepo}.`),
+            text: 'The first time, GitHub makes a public copy of Loam under your account. That is how GitHub takes contributions.',
           })
         : null
 
-      const signoffNode = connected
-        ? h('div', { class: 'report-card-signoff' },
-            h('div', { class: 'report-card-signoff-label', text: 'Sign-off added when you tap Send (not yet on the branch)' }),
-            h('div', { class: 'report-card-signoff-line', text: report.signoff }),
+      const detailsToggle = h('button', {
+        class: 'report-card-details-toggle',
+        type: 'button',
+        'aria-expanded': String(rec.detailsOpen),
+        'aria-controls': detailsId,
+        text: rec.detailsOpen ? 'Hide details' : 'Details',
+        onclick: (e) => {
+          e.stopPropagation()
+          rec.detailsOpen = !rec.detailsOpen
+          render()
+        },
+      })
+      const detailsPanel = rec.detailsOpen
+        ? buildPrDetailsNode({
+            repoName,
+            baseBranch,
+            baseLabel,
+            updatesPr,
+            forkRepo,
+            headBranch,
+            signoffLine: connected ? report.signoff : '',
+            signoffNote: report.signoff_note,
+          })
+        : null
+
+      const agreeNode = connected
+        ? h('div', { class: 'report-card-agree' },
+            h('p', { class: 'report-card-agree-text' },
+              'When you tap Send, your name goes on this change: ',
+              h('strong', { text: ownerName }),
+              '. It says the change is yours to share under Loam’s open licence.'),
+            detailsToggle,
+            detailsPanel)
+        : h('div', { class: 'report-card-agree is-disconnected' },
+            h('p', { class: 'report-card-agree-text' },
+              h('strong', {
+                text: nowConnected
+                  ? `GitHub is connected as @${nowLogin}.`
+                  : 'Sending this under your name needs a GitHub account.',
+              })),
             h('p', {
-              class: 'report-card-signoff-note',
-              text: report.signoff_note || 'Signing off certifies under DCO 1.1 that you have the right to submit this change under Loam’s licence (AGPL-3.0-only).',
-            }))
-        : h('div', { class: 'report-card-signoff is-disconnected' },
-            h('div', {
-              class: 'report-card-signoff-label',
-              text: nowConnected ? `GitHub connected as @${nowLogin}` : 'GitHub account needed for a pull request',
-            }),
-            h('p', {
-              class: 'report-card-signoff-note',
+              class: 'report-card-agree-sub',
               text: nowConnected
-                ? 'Ask your agent for a fresh preview so this card locks in your account and sign-off line before sending.'
-                : 'Connect GitHub to push under your name with your sign-off added at Send. Without GitHub, you can still ask your agent to send a scrubbed patch report through the relay.',
-            }))
+                ? 'Ask your agent for a fresh card so your name is included before sending.'
+                : 'Without one, you can still ask your agent to send this fix as a report.',
+            }),
+            detailsToggle,
+            detailsPanel)
 
       const alertText = rec.error
-        || (branchMoved ? (rec.data.branch_moved_reason || 'The prepared branch moved since this preview was saved. Ask your agent for a fresh preview.') : '')
-        || (accountChanged ? 'The connected GitHub account changed since this preview was saved. Ask your agent for a fresh preview.' : '')
-        || (repoChanged ? 'The destination repository changed since this preview was saved. Ask your agent for a fresh preview.' : '')
+        || (branchMoved ? 'This change was edited after this card was made. Ask your agent for a fresh card before sending.' : '')
+        || (accountChanged ? 'Your connected GitHub account changed after this card was made. Ask your agent for a fresh card.' : '')
+        || (repoChanged ? 'The destination changed after this card was made. Ask your agent for a fresh card.' : '')
 
       const actions = []
       if (connected) {
@@ -918,7 +1142,7 @@ export function createReportCardWidget({
               href: rec.forkUrl,
               target: '_blank',
               rel: 'noopener noreferrer',
-            }, h('span', { text: `Fork ${repoName} on GitHub` }), arrowSvg()),
+            }, h('span', { text: 'Create copy on GitHub' }), arrowSvg()),
           )
         }
       } else {
@@ -944,22 +1168,21 @@ export function createReportCardWidget({
         )
       }
 
-      const scrubSuffix = ' Commit messages, paths, and added lines checked.'
       const inner = h('div', { class: 'report-card-inner flush-top' },
         h('p', {
           class: 'report-card-kicker',
-          text: updatesPr ? `Update pull request #${updatesPr}` : 'Pull request to Loam’s makers',
+          text: updatesPr ? 'Update your offer to Loam’s makers' : 'Offer to Loam’s makers',
         }),
-        h('h3', { class: 'report-card-title', text: report.title || 'Untitled pull request' }),
-        h('p', { class: 'report-card-meta', text: metaParts.join(' · ') }),
-        forkNote,
+        h('h3', { class: 'report-card-title', text: report.title || 'Untitled offer' }),
+        h('p', { class: 'report-card-meta', text: subtitleText }),
+        firstTimeNote,
         descWrap,
         replyWrap,
         diffWrap,
         h('p', { class: 'report-card-scrub' },
           h('span', { class: 'report-card-dot', 'aria-hidden': 'true', text: '●' }),
-          h('span', { text: `${formatRemoved(report.removed)}${scrubSuffix}` })),
-        signoffNode,
+          h('span', { text: formatRemoved(report.removed) })),
+        agreeNode,
         alertText
           ? h('div', { class: 'report-card-error', role: 'alert', 'data-error-handoff': 'skip', text: alertText })
           : null,
@@ -969,7 +1192,7 @@ export function createReportCardWidget({
       rec.enteredOpen = true
       const card = h('section', {
         class: `thread-card report-card report-card-pr${animateIn ? ' thread-card-ready' : ''}`,
-        'aria-label': `Send pull request: ${report.title || 'Pull request to Loam’s makers'}`,
+        'aria-label': `Offer to Loam’s makers: ${report.title || 'Untitled offer'}`,
       }, headNode, popNode, inner)
 
       root.replaceChildren(card)
@@ -1211,7 +1434,9 @@ export function createReportCardWidget({
     },
     destroy() {
       rec.destroyed = true
+      syncReturnWatch(false)
       clearTimeout(rec.copyTimer)
+      clearTimeout(rec.retryTimer)
     },
   }
 }

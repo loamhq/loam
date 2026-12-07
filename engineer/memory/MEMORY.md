@@ -3962,18 +3962,23 @@ listener for immediate notification in an open page.
   account (with `pull_requests: write` + `contents: write`) and **not**
   installed on the upstream repository (`feedback.repo`, default `loamhq/loam`):
   `POST /repos/<owner>/<repo>/forks` (`default_branch_only: true`) returned
-  `202 Accepted` on public `loamhq/loam` (caveat: tested by an owner who was
-  also an admin of the target org; a `403`/`404` returns `code="fork_required"`
+  `202 Accepted` both on `loamhq/loam` and on an unrelated public repository
+  (`octocat/Hello-World`, deleted immediately afterward and verified `404`),
+  proving automatic forking works for an outsider with no org membership (so
+  first-time contributions take one trip to GitHub — the compare page — not
+  two; a `403`/`404` still falls back defensively to `code="fork_required"`
   with a direct `/fork` link), `git push` to the owner's fork succeeded with
   the app's user access token (`rc=0`), and `POST /repos/<owner>/<repo>/pulls`
   returned `403 Resource not accessible by integration` because the app is not
   installed on the target repository. When an installation exists on the target
   org (`_token_for_upstream`), `POST /pulls` returns `201 Created` directly
-  (`state="sent"`); otherwise the card enters `state="pushed"` with a prefilled
+  (`state="sent"`); otherwise the card enters `state="pushed"` (**One more step
+  on GitHub** / **Finish on GitHub**) with a prefilled
   `/compare/<base>...<login>:<branch>?expand=1` link and discovers the opened
   PR unauthenticated via `GET /repos/<repo>/pulls?head=<login>:<branch>&state=all`
-  (either from the card's **Check if opened** button or during nightly
-  `loam report check`). **Staging:** isolated cherry-picked branches live in a
+  automatically when the owner returns to the Loam tab (`visibilitychange` /
+  `focus` / `pageshow` or on reload, with a quiet manual fallback link and
+  nightly `loam report check`). **Staging:** isolated cherry-picked branches live in a
   bare repo at `<state>/reports/prs.git` (`0700`, with an `alternates` file to
   `ROOT/.git/objects` when present) because inside an engineer job's mount
   namespace `ROOT` is read-only and `$LOAM_JOB_TREE` is deleted at job end,
@@ -3991,7 +3996,9 @@ listener for immediate notification in an open page.
   whitespace/brace-only diffs), tracked PR combined patch-ids, and `merge-tree`
   tree equivalence, skips hand-edited merges, and replays only remaining local
   commits via `git merge-tree --write-tree` + `git commit-tree` before
-  atomically updating `HEAD`.
+  atomically updating `HEAD`. Both `merge_conflicts()` and `move_to()` wrap
+  `dissolve_plan()` and fall back to ordinary `git merge` if planning raises,
+  so a git oddity or damaged reports database can never break an update.
 
 
 

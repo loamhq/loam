@@ -1091,6 +1091,41 @@ def main() -> int:
                       and cur5["local_commits"] == 0 and cur5["commit"] == r020_m,
                       repr((rec5.get("outcome"), cur5)))
 
+            # 11f. Forced dissolve_plan exception -> move_to falls back to plain merge
+            u6_dir = tmp / "upd-dissolve-boom"
+            u6_dir.mkdir()
+            u6_orig, u6_dev = init_release_repo(u6_dir, "0.1.0")
+            (u6_dev / "local_only.py").write_text("LOCAL_FEATURE = True\n", encoding="utf-8")
+            git(u6_dev, "add", "local_only.py")
+            git(u6_dev, "commit", "-qm", "Owner local feature")
+            make_release(u6_orig, u6_dir / "rel", "0.2.0", lambda w: (
+                (w / "other.py").write_text("value = 'v020-plain-merge'\n", encoding="utf-8"),
+                git(w, "add", "other.py"),
+                git(w, "commit", "-qm", "Upstream 0.2.0"),
+            ))
+            boom_calls = []
+
+            def exploding_dissolve_plan(*_a, **_kw):
+                boom_calls.append(1)
+                raise RuntimeError("simulated damaged reports database")
+
+            with (
+                patch.object(lc, "ROOT", u6_dev),
+                patch.object(up, "STATE", u6_dir / "ustate"),
+                patch.object(prc, "dissolve_plan", side_effect=exploding_dissolve_plan),
+            ):
+                rec6 = up.apply("0.2.0", box=FakeBox(), tell=False)
+                cur6 = up.current()
+                move_step = next((s for s in rec6.get("steps", []) if s.get("name") == "move"), {})
+                check("update falls back to plain merge when dissolve_plan raises",
+                      rec6["outcome"] == "applied"
+                      and len(boom_calls) >= 2  # called in both merge_conflicts and move_to
+                      and cur6["version"] == "0.2.0"
+                      and "merged 0.2.0 into" in str(move_step.get("detail") or "")
+                      and (u6_dev / "local_only.py").read_text(encoding="utf-8") == "LOCAL_FEATURE = True\n"
+                      and "v020-plain-merge" in (u6_dev / "other.py").read_text(encoding="utf-8"),
+                      repr((rec6.get("outcome"), len(boom_calls), move_step, cur6)))
+
             # ---------------------------------------------------------------
             # 12. CLI smoke check (`bin/loam report pr|preview|card|send|track`)
             # ---------------------------------------------------------------

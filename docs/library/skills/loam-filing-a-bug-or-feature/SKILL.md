@@ -246,12 +246,16 @@ loam report pr \
   `loam report pr` (or `loam report card ID --topic TOPIC`):
   `` ```card report=PREVIEW_ID topic=report:short-topic ``. It works
   identically on Claude, Codex, Antigravity and OpenCode, and from wakes or
-  crons. The card shows title, destination, the owner's connected GitHub
-  account, a first-time fork notice, the complete description, the complete
-  diff, what was taken out, the exact `Signed-off-by:` line to be added with a
-  one-sentence explanation (DCO 1.1), Loam's **Leaves Loam** mark, and
-  **Send** / **Not now**. Any change to the draft or branch needs a fresh
-  preview and a fresh card; if the prepared branch moved, sending refuses.
+  crons. The card speaks plainly for an owner who has never used git: it shows
+  **Offer to Loam's makers**, the title, the owner's GitHub account, a plain
+  first-time copy notice when needed, the rendered description (**What it
+  says**) and changed files (**What changes**, both expandable with **Show
+  all** and copyable), what was taken out, a plain-language agreement with a
+  **Details** disclosure holding the repository, base, copy/branch, exact
+  `Signed-off-by:` line, and certificate/licence names (`DCO 1.1` and
+  `AGPL-3.0-only`), Loam's **Leaves Loam** mark, and **Send** / **Not now**.
+  Any change to the draft or branch needs a fresh preview and a fresh card; if
+  the prepared branch moved, sending refuses.
 - **At the owner's yes:** tapping **Send** (or `loam report send ID --yes` on a
   direct verbal yes) re-authors each commit under the owner's resolved GitHub
   identity (name and GitHub no-reply address from `GET /user`), appends
@@ -260,14 +264,18 @@ loam report pr \
   card links to GitHub's Fork page for one click before retry), and pushes the
   exact branch shown on the card.
   - Because a personal GitHub App is not installed on `loamhq/loam`, GitHub
-    allows forking and pushing to the owner's fork but refuses cross-repo
+    allows forking a public repository and pushing to the owner's fork (even
+    for accounts with no tie to `loamhq`), while refusing cross-repo
     `POST /pulls` with HTTP 403 (`Resource not accessible by integration`).
     When `POST /pulls` succeeds (for instance where an app installation covers
-    `feedback.repo`), the card turns straight into the clickable pull-request
-    link. Otherwise, the signed-off branch is already pushed and the card shows
-    **Open pull request on GitHub** (a prefilled compare link) plus **Check if
-    opened**; once submitted there, Loam discovers and tracks the pull request
-    automatically without signing in (`loam report track ID PR_URL` also works).
+    `feedback.repo`), the card turns straight into **Sent to Loam's makers**
+    with a **See it on GitHub** link. Otherwise, the signed-off branch is
+    already pushed and the card shows **One more step on GitHub** with
+    **Finish on GitHub** (a prefilled compare link); when the owner returns to
+    Loam after pressing the button there, the card discovers the pull request
+    by itself (with a quiet **Already pressed it? Check now** fallback and
+    `loam report track ID PR_URL` also available) and follows it automatically
+    without signing in.
 - **Follow-up and revisions:** nightly `loam report check` watches open pull
   requests unauthenticated for maintainer comments, change requests, merges and
   closes.

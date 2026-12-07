@@ -1,4 +1,4 @@
-"""Read enabled plugins’ host contributions from their manifests.
+r"""Read enabled plugins’ host contributions from their manifests.
 
 A plugin says what it adds under `contributes:` in its manifest, one list per
 place. Every entry is in force exactly while the plugin is on (in force, its

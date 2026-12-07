@@ -2127,9 +2127,13 @@ def move_to(tag: str, kind: str, commit: str | None = None,
     with loam_lock.live("Loam", "update"):
         combine_if_older(target)
         if kind == "development":
-            import loam_pr_contribution as prc  # noqa: PLC0415
-            plan = prc.dissolve_plan(repo_top(), target)
-            if plan.get("dissolve"):
+            plan: dict = {}
+            try:
+                import loam_pr_contribution as prc  # noqa: PLC0415
+                plan = prc.dissolve_plan(repo_top(), target)
+            except Exception:  # noqa: BLE001 -- fall back to plain merge
+                plan = {}
+            if isinstance(plan, dict) and plan.get("dissolve"):
                 if plan.get("conflicts"):
                     raise Refusal(
                         "conflict",

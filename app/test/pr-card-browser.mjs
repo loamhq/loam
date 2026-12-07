@@ -417,19 +417,48 @@ const browser = await chromium.launch({
 try {
   if (EVIDENCE_DIR) await fsp.mkdir(EVIDENCE_DIR, { recursive: true })
 
-  // 1. Interactive flow: open -> Leaves Loam -> Send -> pushed -> discover (miss then hit) -> sent
+  // 1. Interactive flow: open -> plain language + rendered Markdown + Details -> Leaves Loam -> Send -> One more step -> auto-discover on return -> Sent
   h.state.mode = 'light'
   h.reset('open')
   {
     const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 390, height: 844, mode: 'light' })
-    const text = await page.locator('.report-card-pr').textContent()
-    assert.ok(text.includes('loamhq/loam'), 'shows destination')
-    assert.ok(text.includes(`@${SAMPLE_LOGIN}`), 'shows account')
-    assert.ok(text.includes('public fork'), 'shows first-time fork notice')
-    assert.ok(text.includes(SAMPLE_SIGNOFF), 'shows exact sign-off line')
-    assert.ok(text.includes('DCO 1.1'), 'shows plain sentence on signing off')
-    assert.ok(text.includes('Taken out:'), 'shows scrub summary')
-    assert.ok(text.includes('fsync=True'), 'shows diff content')
+    const cardText = await page.locator('.report-card-pr').textContent()
+    assert.ok(cardText.includes('Offer to Loam’s makers'), 'shows plain kicker')
+    assert.ok(cardText.includes(`Goes to Loam on GitHub, from your account @${SAMPLE_LOGIN}.`), 'shows plain subtitle')
+    assert.ok(cardText.includes('public copy of Loam under your account'), 'shows plain first-time copy note')
+    assert.ok(cardText.includes('What it says'), 'shows plain description heading')
+    assert.ok(cardText.includes('What changes · 1 file'), 'shows plain changes heading')
+    assert.ok(cardText.includes('Taken out:'), 'shows scrub summary')
+    assert.ok(cardText.includes('When you tap Send, your name goes on this change: Ada Sample.'), 'shows plain agreement')
+    assert.ok(cardText.includes('fsync=True'), 'shows diff content')
+
+    // Description renders Markdown rather than raw asterisks
+    assert.equal(await page.locator('.report-card-md strong').count() >= 1, true, 'renders Markdown strong elements')
+    const mdText = await page.locator('.report-card-md').textContent()
+    assert.ok(!mdText.includes('**What must be true'), 'no raw Markdown asterisks in rendered description')
+
+    // Surface chrome (outside rendered body/diff) carries none of the git/legal jargon before Details is opened
+    const chromeText = await page.evaluate(() => {
+      const card = document.querySelector('.report-card-pr')
+      const clone = card.cloneNode(true)
+      clone.querySelectorAll('.report-card-md, .report-card-diff, .report-card-commits, .thread-card-pop').forEach((el) => el.remove())
+      return clone.textContent || ''
+    })
+    for (const jargon of [/\bfork\b/i, /\bbranch\b/i, /\bdiff\b/i, /\bpush/i, /\bsign-?off\b/i, /\bDCO\b/, /\bAGPL\b/]) {
+      assert.equal(jargon.test(chromeText), false, `unexpected jargon ${jargon} in surface chrome: ${chromeText}`)
+    }
+
+    // Details disclosure reveals exact repository, copy/branch, sign-off line, DCO 1.1, and AGPL-3.0-only
+    await page.click('.report-card-details-toggle')
+    await page.waitForSelector('.report-card-details')
+    const detText = await page.locator('.report-card-details').textContent()
+    assert.ok(detText.includes('loamhq/loam'), 'details shows repo')
+    assert.ok(detText.includes('release 0.2.52'), 'details shows release')
+    assert.ok(detText.includes(`${SAMPLE_LOGIN}/loam`), 'details shows fork repo')
+    assert.ok(detText.includes('flush-trailing-reply-buffer'), 'details shows branch')
+    assert.ok(detText.includes(SAMPLE_SIGNOFF), 'details shows exact sign-off line')
+    assert.ok(detText.includes('DCO 1.1') && detText.includes('AGPL-3.0-only'), 'details names certificate and licence')
+    await page.click('.report-card-details-toggle')
 
     for (const sel of ['.report-card-btn.primary', '.report-card-btn:not(.primary)', '.thread-card-close']) {
       const box = await page.locator(sel).boundingBox()
@@ -440,40 +469,57 @@ try {
     await page.waitForSelector('.thread-card-pop:not([hidden])')
     const popText = await page.locator('.thread-card-pop').textContent()
     assert.ok(popText.includes('github.com') && popText.includes(`@${SAMPLE_LOGIN}`), popText)
+    assert.equal(/\bfork\b|\bbranch\b|\bpush/i.test(popText), false, `jargon in Leaves Loam popover: ${popText}`)
     await page.click('.thread-card-out')
 
-    // Expand full diff and verify added/removed tinted lines are present
-    const expandDiffBtn = page.locator('.report-card-expand', { hasText: 'Show full diff' })
+    // Expand full changes and verify added/removed tinted lines are present
+    const expandDiffBtn = page.locator('.report-card-preview.is-diff .report-card-expand')
     if (await expandDiffBtn.isVisible()) {
+      assert.equal(await expandDiffBtn.textContent(), 'Show all')
       await expandDiffBtn.click()
       await page.waitForSelector('.report-card-diff.is-expanded')
       assert.ok((await page.locator('.report-card-diff-line.is-add').count()) >= 3, 'added diff lines')
       assert.ok((await page.locator('.report-card-diff-line.is-del').count()) >= 2, 'removed diff lines')
-      await page.locator('.report-card-expand', { hasText: 'Show less' }).click()
+      await expandDiffBtn.click()
     }
 
-    // Send -> transitions to pushed (compare URL + Check if opened)
+    // Send -> transitions to "One more step on GitHub" with single primary button + quiet fallback
     await page.click('.report-card-btn.primary')
     await page.waitForSelector('.report-card.is-pushed')
-    const cmpHref = await page.locator('a.report-card-btn.primary').getAttribute('href')
+    const pushedText = await page.locator('.report-card.is-pushed').textContent()
+    assert.ok(pushedText.includes('One more step on GitHub'), pushedText)
+    assert.ok(pushedText.includes('GitHub asks you to press a button there. Loam takes it from here.'), pushedText)
+    assert.equal(await page.locator('.report-card.is-pushed .report-card-btn').count(), 1, 'only one pill button in pushed state')
+    const finishBtn = page.locator('a.report-card-btn.primary')
+    assert.ok((await finishBtn.textContent()).includes('Finish on GitHub'))
+    const cmpHref = await finishBtn.getAttribute('href')
     assert.ok(cmpHref?.includes('/compare/main...'), cmpHref)
 
-    // Check if opened (not yet) -> shows hint
-    await page.click('button.report-card-btn')
-    await page.waitForFunction(() => document.querySelector('.report-card.is-pushed')?.textContent?.includes('No pull request found'))
+    // Quiet manual fallback when not opened yet -> gentle hint
+    await page.click('.report-card-check')
+    await page.waitForFunction(() => document.querySelector('.report-card.is-pushed')?.textContent?.includes('Not on GitHub yet'))
 
-    // Check if opened (now opened) -> transitions to sent with clickable PR link
+    // Automatic return-to-tab discovery -> transitions to Sent with NO manual click
     h.state.discoverReady = true
-    await page.click('button.report-card-btn')
-    await page.waitForSelector('.report-card.is-sent')
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await page.waitForSelector('.report-card.is-sent', { timeout: 5000 })
+    const sentText = await page.locator('.report-card.is-sent').textContent()
+    assert.ok(sentText.includes('Sent to Loam’s makers'), sentText)
+    assert.ok(sentText.includes('See it on GitHub'), sentText)
+    assert.ok(sentText.includes('Loam will tell you when they reply.'), sentText)
     assert.equal(await page.locator('.report-card-issue-link').getAttribute('href'), 'https://github.com/loamhq/loam/pull/42')
     await context.close()
   }
 
-  // 2. No-GitHub fallback: offers Connect GitHub (opens Settings › Connections › GitHub)
+  // 2. No-GitHub fallback: plain copy + Connect GitHub (opens Settings › Connections › GitHub)
   h.reset('no-github')
   {
     const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 1440, height: 900, mode: 'light' })
+    const noGhText = await page.locator('.report-card-pr').textContent()
+    assert.ok(noGhText.includes('Sending this under your name needs a GitHub account.'), noGhText)
+    assert.ok(noGhText.includes('send this fix as a report'), noGhText)
     const btnText = await page.locator('.report-card-btn.primary').textContent()
     assert.equal(btnText, 'Connect GitHub')
     await page.click('.report-card-btn.primary')
@@ -481,7 +527,7 @@ try {
     await context.close()
   }
 
-  // 3. Matrix & screenshots: phone (390x844) & desktop (1440x900), light & dark
+  // 3. Matrix & screenshots: phone (390x844) & desktop (1440x900), light & dark, plus ready with Details open
   const cases = [
     ['pr-open', 'open'],
     ['pr-pushed', 'pushed'],
@@ -500,7 +546,6 @@ try {
         const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width, height, mode })
         await checkNoOverflow(page, `${slug}-${vpName}-${mode}`)
         if (EVIDENCE_DIR) {
-          // Scroll thread container so the sticky sender pill stays clear above Leaves Loam
           const card = page.locator('.report-card-wrap')
           await page.evaluate(() => {
             const el = document.querySelector('.report-card-wrap')
@@ -514,7 +559,6 @@ try {
             if (!sc || sc === document.documentElement) return
             const er = el.getBoundingClientRect()
             const sr = sc.getBoundingClientRect()
-            // Leave headroom so sticky persona pill and offer line sit cleanly above the card
             sc.scrollTop = Math.max(0, sc.scrollTop + (er.top - sr.top) - 56)
           })
           await page.waitForTimeout(120)
@@ -522,12 +566,6 @@ try {
           if (slug === 'pr-open') {
             if (vpName === '1440') {
               await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-card-${vpName}-${mode}.png`) })
-              const expBtn = page.locator('.report-card-expand', { hasText: 'Show full diff' })
-              if (await expBtn.isVisible()) {
-                await expBtn.click()
-                await page.waitForTimeout(80)
-                await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-diff-expanded-${vpName}-${mode}.png`) })
-              }
             }
             if (vpName === '390') {
               await page.evaluate(() => {
@@ -543,13 +581,40 @@ try {
               await page.waitForTimeout(100)
               await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-bottom-${vpName}-${mode}.png`) })
             }
+            // Open Details disclosure and capture both phone and desktop, light and dark
+            await page.click('.report-card-details-toggle')
+            await page.waitForSelector('.report-card-details')
+            await checkNoOverflow(page, `${slug}-details-${vpName}-${mode}`)
+            await page.evaluate(() => {
+              const det = document.querySelector('.report-card-details')
+              det?.scrollIntoView?.({ block: 'nearest' })
+            })
+            await page.waitForTimeout(100)
+            await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-details-${vpName}-${mode}.png`) })
+            if (vpName === '1440') {
+              await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-details-card-${vpName}-${mode}.png`) })
+            }
+          }
+          if (slug === 'pr-no-github' && vpName === '390') {
+            await page.evaluate(() => {
+              const el = document.querySelector('.report-card-wrap')
+              let sc = el?.parentElement
+              while (sc && sc !== document.documentElement) {
+                const oy = getComputedStyle(sc).overflowY
+                if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight) break
+                sc = sc.parentElement
+              }
+              if (sc && sc !== document.documentElement) sc.scrollTop = sc.scrollHeight
+            })
+            await page.waitForTimeout(100)
+            await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-bottom-${vpName}-${mode}.png`) })
           }
         }
         await context.close()
       }
     }
   }
-  console.log(`PASS  pr-card browser flow & 16-view matrix (390/1440, light/dark, open/pushed/sent/no-github)${EVIDENCE_DIR ? ` -> ${EVIDENCE_DIR}` : ''}`)
+  console.log(`PASS  pr-card browser flow & 20-view matrix (390/1440, light/dark, open/open-details/pushed/sent/no-github)${EVIDENCE_DIR ? ` -> ${EVIDENCE_DIR}` : ''}`)
 } finally {
   await browser.close()
   await h.close()
