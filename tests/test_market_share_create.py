@@ -57,7 +57,12 @@ class FakeGitHub:
     hub: Path
     calls: list[tuple[str, str, dict]] = []
     user_login = "octo"
+    user_id: int | None = 424242
+    user_name: str | None = "Octo Author"
+    user_status = 200
     user_token = "ghu_initial"
+    org_user_token = "ghu_org_initial"
+    org_user_payload: dict | None = None
     refresh_token = "ghr_initial"
     pair = 0
     selection = "all"
@@ -78,7 +83,12 @@ class FakeGitHub:
         cls.hub = hub
         cls.calls = []
         cls.user_login = "octo"
+        cls.user_id = 424242
+        cls.user_name = "Octo Author"
+        cls.user_status = 200
         cls.user_token = "ghu_initial"
+        cls.org_user_token = "ghu_org_initial"
+        cls.org_user_payload = None
         cls.refresh_token = "ghr_initial"
         cls.pair = 0
         cls.selection = "all"
@@ -163,9 +173,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         FakeGitHub.calls.append(("GET", self.path, {}))
         if self.path == "/user":
+            if (FakeGitHub.org_user_payload is not None
+                    and self.headers.get("Authorization") == f"Bearer {FakeGitHub.org_user_token}"):
+                return self.answer(200, dict(FakeGitHub.org_user_payload))
             if not self._check_user_auth():
                 return self.answer(401, {"message": "Bad credentials"})
-            return self.answer(200, {"login": FakeGitHub.user_login})
+            if FakeGitHub.user_status != 200:
+                return self.answer(FakeGitHub.user_status, {"message": "Upstream error"})
+            payload: dict = {"login": FakeGitHub.user_login}
+            if FakeGitHub.user_id is not None:
+                payload["id"] = FakeGitHub.user_id
+            if FakeGitHub.user_name is not None:
+                payload["name"] = FakeGitHub.user_name
+            return self.answer(200, payload)
         if self.path.startswith("/app/installations/"):
             inst_id = int(self.path.split("/")[3])
             acct = "acme-org" if inst_id == 200 else FakeGitHub.user_login
@@ -250,7 +270,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def write_store(*, authorized: bool = True, installed: bool = True,
                 expired_hours: float | None = None, last_error: str | None = None,
-                selection: str = "all", org_app: str | None = None) -> None:
+                selection: str = "all", org_app: str | None = None,
+                org_authorized: bool = False) -> None:
     data: dict = {}
     if installed or authorized or last_error:
         data["app"] = {
@@ -293,6 +314,16 @@ def write_store(*, authorized: bool = True, installed: bool = True,
                     "repository_selection": "all", "installed_at": iso(time.time() - 86400),
                 },
                 "health": {"last_ok_at": iso(time.time() - 3600), "last_error": None},
+                **({
+                    "user": {
+                        "login": (FakeGitHub.org_user_payload or {}).get("login", "ada"),
+                        "token": FakeGitHub.org_user_token,
+                        "token_expires_at": iso(time.time() + 25000),
+                        "refresh_token": "ghr_org",
+                        "refresh_expires_at": iso(time.time() + 90 * 86400),
+                        "authorized_at": iso(time.time() - 86400),
+                    }
+                } if org_authorized else {}),
             }
         }
     if data:
@@ -375,6 +406,20 @@ def main() -> int:
             capture_output=True, text=True, check=True).stdout.split()
         check("new repo holds the tagged plugin folder",
               listed, ["pocket-pets/PLUGIN.md", "pocket-pets/entry.js"])
+        commit_who = subprocess.run(
+            ["git", "-C", str(hub / "octo" / "loam-pocket-pets.git"),
+             "log", "-1", "--format=%an <%ae> | %cn <%ce>", "v1.0.0"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        check("shared commit uses connected /user name and <id>+<login>@users.noreply.github.com",
+              commit_who,
+              "Octo Author <424242+octo@users.noreply.github.com> | "
+              "Octo Author <424242+octo@users.noreply.github.com>")
+        tagger_who = subprocess.run(
+            ["git", "-C", str(hub / "octo" / "loam-pocket-pets.git"),
+             "for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/v1.0.0"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        check("shared annotated tag uses connected /user identity",
+              tagger_who, "Octo Author <424242+octo@users.noreply.github.com>")
         check("release asset published for newly created repo",
               published[-1], ("octo/loam-pocket-pets", "v1.0.0", "pocket-pets"))
 
@@ -467,7 +512,7 @@ def main() -> int:
                "github.com" not in (err_unreg or "").lower()),
               (True, True, True, True))
 
-        # 10. Refusal: installed without user sign-in (missing repo refused; existing repo works)
+        # 10. Refusal: installed without user sign-in refuses both missing and existing repos
         write_store(authorized=False, installed=True)
         err_nouser = run_share_err("pocket-pets", "octo/loam-nouser-missing")
         check("installed without user sign-in refuses missing repo pointing to Settings",
@@ -475,9 +520,49 @@ def main() -> int:
                "Finish connecting" in (err_nouser or ""),
                "Settings › Connections › GitHub" in (err_nouser or "")),
               (True, True, True))
-        out_nouser_ok = mk.share("pocket-pets", "octo/loam-pocket-pets")
-        check("installed without user sign-in still shares to existing reachable repo",
-              out_nouser_ok["created"], False)
+        err_nouser_existing = run_share_err("pocket-pets", "octo/loam-pocket-pets")
+        check("installed without user sign-in refuses existing repo rather than using fallback identity",
+              (err_nouser_existing is not None,
+               "commit identity" in (err_nouser_existing or ""),
+               "Finish connecting" in (err_nouser_existing or ""),
+               "Settings › Connections › GitHub" in (err_nouser_existing or ""),
+               "github.com" not in (err_nouser_existing or "").lower()),
+              (True, True, True, True, True))
+
+        # 10b. Refusal: /user missing numeric id or returning error never creates repo or pushes
+        FakeGitHub.calls.clear()
+        FakeGitHub.user_id = None
+        write_store(authorized=True)
+        err_no_id_new = run_share_err("pocket-pets", "octo/loam-noid-new")
+        check("missing /user id refuses before creating a new repository",
+              (err_no_id_new is not None,
+               "commit identity" in (err_no_id_new or ""),
+               [p for m, p, _ in FakeGitHub.calls if m == "POST" and p == "/user/repos"]),
+              (True, True, []))
+        err_no_id_existing = run_share_err("pocket-pets", "octo/loam-pocket-pets")
+        check("missing /user id refuses on existing repo",
+              err_no_id_existing is not None and "commit identity" in err_no_id_existing, True)
+        FakeGitHub.user_id = 424242
+
+        FakeGitHub.user_status = 500
+        err_user_500 = run_share_err("pocket-pets", "octo/loam-pocket-pets")
+        check("failing /user (500) refuses with Settings guidance and no fallback",
+              (err_user_500 is not None,
+               "Settings › Connections › GitHub" in (err_user_500 or "")),
+              (True, True))
+        FakeGitHub.user_status = 200
+
+        # 10c. Empty profile name on /user falls back to login (still real <id>+<login>@noreply)
+        FakeGitHub.user_name = ""
+        write_store(authorized=True)
+        mk.share("pocket-pets", "octo/loam-blank-name")
+        blank_who = subprocess.run(
+            ["git", "-C", str(hub / "octo" / "loam-blank-name.git"),
+             "log", "-1", "--format=%an <%ae>", "v1.0.0"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        check("blank /user profile name uses login with real numeric noreply",
+              blank_who, "octo <424242+octo@users.noreply.github.com>")
+        FakeGitHub.user_name = "Octo Author"
 
         # 11. Refusal: unhealthy connection
         write_store(authorized=True, last_error="token refresh failed")
@@ -518,8 +603,83 @@ def main() -> int:
               (True, True, True))
         FakeGitHub.add_existing("acme-org", "loam-org-existing", private=True, in_installation=True)
         out_org_ok = mk.share("pocket-pets", "acme-org/loam-org-existing")
-        check("org app still shares to an existing reachable repository",
-              out_org_ok["created"], False)
+        org_who = subprocess.run(
+            ["git", "-C", str(hub / "acme-org" / "loam-org-existing.git"),
+             "log", "-1", "--format=%an <%ae> | %cn <%ce>", "v1.0.0"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        check("org app without own user auth commits with personal connected /user identity",
+              (out_org_ok["created"], org_who),
+              (False,
+               "Octo Author <424242+octo@users.noreply.github.com> | "
+               "Octo Author <424242+octo@users.noreply.github.com>"))
+
+        FakeGitHub.org_user_payload = {"id": 1815, "login": "ada", "name": "Ada Lovelace"}
+        write_store(authorized=True, org_app="acme-org", org_authorized=True)
+        FakeGitHub.add_existing("acme-org", "loam-org-own-user", private=True, in_installation=True)
+        mk.share("pocket-pets", "acme-org/loam-org-own-user")
+        org_own_who = subprocess.run(
+            ["git", "-C", str(hub / "acme-org" / "loam-org-own-user.git"),
+             "log", "-1", "--format=%an <%ae>", "v1.0.0"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        check("org app with its own user token commits as that token's /user",
+              org_own_who, "Ada Lovelace <1815+ada@users.noreply.github.com>")
+        FakeGitHub.org_user_payload = None
+
+        write_store(authorized=False, installed=True, org_app="acme-org", org_authorized=False)
+        err_org_nouser = run_share_err("pocket-pets", "acme-org/loam-org-existing")
+        check("org app with no user sign-in anywhere refuses cleanly",
+              err_org_nouser is not None and "Finish connecting" in err_org_nouser, True)
+
+        # 14b. Tool names, attribution trailers and job ids in commit message or tag are refused
+        write_store(authorized=True, selection="all")
+        for slug, pname, ver, want_phrase in (
+            ("bad-loam", "Loam Helper", "1.0.0", '"Loam"'),
+            ("bad-claude", "Claude Notes", "1.0.0", '"Claude"'),
+            ("bad-codex", "Codex Runner", "1.0.0", '"Codex"'),
+            ("bad-job", "Notes 20260101-120000-deadbeef", "1.0.0", "job id"),
+            ("bad-tag", "Clean Notes", "1.0.0-claude.1", '"claude"'),
+        ):
+            pdir = plugins_dir / slug
+            pdir.mkdir(parents=True)
+            (pdir / "PLUGIN.md").write_text(
+                f"---\nid: {slug}\nname: {pname}\nversion: {ver}\napi: 0\n"
+                f"kind: [extension]\nauthor: Sam\ndescription: Test plugin.\n---\nBody.\n",
+                encoding="utf-8",
+            )
+            (pdir / "entry.js").write_text("export default {};\n", encoding="utf-8")
+            FakeGitHub.calls.clear()
+            err_bad = run_share_err(slug, f"octo/loam-{slug}")
+            check(f"share refuses forbidden text {want_phrase} in commit/tag",
+                  (err_bad is not None, want_phrase in (err_bad or ""), FakeGitHub.calls),
+                  (True, True, []))
+
+        # 14c. Pre-push verifier rejects mismatched author/committer, tagger, or trailer
+        bad_bare = FakeGitHub.init_bare("octo", "verify-check")
+        bad_work = tmp / "verify-work"
+        subprocess.run(["git", "clone", "-q", f"file://{bad_bare}", str(bad_work)], check=True)
+        subprocess.run(["git", "-C", str(bad_work), "checkout", "-q", "-b", "main"], check=True)
+        (bad_work / "f.txt").write_text("x\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(bad_work), "add", "f.txt"], check=True)
+        wrong_env = {**os.environ, "GIT_AUTHOR_NAME": "Stranger", "GIT_AUTHOR_EMAIL": "s@example.test",
+                     "GIT_COMMITTER_NAME": "Stranger", "GIT_COMMITTER_EMAIL": "s@example.test"}
+        subprocess.run(["git", "-C", str(bad_work), "commit", "-q", "-m",
+                        "Clean 1.0.0\n\nCo-authored-by: Bot <bot@example.test>"],
+                       env=wrong_env, check=True)
+        subprocess.run(["git", "-C", str(bad_work), "tag", "-a", "v1.0.0", "-m", "Clean 1.0.0"],
+                       env=wrong_env, check=True)
+        try:
+            mk._verify_share_push(
+                bad_work, "v1.0.0",
+                {"name": "Octo Author", "email": "424242+octo@users.noreply.github.com"},
+                wrong_env,
+            )
+            check("_verify_share_push refuses wrong author/committer/tagger and trailer", False, True)
+        except mk.ShareError as exc:
+            msg = str(exc)
+            check("_verify_share_push refuses wrong author/committer/tagger and trailer",
+                  ("author is Stranger" in msg, "committer is Stranger" in msg,
+                   "tagger is Stranger" in msg, "Co-authored-by trailer" in msg),
+                  (True, True, True, True))
 
         # 15. CLI end-to-end checks via bin/loam-market
         import contextlib

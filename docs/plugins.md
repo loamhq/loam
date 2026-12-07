@@ -1800,9 +1800,14 @@ written down). It answers the install link, and says when the repository is
 private. Only that folder changes in the repository; a tag that exists with
 different files is refused, so a new share is a new version. `--public` applies
 only when creating a missing repository; nothing here changes an existing
-repository's visibility. When GitHub is not connected, needs refreshing or
+repository's visibility. When GitHub is not connected, lacks user sign-in, needs refreshing or
 reconnecting, or an older connection lacks repository-creation permission, the
 command refuses in plain words pointing to **Settings › Connections › GitHub**.
+Commits and annotated tags always carry the connected GitHub token's own `/user`
+name and `<id>+<login>@users.noreply.github.com` address (never a fallback
+identity), and commit/tag messages and tag names are rejected when
+`loam_commit_identity.text_problems` finds a tool name, attribution trailer or
+job id.
 
 ## Activity summaries and the Chats line
 

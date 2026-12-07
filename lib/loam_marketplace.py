@@ -1348,6 +1348,7 @@ def _ensure_share_repo(repository: str, description: str = "", *,
             f"create repositories: open Settings › Connections › GitHub, disconnect "
             f"and add your GitHub account again, then try again.")
 
+    _share_identity(repository)
     try:
         created_repo = loam_github.create_repo(
             owner, name, description=description, private=not public)
@@ -1380,6 +1381,149 @@ def _ensure_share_repo(repository: str, description: str = "", *,
     return created_repo, True
 
 
+def _share_identity(repository: str) -> dict:
+    """Resolve commit/tag attribution from the connected GitHub token's own
+    ``GET /user`` (``name`` and ``<id>+<login>@users.noreply.github.com``).
+    Refuses in plain words if that identity cannot be established; never falls
+    back to a manifest author or literal address."""
+    import loam_git_identity as git_id  # noqa: PLC0415
+    import loam_github_app as gh_app  # noqa: PLC0415
+
+    try:
+        data = gh_app.load()
+    except gh_app.IntegrationError as exc:
+        raise ShareError(
+            f"Could not establish your GitHub commit identity ({exc}): open "
+            f"Settings › Connections › GitHub to check it.") from None
+    if not data.get("app") and not gh_app.org_apps(data):
+        raise ShareError(
+            "Could not establish your GitHub commit identity because GitHub is not "
+            "connected: open Settings › Connections › GitHub and choose Add account, "
+            "then try again.")
+    try:
+        slot, _inst = gh_app.route(data, repository)
+    except gh_app.IntegrationError as exc:
+        raise ShareError(
+            f"Could not establish your GitHub commit identity for {repository} "
+            f"({exc}): open Settings › Connections › GitHub to check the connection, "
+            f"then try again.") from None
+
+    org = slot.get("org")
+    if (slot.get("user") or {}).get("token"):
+        token_org = org
+    elif org and (data.get("user") or {}).get("token"):
+        token_org = None
+    else:
+        raise ShareError(
+            "Could not establish your GitHub commit identity because GitHub is "
+            "connected without user sign-in: open Settings › Connections › GitHub "
+            "and choose Finish connecting, then try again.")
+
+    has_refresh = bool((gh_app._slot(data, token_org).get("user") or {}).get("refresh_token"))
+    user = None
+    for attempt in range(2):
+        try:
+            tok = gh_app.user_token(force_refresh=attempt > 0, org=token_org)
+            status, payload = gh_app.api("GET", "/user", tok, ok=(200, 401))
+        except gh_app.IntegrationError as exc:
+            raise ShareError(
+                f"Could not read your GitHub account identity ({exc}): open "
+                f"Settings › Connections › GitHub and choose Refresh or Reconnect, "
+                f"then try again.") from None
+        if status == 401:
+            if attempt == 0 and has_refresh:
+                continue
+            raise ShareError(
+                "GitHub rejected the saved sign-in while reading your commit identity: "
+                "open Settings › Connections › GitHub and choose Reconnect, then try again.")
+        user = payload
+        break
+
+    try:
+        return git_id.from_github(user)
+    except git_id.IdentityError as exc:
+        raise ShareError(
+            f"Could not establish your GitHub commit identity ({exc}): open "
+            f"Settings › Connections › GitHub and choose Reconnect, then try again."
+        ) from None
+
+
+def _share_git_env(base_env: dict, identity: dict) -> tuple[list[str], dict]:
+    """Pin author, committer and tagger identity in both git ``-c`` flags and
+    ``GIT_AUTHOR_*`` / ``GIT_COMMITTER_*`` so ambient env vars cannot override."""
+    name, email = identity["name"], identity["email"]
+    env = dict(base_env)
+    env["GIT_AUTHOR_NAME"] = name
+    env["GIT_AUTHOR_EMAIL"] = email
+    env["GIT_COMMITTER_NAME"] = name
+    env["GIT_COMMITTER_EMAIL"] = email
+    return ["-c", f"user.name={name}", "-c", f"user.email={email}"], env
+
+
+def _check_share_text(pid: str, tag: str, message: str) -> None:
+    """Apply ``lib/loam_commit_identity.text_problems`` to share commits and tags."""
+    import loam_commit_identity  # noqa: PLC0415
+
+    bad_tag = loam_commit_identity.text_problems(tag)
+    if bad_tag:
+        raise ShareError(
+            f"Refusing to share {pid}: tag {tag!r} carries {', '.join(bad_tag)}.")
+    bad_msg = loam_commit_identity.text_problems(message)
+    if bad_msg:
+        raise ShareError(
+            f"Refusing to share {pid}: commit and tag message {message!r} carries "
+            f"{', '.join(bad_msg)}.")
+
+
+def _verify_share_push(repo: Path, tag: str, identity: dict, env: dict) -> None:
+    """Verify new commits and the annotated tag right before pushing."""
+    import loam_commit_identity  # noqa: PLC0415
+
+    want = (identity["name"], identity["email"].lower())
+    sep, end = "\x1f", "\x1e"
+    out = _share_git(
+        ["log", "--reverse",
+         f"--format=%H{sep}%an{sep}%ae{sep}%cn{sep}%ce{sep}%B{end}",
+         "HEAD", "--not", "--remotes=origin", "--"],
+        repo, env,
+    )
+    if out.returncode:
+        raise ShareError(
+            f"Could not inspect commits before pushing: {out.stderr.strip()[-200:]}")
+    issues: list[str] = []
+    for chunk in out.stdout.split(end):
+        chunk = chunk.lstrip("\n")
+        if not chunk:
+            continue
+        sha, an, ae, cn, ce, body = chunk.split(sep, 5)
+        short = sha[:10]
+        for role, who in (("author", (an, ae)), ("committer", (cn, ce))):
+            if (who[0], who[1].lower()) != want:
+                issues.append(f"{short}: {role} is {who[0]} <{who[1]}>, not "
+                              f"{identity['name']} <{identity['email']}>")
+        said = loam_commit_identity.text_problems(body)
+        if said:
+            issues.append(f"{short}: the message carries {', '.join(said)}")
+    tag_info = _share_git(
+        ["for-each-ref",
+         f"--format=%(taggername){sep}%(taggeremail){sep}%(contents)",
+         f"refs/tags/{tag}"],
+        repo, env,
+    )
+    if tag_info.returncode or sep not in tag_info.stdout:
+        raise ShareError(f"Could not inspect tag {tag} before pushing.")
+    tname, temail, tbody = tag_info.stdout.split(sep, 2)
+    temail_bare = temail.strip().lstrip("<").rstrip(">")
+    if (tname, temail_bare.lower()) != want:
+        issues.append(f"tag {tag}: tagger is {tname} <{temail_bare}>, not "
+                      f"{identity['name']} <{identity['email']}>")
+    tag_said = loam_commit_identity.text_problems(f"{tag}\n{tbody}")
+    if tag_said:
+        issues.append(f"tag {tag}: carries {', '.join(tag_said)}")
+    if issues:
+        raise ShareError("Refusing to push: " + "; ".join(issues[:6]))
+
+
 def share(pid: str, repository: str, public: bool = False) -> dict:
     """Push the plugin ``pid`` from the owner's plugins folder to
     ``repository`` (owner/name) as ``<id>/`` at the tag ``v<version>``,
@@ -1403,6 +1547,8 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
         raise ShareError(f"{pid} is not a plugin yet: {exc}") from None
     version = manifest["version"]
     tag = f"v{version}"
+    message = f"{manifest.get('name') or pid} {version}"
+    _check_share_text(pid, tag, message)
     desc = " ".join((manifest.get("description") or "").split())[:300]
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     repo_info, created = None, False
@@ -1414,6 +1560,8 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
             raise ShareError("GitHub is not connected on this install: open Settings › "
                              "Connections › GitHub and choose Add account, then try again.")
         env.update(helper)
+    identity = _share_identity(repository)
+    ident, env = _share_git_env(env, identity)
     remote = f"{_share_base()}{repository}.git"
     work = Path(tempfile.mkdtemp(prefix="loam-share-"))
     try:
@@ -1436,23 +1584,20 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(folder, target,
                         ignore=loam_plugins.ignore_managed_venvs(folder, extra=(".git", "__pycache__")))
-        ident = ["-c", "user.name=" + (manifest.get("author") or "Loam"),
-                 "-c", "user.email=loam@users.noreply.github.com"]
         if _share_git(["add", "-A", "--", pid], repo, env).returncode:
             raise ShareError("Could not stage the plugin folder for sharing.")
         if _share_git(["diff", "--cached", "--quiet"], repo, env).returncode:
             if exists:
                 raise ShareError(f"{repository} already has the tag {tag} with different files: "
                                  "raise the plugin’s version to share these changes")
-            done = _share_git([*ident, "commit", "-q", "-m",
-                               f"{manifest.get('name') or pid} {version}"], repo, env)
+            done = _share_git([*ident, "commit", "-q", "-m", message], repo, env)
             if done.returncode:
                 raise ShareError(f"the commit failed: {done.stderr.strip()[-300:]}")
         if not exists:
-            tagged = _share_git([*ident, "tag", "-a", tag, "-m",
-                                 f"{manifest.get('name') or pid} {version}"], repo, env)
+            tagged = _share_git([*ident, "tag", "-a", tag, "-m", message], repo, env)
             if tagged.returncode:
                 raise ShareError(f"Could not tag {repository} at {tag}.")
+            _verify_share_push(repo, tag, identity, env)
             branch = _share_git(["symbolic-ref", "--short", "HEAD"], repo, env).stdout.strip() or "main"
             pushed = _share_git(["push", "--quiet", "origin", f"HEAD:refs/heads/{branch}",
                                  f"refs/tags/{tag}"], repo, env)

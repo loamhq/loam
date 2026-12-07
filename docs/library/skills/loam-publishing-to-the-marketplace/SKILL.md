@@ -23,9 +23,12 @@ one that proves itself can later become part of Loam, and then the Market
 copy steps aside for the built-in one on the update that brings it, and its
 listing is withdrawn.
 
-What the owner needs: a GitHub account connected in
-**Settings › Connections › GitHub** (that is how Loam creates the repository
-and pushes for them).
+What the owner needs: a GitHub account connected (with user sign-in finished) in
+**Settings › Connections › GitHub** — Loam uses it to create the repository,
+attribute every commit and tag to the owner's own name and GitHub no-reply
+address read from `/user`, and push for them. If that identity cannot be read,
+or if the commit message or tag names a tool (`Loam`, `Claude`, `Codex`) or a
+job id, `loam market share` refuses instead of falling back.
 
 ## Share it by link
 

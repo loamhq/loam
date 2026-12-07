@@ -122,12 +122,18 @@ def noreply(user_id: int, login: str) -> str:
 
 def from_github(user: dict) -> dict:
     """The stored value for ``github``, from GitHub's ``GET /user`` answer."""
-    login, uid = user.get("login"), user.get("id")
-    if not login or not isinstance(uid, int):
+    if not isinstance(user, dict):
         raise IdentityError("GitHub did not say which account is connected", 502)
+    raw_login, uid = user.get("login"), user.get("id")
+    login = raw_login.strip() if isinstance(raw_login, str) else ""
+    if not login or not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
+        raise IdentityError("GitHub did not say which account is connected", 502)
+    email = noreply(uid, login)
+    if not EMAIL_RE.match(email):
+        raise IdentityError("GitHub returned an unusable account login", 502)
     name = (user.get("name") or "").strip() or login
     return {"source": "github", "login": login, "name": _clean_name(name),
-            "email": noreply(uid, login)}
+            "email": email}
 
 
 def validate(patch, github_user=None) -> dict | None:
