@@ -177,4 +177,11 @@ test('splitSignoffLine keeps exact text and gives clean break points before @', 
   const longParts = splitSignoffLine(longLine)
   assert.equal(longParts.prefix + longParts.local + longParts.domainParts.join(''), longLine)
   assert.equal(longParts.domainParts.at(-1), '.example.org>')
+
+  const claLine = `Contributor-agreement: CLA-1.0 Ada Sample <${email}>`
+  const claParts = splitSignoffLine(claLine)
+  assert.equal(claParts.prefix, 'Contributor-agreement: CLA-1.0 Ada Sample ')
+  assert.equal(claParts.local, '<1048576+ada-sample')
+  assert.deepEqual(claParts.domainParts, ['@users.noreply.github.com>'])
+  assert.equal(claParts.prefix + claParts.local + claParts.domainParts.join(''), claLine)
 })

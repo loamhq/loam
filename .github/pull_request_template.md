@@ -5,7 +5,7 @@
 **Changed screens** (if any — attach phone and desktop screenshots in light and dark from `?threads=fixture`):
 
 - [ ] One purpose in this change.
-- [ ] Every commit is signed off (`git commit -s`, DCO 1.1).
+- [ ] Every commit carries a DCO 1.1 sign-off (`Signed-off-by:`) and contributor agreement (`Contributor-agreement: CLA-1.0 <name> <<email>>`, see [CLA.md](CLA.md)).
 - [ ] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.
 - [ ] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.
 

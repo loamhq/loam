@@ -18,10 +18,10 @@ See [Git attribution](attribution.md).
 Before any push to this repository, the landing's push gate checks every
 commit the repository does not have yet. Its author and committer must
 match the resolved identity. The gate scans added lines, paths and commit
-messages against the install's deny list of private names (ignoring an
-exact `Signed-off-by:` trailer line for that resolved identity, which is
-already public in the commit's metadata). The landing holds a
-commit that fails (`push_gate` in `lib/loam_worktree.py`).
+messages against the install's deny list of private names (ignoring exact
+`Signed-off-by:` and `Contributor-agreement: CLA-<version>` trailer lines for
+that resolved identity, which is already public in the commit's metadata). The
+landing holds a commit that fails (`push_gate` in `lib/loam_worktree.py`).
 A branch that changes only the engineer's memory folder still goes through merge
 and the push gate, and skips the project's test suite unless a release tag is
 requested. A hold that names only the engineer's memory note or a commit's
@@ -112,3 +112,49 @@ either check fails, the pull request stays open, `main` stays on the prior
 pin, and the failure is reported loudly in the release output (and through
 the install's attention seam on a landing). A scheduled fallback workflow
 (`.github/workflows/loam-pin.yml`) catches tags pushed outside that path.
+
+## Contributor agreement records
+
+Agreement to [CLA.md](../CLA.md) is recorded directly inside each contributed
+git commit — no third-party hosted CLA service is used — so every record stays
+in this repository and travels with the commit even when a bot opens the pull
+request or a maintainer rebases the branch onto `main` (always keep both the
+author and the commit message's trailers when rebasing).
+
+Each outside commit carries two lines in its final trailer block, checked by
+`lib/loam_pr_terms.py` in `.github/workflows/checks.yml`:
+
+- `Signed-off-by: <Name> <<email>>` (DCO 1.1)
+- `Contributor-agreement: CLA-1.0 <Name> <<email>>` (email matching `%ae`; for
+  contributions sent from a Loam install, `<id>+<login>@users.noreply.github.com`
+  ties the record to the contributor's numeric GitHub account ID and login)
+
+To answer who agreed to which version, when, and for which contribution:
+
+```sh
+git log --grep='^Contributor-agreement:' \
+  --format='%H %cI %an <%ae> | %(trailers:key=Contributor-agreement,valueonly,separator=%x2c%x20) | %s'
+```
+
+(`%cI` is the committer timestamp recorded when the contributor committed or
+tapped **Send** on an offer card; `git show <commit>:CLA.md` shows the exact
+agreement text in force at that commit. If a maintainer later rebases an
+accepted commit onto `main`, `%aI` remains the commit's author timestamp and
+the original pushed SHA stays referenced in the GitHub pull request.)
+
+Before merging a pull request that lists a human `Co-authored-by:` line, verify
+that co-author also added their own `Contributor-agreement:` trailer.
+
+**Maintainer exemptions:** on trusted pull requests (opened by the owner named
+in the base commit's `CLA.md`, or pushed from a branch inside the base
+repository itself), commits authored by the project owner, the maintainers'
+install engineer, or `loam-for-loamhq[bot]` are exempt. On fork pull requests
+from outside contributors — including pull requests opened by Loam's bot from
+an outside contributor's fork branch — no exemption applies.
+
+**No separate corporate CLA for now:** Loam ships only the individual agreement
+(`CLA.md`); this is acceptable while contributors submit their own work or work
+their employer has permitted or waived under clause 4, and insufficient only if
+a company insists on a corporate-executed agreement before its employees may
+contribute (at which point a corporate CLA can be added without re-signing
+existing `CLA-1.0` commits because clause 4 already accommodates one).

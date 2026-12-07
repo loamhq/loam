@@ -568,10 +568,12 @@ if anything personal appears inside a commit message, path or added line, and
 leaving commits unsigned until approved) and renders it in the same two-line
 ready card (` ```card report=<ID> topic=<TOPIC> `) in plain language (**Offer
 to Loam's makers**, rendered description, changed files, removal list, and a
-plain-language agreement whose **Details** disclosure shows the repository,
-copy/branch, exact `Signed-off-by:` line, `DCO 1.1` and `AGPL-3.0-only`, added
-only when the owner taps **Send**; fast-forward updates use `Updates #N`
-through a fresh card). Where GitHub does not allow a personal GitHub App to
+plain-language agreement (one plain sentence with **Read the agreement**
+opening `CLA.md` inline, and **Details** showing the repository, copy/branch,
+exact `Signed-off-by:` and `Contributor-agreement: CLA-1.0` lines, `CLA 1.0`,
+`DCO 1.1`, and `AGPL-3.0-only`, added only when the owner taps **Send** — an
+agent never agrees for a person; fast-forward updates use `Updates #N` through
+a fresh card). Where GitHub does not allow a personal GitHub App to
 call `POST /pulls` on `loamhq/loam`, the signed-off branch is pushed to the
 owner's fork and the card shows **One more step on GitHub** (**Finish on
 GitHub**), then finds the opened pull request automatically when the owner

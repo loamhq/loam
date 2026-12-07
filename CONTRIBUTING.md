@@ -73,33 +73,46 @@ Loam's own engineer works to:
   explicitly and say what happens to installs on the previous version.
 - **Nothing personal:** no real names, email addresses, hosts, keys or captured
   sessions from a real install. All fixtures must be synthetic.
-- **Signed-off commits:** every commit in a pull request carries a
-  `Signed-off-by:` line (see Terms below).
+- **Sign-off and contributor agreement:** every commit in a pull request carries
+  a `Signed-off-by:` line (DCO 1.1) and a `Contributor-agreement: CLA-1.0` line
+  from its author (see [Terms](#terms) below). Only the human contributor may
+  add these — an AI agent never agrees for a person.
 
 ## How to send a change
 
-- **Pull request (recommended):** fork `loamhq/loam`, commit your changes with
-  `git commit -s`, and open a pull request against `main`.
+- **Pull request (recommended):** fork `loamhq/loam`, read [CLA.md](CLA.md)
+  (version 1.0), commit your changes with both your DCO sign-off and
+  contributor agreement, and open a pull request against `main`:
+  ```sh
+  git commit -s --trailer "Contributor-agreement: CLA-1.0 $(git config user.name) <$(git config user.email)>"
+  ```
+  To add both trailers to existing commits on your branch:
+  ```sh
+  git rebase --signoff --exec 'git commit --amend --no-edit --trailer "Contributor-agreement: CLA-1.0 $(git config user.name) <$(git config user.email)>"' origin/main
+  ```
 - **From a running Loam install:** when the owner has connected GitHub
   (**Settings › Connections › GitHub**), the install's engineer prepares the
   one change on a clean branch from the running release, checks messages,
   paths and added lines for personal details (stopping without rewriting code
   if anything private appears), runs the tests, and saves an unsigned preview
   with `loam report pr`. The owner reviews every word — description, full diff,
-  removal list, fork notice and the `Signed-off-by:` line — on Loam's ready
-  card (`` ```card report=<ID> ``). Only on their tap or direct yes does Loam
-  author and sign off each commit under their GitHub identity, fork
-  `loamhq/loam` into their account if needed, and push the branch (opening the
-  pull request via API when permitted, or handing a one-click prefilled GitHub
-  compare button after which Loam discovers and follows the pull request
-  automatically). Without GitHub connected, the card offers to connect GitHub,
-  and `loam report bug --patch` sends a scrubbed fix inside a bug report
-  through the relay (see `docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md`).
+  removal list, fork notice, the plain-language agreement sentence with
+  **Read the agreement** ([CLA.md](CLA.md)) one tap away, and the exact
+  `Signed-off-by:` and `Contributor-agreement: CLA-1.0` lines in **Details** —
+  on Loam's ready card (`` ```card report=<ID> ``). Only on their tap or direct
+  yes does Loam author each commit under their GitHub identity and add both
+  trailers, fork `loamhq/loam` into their account if needed, and push the
+  branch (opening the pull request via API when permitted, or handing a
+  one-click prefilled GitHub compare button after which Loam discovers and
+  follows the pull request automatically). Without GitHub connected, the card
+  offers to connect GitHub, and `loam report bug --patch` sends a scrubbed fix
+  inside a bug report through the relay (see
+  `docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md`).
 
 ## What happens next
 
 1. Automated checks run on your pull request (the runtime suite, the app suite,
-   and commit sign-off).
+   and the commit sign-off and contributor agreement check).
 2. A maintainer reads the change — security first, because merged code runs
    with full host access on every install — and walks any UI change on phone
    and desktop.
@@ -112,12 +125,35 @@ Loam's own engineer works to:
 ## Terms
 
 Loam is free software under the GNU Affero General Public License, version 3
-only (AGPL-3.0-only, see [LICENSE](LICENSE)); contributions come in under the
-same licence they go out under. There is no contributor licence agreement.
-Instead, every commit in a pull request must include a `Signed-off-by:` line
-(`git commit -s`) certifying the [Developer Certificate of Origin 1.1](DCO) —
-that you have the right to submit the work under Loam's licence. Participation
-in this repository follows our [Code of Conduct](CODE_OF_CONDUCT.md).
+only (AGPL-3.0-only, see [LICENSE](LICENSE)).
+
+Contributions require agreeing to the
+[Loam Individual Contributor License Agreement, version 1.0](CLA.md). In plain
+words: you keep ownership of your work. It ships in Loam under the AGPL. You
+also give the project's owner the right to license it under other terms in the
+future, without asking you again. Every version already published under the
+AGPL stays available under the AGPL.
+
+Every commit in a pull request to `loamhq/loam` must carry two trailer lines in
+its final trailer block, placed there by the human contributor (never by an AI
+agent on a person's behalf):
+
+- `Signed-off-by: Your Name <you@example.com>` (`git commit -s`), certifying
+  the [Developer Certificate of Origin 1.1](DCO) — that you have the right to
+  submit the work.
+- `Contributor-agreement: CLA-1.0 Your Name <you@example.com>` (email matching
+  the commit's author), recording your agreement to version 1.0 of
+  [CLA.md](CLA.md) (including its copyright and patent licence grants).
+
+The automated check verifies both lines on pull requests (commits authored by
+the project owner, the maintainers' install engineer, or the repository bot on
+maintainer pull requests are exempt; commits landing on a Loam install's own
+local `main` branch need neither trailer). If you sent a pull request from
+Loam 0.2.54 before the contributor agreement was added, update Loam and offer
+the change again, or add the `Contributor-agreement:` trailer by hand with the
+command above.
+
+Participation in this repository follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ---
 

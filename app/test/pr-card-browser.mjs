@@ -36,6 +36,16 @@ const SAMPLE_UID = 1048576
 const SAMPLE_LOGIN = 'ada-sample'
 const SAMPLE_EMAIL = `${SAMPLE_UID}+${SAMPLE_LOGIN}@users.` + 'noreply.github.com'
 const SAMPLE_SIGNOFF = `Signed-off-by: Ada Sample <${SAMPLE_EMAIL}>`
+const SAMPLE_AGREEMENT = `Contributor-agreement: CLA-1.0 Ada Sample <${SAMPLE_EMAIL}>`
+const SAMPLE_AGREEMENT_URL = 'https://github.com/loamhq/loam/blob/main/CLA.md'
+const FALLBACK_AGREEMENT_TEXT = [
+  '# Loam Individual Contributor License Agreement ("Agreement")',
+  '',
+  'Version 1.0 — 2026-12-06',
+  '',
+  'You keep ownership of your work. It ships under AGPL-3.0-only, and you grant the project owner a perpetual, worldwide, irrevocable copyright and patent licence to use, change, sublicense, and distribute your Contributions.',
+].join('\n')
+const AGREEMENT_TEXT = await fsp.readFile(path.join(APP_ROOT, '..', 'CLA.md'), 'utf8').catch(() => FALLBACK_AGREEMENT_TEXT)
 
 function makeFixturePr(id, { topic, connected = true }) {
   const title = 'Flush trailing reply buffer before broker restart'
@@ -50,7 +60,7 @@ function makeFixturePr(id, { topic, connected = true }) {
     'None (runtime only).',
     '',
     '- [x] One purpose in this change.',
-    '- [x] Every commit is signed off (`git commit -s`, DCO 1.1; added when sent by the owner).',
+    '- [x] Every commit carries a DCO 1.1 sign-off (`Signed-off-by:`) and contributor agreement (`Contributor-agreement: CLA-1.0`, see [CLA.md](CLA.md); added when sent by the owner).',
     '- [x] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.',
     '- [x] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.',
     '',
@@ -110,8 +120,15 @@ function makeFixturePr(id, { topic, connected = true }) {
     account: connected ? SAMPLE_LOGIN : null,
     identity: connected ? { name: 'Ada Sample', email: SAMPLE_EMAIL, login: SAMPLE_LOGIN } : null,
     signoff: connected ? SAMPLE_SIGNOFF : null,
-    signoff_note: 'Signing off certifies under DCO 1.1 that you have the right to submit this change under Loam’s licence (AGPL-3.0-only).',
+    signoff_note: 'Certifies under DCO 1.1 that this change is yours to submit and agrees to Loam’s Individual Contributor License Agreement (CLA 1.0, 2026-12-06): you keep ownership of your work, it ships under AGPL-3.0-only, and you grant Loam’s owner the right to license it under other terms later.',
     signoff_applied: false,
+    agreement: connected ? SAMPLE_AGREEMENT : null,
+    agreement_id: 'CLA-1.0',
+    agreement_version: '1.0',
+    agreement_date: '2026-12-06',
+    agreement_url: SAMPLE_AGREEMENT_URL,
+    agreement_note: 'Certifies under DCO 1.1 that this change is yours to submit and agrees to Loam’s Individual Contributor License Agreement (CLA 1.0, 2026-12-06): you keep ownership of your work, it ships under AGPL-3.0-only, and you grant Loam’s owner the right to license it under other terms later.',
+    agreement_applied: false,
     fork_repo: connected ? `${SAMPLE_LOGIN}/loam` : null,
     will_create_fork: connected,
     updates_pr: null,
@@ -256,6 +273,12 @@ async function startHarness() {
       github_now_connected: false,
       github_now_login: null,
       account_changed: false,
+      agreement_changed: false,
+      agreement_id: 'CLA-1.0',
+      agreement_version: '1.0',
+      agreement_date: '2026-12-06',
+      agreement_url: SAMPLE_AGREEMENT_URL,
+      agreement_text: AGREEMENT_TEXT,
       report: rep,
       card_state: state.cardStates['m2:0'] || {},
       card_states: state.cardStates,
@@ -460,7 +483,11 @@ try {
     assert.ok(cardText.includes('CONTRIBUTING.md · 2 lines added'), 'collapsed summary shows CONTRIBUTING.md plain words')
     assert.ok(cardText.includes('lib/loam_thread_engine.py · 3 added, 2 removed'), 'collapsed summary shows python file plain words')
     assert.ok(cardText.includes('Taken out:'), 'shows scrub summary')
-    assert.ok(cardText.includes('When you tap Send, your name goes on this change: Ada Sample.'), 'shows plain agreement')
+    assert.ok(
+      cardText.includes('By tapping Send, you put your name (Ada Sample) on this change, confirm it is yours to share, keep ownership of it, and give Loam’s owner the right to ship it under Loam’s open licence or other terms later.'),
+      'shows plain one-sentence agreement',
+    )
+    assert.ok(cardText.includes('Read the agreement'), 'shows one-tap Read the agreement link')
     assert.equal(await page.locator('.report-card-commits').count(), 0, 'hides duplicate single commit subject matching title')
     assertNoRawPatch(cardText, 'ready-collapsed')
 
@@ -469,14 +496,14 @@ try {
     const mdText = await page.locator('.report-card-md').textContent()
     assert.ok(!mdText.includes('**What must be true'), 'no raw Markdown asterisks in rendered description')
 
-    // Surface chrome AND the collapsed "What changes" box carry none of the git/legal jargon before Details is opened
+    // Surface chrome AND the collapsed "What changes" box carry none of the git/legal jargon before Details/agreement is opened
     const chromeText = await page.evaluate(() => {
       const card = document.querySelector('.report-card-pr')
       const clone = card.cloneNode(true)
       clone.querySelectorAll('.report-card-md, .thread-card-pop').forEach((el) => el.remove())
       return clone.textContent || ''
     })
-    for (const jargon of [/\bfork\b/i, /\bbranch\b/i, /\bdiff\b/i, /\bpush/i, /\bsign-?off\b/i, /\bDCO\b/, /\bAGPL\b/, /\bindex /i, /@@/]) {
+    for (const jargon of [/\bfork\b/i, /\bbranch\b/i, /\bdiff\b/i, /\bpush/i, /\bsign-?off\b/i, /\bDCO\b/, /\bAGPL\b/, /\bCLA\b/, /\bindex /i, /@@/]) {
       assert.equal(jargon.test(chromeText), false, `unexpected jargon ${jargon} in surface chrome: ${chromeText}`)
     }
 
@@ -485,9 +512,26 @@ try {
     const copied = await page.evaluate(() => window.__copied[window.__copied.length - 1])
     assert.equal(copied, expectedDiff, 'Copy on What changes gives exact raw patch byte-for-byte')
 
-    // Details disclosure reveals exact repository, copy/branch, sign-off line, DCO 1.1, and AGPL-3.0-only;
-    // and sign-off line never wraps leaving a lone `>` on its own line on a 390px phone
-    await page.click('.report-card-details-toggle')
+    // Read the agreement opens the full CLA text inline (one tap away, zero extra trip)
+    await page.click('.report-card-agreement-toggle')
+    await page.waitForSelector('.report-card-agreement')
+    await checkNoOverflow(page, 'ready-agreement-390-light')
+    const agrText = await page.locator('.report-card-agreement').textContent()
+    assert.ok(agrText.includes('v1.0') && agrText.includes('2026-12-06'), 'agreement header shows version and date')
+    assert.ok(agrText.includes('Individual Contributor License Agreement'), 'agreement shows full title')
+    assert.ok(agrText.includes('perpetual') && agrText.includes('sublicense'), 'agreement shows licence grant terms')
+    assert.equal(
+      await page.locator('.report-card-agreement-link').getAttribute('href'),
+      SAMPLE_AGREEMENT_URL,
+      'agreement links to CLA.md on GitHub',
+    )
+    await page.click('.report-card-agreement-toggle')
+    assert.equal(await page.locator('.report-card-agreement').count(), 0, 'agreement panel closes cleanly')
+
+    // Details disclosure reveals exact repository, copy/branch, sign-off line, agreement line, CLA 1.0, DCO 1.1, and AGPL-3.0-only;
+    // and neither trailer line wraps leaving a lone `>` on its own line on a 390px phone
+    const detailsBtnSel = '.report-card-details-toggle:not(.report-card-agreement-toggle)'
+    await page.click(detailsBtnSel)
     await page.waitForSelector('.report-card-details')
     const detText = await page.locator('.report-card-details').textContent()
     assert.ok(detText.includes('loamhq/loam'), 'details shows repo')
@@ -495,33 +539,38 @@ try {
     assert.ok(detText.includes(`${SAMPLE_LOGIN}/loam`), 'details shows fork repo')
     assert.ok(detText.includes('flush-trailing-reply-buffer'), 'details shows branch')
     assert.ok(detText.includes(SAMPLE_SIGNOFF), 'details shows exact sign-off line')
-    assert.ok(detText.includes('DCO 1.1') && detText.includes('AGPL-3.0-only'), 'details names certificate and licence')
-    const loneAngle = await page.evaluate(() => {
-      const el = document.querySelector('.report-card-signoff-text')
-      if (!el) return { missing: true }
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-      let lastNode = null
-      while (walker.nextNode()) {
-        if (walker.currentNode.nodeValue.length) lastNode = walker.currentNode
-      }
-      if (!lastNode || lastNode.nodeValue.length < 2) return { short: true }
-      const r1 = document.createRange()
-      r1.setStart(lastNode, lastNode.nodeValue.length - 1)
-      r1.setEnd(lastNode, lastNode.nodeValue.length)
-      const r2 = document.createRange()
-      r2.setStart(lastNode, lastNode.nodeValue.length - 2)
-      r2.setEnd(lastNode, lastNode.nodeValue.length - 1)
-      const gtRect = r1.getBoundingClientRect()
-      const prevRect = r2.getBoundingClientRect()
-      return {
-        missing: false,
-        sameLine: Math.abs(gtRect.top - prevRect.top) < 2,
-        gtTop: gtRect.top,
-        prevTop: prevRect.top,
-      }
+    assert.ok(detText.includes(SAMPLE_AGREEMENT), 'details shows exact agreement line')
+    assert.ok(detText.includes('CLA 1.0') && detText.includes('DCO 1.1') && detText.includes('AGPL-3.0-only'), 'details names CLA, DCO, and licence')
+    const loneAngles = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll('.report-card-signoff-text'))
+      return els.map((el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        let lastNode = null
+        while (walker.nextNode()) {
+          if (walker.currentNode.nodeValue.length) lastNode = walker.currentNode
+        }
+        if (!lastNode || lastNode.nodeValue.length < 2) return { short: true, text: el.textContent }
+        const r1 = document.createRange()
+        r1.setStart(lastNode, lastNode.nodeValue.length - 1)
+        r1.setEnd(lastNode, lastNode.nodeValue.length)
+        const r2 = document.createRange()
+        r2.setStart(lastNode, lastNode.nodeValue.length - 2)
+        r2.setEnd(lastNode, lastNode.nodeValue.length - 1)
+        const gtRect = r1.getBoundingClientRect()
+        const prevRect = r2.getBoundingClientRect()
+        return {
+          text: el.textContent,
+          sameLine: Math.abs(gtRect.top - prevRect.top) < 2,
+          gtTop: gtRect.top,
+          prevTop: prevRect.top,
+        }
+      })
     })
-    assert.equal(loneAngle.sameLine, true, `sign-off closing > wrapped onto its own line: ${JSON.stringify(loneAngle)}`)
-    await page.click('.report-card-details-toggle')
+    assert.equal(loneAngles.length, 2, `expected 2 trailer lines in Details, got ${loneAngles.length}`)
+    for (const checkItem of loneAngles) {
+      assert.equal(checkItem.sameLine, true, `closing > wrapped onto its own line: ${JSON.stringify(checkItem)}`)
+    }
+    await page.click(detailsBtnSel)
 
     for (const sel of ['.report-card-btn.primary', '.report-card-btn:not(.primary)', '.thread-card-close']) {
       const box = await page.locator(sel).boundingBox()
@@ -685,8 +734,23 @@ try {
             }
             await page.click('.report-card-preview.is-diff .report-card-expand')
 
+            // Open inline agreement (Read the agreement) and capture both phone and desktop, light and dark
+            await page.click('.report-card-agreement-toggle')
+            await page.waitForSelector('.report-card-agreement')
+            await checkNoOverflow(page, `${slug}-agreement-${vpName}-${mode}`)
+            await page.evaluate(() => {
+              const box = document.querySelector('.report-card-agree')
+              box?.scrollIntoView?.({ block: 'nearest' })
+            })
+            await page.waitForTimeout(100)
+            await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-agreement-${vpName}-${mode}.png`) })
+            if (vpName === '1440') {
+              await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-agreement-card-${vpName}-${mode}.png`) })
+            }
+            await page.click('.report-card-agreement-toggle')
+
             // Open Details disclosure and capture both phone and desktop, light and dark
-            await page.click('.report-card-details-toggle')
+            await page.click('.report-card-details-toggle:not(.report-card-agreement-toggle)')
             await page.waitForSelector('.report-card-details')
             await checkNoOverflow(page, `${slug}-details-${vpName}-${mode}`)
             await page.evaluate(() => {
@@ -742,7 +806,7 @@ try {
       }
     }
   }
-  console.log(`PASS  pr-card browser flow & 20-view matrix (390/1440, light/dark, open/open-details/pushed/sent/no-github)${EVIDENCE_DIR ? ` -> ${EVIDENCE_DIR}` : ''}`)
+  console.log(`PASS  pr-card browser flow & 24-view matrix (390/1440, light/dark, open/open-agreement/open-details/pushed/sent/no-github)${EVIDENCE_DIR ? ` -> ${EVIDENCE_DIR}` : ''}`)
 } finally {
   await browser.close()
   await h.close()

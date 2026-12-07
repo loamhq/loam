@@ -500,6 +500,21 @@ try:
           (result["state"], result["pushed"], "squashed" in result),
           ("landed", True, False))
 
+    # 3b. Own Signed-off-by + Contributor-agreement: CLA-1.0 trailer passes and lands unsquashed.
+    r = start(proj, "20261206-100000-00000026")
+    cla_msg = (
+        "Add change with CLA trailer\n\n"
+        f"Signed-off-by: {so_want}\n"
+        f"Contributor-agreement: CLA-1.0 {so_want}\n"
+    )
+    signed_commit(r, "cla.txt", "clean cla content\n", cla_msg)
+    result, _ = land(proj, r)
+    landed_cla_msg = git(proj.root, "log", "-1", "--format=%B", "main")
+    check("sign-off: own Contributor-agreement CLA trailer lands unsquashed and pushes",
+          (result["state"], result["pushed"], "squashed" in result,
+           f"Contributor-agreement: CLA-1.0 {so_want}" in landed_cla_msg),
+          ("landed", True, False, True))
+
     # 4. Guarded word elsewhere in message is still held, even with own sign-off.
     r = start(proj, "20261206-100000-00000023")
     sha = signed_commit(r, "s1.txt", "x\n", "Fix Secretname bug", signoff=True)
@@ -533,6 +548,12 @@ try:
          f"Signed-off-by: {so_want}\n\nBody text.\n"),
         ("sign-off in middle of body (not trailing block)",
          f"Fix bug\n\nSigned-off-by: {so_want}\n\nMore prose below.\n"),
+        ("wrong email in Contributor-agreement",
+         f"Fix bug\n\nContributor-agreement: CLA-1.0 {so_name} <private@example.invalid>\n"),
+        ("extra text on Contributor-agreement line",
+         f"Fix bug\n\nContributor-agreement: CLA-1.0 {so_want} (extra)\n"),
+        ("Contributor-agreement in middle of body",
+         f"Fix bug\n\nContributor-agreement: CLA-1.0 {so_want}\n\nMore prose below.\n"),
     ]
     for idx, (label, msg) in enumerate(bad_msgs):
         sha = signed_commit(r, f"bad-{idx}.txt", "x\n", msg)

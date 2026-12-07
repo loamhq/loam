@@ -162,6 +162,7 @@ def main() -> int:
         NAME_ADA = "Ada Lovelace"
         EMAIL_ADA = git_id.noreply(UID_ADA, LOGIN_ADA)
         SIGNOFF_ADA = f"Signed-off-by: {NAME_ADA} <{EMAIL_ADA}>"
+        AGREEMENT_ADA = f"Contributor-agreement: {prc.CLA_ID} {NAME_ADA} <{EMAIL_ADA}>"
 
         UID_BOB = 515151
         LOGIN_BOB = "bob-dev"
@@ -344,11 +345,12 @@ def main() -> int:
             lines[4] = "line_5 = 500  # fixed\ntoken = user_token()\nmatrix = [[1, 2]]\nurl = 'https://github.com/loamhq/loam/issues?page=1'"
             (checkout / "widget.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
             git(checkout, "add", "widget.py")
-            # Intentionally include provider co-author AND pre-existing Signed-off-by to confirm both are stripped at prepare!
+            # Intentionally include provider co-author AND pre-existing Signed-off-by / Contributor-agreement to confirm all are stripped at prepare!
             git(checkout, "commit", "-qm",
                 "Fix line_5 calculation\n\n"
                 "Co-authored-by: Codex <codex@openai.com>\n"
-                "Signed-off-by: Someone Early <early@example.test>\n")
+                "Signed-off-by: Someone Early <early@example.test>\n"
+                "Contributor-agreement: CLA-1.0 Someone Early <early@example.test>\n")
             l2 = git(checkout, "rev-parse", "HEAD").stdout.strip()
 
             # ---------------------------------------------------------------
@@ -515,14 +517,39 @@ def main() -> int:
                   and "Prepared by the owner's Loam install and sent by its owner" in pr1["body"]
                   and "wren" not in pr1["body"] and "River" not in pr1["title"],
                   pr1["body"][:250])
-            check("staged commit has NO Signed-off-by and NO provider trailer before Send",
+            check("staged commit has NO Signed-off-by, NO Contributor-agreement, and NO provider trailer before Send",
                   not prc.DCO_RE.search(staged_msg)
+                  and not prc.CLA_LINE_RE.search(staged_msg)
                   and "Co-authored-by" not in staged_msg
                   and pr1["signoff_applied"] is False
+                  and pr1["agreement_applied"] is False
                   and pr1["signoff"] == SIGNOFF_ADA
+                  and pr1["agreement"] == AGREEMENT_ADA
+                  and pr1["agreement_id"] == "CLA-1.0"
+                  and pr1["agreement_version"] == "1.0"
                   and pr1["will_create_fork"] is True
                   and pr1["base_label"] == "release 0.1.0",
-                  repr((staged_msg, pr1["signoff"], pr1["will_create_fork"])))
+                  repr((staged_msg, pr1["signoff"], pr1.get("agreement"), pr1["will_create_fork"])))
+            st_open = delivery.status_for_card(pr1["id"])
+            check("status_for_card includes agreement metadata and full CLA text when open",
+                  st_open["agreement_id"] == "CLA-1.0"
+                  and st_open["agreement_version"] == "1.0"
+                  and st_open["agreement_changed"] is False
+                  and st_open["agreement_url"].endswith("/blob/main/CLA.md")
+                  and bool(st_open.get("agreement_text")),
+                  repr({k: st_open.get(k) for k in ("agreement_id", "agreement_version", "agreement_changed", "agreement_url")}))
+            # Stale pre-CLA (0.2.54-style) saved draft is flagged and refused at Send
+            stale_draft = {k: v for k, v in pr1.items() if not k.startswith("agreement")}
+            stale_draft["id"] = "0254deadbeef0001"
+            delivery.save(stale_draft, topic="report:stale-0254")
+            check("status_for_card flags pre-CLA 0.2.54 preview as agreement_changed",
+                  delivery.status_for_card("0254deadbeef0001")["agreement_changed"] is True)
+            try:
+                delivery.send_pr("0254deadbeef0001", True)
+                check("send refuses pre-CLA 0.2.54 preview", False, "did not raise")
+            except prc.ContributionError as exc:
+                check("send refuses pre-CLA 0.2.54 preview with agreement_changed",
+                      exc.code == "agreement_changed", repr((exc.code, str(exc))))
             check("card fence is the standard two-line ```card report=<id> topic=...",
                   pr1["card"] == f"```card report={pr1['id']} topic=report:fix-line5\n```",
                   repr(pr1["card"]))
@@ -602,14 +629,27 @@ def main() -> int:
                   and FakeGH.fork_bodies[-1] == {"default_branch_only": True}
                   and FakeGH.pulls_opened[-1]["head"] == f"{LOGIN_ADA}:{sent1['head_branch']}",
                   repr(sent1))
-            check("pushed commit carries owner's resolved GitHub identity and valid DCO Signed-off-by",
+            check("pushed commit carries owner's resolved GitHub identity, DCO Signed-off-by, and CLA-1.0 trailer",
                   (an, ae, cn, ce) == (NAME_ADA, EMAIL_ADA, NAME_ADA, EMAIL_ADA)
                   and SIGNOFF_ADA in pmsg
+                  and AGREEMENT_ADA in pmsg
                   and bool(prc.DCO_RE.search(pmsg))
+                  and bool(prc.CLA_RE.search(pmsg))
+                  and prc.pr_terms.check_commits(
+                      [{"sha": pushed_sha, "subject": "Fix line_5 calculation",
+                        "author_name": an, "author_email": ae, "body": pmsg}],
+                      pr_user=prc.pr_terms.BOT_LOGIN,
+                      base_repo="loamhq/loam",
+                      head_repo=f"{LOGIN_ADA}/loam",
+                  )["ok"] is True
+                  and sent1.get("agreement") == AGREEMENT_ADA
+                  and sent1.get("agreement_id") == "CLA-1.0"
                   and pushed_diff == pr1["diff"],
                   repr((an, ae, pmsg)))
-            check("unsigned staged ref in prs.git stays untouched without sign-off",
-                  not prc.DCO_RE.search(git(bare_prs, "show", "-s", "--format=%B", pr1["draft_ref"]).stdout))
+            staged_after = git(bare_prs, "show", "-s", "--format=%B", pr1["draft_ref"]).stdout
+            check("unsigned staged ref in prs.git stays untouched without sign-off or agreement",
+                  not prc.DCO_RE.search(staged_after)
+                  and not any(prc.CLA_LINE_RE.match(ln) for ln in staged_after.splitlines()))
             # Idempotent second send
             sent1_again = delivery.send_pr(pr1["id"], True)
             check("second send is idempotent (no duplicate PR)",
@@ -706,6 +746,7 @@ def main() -> int:
                   and git(fork_bare, "merge-base", "--is-ancestor", pushed_sha, new_fork_sha, check_rc=False).returncode == 0
                   and new_fork_sha != pushed_sha
                   and prc.DCO_RE.search(git(fork_bare, "show", "-s", "--format=%B", new_fork_sha).stdout)
+                  and prc.CLA_RE.search(git(fork_bare, "show", "-s", "--format=%B", new_fork_sha).stdout)
                   and upd_res["reply"]["state"] == "manual"
                   and "Added line_13" in upd_res["reply"]["text"],
                   repr(upd_res))
@@ -923,12 +964,18 @@ def main() -> int:
                 (w / "widget.py").write_text("\n".join(ls) + "\n", encoding="utf-8")
                 git(w, "add", "widget.py")
                 git(w, "commit", "-qm", "Upstream edit on line_4", date="2026-01-10T00:00:00Z")
-                # Commit 2: contributor's rebased fix on line_5 (different SHA, parent, date)
+                # Commit 2: contributor's rebased fix on line_5 (different SHA, parent, date,
+                # carrying both DCO Signed-off-by and Contributor-agreement: CLA-1.0 trailers
+                # while the install's local commit carries neither)
                 ls = (w / "widget.py").read_text(encoding="utf-8").splitlines()
                 ls[4] = "line_5 = 555"
                 (w / "widget.py").write_text("\n".join(ls) + "\n", encoding="utf-8")
                 git(w, "add", "widget.py")
-                git(w, "commit", "-qm", "Fix line_5 to 555", who=(NAME_ADA, EMAIL_ADA), date="2026-01-12T00:00:00Z")
+                git(
+                    w, "commit", "-qm",
+                    f"Fix line_5 to 555\n\n{SIGNOFF_ADA}\n{AGREEMENT_ADA}\n",
+                    who=(NAME_ADA, EMAIL_ADA), date="2026-01-12T00:00:00Z",
+                )
 
             r020 = make_release(u1_orig, u1_dir / "rel", "0.2.0", upstream_adjacent)
             git(u1_dev, "fetch", "-q", "origin", "+refs/tags/0.2.0:refs/tags/0.2.0")
@@ -1157,8 +1204,11 @@ def main() -> int:
             )
             check("CLI `loam report preview ID` renders human-readable PR preview",
                   cli_show.returncode == 0 and "Pull request to test/loam" in cli_show.stdout
-                  and "line_5 = 500" in cli_show.stdout and "no sign-off yet" in cli_show.stdout,
-                  cli_show.stderr)
+                  and "line_5 = 500" in cli_show.stdout
+                  and "no sign-off or agreement yet" in cli_show.stdout
+                  and "sign-off, and contributor agreement" in cli_show.stdout
+                  and f"Agreement added when you say yes: {AGREEMENT_ADA}" in prc.show_pr(pr1),
+                  cli_show.stdout + cli_show.stderr)
             cli_noyes = subprocess.run(
                 [str(AGENTS / "bin" / "loam"), "report", "send", cli_id],
                 env=cli_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,

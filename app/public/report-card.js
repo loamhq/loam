@@ -44,6 +44,7 @@ function safeGithubUrl(raw) {
   if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/.test(s)) return s
   if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/[^\s]+$/.test(s)) return s
   if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/fork$/.test(s)) return s
+  if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/blob\/[A-Za-z0-9_./-]+\/CLA\.md$/.test(s) && !s.includes('..')) return s
   return ''
 }
 
@@ -201,6 +202,7 @@ export function createReportCardWidget({
   })
   const popId = `loam-rc-pop-${++popSerial}`
   const detailsId = `loam-rc-det-${popSerial}`
+  const agreementId = `loam-rc-agr-${popSerial}`
   const rec = {
     api,
     basePath,
@@ -222,6 +224,7 @@ export function createReportCardWidget({
     fallbackGithub: false,
     errorCode: '',
     popOpen: false,
+    agreementOpen: false,
     detailsOpen: false,
     expanded: false,
     diffExpanded: false,
@@ -542,6 +545,43 @@ export function createReportCardWidget({
         : null)
   }
 
+  function buildAgreementPanel({
+    version = '1.0',
+    date = '',
+    url = '',
+    text = '',
+  }) {
+    const safeUrl = safeGithubUrl(url)
+    const metaLabel = [
+      'Contributor agreement',
+      version ? `v${version}` : '',
+      date,
+    ].filter(Boolean).join(' · ')
+    const raw = String(text || '').trim()
+    const bodyNodes = raw
+      ? markdown(raw, { onLink: false, soft: true })
+      : [h('p', {
+          text: 'You keep ownership of your work. It ships in Loam under AGPL-3.0-only, and you also give Loam’s owner the right to license it under other terms in the future without asking you again. Every version already published under the AGPL stays available under the AGPL.',
+        })]
+    return h('div', {
+      class: 'report-card-agreement',
+      id: agreementId,
+      role: 'region',
+      'aria-label': 'Contributor agreement',
+    },
+      h('div', { class: 'report-card-agreement-bar' },
+        h('span', { class: 'report-card-agreement-meta', text: metaLabel }),
+        safeUrl
+          ? h('a', {
+              class: 'report-card-agreement-link',
+              href: safeUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            }, h('span', { text: 'GitHub' }), arrowSvg())
+          : null),
+      h('div', { class: 'report-card-agreement-body' }, ...bodyNodes))
+  }
+
   function buildPrDetailsNode({
     repoName,
     baseBranch = 'main',
@@ -552,6 +592,10 @@ export function createReportCardWidget({
     headBranch = '',
     signoffLine = '',
     signoffNote = '',
+    agreementLine = '',
+    agreementVersion = '',
+    agreementUrl = '',
+    agreementNote = '',
     standalone = false,
   }) {
     const destText = issueNum
@@ -560,6 +604,8 @@ export function createReportCardWidget({
           ? `${repoName}#${updatesPr} · ${baseBranch}`
           : [repoName, baseBranch, baseLabel ? `from ${baseLabel}` : ''].filter(Boolean).join(' · '))
     const copyTextVal = [forkRepo, headBranch].filter(Boolean).join(' · ')
+    const safeAgrUrl = safeGithubUrl(agreementUrl)
+    const hasCla = Boolean(agreementLine || agreementVersion)
     const rows = [
       h('div', { class: 'report-card-dl-row' },
         h('dt', { text: 'Repository' }),
@@ -586,15 +632,44 @@ export function createReportCardWidget({
             }))),
       )
     }
+    if (agreementLine) {
+      rows.push(
+        h('div', { class: 'report-card-dl-row' },
+          h('dt', { text: 'Agreement line' }),
+          h('dd', { class: 'report-card-dl-mono' },
+            renderSignoffNode(agreementLine),
+            h('button', {
+              class: 'report-card-copy',
+              type: 'button',
+              text: rec.copiedKey === 'agreement' ? 'Copied' : 'Copy',
+              onclick: (e) => { e.stopPropagation(); copyText(agreementLine, 'agreement') },
+            }))),
+      )
+    }
+    const defaultTermsNote = hasCla
+      ? 'Certifies under DCO 1.1 that this change is yours to submit and agrees to Loam’s Individual Contributor License Agreement (CLA 1.0): you keep ownership of your work, it ships under AGPL-3.0-only, and you grant Loam’s owner the right to license it under other terms later.'
+      : 'Signing off certifies under DCO 1.1 that you have the right to submit this change under Loam’s licence (AGPL-3.0-only).'
     rows.push(
       h('div', { class: 'report-card-dl-row' },
-        h('dt', { text: 'Certificate & licence' }),
+        h('dt', { text: hasCla ? 'Terms & licence' : 'Certificate & licence' }),
         h('dd', {},
-          h('span', { text: 'DCO 1.1 · AGPL-3.0-only' }),
+          h('span', {
+            text: hasCla
+              ? `CLA ${agreementVersion || '1.0'} · DCO 1.1 · AGPL-3.0-only`
+              : 'DCO 1.1 · AGPL-3.0-only',
+          }),
           h('p', {
             class: 'report-card-dl-note',
-            text: signoffNote || 'Signing off certifies under DCO 1.1 that you have the right to submit this change under Loam’s licence (AGPL-3.0-only).',
-          }))),
+            text: (hasCla ? (agreementNote || signoffNote) : signoffNote) || defaultTermsNote,
+          }),
+          safeAgrUrl
+            ? h('a', {
+                class: 'report-card-dl-link',
+                href: safeAgrUrl,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              }, h('span', { text: 'Read CLA.md on GitHub' }), arrowSvg())
+            : null)),
     )
     return h('div', {
       class: `report-card-details${standalone ? ' is-standalone' : ''}`,
@@ -814,6 +889,10 @@ export function createReportCardWidget({
                 headBranch,
                 signoffLine,
                 signoffNote: report?.signoff_note,
+                agreementLine: report?.agreement || '',
+                agreementVersion: report?.agreement_version || (report?.agreement ? (rec.data?.agreement_version || '1.0') : ''),
+                agreementUrl: report?.agreement_url || rec.data?.agreement_url || '',
+                agreementNote: report?.agreement_note || '',
                 standalone: true,
               })
             : null))
@@ -924,6 +1003,10 @@ export function createReportCardWidget({
                 headBranch: rec.data?.head_branch || report?.head_branch || '',
                 signoffLine,
                 signoffNote: report?.signoff_note,
+                agreementLine: report?.agreement || '',
+                agreementVersion: report?.agreement_version || (report?.agreement ? (rec.data?.agreement_version || '1.0') : ''),
+                agreementUrl: report?.agreement_url || rec.data?.agreement_url || '',
+                agreementNote: report?.agreement_note || '',
                 standalone: true,
               })
             : null,
@@ -1005,8 +1088,9 @@ export function createReportCardWidget({
       const nowLogin = rec.data.github_now_login || ''
       const branchMoved = Boolean(rec.data.branch_moved)
       const accountChanged = Boolean(rec.data.account_changed)
+      const agreementChanged = Boolean(rec.data.agreement_changed)
       const repoChanged = Boolean(rec.data.repo_changed || rec.data.relay_changed)
-      const blocked = branchMoved || accountChanged || repoChanged || rec.errorCode === 'privacy' || rec.errorCode === 'branch_moved' || rec.errorCode === 'account_changed'
+      const blocked = branchMoved || accountChanged || agreementChanged || repoChanged || rec.errorCode === 'privacy' || rec.errorCode === 'branch_moved' || rec.errorCode === 'account_changed' || rec.errorCode === 'agreement_changed'
       const canSend = connected && !blocked
       const commits = Array.isArray(report.commits) ? report.commits : []
       const files = Array.isArray(report.files) ? report.files : []
@@ -1135,6 +1219,31 @@ export function createReportCardWidget({
           })
         : null
 
+      const agrVersion = report.agreement_version || rec.data.agreement_version || '1.0'
+      const agrDate = report.agreement_date || rec.data.agreement_date || ''
+      const agrUrl = report.agreement_url || rec.data.agreement_url || `https://github.com/${repoName}/blob/${baseBranch}/CLA.md`
+      const agrText = rec.data.agreement_text || report.agreement_text || ''
+      const agreementToggle = h('button', {
+        class: 'report-card-details-toggle report-card-agreement-toggle',
+        type: 'button',
+        'aria-expanded': String(rec.agreementOpen),
+        'aria-controls': agreementId,
+        text: rec.agreementOpen ? 'Hide agreement' : 'Read the agreement',
+        onclick: (e) => {
+          e.stopPropagation()
+          rec.agreementOpen = !rec.agreementOpen
+          render()
+        },
+      })
+      const agreementPanel = rec.agreementOpen
+        ? buildAgreementPanel({
+            version: agrVersion,
+            date: agrDate,
+            url: agrUrl,
+            text: agrText,
+          })
+        : null
+
       const detailsToggle = h('button', {
         class: 'report-card-details-toggle',
         type: 'button',
@@ -1157,16 +1266,25 @@ export function createReportCardWidget({
             headBranch,
             signoffLine: connected ? report.signoff : '',
             signoffNote: report.signoff_note,
+            agreementLine: connected ? (report.agreement || '') : '',
+            agreementVersion: agrVersion,
+            agreementUrl: agrUrl,
+            agreementNote: report.agreement_note || '',
           })
         : null
+
+      const agreeLinks = h('div', { class: 'report-card-agree-links' },
+        agreementToggle,
+        detailsToggle)
 
       const agreeNode = connected
         ? h('div', { class: 'report-card-agree' },
             h('p', { class: 'report-card-agree-text' },
-              'When you tap Send, your name goes on this change: ',
+              'By tapping Send, you put your name (',
               h('strong', { text: ownerName }),
-              '. It says the change is yours to share under Loam’s open licence.'),
-            detailsToggle,
+              ') on this change, confirm it is yours to share, keep ownership of it, and give Loam’s owner the right to ship it under Loam’s open licence or other terms later.'),
+            agreeLinks,
+            agreementPanel,
             detailsPanel)
         : h('div', { class: 'report-card-agree is-disconnected' },
             h('p', { class: 'report-card-agree-text' },
@@ -1181,12 +1299,14 @@ export function createReportCardWidget({
                 ? 'Ask your agent for a fresh card so your name is included before sending.'
                 : 'Without one, you can still ask your agent to send this fix as a report.',
             }),
-            detailsToggle,
+            agreeLinks,
+            agreementPanel,
             detailsPanel)
 
       const alertText = rec.error
         || (branchMoved ? 'This change was edited after this card was made. Ask your agent for a fresh card before sending.' : '')
         || (accountChanged ? 'Your connected GitHub account changed after this card was made. Ask your agent for a fresh card.' : '')
+        || (agreementChanged ? 'This offer was prepared before the current contributor agreement. Ask your agent for a fresh card before sending.' : '')
         || (repoChanged ? 'The destination changed after this card was made. Ask your agent for a fresh card.' : '')
 
       const actions = []

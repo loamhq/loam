@@ -170,6 +170,12 @@ def status_for_card(ident, topic=None):
     if sent_row:
         sdict = dict(sent_row)
         if is_pr:
+            import loam_pr_contribution as prc  # noqa: PLC0415
+            agr = prc.agreement_info(
+                sdict["repo"],
+                sdict.get("base_branch") or (report.get("base_branch") if isinstance(report, dict) else None) or "main",
+                report,
+            )
             num = int(sdict["number"] or 0)
             pstate = sdict.get("pr_state") or ("open" if num > 0 else "pushed")
             if pstate == "pushed" and num == 0:
@@ -193,6 +199,7 @@ def status_for_card(ident, topic=None):
                     "outside_host": "github.com",
                     "current_relay": cur_relay,
                     "relay_changed": False,
+                    **agr,
                     "report": report,
                 }
             purl = pr_url(sdict["repo"], num)
@@ -214,6 +221,7 @@ def status_for_card(ident, topic=None):
                 "outside_host": "github.com",
                 "current_relay": cur_relay,
                 "relay_changed": False,
+                **agr,
                 "report": report,
             }
         url = issue_url(sdict["repo"], sdict["number"])
@@ -253,6 +261,14 @@ def status_for_card(ident, topic=None):
         account_changed = bool(
             draft_connected and (not live_login or live_login.lower() != str(draft_login).lower())
         )
+        agreement_changed = bool(
+            draft_connected and (not report.get("agreement") or report.get("agreement_id") != prc.CLA_ID)
+        )
+        agr = prc.agreement_info(
+            report.get("repo") or cur_repo,
+            report.get("base_branch") or "main",
+            report,
+        )
         return {
             "report_id": clean_id,
             "topic": eff_topic,
@@ -277,6 +293,8 @@ def status_for_card(ident, topic=None):
             "github_now_connected": bool(live_login),
             "github_now_login": live_login,
             "account_changed": account_changed,
+            "agreement_changed": agreement_changed,
+            **agr,
             "report": report,
         }
     saved_relay = report.get("relay")

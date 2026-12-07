@@ -214,10 +214,11 @@ rendering (never `innerHTML` for agent replies).
 ### 9. Feedback and reports
 Entry points: `bin/loam-report`, `bin/report-relay`.
 
-- `lib/loam_feedback.py`, `lib/loam_pr_contribution.py`,
+- `lib/loam_feedback.py`, `lib/loam_pr_contribution.py`, `lib/loam_pr_terms.py`,
   `lib/loam_report_delivery.py`, `lib/loam_report_diagnostics.py`,
   `lib/loam_report_relay.py` — privacy scrubbing, clean-branch upstream pull
-  request preparation/sign-off/fork-push/dissolution, bounded diagnostics,
+  request preparation/sign-off/contributor-agreement trailers/fork-push/dissolution,
+  shared DCO + CLA pull-request verification, bounded diagnostics,
   saved previews, one-tap report and pull-request cards, nightly follow-up and
   relay delivery.
 

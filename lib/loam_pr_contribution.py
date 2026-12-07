@@ -13,8 +13,9 @@ Design notes:
   persisting after the job's temporary clone is removed. ``paths.root`` stays
   clean for ``loam update``.
 - Every staged commit is stripped of provider attribution and any pre-existing
-  ``Signed-off-by:`` trailer at preparation time. Author/committer attribution
-  and the owner's DCO 1.1 ``Signed-off-by:`` trailer are added exclusively at
+  ``Signed-off-by:`` or ``Contributor-agreement:`` trailer at preparation time.
+  Author/committer attribution, the owner's DCO 1.1 ``Signed-off-by:`` trailer,
+  and their ``Contributor-agreement: CLA-1.0`` trailer are added exclusively at
   ``send_preview(..., yes=True)`` via ``git commit-tree``, verifying that the
   resulting tree OID and unified diff match the frozen preview byte-for-byte.
 - Where a private name, path, address, IP, note name or secret sits inside a
@@ -52,24 +53,28 @@ import loam_feedback as fb
 import loam_git_identity as git_id
 import loam_github_app as gh
 import loam_offline
+import loam_pr_terms as pr_terms
 
 REMOTE_BASE = "https://github.com"
 FORK_READY_TRIES = 10
 FORK_READY_WAIT_S = 2.0
 DIFF_MAX_BYTES = 512 * 1024  # generous safety cap for storing full diff in preview JSON
 
-# Matches `.github/workflows/checks.yml`'s exact DCO check regex.
-DCO_RE = re.compile(r"^Signed-off-by:\s+\S.+\s+<[^<>\s]+@[^<>\s]+>\s*$", re.MULTILINE)
-SIGNOFF_LINE_RE = re.compile(r"^\s*signed-off-by\s*:", re.IGNORECASE)
-TRAILER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s+\S")
+# Re-exported from `loam_pr_terms` (single source of truth with `.github/workflows/checks.yml`).
+CLA_VERSION = pr_terms.CLA_VERSION
+CLA_DATE = pr_terms.CLA_DATE
+CLA_ID = pr_terms.CLA_ID
+DCO_RE = pr_terms.DCO_RE
+SIGNOFF_LINE_RE = pr_terms.SIGNOFF_LINE_RE
+CLA_RE = pr_terms.CLA_RE
+CLA_LINE_RE = pr_terms.CLA_LINE_RE
+TRAILER_LINE_RE = pr_terms.TRAILER_LINE_RE
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
-# Plain one-sentence explanation shown beside the sign-off line on the card
-# (no quoted legal text; see DCO and LICENSE in the repository root).
-SIGN_OFF_NOTE = (
-    "Signing off certifies under DCO 1.1 that you have the right to submit "
-    "this change under Loam’s licence (AGPL-3.0-only)."
-)
+# Plain one-sentence explanation shown in Details on the card
+# (no quoted legal text; see CLA.md, DCO, and LICENSE in the repository root).
+SIGN_OFF_NOTE = pr_terms.SIGN_OFF_NOTE
+AGREEMENT_NOTE = pr_terms.AGREEMENT_NOTE
 
 # Files local to one install that must never enter an upstream pull request.
 FORBIDDEN_PATHS = frozenset({
@@ -240,33 +245,67 @@ def default_source_repo(explicit: str | Path | None = None) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Commit message sign-off helpers
+# Commit message sign-off & contributor-agreement helpers
 # ---------------------------------------------------------------------------
 
 def strip_signoff(message: str) -> str:
-    """Remove any ``Signed-off-by:`` line from ``message`` so no prepared
-    commit carries a sign-off before the owner says yes."""
-    lines = (message or "").replace("\r\n", "\n").split("\n")
-    kept = [ln for ln in lines if not SIGNOFF_LINE_RE.match(ln)]
-    while kept and not kept[-1].strip():
-        kept.pop()
-    return ("\n".join(kept) + "\n") if kept else ""
+    """Remove any ``Signed-off-by:`` line from ``message``."""
+    return pr_terms.strip_signoff(message)
+
+
+def strip_agreement(message: str) -> str:
+    """Remove any ``Contributor-agreement:`` line from ``message``."""
+    return pr_terms.strip_agreement(message)
+
+
+def strip_terms_trailers(message: str) -> str:
+    """Remove any ``Signed-off-by:`` or ``Contributor-agreement:`` line from
+    ``message`` so no prepared commit carries either before the owner agrees."""
+    return pr_terms.strip_terms_trailers(message)
 
 
 def append_signoff(message: str, signoff: str) -> str:
     """Append ``Signed-off-by: Name <email>`` as a proper git trailer."""
-    clean = strip_signoff(git_id.strip_provider(message)).rstrip("\n")
-    if not clean:
-        return f"{signoff}\n"
-    paragraphs = clean.split("\n\n")
-    last_lines = [ln for ln in paragraphs[-1].splitlines() if ln.strip()]
-    if len(paragraphs) > 1 and last_lines and all(TRAILER_LINE_RE.match(ln) for ln in last_lines):
-        return f"{clean}\n{signoff}\n"
-    return f"{clean}\n\n{signoff}\n"
+    clean = strip_signoff(git_id.strip_provider(message))
+    return pr_terms.append_trailers(clean, [signoff])
+
+
+def append_terms(message: str, signoff: str, agreement: str) -> str:
+    """Append DCO ``Signed-off-by:`` and ``Contributor-agreement:`` trailers as
+    consecutive lines in the commit message's final trailer paragraph."""
+    clean = strip_terms_trailers(git_id.strip_provider(message))
+    return pr_terms.append_trailers(clean, [signoff, agreement])
 
 
 def format_signoff(identity: dict) -> str:
-    return f"Signed-off-by: {identity['name']} <{identity['email']}>"
+    return pr_terms.format_signoff(identity["name"], identity["email"])
+
+
+def format_agreement(identity: dict, version: str = CLA_VERSION) -> str:
+    return pr_terms.format_agreement(identity["name"], identity["email"], version=version)
+
+
+def load_agreement_text() -> str | None:
+    """Read the installed ``CLA.md`` text for inline display on the offer card."""
+    return (
+        pr_terms.load_cla_text(lc.ROOT)
+        or pr_terms.load_cla_text(Path(__file__).resolve().parent.parent)
+    )
+
+
+def agreement_info(repository: str, base_branch: str = "main",
+                   report: dict | None = None) -> dict:
+    """Metadata and full text for the offer card's inline agreement view."""
+    rep = report if isinstance(report, dict) else {}
+    return {
+        "agreement_id": rep.get("agreement_id") or CLA_ID,
+        "agreement_version": rep.get("agreement_version") or CLA_VERSION,
+        "agreement_date": rep.get("agreement_date") or CLA_DATE,
+        "agreement_url": rep.get("agreement_url") or pr_terms.agreement_url(
+            repository, base_branch, web_base=gh.WEB
+        ),
+        "agreement_text": load_agreement_text(),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -688,7 +727,7 @@ def build_pr_body(body: str, *, tests: str | None = None,
         parts.append(f"**Contracts and library updates**:\n{contracts.strip()}")
     parts.append("\n".join([
         "- [x] One purpose in this change.",
-        "- [x] Every commit is signed off (`git commit -s`, DCO 1.1; added when sent by the owner).",
+        "- [x] Every commit carries a DCO 1.1 sign-off (`Signed-off-by:`) and contributor agreement (`Contributor-agreement: CLA-1.0`, see [CLA.md](CLA.md); added when sent by the owner).",
         "- [x] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.",
         "- [x] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.",
     ]))
@@ -707,13 +746,13 @@ def github_status(repository: str, *, probe_fork: bool = True) -> dict:
         data = gh.load()
     except gh.IntegrationError:
         return {"connected": False, "reason": "unreadable", "identity": None,
-                "account": None, "signoff": None, "fork_repo": None,
-                "will_create_fork": True}
+                "account": None, "signoff": None, "agreement": None,
+                "fork_repo": None, "will_create_fork": True}
     user_slot = data.get("user") if isinstance(data, dict) else None
     if not data.get("app") or not isinstance(user_slot, dict) or not user_slot.get("token"):
         return {"connected": False, "reason": "disconnected", "identity": None,
-                "account": None, "signoff": None, "fork_repo": None,
-                "will_create_fork": True}
+                "account": None, "signoff": None, "agreement": None,
+                "fork_repo": None, "will_create_fork": True}
     api_host = urllib.parse.urlsplit(gh.API).hostname or ""
     if loam_offline.offline() and not loam_offline._local(api_host):
         cached = user_slot.get("profile") if isinstance(user_slot.get("profile"), dict) else None
@@ -730,19 +769,20 @@ def github_status(repository: str, *, probe_fork: bool = True) -> dict:
                     "identity": ident,
                     "account": ident["login"],
                     "signoff": format_signoff(ident),
+                    "agreement": format_agreement(ident),
                     "fork_repo": repository if same else f"{ident['login']}/{up_name}",
                     "will_create_fork": not same,
                     "fork_checked": False,
                 }
         return {"connected": False, "reason": "offline", "identity": None,
-                "account": None, "signoff": None, "fork_repo": None,
-                "will_create_fork": True}
+                "account": None, "signoff": None, "agreement": None,
+                "fork_repo": None, "will_create_fork": True}
     try:
         ident = git_id.connected_github(org=None)
     except git_id.IdentityError as exc:
         return {"connected": False, "reason": str(exc), "identity": None,
-                "account": None, "signoff": None, "fork_repo": None,
-                "will_create_fork": True}
+                "account": None, "signoff": None, "agreement": None,
+                "fork_repo": None, "will_create_fork": True}
 
     up_owner, _, up_name = repository.partition("/")
     if ident["login"].lower() == up_owner.lower():
@@ -751,6 +791,7 @@ def github_status(repository: str, *, probe_fork: bool = True) -> dict:
             "identity": ident,
             "account": ident["login"],
             "signoff": format_signoff(ident),
+            "agreement": format_agreement(ident),
             "fork_repo": repository,
             "will_create_fork": False,
             "fork_checked": True,
@@ -774,6 +815,7 @@ def github_status(repository: str, *, probe_fork: bool = True) -> dict:
         "identity": ident,
         "account": ident["login"],
         "signoff": format_signoff(ident),
+        "agreement": format_agreement(ident),
         "fork_repo": fork_repo,
         "will_create_fork": will_create,
         "fork_checked": fork_checked,
@@ -1054,7 +1096,7 @@ def prepare(*, title: str = "", body: str = "",
                     if _git(wt_dir, "diff", "--cached", "--quiet", check=False).returncode == 0:
                         continue
                     raw_msg = _git(source, "show", "-s", "--format=%B", sha).stdout
-                    clean_msg = strip_signoff(git_id.strip_provider(raw_msg))
+                    clean_msg = strip_terms_trailers(git_id.strip_provider(raw_msg))
                     if not clean_msg.strip():
                         clean_msg = f"Change from {sha[:10]}\n"
                     an, ae, ad = _source_author(source, sha)
@@ -1083,11 +1125,14 @@ def prepare(*, title: str = "", body: str = "",
                 _git(bare, "worktree", "remove", "--force", str(wt_dir), check=False)
                 _git(bare, "worktree", "prune", check=False)
 
-        # Hold immediately if any commit carries a sign-off already (invariant check).
+        # Hold immediately if any commit carries a sign-off or agreement trailer already (invariant check).
         for c in staged_commits:
             msg_check = _git(bare, "show", "-s", "--format=%B", c["sha"]).stdout
-            if DCO_RE.search(msg_check):
-                raise ContributionError("internal error: staged commit retained a sign-off line", code="internal")
+            if DCO_RE.search(msg_check) or any(CLA_LINE_RE.match(ln) for ln in msg_check.splitlines()):
+                raise ContributionError(
+                    "internal error: staged commit retained a sign-off or contributor-agreement line",
+                    code="internal",
+                )
 
         # Strict privacy scan over commit messages, paths, and added lines.
         findings = scan_commits(bare, base_sha, head_sha, names=names, paths=paths, domain=domain)
@@ -1164,6 +1209,11 @@ def prepare(*, title: str = "", body: str = "",
         connected = bool(gh_info.get("connected") and gh_info.get("identity") and gh_info.get("signoff"))
         account = gh_info.get("account") if connected else None
         signoff = gh_info.get("signoff") if connected else None
+        agreement = (
+            (gh_info.get("agreement") or format_agreement(gh_info["identity"]))
+            if connected else None
+        )
+        agr_url = pr_terms.agreement_url(target_repo, base_branch, web_base=gh.WEB)
         identity = (
             {k: gh_info["identity"][k] for k in ("name", "email", "login") if k in gh_info["identity"]}
             if connected else None
@@ -1186,6 +1236,8 @@ def prepare(*, title: str = "", body: str = "",
             clean_reply,
             str(updates_pr or ""),
             signoff or "",
+            agreement or "",
+            CLA_ID,
         ))
         ident = hashlib.sha256(id_seed.encode("utf-8")).hexdigest()[:16]
 
@@ -1228,6 +1280,13 @@ def prepare(*, title: str = "", body: str = "",
             "signoff": signoff,
             "signoff_note": SIGN_OFF_NOTE,
             "signoff_applied": False,
+            "agreement": agreement,
+            "agreement_id": CLA_ID,
+            "agreement_version": CLA_VERSION,
+            "agreement_date": CLA_DATE,
+            "agreement_url": agr_url,
+            "agreement_note": AGREEMENT_NOTE,
+            "agreement_applied": False,
             "fork_repo": fork_repo,
             "will_create_fork": will_create_fork,
             "updates_pr": int(updates_pr) if updates_pr is not None else None,
@@ -1281,21 +1340,31 @@ def branch_moved_reason(preview: dict) -> str | None:
 
 def signoff_commits(bare: Path, base_sha: str, head_sha: str,
                     identity: dict, signoff: str,
-                    *, expected_tree: str, expected_diff_sha256: str) -> str:
+                    *, agreement: str | None = None,
+                    expected_tree: str, expected_diff_sha256: str) -> str:
     """Replay ``base_sha..head_sha`` via ``git commit-tree``, setting author
-    and committer to ``identity`` and appending ``signoff`` to every commit.
+    and committer to ``identity`` and appending ``signoff`` (DCO 1.1) and
+    ``agreement`` (``Contributor-agreement: CLA-<version>``) to every commit.
     Never modifies ``refs/loam/pr/<id>``."""
     shas = [s.strip() for s in _git(bare, "rev-list", "--reverse", f"{base_sha}..{head_sha}").stdout.splitlines() if s.strip()]
     if not shas:
         raise ContributionError("no commits to sign off", code="empty")
+    eff_agreement = agreement if agreement is not None else format_agreement(identity)
     parent = base_sha
     for sha in shas:
         tree = _git(bare, "rev-parse", f"{sha}^{{tree}}").stdout.strip()
         raw_msg = _git(bare, "show", "-s", "--format=%B", sha).stdout
         author_date = _git(bare, "show", "-s", "--format=%aI", sha).stdout.strip()
-        signed_msg = append_signoff(raw_msg, signoff)
-        if not DCO_RE.search(signed_msg):
+        signed_msg = append_terms(raw_msg, signoff, eff_agreement)
+        verdict = pr_terms.check_commit_message(
+            signed_msg,
+            author_email=identity["email"],
+            expected_version=CLA_VERSION,
+        )
+        if not verdict["has_dco"]:
             raise ContributionError("generated sign-off line did not match the DCO format", code="bad_signoff")
+        if not verdict["has_cla"]:
+            raise ContributionError("generated contributor-agreement line did not match the CLA format", code="bad_agreement")
         env = {
             **os.environ,
             "GIT_AUTHOR_NAME": identity["name"],
@@ -1465,6 +1534,8 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
                     "head_branch": found.get("head_branch"),
                     "head_sha": found.get("head_sha"),
                     "signoff": preview.get("signoff"),
+                    "agreement": preview.get("agreement"),
+                    "agreement_id": preview.get("agreement_id"),
                     "updated": False,
                 }
             curl = prow.get("compare_url") or ""
@@ -1479,6 +1550,8 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
                 "compare_url": curl,
                 "compare_fits": len(curl) <= fb.URL_LIMIT and "(Paste the description" not in curl,
                 "signoff": preview.get("signoff"),
+                "agreement": preview.get("agreement"),
+                "agreement_id": preview.get("agreement_id"),
                 "updated": False,
             }
         num = int(prow["number"])
@@ -1491,6 +1564,8 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
             "head_branch": prow.get("head_branch"),
             "head_sha": prow.get("head_sha"),
             "signoff": preview.get("signoff"),
+            "agreement": preview.get("agreement"),
+            "agreement_id": preview.get("agreement_id"),
             "updated": prow.get("pr_state") == "updated",
         }
 
@@ -1510,8 +1585,15 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
         raise ContributionError(
             "GitHub was not connected when this preview was saved. Connect GitHub in "
             "Settings › Connections › GitHub, then prepare a fresh preview so you can "
-            "review your account and sign-off line before sending.",
+            "review your account, sign-off, and contributor agreement before sending.",
             code="no_github",
+        )
+
+    if not preview.get("agreement") or preview.get("agreement_id") != CLA_ID:
+        raise ContributionError(
+            f"This preview was saved before the current contributor agreement ({CLA_ID}). "
+            "Prepare a fresh preview and show a fresh card so you can review and agree before sending.",
+            code="agreement_changed",
         )
 
     moved = branch_moved_reason(preview)
@@ -1536,16 +1618,22 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
         raise ContributionError(str(exc), code="no_github") from None
 
     live_signoff = format_signoff(live)
-    if live_signoff != preview["signoff"] or live["login"].lower() != preview["account"].lower():
+    live_agreement = format_agreement(live)
+    if (
+        live_signoff != preview["signoff"]
+        or live_agreement != preview["agreement"]
+        or live["login"].lower() != preview["account"].lower()
+    ):
         raise ContributionError(
             f"The connected GitHub account changed ({preview['signoff']} → {live_signoff}) "
             "since this preview was saved. Prepare a fresh preview and show a fresh card.",
             code="account_changed",
         )
 
-    # Add author/committer + DCO Signed-off-by right here at "send it".
+    # Add author/committer + DCO Signed-off-by + Contributor-agreement right here at "send it".
     signed_sha = signoff_commits(
         bare, base_sha, head_sha, live, live_signoff,
+        agreement=live_agreement,
         expected_tree=preview["tree_sha"],
         expected_diff_sha256=preview["diff_sha256"],
     )
@@ -1658,6 +1746,8 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
             "head_branch": head_branch,
             "head_sha": signed_sha,
             "signoff": live_signoff,
+            "agreement": live_agreement,
+            "agreement_id": CLA_ID,
             "reply": reply_result,
         }
 
@@ -1706,6 +1796,8 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
             "head_branch": head_branch,
             "head_sha": signed_sha,
             "signoff": live_signoff,
+            "agreement": live_agreement,
+            "agreement_id": CLA_ID,
         }
 
     if status == 422:
@@ -1736,6 +1828,8 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
                 "head_branch": head_branch,
                 "head_sha": signed_sha,
                 "signoff": live_signoff,
+                "agreement": live_agreement,
+                "agreement_id": CLA_ID,
             }
         raise ContributionError(
             f"Branch pushed to {fork_repo}:{head_branch}, but GitHub refused the pull request "
@@ -1769,6 +1863,8 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
         "compare_url": curl,
         "compare_fits": fits,
         "signoff": live_signoff,
+        "agreement": live_agreement,
+        "agreement_id": CLA_ID,
         "api_status": status,
     }
 
@@ -2257,7 +2353,7 @@ def show_pr(preview: dict) -> str:
     if preview.get("reply"):
         lines.extend(["Review reply:", preview["reply"], ""])
     commits = preview.get("commits") or []
-    lines.append(f"Commits ({len(commits)}, no sign-off yet):")
+    lines.append(f"Commits ({len(commits)}, no sign-off or agreement yet):")
     for c in commits:
         lines.append(f"  - {c['subject']}")
     files = preview.get("files") or []
@@ -2274,11 +2370,17 @@ def show_pr(preview: dict) -> str:
     ])
     if preview.get("signoff"):
         lines.append(f"Sign-off added when you say yes: {preview['signoff']}")
-        lines.append(preview.get("signoff_note") or SIGN_OFF_NOTE)
+        if preview.get("agreement"):
+            lines.append(f"Agreement added when you say yes: {preview['agreement']}")
+        lines.append(preview.get("agreement_note") or preview.get("signoff_note") or SIGN_OFF_NOTE)
+        agr_url = preview.get("agreement_url") or pr_terms.agreement_url(
+            preview.get("repo") or "loamhq/loam", preview.get("base_branch") or "main", web_base=gh.WEB
+        )
+        lines.append(f"Full agreement (CLA {preview.get('agreement_version') or CLA_VERSION}, {preview.get('agreement_date') or CLA_DATE}): {agr_url}")
         lines.append("")
         lines.append(f"Send it? On approval, run `loam report send {preview['id']} --yes` (or tap Send on the card).")
     else:
-        lines.append("Connect GitHub first, then prepare a fresh preview so you can review your account and sign-off line.")
+        lines.append("Connect GitHub first, then prepare a fresh preview so you can review your account, sign-off, and contributor agreement.")
         lines.append("Without GitHub, `loam report bug --patch` sends a scrubbed patch through the relay.")
     lines.append(f"Saved preview: {preview['id']}")
     lines.append("")

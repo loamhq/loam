@@ -387,7 +387,7 @@ def tree_note(project: eng.Project, record: dict, title: str | None = None) -> s
                 f"automatically. Before writing your receipt, run "
                 f"`loam report pr --update {number} --commits <range> --body \"…\" "
                 f"[--reply \"…\"] [--tests \"…\" | --run-tests \"…\"]` (which stages a "
-                f"fast-forward update with no sign-off yet and scrubs personal details), "
+                f"fast-forward update with no sign-off or contributor agreement yet and scrubs personal details), "
                 f"and end your receipt with the saved preview ID and its exact two-line "
                 f"ready `card` block so the owner reviews and sends it on a fresh card."
             )
@@ -2818,7 +2818,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                      "(`loam report pr --title \"…\" --body-file desc.md --commits BASE..FIX "
                      "--tests \"…\"` — or `--run-tests CMD` to test the clean branch; one "
                      "change alone, no private names in messages/paths/added lines, no "
-                     "sign-off added before the owner approves) including the saved preview ID "
+                     "sign-off or contributor agreement added before the owner approves) including the saved preview ID "
                      "and its two-line ready card block. If GitHub is not connected, the card "
                      "offers to connect GitHub, and `loam report bug --patch BASE..FIX` stays "
                      "available as the account-free relay fallback. The briefing agent offers "

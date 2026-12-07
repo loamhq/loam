@@ -205,9 +205,10 @@ def deny_rules(repo: Path, deny: Path | None = None
 
 
 def _strip_own_signoff(body: str, want: str) -> str:
-    """Return `body` without an exact `Signed-off-by: <want>` trailer line in
-    the final non-empty paragraph (after a blank line), so the gate ignores a
-    job's own sign-off trailer while still scanning every other line."""
+    """Return `body` without an exact `Signed-off-by: <want>` or
+    `Contributor-agreement: CLA-<version> <want>` trailer line in the final
+    non-empty paragraph (after a blank line), so the gate ignores a job's own
+    public trailers while still scanning every other line."""
     if not body or not want:
         return body
     lines = body.splitlines()
@@ -221,10 +222,13 @@ def _strip_own_signoff(body: str, want: str) -> str:
         start -= 1
     if start == 0 or not any(ln.strip() for ln in lines[:start]):
         return body
-    own = f"Signed-off-by: {want}"
+    own_dco = f"Signed-off-by: {want}"
+    own_cla_re = re.compile(
+        r"^Contributor-agreement: CLA-[0-9]+(?:\.[0-9]+)* " + re.escape(want) + r"$"
+    )
     changed = False
     for i in range(start, end):
-        if lines[i] == own:
+        if lines[i] == own_dco or own_cla_re.match(lines[i]):
             lines[i] = ""
             changed = True
     return "\n".join(lines) if changed else body

@@ -4000,5 +4000,31 @@ listener for immediate notification in an open page.
   `dissolve_plan()` and fall back to ordinary `git merge` if planning raises,
   so a git oddity or damaged reports database can never break an update.
 
+- **2026-12-06 — Individual Contributor License Agreement (`CLA.md` v1.0) and `lib/loam_pr_terms.py`.**
+  Loam stays `AGPL-3.0-only`, and pull requests to `loamhq/loam` now require
+  both DCO 1.1 (`Signed-off-by: <Name> <<email>>`) and the repository's
+  Apache-derived ICLA v1.0 (`Contributor-agreement: CLA-1.0 <Name> <<email>>`,
+  email matching `%ae`) in each commit's final trailer paragraph. Recording
+  agreement directly inside each commit requires no third-party CLA service
+  and works even when a bot opens the pull request from an owner's pushed
+  branch. Pure-stdlib `lib/loam_pr_terms.py` is the single source of truth
+  shared by `.github/workflows/checks.yml` (`sign-off` job, `Commit sign-off &
+  CLA`), `lib/loam_pr_contribution.py`, and `tests/test_pr_terms.py`. The check
+  reads the current version and owner GitHub login strictly from
+  `git show $BASE_SHA:CLA.md` so a fork pull request cannot edit `CLA.md` on
+  its head commit to declare itself exempt or downgrade the version; owner,
+  `Loam engineer`, and `loam-for-loamhq[bot]` exemptions apply only when the
+  pull request context itself is trusted (owner-opened or same-repo branch),
+  never on untrusted fork pull requests (including bot-opened PRs from a
+  contributor's fork). `prepare()` strips any pre-existing `Signed-off-by:`
+  and `Contributor-agreement:` trailers; `send_preview(..., yes=True)` refuses
+  stale pre-CLA drafts (`code="agreement_changed"`, HTTP `409`) and appends
+  both trailers solely at Send while leaving `loam update` dissolution
+  (diff/tree-based) unaffected. `lib/loam_worktree.py` (`_strip_own_signoff`)
+  also ignores an exact `Contributor-agreement: CLA-<version> <want>` trailer
+  matching the resolved job identity in the final trailer paragraph; the
+  maintainers' external `loam.pushDeny` file carries a narrow `allow CLA.md`
+  rule solely for the project owner's name and GitHub login as grantee.
+
 
 

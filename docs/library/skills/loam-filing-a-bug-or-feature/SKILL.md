@@ -230,7 +230,8 @@ loam report pr \
 
 - **Isolated and unsigned:** staged under `<state>/reports/prs.git` (leaving
   Loam's checkout clean for updates) with provider attribution stripped and no
-  `Signed-off-by:` trailer yet. The description follows
+  `Signed-off-by:` or `Contributor-agreement:` trailer yet (an agent never
+  agrees on a person's behalf). The description follows
   `.github/pull_request_template.md`, states that the change was prepared by
   the owner's Loam and sent by its owner, and names no agent. Use `--tests "…"`
   when the tests were already run on that clean branch, or `--run-tests CMD` to
@@ -250,17 +251,21 @@ loam report pr \
   **Offer to Loam's makers**, the title, the owner's GitHub account, a plain
   first-time copy notice when needed, the rendered description (**What it
   says**) and changed files (**What changes**, both expandable with **Show
-  all** and copyable), what was taken out, a plain-language agreement with a
-  **Details** disclosure holding the repository, base, copy/branch, exact
-  `Signed-off-by:` line, and certificate/licence names (`DCO 1.1` and
-  `AGPL-3.0-only`), Loam's **Leaves Loam** mark, and **Send** / **Not now**.
-  Any change to the draft or branch needs a fresh preview and a fresh card; if
-  the prepared branch moved, sending refuses.
+  all** and copyable), what was taken out, a plain one-sentence agreement
+  (keeping ownership, shipping under Loam's open licence, and giving Loam's
+  owner the right to ship under other terms later) with **Read the agreement**
+  opening `CLA.md` (v1.0) right inside the card and **Details** holding the
+  repository, base, copy/branch, exact `Signed-off-by:` and
+  `Contributor-agreement: CLA-1.0` lines, and terms/licence names (`CLA 1.0`,
+  `DCO 1.1`, and `AGPL-3.0-only`), Loam's **Leaves Loam** mark, and **Send** /
+  **Not now**. Any change to the draft, branch, or agreement version needs a
+  fresh preview and a fresh card; if the prepared branch moved or an older
+  preview lacks the current agreement, sending refuses.
 - **At the owner's yes:** tapping **Send** (or `loam report send ID --yes` on a
   direct verbal yes) re-authors each commit under the owner's resolved GitHub
   identity (name and GitHub no-reply address from `GET /user`), appends
-  `Signed-off-by:`, creates a fork of `feedback.repo` (default `loamhq/loam`)
-  under their account the first time (if GitHub refuses automatic forking, the
+  `Signed-off-by:` and `Contributor-agreement: CLA-1.0`, creates a fork of
+  `feedback.repo` (default `loamhq/loam`) under their account the first time (if GitHub refuses automatic forking, the
   card links to GitHub's Fork page for one click before retry), and pushes the
   exact branch shown on the card.
   - Because a personal GitHub App is not installed on `loamhq/loam`, GitHub

@@ -2722,6 +2722,12 @@ class Server:
                     "github_now_connected": bool(info.get("github_now_connected")),
                     "github_now_login": info.get("github_now_login"),
                     "account_changed": bool(info.get("account_changed")),
+                    "agreement_changed": bool(info.get("agreement_changed")),
+                    "agreement_id": info.get("agreement_id"),
+                    "agreement_version": info.get("agreement_version"),
+                    "agreement_date": info.get("agreement_date"),
+                    "agreement_url": info.get("agreement_url"),
+                    "agreement_text": info.get("agreement_text"),
                     "reply_result": cstate.get("reply"),
                 })
             if method == "GET":
@@ -2850,6 +2856,7 @@ class Server:
                             "no_github": 409,
                             "branch_moved": 409,
                             "account_changed": 409,
+                            "agreement_changed": 409,
                             "changed": 409,
                             "not_fast_forward": 409,
                             "bad_pr": 409,

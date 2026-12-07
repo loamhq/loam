@@ -486,3 +486,15 @@ have never met.
   `Signed-off-by:` lines wrap cleanly on 390px phones without stranding `>`.
   Bug/idea `--patch` reports keep their separate verbatim `report.body` path.
   See `test/report-diff.test.js` and `test/pr-card-browser.mjs`.
+- **Offer-to-Loam card inline contributor agreement** (`public/report-card.js`,
+  `public/style.css`): The ready card shows one plain sentence covering name
+  attribution, ownership retained, open-licence shipping, and granting Loam's
+  owner the right to ship under other terms later, followed by **Read the
+  agreement** (inline disclosure rendering `agreement_text` — `CLA.md` — via
+  DOM-only `markdown(..., { onLink: false, soft: true })` with version/date
+  header and `safeGithubUrl()`-validated `/blob/<branch>/CLA.md` link) beside
+  **Details** (which renders both `Signed-off-by:` and
+  `Contributor-agreement:` via `renderSignoffNode` / `splitSignoffLine` with
+  per-line **Copy**, `CLA 1.0 · DCO 1.1 · AGPL-3.0-only`, and a GitHub link).
+  Stale pre-CLA previews set `agreement_changed: true` and block **Send**
+  until the owner gets a fresh card.

@@ -2052,7 +2052,7 @@ def _preload_for_move() -> None:
     could touch before the checkout moves, so no post-move call lazily imports
     a module from a different release into this process."""
     for name in ("loam_session_services", "loam_files", "loam_profile",
-                 "loam_provider_defaults", "loam_pr_contribution"):
+                 "loam_provider_defaults", "loam_pr_terms", "loam_pr_contribution"):
         try:
             __import__(name)
         except ImportError:
