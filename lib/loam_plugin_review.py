@@ -71,8 +71,7 @@ def original(data, pid):
 
 def market_origin(pid, source, entry):
     return (entry and entry["id"] == pid
-            and entry["repo"].lower() == source["repo"].lower()
-            and (entry.get("pin") or entry)["path"] == source["path"])
+            and entry["repo"].lower() == source["repo"].lower())
 
 
 def market_pin(pid, source, entry):
@@ -104,7 +103,7 @@ def matches(data, pid, release, entry=None, *, verified_tag=False):
         return False
     if base and base["source"].get("kind") == "link":
         old = base["source"]
-        return old["repo"].lower() == src["repo"].lower() and old["path"] == src["path"]
+        return old["repo"].lower() == src["repo"].lower()
     if verified_tag:
         return src["ref_kind"] == "tag" and market_origin(pid, src, entry)
     if entry is None:

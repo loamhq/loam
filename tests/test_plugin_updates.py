@@ -988,6 +988,120 @@ class Updates(unittest.TestCase):
         env = servers.environment("notes", {"folder": str(folder)}, 9399)
         self.assertTrue(env.get("PYTHONPYCACHEPREFIX"))
 
+    def _init_subfolder_repo(self, name="legacy"):
+        repo = self.repo.parent / name
+        repo.mkdir(parents=True)
+        run = lambda *args: subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+        run("init", "-q", "-b", "main")
+        run("config", "user.name", "Test")
+        run("config", "user.email", "test@example.invalid")
+        sub = repo / "notes"
+        (sub / "page").mkdir(parents=True)
+        (sub / "PLUGIN.md").write_text("---\nid: notes\nname: Notes\nversion: 1.0.0\n"
+                                       "api: 0\nkind: [extension]\n---\nA notebook.\n")
+        (sub / "README.md").write_text("# Notes\n")
+        (sub / "page" / "main.js").write_text("export function activate() {}\n")
+        run("add", "-A")
+        run("commit", "-qm", "1.0.0 in subfolder")
+        run("tag", "v1.0.0")
+        c1 = run("rev-parse", "HEAD")
+        return repo, run, c1
+
+    def _move_to_root(self, repo, run, version="1.0.1"):
+        shutil.rmtree(repo / "notes")
+        (repo / "page").mkdir(parents=True)
+        (repo / "PLUGIN.md").write_text(f"---\nid: notes\nname: Notes\nversion: {version}\n"
+                                        "api: 0\nkind: [extension]\n---\nA notebook.\n")
+        (repo / "README.md").write_text("# Notes\n")
+        (repo / "page" / "main.js").write_text(f"export function activate() {{ return '{version}' }}\n")
+        run("add", "-A")
+        run("commit", "-qm", f"{version} at root")
+        run("tag", f"v{version}")
+        return run("rev-parse", "HEAD")
+
+    def test_market_update_from_subfolder_to_root_auto_and_manual(self):
+        import loam_market_asset as asset
+        repo, run, c1 = self._init_subfolder_repo("submarket")
+        entry_v1 = {"id": "notes", "name": "Notes", "version": "1.0.0", "author": "Maker",
+                    "kind": "extension", "link": "https://github.com/maker/submarket/tree/v1.0.0/notes",
+                    "review": {"commit": c1, "folder": "notes", "note": {"summary": "Reviewed."}}}
+        self.listfile.write_text(json.dumps({"plugins": [entry_v1]}))
+        req = {"url": f"https://github.com/maker/submarket/tree/{c1}/notes", "via": "market"}
+        prev = plugins.install(req)
+        plugins.install({**req, "confirm": prev["confirm"]})
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["source"]["path"], "notes")
+        c2 = self._move_to_root(repo, run, "1.0.1")
+        tar_bytes = subprocess.check_output(["git", "archive", "--format=tar", c2], cwd=repo)
+        entry_v2 = {"id": "notes", "name": "Notes", "version": "1.0.1", "author": "Maker",
+                    "kind": "extension", "link": "https://github.com/maker/submarket/tree/v1.0.1",
+                    "asset": {"tag": "v1.0.1", "sha256": hashlib.sha256(tar_bytes).hexdigest()},
+                    "review": {"commit": c2, "folder": "", "note": {"summary": "Reviewed at root."}}}
+        self.listfile.write_text(json.dumps({"plugins": [entry_v2]}))
+        # Discovery finds the root update even though installed source.path is "notes".
+        discovered = updates.check(nightly=False)
+        self.assertFalse(discovered["errors"])
+        self.assertEqual(discovered["plugins"]["notes"]["version"], "1.0.1")
+        self.assertFalse(discovered["plugins"]["notes"]["held"])
+        self.assertEqual(discovered["plugins"]["notes"]["link"],
+                         f"https://github.com/maker/submarket/tree/{c2}")
+        # Nightly auto-update applies the root release via verified flat tar asset.
+        def fake_download(_desc, dest):
+            dest.write_bytes(tar_bytes)
+            return True
+        with patch.object(asset, "download", side_effect=fake_download):
+            applied = updates.check(nightly=True)
+        self.assertFalse(applied["errors"] or applied["plugins"])
+        saved = plugins.load_list()["plugins"]["notes"]
+        self.assertEqual(saved["version"], "1.0.1")
+        self.assertEqual(saved["source"]["path"], "")
+        self.assertEqual(saved["source"]["url"], f"https://github.com/maker/submarket/tree/{c2}")
+        self.assertIn("1.0.1", (self.yours / "notes" / "page" / "main.js").read_text())
+        # Old subfolder tag still installs cleanly (both with and without /notes).
+        old_with_path = plugins.install({"url": "https://github.com/maker/submarket/tree/v1.0.0/notes"})
+        old_no_path = plugins.install({"url": "https://github.com/maker/submarket/tree/v1.0.0"})
+        self.assertEqual((old_with_path["version"], old_with_path["source"]["path"]), ("1.0.0", "notes"))
+        self.assertEqual((old_no_path["version"], old_no_path["source"]["path"]), ("1.0.0", "notes"))
+        # Manual update from v1.0.0 (subfolder) to v1.0.1 (root) also works cleanly.
+        plugins.remove("notes")
+        p1 = plugins.install({"url": "https://github.com/maker/submarket/tree/v1.0.0/notes", "via": "market"})
+        plugins.install({"url": "https://github.com/maker/submarket/tree/v1.0.0/notes", "via": "market",
+                         "confirm": p1["confirm"]})
+        p2 = plugins.install({"url": f"https://github.com/maker/submarket/tree/{c2}", "via": "market"})
+        plugins.install({"url": f"https://github.com/maker/submarket/tree/{c2}", "via": "market",
+                         "confirm": p2["confirm"]})
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["source"]["path"], "")
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["version"], "1.0.1")
+
+    def test_link_update_from_subfolder_to_root(self):
+        repo, run, _ = self._init_subfolder_repo("sublink")
+        self.listfile.write_text('{"plugins":[]}')
+        req = {"url": "https://github.com/maker/sublink/tree/v1.0.0/notes", "via": "link"}
+        prev = plugins.install(req)
+        plugins.install({**req, "confirm": prev["confirm"]})
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["source"]["path"], "notes")
+        c2 = self._move_to_root(repo, run, "1.0.1")
+        applied = updates.check(nightly=True)
+        self.assertFalse(applied["errors"] or applied["plugins"])
+        saved = plugins.load_list()["plugins"]["notes"]
+        self.assertEqual(saved["version"], "1.0.1")
+        self.assertEqual(saved["source"]["path"], "")
+        self.assertEqual(saved["source"]["commit"], c2)
+
+    def test_built_copy_of_subfolder_tag_adopts_and_updates_to_root_market_listing(self):
+        repo, run, _ = self._init_subfolder_repo("subbuilt")
+        shutil.copytree(repo / "notes", self.yours / "notes")
+        c2 = self._move_to_root(repo, run, "1.0.1")
+        entry_v2 = {"id": "notes", "name": "Notes", "version": "1.0.1", "author": "Maker",
+                    "kind": "extension", "link": "https://github.com/maker/subbuilt/tree/v1.0.1",
+                    "review": {"commit": c2, "folder": "", "note": {"summary": "Reviewed at root."}}}
+        self.listfile.write_text(json.dumps({"plugins": [entry_v2]}))
+        applied = updates.check(nightly=True)
+        self.assertFalse(applied["errors"] or applied["plugins"])
+        self.assertEqual(applied["adopted"], ["notes"])
+        saved = plugins.load_list()["plugins"]["notes"]
+        self.assertEqual((saved["version"], saved["source"]["path"], saved["source"]["via"]),
+                         ("1.0.1", "", "market"))
+
 
 if __name__ == "__main__":
     unittest.main()

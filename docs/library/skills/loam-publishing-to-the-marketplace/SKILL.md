@@ -5,12 +5,14 @@ description: How to share a Loam plugin, theme or skill with other people - by l
 
 # Sharing a plugin, and the marketplace
 
-A plugin is shared by **link**: its folder in a GitHub repository, at a
-tag. Anyone installs it by pasting a link to it into **Install from a link**
-(in Settings › Plugins, and at the foot of the Market); the repository's
-address is enough, because Loam finds the newest release and the plugin's
-folder itself. The **marketplace** is a list of such links that every Loam
-shows in Settings › Market; being on it is asking, not publishing.
+A plugin is shared by **link**: one plugin per GitHub repository, with its
+files (`PLUGIN.md`, `README.md`, …) at the repository root, at a tag
+(`v<version>`). Multi-plugin repositories are not supported and are refused.
+Anyone installs it by pasting a link to it into **Install from a link** (in
+Settings › Plugins, and at the foot of the Market); the repository's address is
+enough, because Loam finds the newest release itself. The **marketplace** is a
+list of such links that every Loam shows in Settings › Market; being on it is
+asking, not publishing.
 
 **Built in, or in the Market.** Loam has two kinds of plugin, as Obsidian
 does. *Built-in* ones ship inside Loam (Images, Files quick actions, Sharing,
@@ -50,25 +52,25 @@ job id, `loam market share` refuses instead of falling back.
    the repository public.
    If `<owner>/<repository>` does not exist yet on the connected GitHub
    account, `loam market share` creates it itself (private by default, or
-   public with `--public`), puts the folder in the repository as `<id>/`, tags
-   it `v<version>`, attaches the release file, and answers the link:
-   `https://github.com/<owner>/<repository>/tree/v1.0.0/<id>`.
+   public with `--public`), puts the plugin's files at the repository root (so
+   `PLUGIN.md` and `README.md` are top-level), tags it `v<version>`, attaches
+   the release file, and answers the link:
+   `https://github.com/<owner>/<repository>/tree/v1.0.0`.
    If the command refuses because GitHub is not connected, needs refreshing or
    reconnecting, or an older connection lacks permission to create
    repositories, tell the owner in plain words what to do in
    **Settings › Connections › GitHub** — not on github.com.
    A new version is a higher `version` in `PLUGIN.md` and the same command.
-   One repository per plugin, on its maker's account, is how everything in
-   the Market is kept, Loam's own makers' plugins included. (A repository
-   that holds several tags each `<id>-v<version>`, so a tag names its
-   plugin; for the Market, keep one each.)
+   Every plugin has its own repository, one-to-one, at the repository root —
+   multi-plugin repositories are not supported (`share` refuses a repository
+   that holds multiple plugins or another plugin id).
 4. **Give the owner the link.** It works for others once the repository is
    public. Nobody has to build a link by hand: `https://github.com/<owner>/<repository>`
-   installs the newest version, and a repository of several plugins asks
-   which one. Whoever installs it is shown what it declares under `touches`
-   before anything is installed, and any later version that asks for more
-   access waits for their yes (automatic nightly updates can be toggled on
-   the plugin's About page).
+   installs the newest plain release tag (`v<version>`), and a repository
+   holding several plugins is refused. Whoever installs it is shown what it
+   declares under `touches` before anything is installed, and any later version
+   that asks for more access waits for their yes (automatic nightly updates can
+   be toggled on the plugin's About page).
 
 A **skill** is shared the same way, as a plugin of `kind: skill` (a folder
 with its `SKILL.md` and a `PLUGIN.md`). Loam lists such a package but does

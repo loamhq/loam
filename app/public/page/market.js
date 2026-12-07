@@ -792,7 +792,7 @@ export function mount(host) {
   // to do it fairly easily.") One field in the install sheet: paste what you
   // have and it reads by itself, a moment after the typing stops (at once on
   // a paste or Enter). The host works out the rest (lib/loam_plugins.fetch):
-  // the newest release, the plugin's folder, or the plugins to pick from.
+  // the newest release and the plugin (one plugin per repository, at its root).
   // What it found is then this same sheet, as the Market's: what it is, what
   // it touches, one yes. Openable from Settings › Plugins, the Market's foot,
   // a link card in a thread, and `?modal=market&install=<link>`.
@@ -805,8 +805,8 @@ export function mount(host) {
     job.text = linkField.value
     clearTimeout(linkTimer)
     if (job.read === job.text.trim()) return
-    job.error = null; job.choose = null
-    if (job.phase === 'reading' || job.phase === 'choose') job.phase = 'paste'
+    job.error = null
+    if (job.phase === 'reading') job.phase = 'paste'
     const shape = linkShape(job.text)
     if (shape) linkTimer = setTimeout(() => readLink(), job.pasted ? 0 : 700)
     job.pasted = false
@@ -816,7 +816,7 @@ export function mount(host) {
   onNode(linkField, 'keydown', e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(linkTimer); readLink({ now: true }) } })
   function openLinkInstall({ link = '' } = {}) {
     clearTimeout(linkTimer)
-    st.install = { mode: 'link', id: null, phase: 'paste', text: String(link ?? ''), preview: null, choose: null, error: null, read: null, focus: !link }
+    st.install = { mode: 'link', id: null, phase: 'paste', text: String(link ?? ''), preview: null, error: null, read: null, focus: !link }
     linkField.value = st.install.text
     host.schedule()
     if (link) readLink({ now: true })
@@ -829,32 +829,30 @@ export function mount(host) {
     if (!request && !shape) { if (now) { job.error = { message: 'Paste a GitHub link to the plugin: its repository, like github.com/owner/plugin, is enough.', reason: 'empty' }; host.schedule() } return }
     if (!request && !shape.ok) { job.error = { message: 'That isn’t a GitHub link. Paste the address of the plugin’s repository on GitHub, like github.com/owner/plugin.', reason: 'not-github' }; job.phase = 'paste'; host.schedule(); return }
     const ticket = ++linkTicket
-    Object.assign(job, { phase: 'reading', error: null, read: text, repo: request?.url ?? shape.repo, ...(request ? {} : { choose: null }) })
+    Object.assign(job, { phase: 'reading', error: null, read: text, repo: request?.url ?? shape.repo })
     host.schedule()
     try {
       const out = await host.pluginLoader.install({ ...(request ?? { url: text }), recognise: true })
       if (st.install !== job || ticket !== linkTicket) return
       if (out.adopted) { closeInstall(); await load(true); return }
-      if (out.choose) Object.assign(job, { phase: 'choose', choose: out })
-      else Object.assign(job, { phase: 'ready', preview: out, id: out.id, error: '', move: 'heading' })
+      Object.assign(job, { phase: 'ready', preview: out, id: out.id, error: '', move: 'heading' })
     } catch (error) {
       if (st.install !== job || ticket !== linkTicket) return
       if (error.status === 409 && error.body?.preview) Object.assign(job, { phase: 'ready', preview: error.body.preview, id: error.body.preview.id, error: '' })
-      else Object.assign(job, { phase: job.choose ? 'choose' : 'paste', error: { message: error.body?.error ?? error.message, reason: error.body?.reason ?? null } })
+      else Object.assign(job, { phase: 'paste', error: { message: error.body?.error ?? error.message, reason: error.body?.reason ?? null } })
     }
     host.schedule()
   }
-  const pick = c => readLink({ request: { url: st.install.choose.repo, path: c.path, ...(st.install.choose.ref ? { ref: st.install.choose.ref } : {}) } })
   function backToLink() {
     const job = st.install
     if (job?.mode !== 'link' || job.phase === 'installing') return
-    Object.assign(job, { phase: job.choose ? 'choose' : 'paste', preview: null, error: null, move: job.choose ? 'heading' : 'field' })
+    Object.assign(job, { phase: 'paste', preview: null, error: null, move: 'field' })
     host.schedule()
   }
   // A plugin's picture before it is installed: its icon (a data: address
   // the host read from the link), else its letter on a calm tile.
   function linkTile(p, size = 'md') {
-    if (p?.pictures?.icon ?? p?.icon) return h('img', { class: `market-tile market-tile-${size} market-tile-img`, src: p.pictures?.icon ?? p.icon, alt: '', key: `link-icon:${p.id ?? p.path}` })
+    if (p?.pictures?.icon) return h('img', { class: `market-tile market-tile-${size} market-tile-img`, src: p.pictures.icon, alt: '', key: `link-icon:${p.id ?? p.path}` })
     const name = p?.name || p?.id || '?'
     return h('span', { class: `market-tile market-tile-${size}`, 'aria-hidden': 'true', style: { '--tile': `var(${hueOf(p?.id || name)})` }, text: name.trim().charAt(0).toUpperCase() })
   }
@@ -863,35 +861,25 @@ export function mount(host) {
     const src = dark ? p.pictures.cover_dark : p?.pictures?.cover
     return src ? h('div', { class: 'market-install-cover', 'aria-hidden': 'true' }, h('img', { src, alt: '', key: `link-cover:${p.id}:${dark ? 'd' : 'l'}` })) : null
   }
-  const kindLine = c => [KIND_ONE[kindOf(c)], c.version ? `version ${c.version}` : null, c.author].filter(Boolean).join(' · ')
   function linkAsk() {
     const job = st.install, reading = job.phase === 'reading', err = job.error
-    const choose = job.phase === 'choose' || (reading && job.choose) ? job.choose : null
     return h('div', { class: 'sheet market-install market-link', key: 'install:link' }, sheetHandle(closeInstall),
       h('div', { class: 'market-link-head' },
         h('span', { class: 'market-link-glyph', 'aria-hidden': 'true' }, icon.link(20)),
         h('h2', { class: 'display sheet-title', tabindex: '-1', text: 'Install from a link' })),
       h('p', { class: 'market-install-desc', id: 'market-link-help', text: 'Paste a GitHub link to a theme, extension or app. The repository’s address is enough: Loam finds the newest version.' }),
       h('div', { class: `market-link-row${err ? ' is-wrong' : ''}` }, kept(linkField),
-        job.text ? h('button', { type: 'button', class: 'iconbtn ghost market-link-clear', 'aria-label': 'Clear the link', onclick: () => { linkField.value = ''; Object.assign(job, { text: '', error: null, choose: null, read: null, phase: 'paste' }); clearTimeout(linkTimer); linkField.focus(); host.schedule() } }, icon.close(14)) : null),
+        job.text ? h('button', { type: 'button', class: 'iconbtn ghost market-link-clear', 'aria-label': 'Clear the link', onclick: () => { linkField.value = ''; Object.assign(job, { text: '', error: null, read: null, phase: 'paste' }); clearTimeout(linkTimer); linkField.focus(); host.schedule() } }, icon.close(14)) : null),
       reading ? h('p', { class: 'note market-reading', role: 'status' }, h('span', { class: 'market-pulse', 'aria-hidden': 'true' }), `Looking at github.com/${job.repo ?? ''}…`) : null,
       err ? h('div', { class: 'market-link-error', role: 'alert' }, h('p', { text: err.message }),
         err.reason === 'unreachable' && !err.message.includes('Connections › GitHub') && host.goSettings ? button('Open Connections', () => { closeInstall(); host.goSettings('connections') }, 'pillbtn small secondary') : null) : null,
-      choose ? h('section', { class: 'market-link-choose', 'aria-labelledby': 'market-link-choose-title' },
-        h('h3', { class: 'market-facts-title', id: 'market-link-choose-title', text: `github.com/${choose.repo} holds ${choose.choose.length} plugins. Which one?` }),
-        h('ul', { class: 'market-link-picks' }, ...choose.choose.map(c => h('li', { key: `pick:${c.path}` },
-          h('button', { type: 'button', class: 'market-link-pick', disabled: reading || c.broken, onclick: () => pick(c), 'aria-label': c.broken ? `${c.name}: can’t be read` : `${c.name}, ${kindLine(c)}` },
-            linkTile(c, 'sm'),
-            h('span', { class: 'market-link-pick-words' }, h('span', { class: 'market-link-pick-name', text: c.name || c.path }),
-              h('span', { class: 'market-link-pick-sub', text: c.broken ? 'Its PLUGIN.md can’t be read' : c.description || kindLine(c) })),
-            c.broken ? null : icon.chevronRight(12)))))) : null,
-      !reading && !choose && !err && !job.text ? h('p', { class: 'note market-link-hint', text: 'A link to a release, a folder or a single plugin works too.' }) : null,
+      !reading && !err && !job.text ? h('p', { class: 'note market-link-hint', text: 'A link to a release or commit works too.' }) : null,
       reading ? h('div', { class: 'market-progress', role: 'progressbar', 'aria-label': 'Reading the link' }, h('span')) : null,
       h('div', { class: 'market-install-acts' }, button('Cancel', closeInstall, 'pillbtn')))
   }
   function linkNodes() {
     const job = st.install
-    const card = ['paste', 'reading', 'choose'].includes(job.phase) ? linkAsk() : null
+    const card = ['paste', 'reading'].includes(job.phase) ? linkAsk() : null
     if (!card) return null
     const surface = menuSurface(card, { title: 'Install from a link', close: closeInstall, heading: false, centered: host.state.wide, width: 520, initialFocus: job.focus ? 'field' : 'heading' })
     const node = host.state.wide ? h('div', { class: 'dialog market-install-dialog', onclick: e => { if (e.target === e.currentTarget) closeInstall() } }, surface) : surface
@@ -974,7 +962,7 @@ export function mount(host) {
         !theme && kind !== 'app' ? button(`See it in ${home}`, () => { closeInstall(); host.goSettings(home === 'Plugins' ? 'plugins' : home.toLowerCase(), job.id) }, 'pillbtn') : null,
         !theme && kind !== 'app' || theme && host.theme.value.theme === job.id ? button('Done', closeInstall, 'pillbtn primary') : null]
         : job.phase === 'error' ? [button('Close', closeInstall, 'pillbtn'), button('Try again', () => openInstall(job.id), 'pillbtn primary')]
-        : [link ? button([icon.chevronLeft(14), job.choose ? 'Pick another' : 'Change link'], backToLink, 'pillbtn market-link-back', { disabled: job.phase === 'installing' }) : button('Not now', closeInstall, 'pillbtn', { disabled: job.phase === 'installing' }),
+        : [link ? button([icon.chevronLeft(14), 'Change link'], backToLink, 'pillbtn market-link-back', { disabled: job.phase === 'installing' }) : button('Not now', closeInstall, 'pillbtn', { disabled: job.phase === 'installing' }),
           p?.installable === false ? null : button(job.phase === 'installing' ? (theme ? 'Getting…' : 'Installing…') : update ? 'Update' : theme ? 'Get it' : 'Install', confirmInstall, 'pillbtn primary', { disabled: job.phase !== 'ready' || !p?.confirm })]))])
     const close = () => { if (job.phase !== 'installing') closeInstall() }
     const back = link && !['installing', 'done', 'error'].includes(job.phase) ? backToLink : close

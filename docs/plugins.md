@@ -964,17 +964,20 @@ should be able to do it fairly easily"):
 
 `ref` and `path` beside the link still win over what it carries.
 
-- **No ref:** the newest release tag of that plugin, by version, not by
-  text: `<folder or id>-v1.2.0` (how `loamhq/plugins` tags each of its
-  plugins) if there is one, else a plain `v1.2.0` or `1.2.0`; pre-releases
-  are never newest. A repository with no release is read at the commit its
+- **One plugin per repository (at its root).** Shared and Market plugins are
+  one-to-one with their GitHub repository, with `PLUGIN.md` and `README.md` at
+  the repository root. Multi-plugin repositories are not supported and are
+  refused with `reason: "multiple-plugins"` (422). Older single-plugin
+  subfolder tags (and explicit legacy pinned links naming both a tag or commit
+  and a subfolder containing `PLUGIN.md`) still install.
+- **No ref:** the newest plain release tag, by version, not by text: `v1.2.0`
+  or `1.2.0`; pre-releases are never newest (`<id>-v<version>` multi-plugin
+  tags are not used). A repository with no release is read at the commit its
   default branch is on, and the answer's `note` says so.
-- **No folder:** the folder holding `PLUGIN.md` (the root, or up to three
-  levels down). When there are several and the link names none of them (a
-  tag named `<folder>-v…` names that folder), the answer is
-  `{"installed": false, "choose": [{path, id, name, version, kind,
-  description, icon, link}], "repo", "ref"}`, and each is a request of its
-  own: `{"url": repo, "path": path, "ref": ref}`.
+- **No folder:** `PLUGIN.md` at the repository root (or the single subfolder
+  holding `PLUGIN.md`, up to three levels down, for older single-plugin
+  subfolder tags). A repository holding more than one plugin is refused (422,
+  `reason: "multiple-plugins"`).
 - **A branch** is read at the commit it points at now, and `note` says so
   ("main is a branch, so this installs the commit it is on now…"). The
   install is pinned to that commit, as to a tag.
@@ -988,8 +991,8 @@ should be able to do it fairly easily"):
   `not-github`, `unreachable` (nothing there, or private; it says whether to
   connect GitHub or to give the GitHub App the repository), `timeout`,
   `no-ref`, `short-commit`, `no-folder`, `no-plugin` (no `PLUGIN.md` in it),
-  `manifest` (a `PLUGIN.md` that cannot be read) and `choose` (a `confirm`
-  for a repository of several). Git's own words go to the broker's log,
+  `multiple-plugins` (more than one plugin in the repository) and `manifest`
+  (a `PLUGIN.md` that cannot be read). Git's own words go to the broker's log,
   never to the page.
 - **`via`** (`link` or `market`) beside `confirm` is recorded on the
   installed source, so Settings › Plugins can mark what came from a link
@@ -1033,8 +1036,11 @@ overrides, page code); the earlier token never installs it.
 
 Opening Settings › Plugins reads `GET /api/plugin-updates`. The broker keeps
 the result for 24 hours across restarts. A Market install follows the listing’s
-reviewed commit when available. A link install follows its repository’s
-newest matching release tag. Housekeeping uses the same check and applies
+reviewed commit when available (matched by plugin id and repository, ignoring
+any legacy subfolder `source.path` so installs from older subfolder layouts
+update seamlessly to root-layout releases). A link install follows its
+repository’s newest plain release tag (`v<version>`), without carrying over an
+older `source.path`. Housekeeping uses the same check and applies
 eligible updates with the installer’s confirmation token. The installed
 source, candidate commit, confirmed declaration and local files are checked
 again at replacement. An update asking for more access waits for approval
@@ -1052,7 +1058,7 @@ checkout group-write umasks — `0755`/`0775` for directories and executable fil
 edits and rejecting executable-bit, private, world-writable, or special-bit changes).
 Nightly discovery
 also compares built and link-installed copies with earlier tags in the
-listed repository and folder. An exact match connects the installed version
+listed repository (whether at its root or in a legacy single-plugin subfolder). An exact match connects the installed version
 to the Market, preserves its switch and update preference, and lets the
 usual installer apply or offer the reviewed update. Recipe-backed Python
 virtual environments declared in `PLUGIN.md` (`server.run`, `schedule.kind[].run`,
@@ -1363,17 +1369,17 @@ the review commands above.
 
 ### `POST /api/plugins` — install from a link
 
-First call, request `{"url": "https://github.com/friend/loam-pet/tree/v1.0.0/pet"}`:
+First call, request `{"url": "https://github.com/friend/loam-pet/tree/v1.0.0"}`:
 
 ```json
 {
   "installed": false,
   "id": "pet", "name": "A pet", "version": "1.0.0", "author": "A friend",
   "api": 0, "kind": ["extension"], "places": ["app.overlay", "settings.section"],
-  "source": {"kind": "link", "repo": "friend/loam-pet", "path": "pet",
+  "source": {"kind": "link", "repo": "friend/loam-pet", "path": "",
              "ref": "v1.0.0", "ref_kind": "tag",
              "commit": "25acaa810d3e9d08c79d2736f749873a56607717",
-             "url": "https://github.com/friend/loam-pet/tree/25acaa810d3e9d08c79d2736f749873a56607717/pet"},
+             "url": "https://github.com/friend/loam-pet/tree/25acaa810d3e9d08c79d2736f749873a56607717"},
   "declaration": {"touches": {"network": [{"host": "sprites.example.com",
                                            "why": "fetches the pet's sprite sheet"}],
                               "record": "none", "memory": "none", "server": false},
@@ -1408,17 +1414,17 @@ A token that is not the current answer's: 409
 `{"error": "`confirm` is not what pet answers now (its declaration, its commit and what it would replace give cd383308cd35f365). Nothing was installed; read the answer under `preview` and confirm it if it is a yes", "preview": {<a first-call answer>}}`
 — show `preview` as the new question.
 
-A repository of several plugins, with no folder named: 200
-`{"installed": false, "repo": "loamhq/plugins", "ref": null, "choose": [{"path": "autumn", "id": "autumn", "name": "Autumn", "version": "1.0.1", "kind": ["theme"], "author": "…", "description": "…", "link": "https://github.com/loamhq/plugins/tree/autumn-v1.0.1/autumn"}, …]}`
-— ask again with `{"url": repo, "path": <the pick>}` (and `ref` when given).
+A repository holding several plugins is refused with 422
+(`reason: "multiple-plugins"`):
+`{"error": "github.com/friend/bundle holds 2 plugins (a, b). Loam supports one plugin per repository, at its root.", "reason": "multiple-plugins", "repo": "friend/bundle", "plugins": ["a", "b"]}`.
 
 Other refusals are sentences a person can act on, each with `reason`
 ("Install from a link", above): 400 `not-github`, `empty`, `short-commit`;
 404 `unreachable` (`"Nothing could be read at github.com/friend/x. Check the
 link. If the repository is private, connect GitHub in Settings › Connections
-first, then try again."`), `no-ref`, `no-folder`; 422 `no-plugin` and
-`manifest`; 409 `choose`; 502 when GitHub cannot send it; 504 when it does
-not answer. A branch is not refused: it is read at its commit, with `note`.
+first, then try again."`), `no-ref`, `no-folder`; 422 `no-plugin`,
+`multiple-plugins` and `manifest`; 502 when GitHub cannot send it; 504 when it
+does not answer. A branch is not refused: it is read at its commit, with `note`.
 
 ### `DELETE /api/plugins/<id>` — remove from Yours
 
@@ -1619,7 +1625,7 @@ and `bin/loam-market`; the tests are `tests/test_marketplace.py`.
       "author": "A friend",
       "kind": ["extension"],
       "version": "1.0.0",
-      "link": "https://github.com/friend/loam-pet/tree/v1.0.0/pet",
+      "link": "https://github.com/friend/loam-pet/tree/v1.0.0",
       "homepage": "https://friend.example/pet"
     }
   ]
@@ -1661,7 +1667,7 @@ empty string turns the section off. `marketplace.repo` (default
  "repo": "loamhq/marketplace", "skipped": [],
  "plugins": [{"id": "pet", "name": "A pet", "description": "…", "author": "A friend",
               "kind": ["extension"], "link": "…", "repo": "friend/loam-pet",
-              "ref": "v1.0.0", "path": "pet",
+              "ref": "v1.0.0", "path": "",
               "installed": false, "installed_version": null, "installed_from": null}]}
 ```
 
@@ -1789,23 +1795,28 @@ does not have is drawn as its words, plain. The rules are
 ### Sharing by link: `loam market share`
 
 `loam market share <id> <owner>/<name> [--public]` pushes a plugin from the
-owner's plugins folder to `<owner>/<name>` as `<id>/` at the tag `v<version>`,
-through the owner's connected GitHub. When the repository does not exist yet on
-the connected account, Loam creates it first through the integration's user
-token (refreshed automatically when near or past its 8-hour expiry) and adds it
-to the GitHub App installation: **private by default**, or public only when
-`--public` is passed on the owner's direct yes. The push itself uses a
-short-lived installation token per push (`bin/git-credential-loam`; never
-written down). It answers the install link, and says when the repository is
-private. Only that folder changes in the repository; a tag that exists with
-different files is refused, so a new share is a new version. `--public` applies
-only when creating a missing repository; nothing here changes an existing
-repository's visibility. When GitHub is not connected, lacks user sign-in, needs refreshing or
-reconnecting, or an older connection lacks repository-creation permission, the
-command refuses in plain words pointing to **Settings › Connections › GitHub**.
-Commits and annotated tags always carry the connected GitHub token's own `/user`
-name and `<id>+<login>@users.noreply.github.com` address (never a fallback
-identity), and commit/tag messages and tag names are rejected when
+owner's plugins folder to the root of `<owner>/<name>` (so `PLUGIN.md` and
+`README.md` are top-level) at the tag `v<version>`, through the owner's
+connected GitHub. Every plugin has its own repository (one-to-one): a
+repository that holds multiple plugins or a different plugin id is refused.
+When the repository does not exist yet on the connected account, Loam creates
+it first through the integration's user token (refreshed automatically when
+near or past its 8-hour expiry) and adds it to the GitHub App installation:
+**private by default**, or public only when `--public` is passed on the owner's
+direct yes. The push itself uses a short-lived installation token per push
+(`bin/git-credential-loam`; never written down). It answers the install link
+(`https://github.com/<owner>/<name>/tree/v<version>`), and says when the
+repository is private. The repository tree matches the plugin folder (replacing
+any previous `<id>/` subfolder layout for the same plugin id); a tag that
+exists with different files is refused, so a new share is a new version.
+`--public` applies only when creating a missing repository; nothing here
+changes an existing repository's visibility. When GitHub is not connected,
+lacks user sign-in, needs refreshing or reconnecting, or an older connection
+lacks repository-creation permission, the command refuses in plain words
+pointing to **Settings › Connections › GitHub**. Commits and annotated tags
+always carry the connected GitHub token's own `/user` name and
+`<id>+<login>@users.noreply.github.com` address (never a fallback identity),
+and commit/tag messages and tag names are rejected when
 `loam_commit_identity.text_problems` finds a tool name, attribution trailer or
 job id.
 

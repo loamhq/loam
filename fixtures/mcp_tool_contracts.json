@@ -541,7 +541,7 @@
       },
       {
         "name": "market",
-        "description_sha256": "20cf1a794240fc1792cb7a2cd709a6f06e333f678da2576ec72192ed0288190d",
+        "description_sha256": "39dbdbfbe13636efc54c8780761e2c7efd5f494a2e3ac7042de3d4ee72b81f0a",
         "inputSchema": {
           "properties": {
             "query": {

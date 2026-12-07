@@ -476,10 +476,11 @@ MARKET = str(lc.ROOT / "bin" / "loam-market")
         "plugin instead.\n"
         "`link`: instead of searching, read a plugin someone shared by its GitHub "
         "link (any shape: the repository's address, owner/repo, a /tree/ or release "
-        "link). It finds the newest release and the plugin's folder, installs "
-        "nothing, and answers what it is and touches with a `card` line to put in "
-        "your reply the same way (a repository of several plugins answers each, "
-        "with its own card). Its Install opens the app's install-from-link sheet."
+        "link). One plugin per repository, at its root: it finds the newest plain "
+        "release tag (`v<version>`), installs nothing, and answers what it is and "
+        "touches with a `card` line to put in your reply the same way (a repository "
+        "holding several plugins is refused). Its Install opens the app's "
+        "install-from-link sheet."
     ),
 )
 async def market(query: str = "", kind: str = "", limit: int = 8, link: str = "") -> str:

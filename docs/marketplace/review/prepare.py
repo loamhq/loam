@@ -152,7 +152,7 @@ def check_listing(text: str, pid: str) -> dict:
 def parse_link(link: str) -> dict:
     m = LINK.match(link)
     if not m:
-        raise Refuse("`link` is https://github.com/<owner>/<repo>/tree/<tag or commit>/<folder>.")
+        raise Refuse("`link` is https://github.com/<owner>/<repo>/tree/<tag or commit>.")
     owner, repo, ref, path = m.groups()
     return {"owner": owner, "repo": repo, "ref": ref, "path": path.strip("/")}
 

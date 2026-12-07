@@ -20,7 +20,7 @@ import loam_plugin_servers
 import loam_plugins as plugins
 
 DAY = 86400
-REVIEW_FORMAT = 6
+REVIEW_FORMAT = 7
 _lock = threading.Lock()
 
 
@@ -33,10 +33,10 @@ def version_key(value):
 
 
 def tag_link(pid, source):
-    src = plugins.parse_source({"url": source["repo"], "path": source.get("path", "")})
+    src = plugins.parse_source({"url": source["repo"]})
     _, env = plugins._remote(src)
     tags = plugins._refs(env["_refs"])["tags"]
-    tag = plugins.newest_tag(tags, [pid, src["path"].split("/")[-1], src["repo"].split("/")[-1]])
+    tag = plugins.newest_tag(tags)
     if not tag or tags[tag] == source.get("commit"):
         return None
     return plugins.pinned_link({**src, "ref": tag, "ref_kind": "tag"})
@@ -61,7 +61,7 @@ def market_tag(pid, line, entry):
         return None
     if set(manifest["kind"]) & set(plugins.LISTED_ONLY) or built and version == entry["version"]:
         return None  # The ordinary candidate already checks for an exact current built release.
-    src = plugins.parse_source({"url": entry["repo"], "path": (entry.get("pin") or entry)["path"]})
+    src = plugins.parse_source({"url": entry["repo"]})
     url, env = plugins._remote(src)
     tags = plugins._refs(env.pop("_refs"))["tags"]
     tried = set()
@@ -80,12 +80,17 @@ def market_tag(pid, line, entry):
             repo = Path(tmp) / "repo"
             if plugins._checkout(url, env, commit, repo) != commit:
                 continue
-            candidate = repo / src["path"]
+            found_folders = plugins.plugin_folders(repo)
+            if len(found_folders) != 1:
+                continue
+            rel = found_folders[0]
+            candidate = repo / rel if rel else repo
             if candidate.resolve() != candidate or not candidate.is_dir():
                 continue
             shutil.rmtree(repo / ".git")
             if plugins.fingerprint(candidate) == files or (
                     tree_files and plugins.tree_fingerprint(candidate) == tree_files):
+                tagged["path"] = rel
                 tagged["url"] = plugins.pinned_link({**tagged, "ref_kind": "commit"})
                 return {"id": pid, "version": version, "source": tagged, "files": files,
                         **({"tree_files": tree_files} if tree_files else {}),

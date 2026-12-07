@@ -490,6 +490,15 @@ def folder_one(work):
     git("commit", "-qam", "3", cwd=work); git("tag", "v1.2.0", cwd=work)
 
 
+def root_tagged(work):
+    plugin(work.parent, work.name, {"id": "beacon", "name": "Beacon", "version": "1.0.0"})
+    (work / "README.md").write_text("# Beacon\n")
+    git("add", "-A", cwd=work); git("commit", "-q", "-m", "1", cwd=work)
+    git("tag", "v1.0.0", cwd=work)
+    (work / "PLUGIN.md").write_text((work / "PLUGIN.md").read_text().replace("1.0.0", "1.2.0"))
+    git("commit", "-qam", "2", cwd=work); git("tag", "v1.2.0", cwd=work)
+
+
 def broken(work):
     (work / "PLUGIN.md").write_text("---\nid: [unclosed\n---\n")
     git("add", "-A", cwd=work); git("commit", "-q", "-m", "1", cwd=work)
@@ -498,9 +507,10 @@ def broken(work):
 bare("mono", mono)
 SOLO = bare("solo", solo)
 bare("kite", folder_one)
+bare("beacon", root_tagged)
 bare("broken", broken)
 SOLO_HEAD = git("rev-parse", "HEAD", cwd=SOLO)
-PET = ("plugins/pet-folder", "plugins/read-aloud")
+BEACON = ("beacon", "1.2.0", "v1.2.0", "")
 
 
 def same(label, got, want):
@@ -511,54 +521,59 @@ def shape(url, **more):
     return P.install({"url": url, **more})
 
 
-def picks(out):
-    return tuple(c["path"] for c in out.get("choose", []))
-
-
 def at(out):
     return (out.get("id"), out.get("version"), (out.get("source") or {}).get("ref"),
             (out.get("source") or {}).get("path"))
 
 
-for url, want, test in (
-        ("friend/loam-pet", PET, picks),
-        ("https://github.com/friend/loam-pet", PET, picks),
-        ("github.com/friend/loam-pet/", PET, picks),
-        ("https://github.com/friend/loam-pet.git", PET, picks),
-        ("git@github.com:friend/loam-pet.git", PET, picks),
-        ("https://github.com/friend/loam-pet?tab=readme-ov-file#install", PET, picks),
-        ("https://github.com/friend/loam-pet/releases", PET, picks),
-        ("https://github.com/friend/loam-pet/releases/tag/v2.0.0", PET, picks),
+for url, want in (
+        ("friend/beacon", BEACON),
+        ("https://github.com/friend/beacon", BEACON),
+        ("github.com/friend/beacon/", BEACON),
+        ("https://github.com/friend/beacon.git", BEACON),
+        ("git@github.com:friend/beacon.git", BEACON),
+        ("https://github.com/friend/beacon?tab=readme-ov-file#install", BEACON),
+        ("https://github.com/friend/beacon/releases", BEACON),
+        ("https://github.com/friend/beacon/releases/tag/v1.0.0", ("beacon", "1.0.0", "v1.0.0", "")),
+        ("https://github.com/friend/beacon/tree/v1.2.0", BEACON),
         ("https://github.com/friend/loam-pet/tree/v1.0.0/plugins/pet-folder/?x=1",
-         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder"), at),
+         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder")),
         ("https://github.com/friend/loam-pet/blob/v1.0.0/plugins/pet-folder/PLUGIN.md",
-         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder"), at),
+         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder")),
         ("https://raw.githubusercontent.com/friend/loam-pet/v1.0.0/plugins/pet-folder/PLUGIN.md",
-         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder"), at),
+         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder")),
         ("https://github.com/friend/loam-pet/tree/main/plugins/pet-folder",
-         ("pet", "2.0.0", C2, "plugins/pet-folder"), at),
+         ("pet", "2.0.0", C2, "plugins/pet-folder")),
         ("https://github.com/friend/loam-pet/tree/feature/x/plugins/pet-folder",
-         ("pet", "1.0.0", C1, "plugins/pet-folder"), at),
-        ("https://github.com/friend/mono", ("autumn", "foundry"), picks),
-        ("https://github.com/friend/mono/tree/foundry-v1.0.0",
-         ("foundry", "1.0.0", "foundry-v1.0.0", "foundry"), at),
-        ("https://github.com/friend/mono/releases/tag/autumn-v1.0.1",
-         ("autumn", "1.0.1", "autumn-v1.0.1", "autumn"), at),
-        ("https://github.com/friend/kite", ("kite", "1.10.0", "v1.10.0", "src/kite"), at),
-        ("friend/solo", ("lantern", "1.0.0", SOLO_HEAD, ""), at),
+         ("pet", "1.0.0", C1, "plugins/pet-folder")),
+        ("https://github.com/friend/kite", ("kite", "1.10.0", "v1.10.0", "src/kite")),
+        ("friend/solo", ("lantern", "1.0.0", SOLO_HEAD, "")),
         # A file's link under /tree/ (GitHub serves both): its folder.
         ("https://github.com/friend/solo/tree/main/README.md",
-         ("lantern", "1.0.0", SOLO_HEAD, ""), at),
+         ("lantern", "1.0.0", SOLO_HEAD, "")),
         ("https://github.com/friend/loam-pet/tree/v1.0.0/plugins/pet-folder/PLUGIN.md",
-         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder"), at),
+         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder")),
         ("friend/loam-pet/tree/v1.0.0/plugins/pet-folder",
-         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder"), at)):
+         ("pet", "1.0.0", "v1.0.0", "plugins/pet-folder"))):
     out = shape(url)
-    same(f"a pasted link: {url[:70]}", test(out), want)
-same("a picked one is its own request: the newest release of that folder",
-      at(shape("friend/mono", path="autumn")), ("autumn", "1.0.1", "autumn-v1.0.1", "autumn"))
-same("...each folder its own release, never another's",
-      at(shape("friend/mono", path="foundry")), ("foundry", "1.0.0", "foundry-v1.0.0", "foundry"))
+    same(f"a pasted link: {url[:70]}", at(out), want)
+for url, more in (
+        ("friend/loam-pet", {}),
+        ("https://github.com/friend/loam-pet", {}),
+        ("https://github.com/friend/loam-pet/releases/tag/v2.0.0", {}),
+        ("https://github.com/friend/loam-pet/tree/v1.0.0/plugins", {}),
+        ("https://github.com/friend/mono", {}),
+        ("https://github.com/friend/mono/tree/foundry-v1.0.0", {}),
+        ("https://github.com/friend/mono/releases/tag/autumn-v1.0.1", {}),
+        ("friend/mono", {"path": "autumn"}),
+        ("friend/loam-pet", {"confirm": "0" * 16})):
+    try:
+        shape(url, **more)
+        check(f"multi-plugin repo refused: {url}", "not refused", "multiple-plugins")
+    except P.PluginError as exc:
+        same(f"multi-plugin repo refused: {url} {more or ''}".strip(),
+             (exc.status, exc.detail.get("reason"), "one plugin per repository" in exc.message),
+             (422, "multiple-plugins", True))
 out = shape("https://github.com/friend/loam-pet/tree/main/plugins/pet-folder")
 same("a branch: its commit now, said in a line, and the request names the commit",
       ("is a branch" in (out["note"] or "") and C2[:7] in out["note"],
@@ -567,27 +582,23 @@ same("a branch: its commit now, said in a line, and the request names the commit
 out = shape("friend/solo")
 same("no release at all: the default branch's commit, said in a line",
       ("no release yet" in (out["note"] or ""), out["source"]["ref_kind"]), (True, "commit"))
-out = shape("friend/loam-pet")
-same("a pick names each plugin with its id, name and version",
-      [(c["id"], c["version"]) for c in out["choose"]], [("pet", "2.0.0"), ("read-aloud", "1.3.0")])
-ok, said = refuses(lambda: shape("friend/loam-pet", confirm="0" * 16), "pick one first")
-check("...and a yes to a repository of several installs nothing", ok, said)
 try:
     shape("friend/broken")
 except P.PluginError as exc:
     same("a broken manifest: a plain sentence, reason manifest",
           (exc.detail.get("reason"), "can’t read" in exc.message), ("manifest", True))
 for url, reason in (("https://gitlab.com/a/b", "not-github"), ("friend/nothing", "unreachable"),
-                    ("https://github.com/friend/loam-pet/tree/v1.0.0/not-a-plugin", "no-plugin")):
+                    ("https://github.com/friend/loam-pet/tree/v1.0.0/not-a-plugin", "no-plugin"),
+                    ("friend/mono", "multiple-plugins")):
     try:
         shape(url)
         check(f"reason {reason}", "not refused", reason)
     except P.PluginError as exc:
         same(f"a refusal carries its reason: {reason}", exc.detail.get("reason"), reason)
-same("the newest tag is by version, not by text",
+same("the newest tag is by plain version only, not by text or <id>-v prefix",
       (P.newest_tag(["v1.9.0", "v1.10.0", "v1.2.0", "v2.0.0-beta"]),
-       P.newest_tag(["a-v3.0.0", "b-v1.0.0", "v0.1.0"], ["b"]),
-       P.newest_tag(["a-v3.0.0"], ["b"])), ("v1.10.0", "b-v1.0.0", None))
+       P.newest_tag(["a-v3.0.0", "b-v1.0.0", "v0.1.0"]),
+       P.newest_tag(["a-v3.0.0", "b@2.0.0"])), ("v1.10.0", "v0.1.0", None))
 
 before = sorted(p.name for p in YOURS.iterdir())
 preview = P.install({"url": LINK}, "ada")

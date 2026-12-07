@@ -5,9 +5,10 @@
 //     from the Market's foot ("Have a link? Install from a link"); both open
 //     the same sheet, which is the Market's install sheet;
 //   - one field: a paste reads by itself (no button), with a calm "Looking
-//     at github.com/…"; a repository of several plugins lists them to pick;
-//     a pick is what it is (name, maker, version, cover or icon) and what it
-//     touches, then one Install, whose call names exactly what was shown;
+//     at github.com/…"; a repository of several plugins is refused plainly;
+//     a single-plugin repo shows what it is (name, maker, version, cover or
+//     icon) and what it touches, then one Install, whose call names exactly
+//     what was shown;
 //   - a branch link says in a line that it installs the commit it is on;
 //   - each refusal is the host's own sentence, in place, with no id: not a
 //     GitHub link (said without asking the host), nothing there or private,
@@ -79,40 +80,41 @@ try {
       assert.equal(posts().length, 0, `${label}: nothing sent for a link that is not GitHub's`)
       await shot('3-error-not-github')
 
-      // A bare repository: reads by itself, and lists the plugins in it.
+      // A multi-plugin repository: reads by itself, then refuses plainly.
       app.delay.ms = 900
       await paste('https://github.com/loamhq/plugins')
       await sheet.locator('.market-reading', { hasText: 'Looking at github.com/loamhq/plugins' }).waitFor()
       await shot('4-reading')
-      await sheet.locator('.market-link-pick').first().waitFor()
-      assert.deepEqual(posts().at(-1).body, { url: 'https://github.com/loamhq/plugins' }, `${label}: the link as pasted`)
-      assert.equal(await sheet.locator('.market-link-pick').count(), 4)
-      await shot('5-choose')
+      await sheet.locator('.market-link-error', { hasText: 'one plugin per repository' }).waitFor()
+      assert.deepEqual(posts().at(-1).body, { url: 'https://github.com/loamhq/plugins', recognise: true }, `${label}: the link as pasted`)
+      await shot('5-error-multiple-plugins')
 
-      // Pick a theme with a cover.
-      await sheet.locator('.market-link-pick', { hasText: 'Autumn' }).click()
+      // A theme repository with a cover at its root.
+      app.delay.ms = 250
+      await field.fill('')
+      await paste('https://github.com/friend/loam-autumn')
       await sheet.locator('.sheet-title', { hasText: 'Get Autumn?' }).waitFor()
-      assert.deepEqual(posts().at(-1).body, { url: 'loamhq/plugins', path: 'autumn' }, `${label}: a pick asks for that folder`)
       await sheet.locator('.market-install-cover img').waitFor()
-      assert.match(await sheet.locator('.market-install-src').textContent(), /version 1\.0\.1 · from github\.com\/loamhq\/plugins/)
+      assert.match(await sheet.locator('.market-install-src').textContent(), /version 1\.0\.1 · from github\.com\/friend\/loam-autumn/)
       await sheet.locator('.market-touch').first().waitFor()
       assert.equal(await sheet.locator('.market-unreviewed').textContent(), 'Nobody at Loam has looked at this. A theme changes only how Loam looks.', `${label}: a theme from a link says nobody reviewed it`)
       await shot('6-found-theme')
-      await sheet.locator('.market-link-back', { hasText: 'Pick another' }).click()
-      await sheet.locator('.market-link-pick', { hasText: 'Vault Sync' }).click()
+      await sheet.locator('.market-link-back', { hasText: 'Change link' }).click()
+      await field.fill('')
+      await paste('https://github.com/friend/loam-vault-sync')
       await sheet.locator('.sheet-title', { hasText: 'Install Vault Sync?' }).waitFor()
       await sheet.locator('.market-install-head img.market-tile-img').waitFor()
       assert.equal(await sheet.locator('.market-unreviewed').textContent(), 'Nobody at Loam has looked at this. Once installed, it can do anything you can on this machine.', `${label}: before the yes, it says nobody reviewed it`)
       await shot('7-found-extension')
       await sheet.locator('.pillbtn.primary', { hasText: 'Install' }).click()
       await sheet.locator('.market-install-done').waitFor()
-      assert.deepEqual(posts().at(-1).body, { url: 'loamhq/plugins', path: 'vault-sync', ref: 'vault-sync-v1.0.0', via: 'link', confirm: 'ok-vault-sync-vault-sync-v1.0.0' }, `${label}: the yes names exactly what was shown`)
+      assert.deepEqual(posts().at(-1).body, { url: 'friend/loam-vault-sync', path: '', ref: 'v1.0.0', via: 'link', confirm: 'ok-vault-sync-v1.0.0' }, `${label}: the yes names exactly what was shown`)
       await shot('8-installed')
       await sheet.locator('.pillbtn', { hasText: 'See it in Plugins' }).click()
 
       // Its page says where it came from; the list marks it as from a link.
       await page.locator('.plugin-about-origin', { hasText: 'From a link · Unreviewed by Loam' }).waitFor()
-      assert.match(await page.getByRole('link', { name: 'View source' }).getAttribute('href'), /github\.com\/loamhq\/plugins\/tree\//)
+      assert.match(await page.getByRole('link', { name: 'View source' }).getAttribute('href'), /github\.com\/friend\/loam-vault-sync\/tree\//)
       await shot('9-detail')
       await page.getByRole('button', { name: 'Back to Plugins', exact: true }).click()
       const fromLink = page.getByRole('region', { name: 'From a link', exact: true })
@@ -123,11 +125,11 @@ try {
       await shot('10-marked')
 
       // A branch: installed at its commit, said in a line.
-      await page.evaluate(() => __cap.page.openLinkInstall({ link: 'https://github.com/loamhq/plugins/tree/main/dictation' }))
+      await page.evaluate(() => __cap.page.openLinkInstall({ link: 'https://github.com/friend/loam-dictation/tree/main' }))
       await sheet.locator('.market-link-note', { hasText: 'main is a branch' }).waitFor()
       await shot('11-branch')
       await sheet.locator('.market-link-back').click()
-      assert.equal(await field.inputValue(), 'https://github.com/loamhq/plugins/tree/main/dictation', `${label}: Change link keeps the link`)
+      assert.equal(await field.inputValue(), 'https://github.com/friend/loam-dictation/tree/main', `${label}: Change link keeps the link`)
 
       // Each refusal, in plain words, in place.
       for (const [link, says, name] of [

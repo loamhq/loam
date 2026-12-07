@@ -18,10 +18,11 @@ breaks a rule is left out and counted in ``skipped`` with its reason, and the
 rest are drawn. The answer is kept for ``TTL`` seconds in the process that
 asked (the broker), so opening Settings does not fetch every time.
 
-**Sharing by link** (``share``): the plugin's folder pushed from the owner's
-plugins folder to a repository on their connected GitHub (created when
-missing: private by default, or public only on the owner's explicit yes), at
-the tag of its version; the answer is the link to install it by.
+**Sharing by link** (``share``): the plugin's files pushed from the owner's
+plugins folder to the root of a repository on their connected GitHub (one
+plugin per repository, created when missing: private by default, or public
+only on the owner's explicit yes), at the tag of its version; the answer is
+the link to install it by.
 
 **Asking to be listed** (``listing_request``): the entry for a plugin at a
 tagged link, read from the plugin itself (the first, writing-nothing call of
@@ -1054,15 +1055,10 @@ def link_card(name: str, link: str, origin: str | None = None) -> str:
 def read_link(link: str, by: str | None = None) -> dict:
     """``loam market link``: what a link someone pasted holds, read as the
     install sheet reads it (lib/loam_plugins.install's first call: nothing
-    is installed), with the card line that offers it in a reply. A
-    repository of several plugins answers each one, with its own card."""
+    is installed), with the card line that offers it in a reply. One plugin
+    per repository: a repository holding several plugins raises PluginError."""
     import loam_plugins  # noqa: PLC0415
     out = loam_plugins.install({"url": link}, by)
-    if out.get("choose"):
-        return {"repo": out["repo"], "choose": [
-            {**{k: v for k, v in c.items() if k != "icon"},
-             **({"card": link_card(c["name"], c["link"])} if c.get("link") and not c.get("broken") else {})}
-            for c in out["choose"]]}
     keep = ("id", "name", "version", "author", "kind", "description", "declaration",
             "note", "link", "installable", "why", "replaces", "warnings")
     return {**{k: out.get(k) for k in keep}, "repo": out["source"]["repo"],
@@ -1176,10 +1172,6 @@ def listing_request(link: str, description: str | None = None, by: str | None = 
     preview = loam_plugins.install({"url": link}, by)
     if preview.get("installed"):
         raise ValueError("the link was installed, not read; this is a bug")
-    if preview.get("choose"):
-        raise ValueError("that repository holds several plugins: "
-                         + ", ".join(c["path"] for c in preview["choose"])
-                         + "; give the link to one of them (its folder)")
     # Any link a person would paste is read; the listing carries the one it
     # is pinned at (its tag, or its whole commit), which never moves.
     entry = entry_for(preview, preview.get("link") or link.strip(), description)
@@ -1192,17 +1184,18 @@ def listing_request(link: str, description: str | None = None, by: str | None = 
 # Sharing a plugin by link
 # ---------------------------------------------------------------------------
 #
-# A plugin built here lives in the owner's plugins folder. To share it, it
-# goes into a GitHub repository of the owner's, at a tag named by its version,
-# as a folder named by its id: the link is then
-# https://github.com/<owner>/<name>/tree/v<version>/<id>, which anyone can
-# install (docs/plugins.md, "Install from a link"). When the repository does
-# not exist yet, Loam creates it on the connected GitHub account through the
-# owner's user token (refreshed automatically when near or past its 8-hour
-# expiry): private by default, or public only when ``public=True`` (the
-# owner's direct yes). The push uses the integration's installation token
-# (lib/loam_github.helper_env: minted per push, never written down). Nothing
-# else changes in the repository but that folder.
+# A plugin built here lives in the owner's plugins folder. One plugin lives in
+# one repository, at its root: to share it, its files go straight to the root
+# of a GitHub repository of the owner's (so PLUGIN.md and README.md are
+# top-level), at a tag named by its version. The link is then
+# https://github.com/<owner>/<name>/tree/v<version>, which anyone can install
+# (docs/plugins.md, "Install from a link"). When the repository does not exist
+# yet, Loam creates it on the connected GitHub account through the owner's user
+# token (refreshed automatically when near or past its 8-hour expiry): private
+# by default, or public only when ``public=True`` (the owner's direct yes). The
+# push uses the integration's installation token (lib/loam_github.helper_env:
+# minted per push, never written down). A repository holding multiple plugins
+# or a different plugin id is refused.
 
 class ShareError(Exception):
     pass
@@ -1525,10 +1518,10 @@ def _verify_share_push(repo: Path, tag: str, identity: dict, env: dict) -> None:
 
 
 def share(pid: str, repository: str, public: bool = False) -> dict:
-    """Push the plugin ``pid`` from the owner's plugins folder to
-    ``repository`` (owner/name) as ``<id>/`` at the tag ``v<version>``,
-    creating the repository when missing (private by default, or public only
-    when ``public=True``), and answer its link."""
+    """Push the plugin ``pid`` from the owner's plugins folder to the root of
+    ``repository`` (owner/name) at the tag ``v<version>``, creating the
+    repository when missing (private by default, or public only when
+    ``public=True``), and answer its link."""
     import loam_github  # noqa: PLC0415
     import loam_plugins  # noqa: PLC0415
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repository or ""):
@@ -1580,12 +1573,36 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
             done = _share_git(["checkout", "-q", "--detach", f"refs/tags/{tag}"], repo, env)
             if done.returncode:
                 raise ShareError(f"Could not read the existing tag {tag}. Retry sharing.")
-        target = repo / pid
-        shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(folder, target,
+        existing_plugins = loam_plugins.plugin_folders(repo)
+        if len(existing_plugins) > 1:
+            shown = ", ".join(existing_plugins[:6]) + ("…" if len(existing_plugins) > 6 else "")
+            raise ShareError(
+                f"{repository} holds {len(existing_plugins)} plugins ({shown}). "
+                f"Loam supports one plugin per repository, at its root; share {pid} "
+                "to a repository of its own.")
+        if len(existing_plugins) == 1:
+            rel = existing_plugins[0]
+            try:
+                existing_id = loam_plugins.read_folder(
+                    repo / rel if rel else repo, None)["manifest"]["id"]
+            except loam_plugins.ManifestError:
+                existing_id = None
+            if existing_id and existing_id != pid:
+                raise ShareError(
+                    f"{repository} already holds the plugin {existing_id!r}. Loam "
+                    f"supports one plugin per repository; share {pid} to a repository "
+                    "of its own.")
+        for item in list(repo.iterdir()):
+            if item.name == ".git":
+                continue
+            if item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+        shutil.copytree(folder, repo, dirs_exist_ok=True,
                         ignore=loam_plugins.ignore_managed_venvs(folder, extra=(".git", "__pycache__")))
-        if _share_git(["add", "-A", "--", pid], repo, env).returncode:
-            raise ShareError("Could not stage the plugin folder for sharing.")
+        if _share_git(["add", "-A"], repo, env).returncode:
+            raise ShareError("Could not stage the plugin files for sharing.")
         if _share_git(["diff", "--cached", "--quiet"], repo, env).returncode:
             if exists:
                 raise ShareError(f"{repository} already has the tag {tag} with different files: "
@@ -1624,5 +1641,5 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
     else:
         repo_public = is_public(repository)
     return {"id": pid, "version": version, "repo": repository, "tag": tag, "commit": commit,
-            "link": f"https://github.com/{repository}/tree/{tag}/{pid}", "public": repo_public,
+            "link": f"https://github.com/{repository}/tree/{tag}", "public": repo_public,
             "created": created}

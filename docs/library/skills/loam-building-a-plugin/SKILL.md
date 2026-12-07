@@ -189,7 +189,7 @@ back to Loam’s default 3D sprout). It shows in Settings › Appearance to be c
 at it at a phone width and a desktop width, light and dark, before calling
 it done.
 
-**Sharing it** with someone, by link (the repository's address is enough: Loam finds the newest release and the folder) or in the marketplace, is
+**Sharing it** with someone, by link (one plugin per repository, at its root — the repository's address is enough, because Loam finds the newest release) or in the marketplace, is
 `loam-publishing-to-the-marketplace`.
 
 If a change needs Loam itself to change, because no plugin can reach it, it

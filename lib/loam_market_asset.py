@@ -95,7 +95,7 @@ def publish(repository, tag, pid, repo, commit, work):
     import loam_offline
     name = NAME.format(pid=pid)
     archive = work / name
-    subprocess.run(["git", "-C", str(repo / pid), "archive", "--format=tar",
+    subprocess.run(["git", "-C", str(repo), "archive", "--format=tar",
                     "-o", str(archive), commit], check=True, capture_output=True)
     with archive.open("rb") as f:
         digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
