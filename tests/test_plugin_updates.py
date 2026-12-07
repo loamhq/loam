@@ -1102,6 +1102,58 @@ class Updates(unittest.TestCase):
         self.assertEqual((saved["version"], saved["source"]["path"], saved["source"]["via"]),
                          ("1.0.1", "", "market"))
 
+    def test_update_check_after_remote_history_rewrite_removes_installed_commit(self):
+        c1 = self.release("1.1.0")
+        self.listing("1.1.0")
+        req = {"url": f"https://github.com/maker/notes/tree/{c1}", "via": "market"}
+        prev = plugins.install(req)
+        plugins.install({**req, "confirm": prev["confirm"]})
+        # Rewrite the remote repository so c1 no longer exists at all, preserving file tree.
+        rewritten = self.repo.parent / "notes-rewritten"
+        rewritten.mkdir()
+        for item in self.repo.iterdir():
+            if item.name == ".git":
+                continue
+            if item.is_dir():
+                shutil.copytree(item, rewritten / item.name)
+            else:
+                shutil.copy2(item, rewritten / item.name)
+        run = lambda *a: subprocess.check_output(["git", *a], cwd=rewritten, text=True).strip()
+        run("init", "-q", "-b", "main")
+        run("config", "user.name", "Maker Renamed")
+        run("config", "user.email", "42+maker@users.noreply.github.com")
+        run("add", "-A")
+        run("commit", "-qm", "1.1.0")
+        run("tag", "-a", "v1.1.0", "-m", "1.1.0")
+        c1_new = run("rev-parse", "HEAD")
+        self.assertNotEqual(c1, c1_new)
+        shutil.rmtree(self.repo)
+        rewritten.rename(self.repo)
+        # Same version: update check silently adopts the rewritten commit with zero errors.
+        self.listfile.write_text(json.dumps({"plugins": [{
+            "id": "notes", "name": "Notes", "version": "1.1.0", "author": "Maker",
+            "kind": "extension", "link": "https://github.com/maker/notes/tree/v1.1.0",
+            "review": {"commit": c1_new, "note": {"summary": "Reviewed this release."}},
+        }]}))
+        with patch.object(updates.time, "time", return_value=updates.time.time() + updates.DAY + 1):
+            out = updates.check(nightly=True)
+        self.assertFalse(out["errors"])
+        self.assertEqual(out["adopted"], ["notes"])
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["source"]["commit"], c1_new)
+        # Newer version after another vanished commit: auto-updates cleanly without fetching old sha.
+        listed = plugins.load_list()
+        listed["plugins"]["notes"]["source"]["commit"] = "0" * 40
+        listed["plugins"]["notes"]["source"]["ref"] = "0" * 40
+        listed["plugins"]["notes"]["source"]["url"] = f"https://github.com/maker/notes/tree/{'0' * 40}"
+        plugins._save_list(listed)
+        c2 = self.release("1.2.0")
+        self.listing("1.2.0")
+        with patch.object(updates.time, "time", return_value=updates.time.time() + 2 * updates.DAY + 2):
+            out2 = updates.check(nightly=True)
+        self.assertFalse(out2["errors"] or out2["plugins"])
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["version"], "1.2.0")
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["source"]["commit"], c2)
+
 
 if __name__ == "__main__":
     unittest.main()

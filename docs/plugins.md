@@ -1803,8 +1803,12 @@ When the repository does not exist yet on the connected account, Loam creates
 it first through the integration's user token (refreshed automatically when
 near or past its 8-hour expiry) and adds it to the GitHub App installation:
 **private by default**, or public only when `--public` is passed on the owner's
-direct yes. The push itself uses a short-lived installation token per push
-(`bin/git-credential-loam`; never written down). It answers the install link
+direct yes. The git push uses a short-lived installation token per push
+(`bin/git-credential-loam`; never written down), while creating the GitHub
+Release and uploading `loam-<id>.tar` (`lib/loam_market_asset.publish`) use the
+routed connection's user token (refreshed automatically on expiry or 401) so
+GitHub attributes the release and asset to the owner instead of the GitHub App
+bot. It answers the install link
 (`https://github.com/<owner>/<name>/tree/v<version>`), and says when the
 repository is private. The repository tree matches the plugin folder (replacing
 any previous `<id>/` subfolder layout for the same plugin id); a tag that
