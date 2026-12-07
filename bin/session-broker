@@ -2679,12 +2679,13 @@ class Server:
                 issue_url = cstate.get("issue_url") or issue_url
                 issue_number = cstate.get("issue_number") or issue_number
                 repo = cstate.get("repo") or repo
-            elif eff_state not in ("sent", "declined") and cstate.get("status") == "answered" and cstate.get("kind") == "report_declined":
+            elif eff_state not in ("sent", "pushed", "declined") and cstate.get("status") == "answered" and cstate.get("kind") == "report_declined":
                 eff_state = "declined"
             eff_topic = info.get("topic") or topic or str(cstate.get("topic") or "")
             report = info.get("report")
             title = (report.get("title") if isinstance(report, dict) else "") or str(cstate.get("report_title") or "")
             kind = (report.get("kind") if isinstance(report, dict) else "") or str(cstate.get("report_kind") or "")
+            is_pr = kind == "pr"
             relay_host = info.get("relay_host") or ""
             body_base = {
                 "ok": True,
@@ -2702,6 +2703,27 @@ class Server:
                 "relay_changed": bool(info.get("relay_changed")),
                 "report": report,
             }
+            if is_pr:
+                body_base.update({
+                    "outside_host": info.get("outside_host") or "github.com",
+                    "pr_url": info.get("pr_url") or issue_url,
+                    "pr_number": info.get("pr_number") or issue_number,
+                    "pr_state": info.get("pr_state") or cstate.get("pr_state"),
+                    "updated": bool(info.get("updated") or cstate.get("updated")),
+                    "fork_repo": info.get("fork_repo") or cstate.get("fork_repo"),
+                    "head_branch": info.get("head_branch") or cstate.get("head_branch"),
+                    "head_sha": info.get("head_sha") or cstate.get("head_sha"),
+                    "compare_url": info.get("compare_url"),
+                    "compare_fits": bool(info.get("compare_fits", True)),
+                    "repo_changed": bool(info.get("repo_changed")),
+                    "branch_moved": bool(info.get("branch_moved")),
+                    "branch_moved_reason": info.get("branch_moved_reason"),
+                    "github_connected": bool(info.get("github_connected")),
+                    "github_now_connected": bool(info.get("github_now_connected")),
+                    "github_now_login": info.get("github_now_login"),
+                    "account_changed": bool(info.get("account_changed")),
+                    "reply_result": cstate.get("reply"),
+                })
             if method == "GET":
                 writer.write(response(200, {**body_base, "card_state": cstate}, nocache))
                 await writer.drain()
@@ -2709,8 +2731,76 @@ class Server:
             if method != "POST":
                 raise loam_cards.CardError("Use GET or POST on a report card.", 405)
             act = str((payload if isinstance(payload, dict) else {}).get("action") or "").strip().lower()
-            if act not in ("send", "decline"):
-                raise loam_cards.CardError("`action` must be send or decline.", 400)
+            if act not in ("send", "decline", "discover"):
+                raise loam_cards.CardError("`action` must be send, decline or discover.", 400)
+            if act == "discover":
+                if not is_pr:
+                    raise loam_cards.CardError("`discover` applies only to pull request cards.", 400)
+                if eff_state == "sent" and issue_url:
+                    writer.write(response(200, {**body_base, "found": True, "card_state": cstate}, nocache))
+                    await writer.drain()
+                    return
+                if eff_state != "pushed":
+                    raise loam_cards.CardError("Push the branch first before checking for the pull request.", 409)
+                try:
+                    found = await asyncio.to_thread(report_delivery.discover_pr, report_id)
+                except loam_offline.Offline:
+                    writer.write(response(503, {"error": "This Loam is offline. Try again when back online.", "code": "offline"}, nocache))
+                    await writer.drain()
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    writer.write(response(502, {"error": f"Could not check GitHub right now ({exc}).", "code": "github_error"}, nocache))
+                    await writer.drain()
+                    return
+                if found and int(found.get("number") or 0) > 0:
+                    num_int = int(found["number"])
+                    repo_name = found.get("repo") or repo
+                    purl = report_delivery.pr_url(repo_name, num_int)
+                    state = await asyncio.to_thread(
+                        loam_cards.mark_inline_answered, thread_id, card_id,
+                        kind="report_sent",
+                        summary=f"Pull request opened: {title}" if title else "Pull request opened",
+                        extra={
+                            "report_id": report_id,
+                            "issue_url": purl,
+                            "issue_number": num_int,
+                            "pr_url": purl,
+                            "pr_number": num_int,
+                            "pr_state": found.get("pr_state") or "open",
+                            "fork_repo": found.get("fork_repo"),
+                            "head_branch": found.get("head_branch"),
+                            "head_sha": found.get("head_sha"),
+                            "repo": repo_name,
+                            "report_title": title,
+                            "report_kind": "pr",
+                        },
+                    )
+                    states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+                    engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+                    writer.write(response(200, {
+                        **body_base,
+                        "found": True,
+                        "state": "sent",
+                        "issue_url": purl,
+                        "issue_number": num_int,
+                        "pr_url": purl,
+                        "pr_number": num_int,
+                        "pr_state": found.get("pr_state") or "open",
+                        "repo": repo_name,
+                        "card_state": state,
+                        "card_states": states,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                writer.write(response(200, {
+                    **body_base,
+                    "found": False,
+                    "state": "pushed",
+                    "message": "No pull request found for that branch yet — press Create pull request on GitHub, then check again.",
+                    "card_state": cstate,
+                }, nocache))
+                await writer.drain()
+                return
             if act == "send":
                 if eff_state == "sent" and issue_url:
                     state = cstate
@@ -2723,6 +2813,7 @@ class Server:
                                 "report_id": report_id,
                                 "issue_url": issue_url,
                                 "issue_number": issue_number,
+                                **({"pr_url": issue_url, "pr_number": issue_number} if is_pr else {}),
                                 "repo": repo,
                                 "report_title": title,
                                 "report_kind": kind,
@@ -2739,6 +2830,120 @@ class Server:
                     raise loam_cards.CardError("This report offer was already declined.", 409)
                 if not isinstance(report, dict):
                     raise loam_cards.CardError("This report draft is no longer saved on this install.", 404)
+                if is_pr:
+                    import loam_github_app as gh_app  # noqa: PLC0415
+                    import loam_pr_contribution as prc  # noqa: PLC0415
+                    try:
+                        pr_res = await asyncio.to_thread(report_delivery.send_pr, report_id, True)
+                    except loam_offline.Offline:
+                        writer.write(response(503, {
+                            "error": "This Loam is offline. Try again when back online.",
+                            "code": "offline",
+                            "fallback_github": False,
+                        }, nocache))
+                        await writer.drain()
+                        return
+                    except prc.ContributionError as exc:
+                        st_map = {
+                            "privacy": 422,
+                            "fork_required": 403,
+                            "no_github": 409,
+                            "branch_moved": 409,
+                            "account_changed": 409,
+                            "changed": 409,
+                            "not_fast_forward": 409,
+                            "bad_pr": 409,
+                            "bad_branch": 400,
+                            "needs_yes": 400,
+                        }
+                        st_code = st_map.get(exc.code, 502)
+                        err_body = {
+                            "error": str(exc),
+                            "code": exc.code,
+                            "fallback_github": False,
+                        }
+                        if exc.detail.get("fork_url"):
+                            err_body["fork_url"] = exc.detail["fork_url"]
+                        writer.write(response(st_code, err_body, nocache))
+                        await writer.drain()
+                        return
+                    except (gh_app.IntegrationError, urllib.error.URLError, TimeoutError, OSError) as exc:
+                        writer.write(response(502, {
+                            "error": f"Could not reach GitHub right now ({exc}). Your prepared branch is saved — try again.",
+                            "code": "github_error",
+                            "fallback_github": False,
+                        }, nocache))
+                        await writer.drain()
+                        return
+                    if pr_res.get("state") == "pushed":
+                        states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+                        engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+                        print(f"cards: PR branch pushed {thread_id}/{card_id} ({report_id}) -> {pr_res.get('fork_repo')}:{pr_res.get('head_branch')}",
+                              file=sys.stderr, flush=True)
+                        writer.write(response(200, {
+                            **body_base,
+                            "state": "pushed",
+                            "pr_state": "pushed",
+                            "fork_repo": pr_res.get("fork_repo"),
+                            "head_branch": pr_res.get("head_branch"),
+                            "head_sha": pr_res.get("head_sha"),
+                            "compare_url": pr_res.get("compare_url"),
+                            "compare_fits": bool(pr_res.get("compare_fits", True)),
+                            "card_state": cstate,
+                            "card_states": states,
+                        }, nocache))
+                        await writer.drain()
+                        return
+                    purl = pr_res.get("url") or ""
+                    num_int = pr_res.get("number")
+                    repo_name = pr_res.get("repo") or report.get("repo") or repo
+                    updated = bool(pr_res.get("updated"))
+                    reply_res = pr_res.get("reply")
+                    state = await asyncio.to_thread(
+                        loam_cards.mark_inline_answered, thread_id, card_id,
+                        kind="report_sent",
+                        summary=(f"Pull request {'updated' if updated else 'opened'}: {title}"
+                                 if title else f"Pull request {'updated' if updated else 'opened'}"),
+                        extra={
+                            "report_id": report_id,
+                            "issue_url": purl,
+                            "issue_number": num_int,
+                            "pr_url": purl,
+                            "pr_number": num_int,
+                            "pr_state": "updated" if updated else "open",
+                            "updated": updated,
+                            "fork_repo": pr_res.get("fork_repo"),
+                            "head_branch": pr_res.get("head_branch"),
+                            "head_sha": pr_res.get("head_sha"),
+                            "repo": repo_name,
+                            "report_title": title,
+                            "report_kind": "pr",
+                            **({"reply": reply_res} if reply_res else {}),
+                        },
+                    )
+                    states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+                    engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+                    print(f"cards: PR sent {thread_id}/{card_id} ({report_id}) -> {purl}",
+                          file=sys.stderr, flush=True)
+                    writer.write(response(200, {
+                        **body_base,
+                        "state": "sent",
+                        "issue_url": purl,
+                        "issue_number": num_int,
+                        "pr_url": purl,
+                        "pr_number": num_int,
+                        "pr_state": "updated" if updated else "open",
+                        "updated": updated,
+                        "fork_repo": pr_res.get("fork_repo"),
+                        "head_branch": pr_res.get("head_branch"),
+                        "head_sha": pr_res.get("head_sha"),
+                        "reply_result": reply_res,
+                        "repo": repo_name,
+                        "card_state": state,
+                        "card_states": states,
+                    }, nocache))
+                    await writer.drain()
+                    return
                 try:
                     result = await asyncio.to_thread(report_delivery.send, report_id, True)
                 except loam_offline.Offline:
@@ -2825,7 +3030,7 @@ class Server:
                 return
 
             # act == "decline"
-            if eff_state == "sent":
+            if eff_state in ("sent", "pushed"):
                 raise loam_cards.CardError("This report has already been sent.", 409)
             if eff_topic:
                 await asyncio.to_thread(report_delivery.offer, eff_topic, True)

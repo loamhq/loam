@@ -537,7 +537,7 @@ Tell the owner the copy no longer updates by itself and you’ll check the
 original for newer versions when asked. Plugins are shared by link, and the Market (Settings › Market)
 lists what others made (`loam-publishing-to-the-marketplace`).
 
-**Updates** run automatically by default on every install through a staggered nightly schedule (`loam-auto-update.timer`), and can be turned off or back on at any time in **Settings › About Loam** (or by an agent on the owner's word with `bin/settings set system.auto_update false|true`, persisted on the data disk when `--data-dir` is used). Manual **Check for updates** and **Update Loam** controls (and `loam update apply`) always remain available, and even when automatic updates are turned off Loam still checks nightly so Settings › About Loam shows when a newer release is ready. Automatic and manual updates use the same updater path (checking release signatures once maintainer keys are present): they replace Loam's code and this library (`System/Loam/` in the vault, all but its `data/`, where plugins keep their data), put the providers' CLIs at the release's versions, and leave agents, the vault, settings, sign-ins and plugins untouched. Automatic updates never interrupt active work — if any chat turn, resident warm session, engineer job (running, landing or queued), wake or cron is active, they defer cleanly and catch the next idle window. An install already at or ahead of the latest release tag is treated as up to date and left untouched. A change the engineer made to Loam's own code on this install is kept: each update merges the release around it, and stops, changing nothing, if the two touch the same lines; on a stock install, the updater also stops for changes in the checkout, including stray ignored files (skipping generated engineer harnesses), and automatic updates pause rather than overwrite local edits in `System/Loam/`. If an automatic update cannot apply or a step fails, it rolls back / leaves the install untouched, notifies the chosen attention agent once for that release tag, and pauses automatic retries for that tag until a newer release ships or the owner retries manually. Successful updates are recorded in **Activity** and deliver release news to the chosen attention agent. When you receive release news, use the **For your agent** notes to decide
+**Updates** run automatically by default on every install through a staggered nightly schedule (`loam-auto-update.timer`), and can be turned off or back on at any time in **Settings › About Loam** (or by an agent on the owner's word with `bin/settings set system.auto_update false|true`, persisted on the data disk when `--data-dir` is used). Manual **Check for updates** and **Update Loam** controls (and `loam update apply`) always remain available, and even when automatic updates are turned off Loam still checks nightly so Settings › About Loam shows when a newer release is ready. Automatic and manual updates use the same updater path (checking release signatures once maintainer keys are present): they replace Loam's code and this library (`System/Loam/` in the vault, all but its `data/`, where plugins keep their data), put the providers' CLIs at the release's versions, and leave agents, the vault, settings, sign-ins and plugins untouched. Automatic updates never interrupt active work — if any chat turn, resident warm session, engineer job (running, landing or queued), wake or cron is active, they defer cleanly and catch the next idle window. An install already at or ahead of the latest release tag is treated as up to date and left untouched. A change the engineer made to Loam's own code on this install is kept: each update merges the release around it, and stops, changing nothing, if the two touch the same lines; when a change offered upstream merges (even rebased onto newer commits) and ships in a release with the same content, `loam update` takes the release without stopping for a conflict and dissolves the install's local copy of that commit; on a stock install, the updater also stops for changes in the checkout, including stray ignored files (skipping generated engineer harnesses), and automatic updates pause rather than overwrite local edits in `System/Loam/`. If an automatic update cannot apply or a step fails, it rolls back / leaves the install untouched, notifies the chosen attention agent once for that release tag, and pauses automatic retries for that tag until a newer release ships or the owner retries manually. Successful updates are recorded in **Activity** and deliver release news to the chosen attention agent. When you receive release news, use the **For your agent** notes to decide
 what matters to this owner, based on what they use and have asked for. Share
 one short message about the most relevant major change. A small change gets
 a line only if it affects something they use. Skip contributor details and
@@ -559,8 +559,22 @@ to show the clickable issue link. If the relay is unreachable or turned off,
 the draft stays saved for retry and **File on GitHub** (plus **Copy text**
 for long drafts) handles submission from the owner's own account. Tapping
 **Not now** remembers the decline for that topic so it is not offered again.
-Loam checks tracked public issues nightly and tells the owner when a maker
-replies or a tagged release fixes it (`loam-filing-a-bug-or-feature`).
+Loam checks tracked public issues and pull requests nightly without signing in
+and tells the owner when a maker replies, requests a change, merges or closes a
+pull request, or ships a tagged release fixing a reported bug. When an install's
+engineer changes Loam's own code and GitHub is connected, `loam report pr`
+prepares that single change on a clean branch from the running release (holding
+if anything personal appears inside a commit message, path or added line, and
+leaving commits unsigned until approved) and renders it in the same two-line
+ready card (` ```card report=<ID> topic=<TOPIC> `) with full description, full
+diff, removal list, fork notice, and the `Signed-off-by:` line (DCO 1.1) added
+only when the owner taps **Send** (fast-forward updates use `Updates #N`
+through a fresh card). Where GitHub does not allow a personal GitHub App to
+call `POST /pulls` on `loamhq/loam`, the signed-off branch is pushed to the
+owner's fork and the card opens GitHub's prefilled compare page, then finds and
+follows the pull request automatically. Without GitHub connected, the card
+offers **Connect GitHub** and `loam report bug --patch` via the relay still
+works (`loam-filing-a-bug-or-feature`).
 
 Plugins can add a single update line above the agents in Chats and draw
 their own icon in Apps. New installs start with Garden enabled in Apps, pinned

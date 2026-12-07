@@ -3930,4 +3930,41 @@ listener for immediate notification in an open page.
   on a gated repo both `settle_commits()` and `push_gate()` currently enforce
   that `author` equals the resolved job identity as well as `committer`.
 
+- **2026-12-06 — Upstream pull requests from an install (`loam report pr`, `lib/loam_pr_contribution.py`).**
+  Empirical GitHub App behaviour for a personal app installed on the owner's
+  account (with `pull_requests: write` + `contents: write`) and **not**
+  installed on the upstream repository (`feedback.repo`, default `loamhq/loam`):
+  `POST /repos/<owner>/<repo>/forks` (`default_branch_only: true`) returned
+  `202 Accepted` on public `loamhq/loam` (caveat: tested by an owner who was
+  also an admin of the target org; a `403`/`404` returns `code="fork_required"`
+  with a direct `/fork` link), `git push` to the owner's fork succeeded with
+  the app's user access token (`rc=0`), and `POST /repos/<owner>/<repo>/pulls`
+  returned `403 Resource not accessible by integration` because the app is not
+  installed on the target repository. When an installation exists on the target
+  org (`_token_for_upstream`), `POST /pulls` returns `201 Created` directly
+  (`state="sent"`); otherwise the card enters `state="pushed"` with a prefilled
+  `/compare/<base>...<login>:<branch>?expand=1` link and discovers the opened
+  PR unauthenticated via `GET /repos/<repo>/pulls?head=<login>:<branch>&state=all`
+  (either from the card's **Check if opened** button or during nightly
+  `loam report check`). **Staging:** isolated cherry-picked branches live in a
+  bare repo at `<state>/reports/prs.git` (`0700`, with an `alternates` file to
+  `ROOT/.git/objects` when present) because inside an engineer job's mount
+  namespace `ROOT` is read-only and `$LOAM_JOB_TREE` is deleted at job end,
+  while `<state>/reports` is persistent and writable and keeps `ROOT` clean
+  for `loam update`. **Sign-off:** stripped during `prepare()` and added solely
+  at `send_preview(..., yes=True)` via pure `git commit-tree` replay using the
+  single identity resolver `loam_git_identity.connected_github()`, verifying
+  exact tree OID and diff SHA-256 before push (refusing any moved branch).
+  **Dissolving rebased contributions on `loam update`:** plain `git merge`
+  leaves rebased local commits listed in `refs/tags/<ver>..HEAD` forever and
+  conflicts when upstream edits an adjacent line before rebasing the
+  contributor's change; `git rev-list --cherry-mark` (`-U3`) also misses
+  adjacent-line edits. `dissolve_plan()` combines `-U3` cherry-marks,
+  zero-context (`-U0`) `git patch-id --stable` (guarded against trivial
+  whitespace/brace-only diffs), tracked PR combined patch-ids, and `merge-tree`
+  tree equivalence, skips hand-edited merges, and replays only remaining local
+  commits via `git merge-tree --write-tree` + `git commit-tree` before
+  atomically updating `HEAD`.
+
+
 

@@ -444,9 +444,18 @@ def untracked(line: str) -> bool:
 
 def merge_conflicts(tag: str) -> list[str]:
     """The files a merge of ``tag`` into HEAD would conflict in; none when
-    it merges clean. Nothing in the tree or the index moves."""
+    it merges clean (or when every local commit already landed upstream in
+    content and dissolves cleanly). Nothing in the tree or the index moves."""
+    target = f"refs/tags/{tag}"
+    try:
+        import loam_pr_contribution as prc  # noqa: PLC0415
+        plan = prc.dissolve_plan(repo_top(), target)
+        if plan.get("dissolve"):
+            return list(plan.get("conflicts") or [])
+    except Exception:  # noqa: BLE001 -- fall back to plain merge-tree check
+        pass
     done = git("merge-tree", "--write-tree", "--name-only", "--no-messages",
-               "HEAD", f"refs/tags/{tag}", check=False)
+               "HEAD", target, check=False)
     if done.returncode == 0:
         return []
     if done.returncode == 1:
@@ -1233,7 +1242,8 @@ OWN_CHANGE = {
         "\n\nThese are this install's own changes to Loam (`git -C {root} log "
         "{base}..HEAD`), and the release changes the same lines. Nothing moved, "
         "and nothing of theirs is lost. Offer {owner} the choices: (1) send the "
-        "change to Loam's makers (`{root}/bin/loam report bug --patch`, skill "
+        "change to Loam's makers (`{root}/bin/loam report pr`, or "
+        "`{root}/bin/loam report bug --patch` without GitHub; skill "
         "loam-filing-a-bug-or-feature), and read the release's notes first, "
         "since it may already fix the same thing; (2) with their yes, brief the "
         "engineer to revert the conflicting local commits (`git revert`, so the "
@@ -2042,7 +2052,7 @@ def _preload_for_move() -> None:
     could touch before the checkout moves, so no post-move call lazily imports
     a module from a different release into this process."""
     for name in ("loam_session_services", "loam_files", "loam_profile",
-                 "loam_provider_defaults"):
+                 "loam_provider_defaults", "loam_pr_contribution"):
         try:
             __import__(name)
         except ImportError:
@@ -2109,13 +2119,37 @@ def combine_if_older(target):
             raise Refusal("busy", str(exc)) from exc
 
 
-def move_to(tag: str, kind: str, commit: str | None = None) -> str:
+def move_to(tag: str, kind: str, commit: str | None = None,
+            dissolved_out: list[str] | None = None) -> str:
     """Move the checkout to release ``tag``: to ``commit``, the one its
     signature check verified, when given."""
     target = commit or f"refs/tags/{tag}"
     with loam_lock.live("Loam", "update"):
         combine_if_older(target)
         if kind == "development":
+            import loam_pr_contribution as prc  # noqa: PLC0415
+            plan = prc.dissolve_plan(repo_top(), target)
+            if plan.get("dissolve"):
+                if plan.get("conflicts"):
+                    raise Refusal(
+                        "conflict",
+                        f"This checkout's remaining local commits and release "
+                        f"{bare(tag)} change the same lines, so they cannot be "
+                        f"merged without a person deciding.",
+                        files=plan["conflicts"],
+                    )
+                try:
+                    _, n_dissolved, n_kept = prc.apply_dissolve(repo_top(), target, plan)
+                except prc.ContributionError as exc:
+                    raise Refusal("conflict", f"Merging release {bare(tag)} stopped: {exc}") from None
+                if dissolved_out is not None:
+                    dissolved_out.extend(plan.get("pr_ids") or [])
+                noun = "contribution" if n_dissolved == 1 else "contributions"
+                if n_kept == 0:
+                    return f"moved {branch() or 'HEAD'} to {tag} ({n_dissolved} merged {noun} dissolved)"
+                knoun = "commit" if n_kept == 1 else "commits"
+                return (f"replayed {n_kept} local {knoun} onto {tag} "
+                        f"({n_dissolved} merged {noun} dissolved)")
             who = [] if git("config", "user.email", check=False).stdout.strip() else [
                 "-c", f"user.name={lc.AUTOCOMMIT_NAME}",
                 "-c", f"user.email={lc.AUTOCOMMIT_EMAIL}"]
@@ -2352,8 +2386,9 @@ def _apply(target, accept_library_edits, box, run_id, by, *,
         backup = run.step("backup", backup_library, run.rec["id"])
         run.rec["backup"] = pending["backup"] = backup
         write_json("pending.json", pending)
+        dissolved_prs: list[str] = []
         try:
-            run.step("move", move_to, tag, cur["kind"], plan["commit"])
+            run.step("move", move_to, tag, cur["kind"], plan["commit"], dissolved_prs)
         except Refusal as r:
             run.rec["refusal"] = r.as_dict()
             _path("pending.json").unlink(missing_ok=True)
@@ -2366,6 +2401,8 @@ def _apply(target, accept_library_edits, box, run_id, by, *,
             return res
         new = head()
         run.rec["merged_commit"] = pending["to_commit"] = new
+        if dissolved_prs:
+            run.rec["dissolved_prs"] = pending["dissolved_prs"] = dissolved_prs
         run.save()
         write_json("pending.json", pending)
     except StepFailed as f:
@@ -2447,6 +2484,12 @@ def _finish_apply(run: Run, pending: dict, box: Box, *, tell: bool = True) -> di
             if tell:
                 _safe_tell("failed", lambda: tell_failed(run.rec, f.message, once=(by == AUTO_BY)), run)
         return res
+    if pending.get("dissolved_prs"):
+        try:
+            import loam_pr_contribution as prc  # noqa: PLC0415
+            prc.mark_dissolved(list(pending["dissolved_prs"]), to_version)
+        except Exception:  # noqa: BLE001
+            pass
     write_json("last.json", {"from_version": from_version, "from_commit": from_commit,
                              "to_version": to_version, "to_commit": head(),
                              "kind": kind, "backup": backup, "ran": done,

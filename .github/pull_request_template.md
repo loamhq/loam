@@ -9,5 +9,6 @@
 - [ ] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.
 - [ ] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.
 
-<!-- A fix your Loam's engineer made can still be sent as a patch in an issue
-(`loam report bug --patch`). See CONTRIBUTING.md. -->
+<!-- A change made on a running Loam install can be offered as a pull request
+with `loam report pr`, or as a patch in an issue (`loam report bug --patch`)
+without GitHub. See CONTRIBUTING.md. -->

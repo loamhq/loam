@@ -136,6 +136,43 @@ def from_github(user: dict) -> dict:
             "email": email}
 
 
+def connected_github(org: str | None = None, *, refresh_on_401: bool = True) -> dict:
+    """Resolve the owner's GitHub commit identity (``name``, ``login``, and
+    ``<id>+<login>@users.noreply.github.com``) live from the connected GitHub
+    App's user token via ``GET /user`` and :func:`from_github`. Raises
+    :class:`IdentityError` (with HTTP-style status) when GitHub is not
+    connected, unauthorized, or unreachable."""
+    import loam_github_app as gh_app  # noqa: PLC0415
+
+    try:
+        data = gh_app.load()
+        slot = gh_app._slot(data, org)
+    except gh_app.IntegrationError as exc:
+        raise IdentityError(str(exc), exc.status) from None
+    user_slot = slot.get("user") if isinstance(slot, dict) else None
+    if not isinstance(user_slot, dict) or not user_slot.get("token"):
+        raise IdentityError(
+            "GitHub is not connected: connect your account in Settings › "
+            "Connections › GitHub", 409)
+    has_refresh = bool(refresh_on_401 and user_slot.get("refresh_token"))
+    payload = None
+    for attempt in range(2 if has_refresh else 1):
+        try:
+            token = gh_app.user_token(force_refresh=attempt > 0, org=org)
+            status, body = gh_app.api("GET", "/user", token, ok=(200, 401))
+        except gh_app.IntegrationError as exc:
+            raise IdentityError(str(exc), exc.status) from None
+        if status == 401:
+            if attempt == 0 and has_refresh:
+                continue
+            raise IdentityError(
+                "GitHub rejected the saved sign-in; reconnect in Settings › "
+                "Connections › GitHub", 401)
+        payload = body
+        break
+    return from_github(payload)
+
+
 def validate(patch, github_user=None) -> dict | None:
     """The value a PATCH ``{"identity": …}`` stores, or None to clear it
     (back to the default). ``identity`` is ``"github"`` (``github_user()``

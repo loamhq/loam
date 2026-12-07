@@ -92,15 +92,20 @@ happens to that change:
   to `origin/main` (Loam's development, unreleased). The receipt says the
   change stayed on the install. A box that develops Loam already has a
   `main`, never gets the mark, and lands and pushes as before.
-- **An update keeps it.** With commits of its own the install reads as
-  *development*: the update merges the release into `main`, and the local
-  commits stay. If the release changes the same lines, the update is refused
-  (`conflict`) before anything moves, and the agent's notice names the files
-  and the choices it must offer the owner: send the change to Loam's makers
-  (`loam report bug --patch`), or with their yes revert the conflicting
-  commits (`git revert`, so the history keeps them), update, and make the
-  change again, as a plugin where a plugin can do it. Nothing is ever
-  discarded without the owner's word.
+- **An update keeps it — and dissolves merged contributions.** With commits of
+  its own the install reads as *development*: the update merges the release into
+  `main`, and the local commits stay. When a local contribution was merged
+  upstream (even rebased onto newer commits) and arrives in the release with the
+  same content, `loam update` takes the release without stopping for a conflict
+  and dissolves the install's local copy (returning to *stock* if no other local
+  commits remain, or replaying only the remaining local commits onto the
+  release). If the release changes the same lines differently, the update is
+  refused (`conflict`) before anything moves, and the agent's notice names the
+  files and the choices it must offer the owner: send the change to Loam's
+  makers (`loam report pr`, or `loam report bug --patch` without GitHub), or
+  with their yes revert the conflicting commits (`git revert`, so the history
+  keeps them), update, and make the change again, as a plugin where a plugin can
+  do it. Nothing is ever discarded without the owner's word.
 - **An uncommitted edit** (by hand, outside a job) refuses the update
   (`dirty` on a stock install, `uncommitted` on a development one) and is
   left exactly as it is.

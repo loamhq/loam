@@ -833,6 +833,7 @@ export function replyCards(message, key = null, {
   states = null,
   api = null,
   onStateChange = null,
+  onOpenGithub = null,
 } = {}) {
   const msgId = message?.id || ''
 
@@ -850,7 +851,7 @@ export function replyCards(message, key = null, {
     const cached = cacheKey === null ? null : cardViews.get(cacheKey)
     if (cached) {
       if (cached.root.isConnected === false) cached.prepareReconnect?.()
-      cached.sync({ state, movedOn, api, basePath, onStateChange })
+      cached.sync({ state, movedOn, api, basePath, onStateChange, onOpenGithub })
       return cached.stub
     }
     const widget = info.report
@@ -865,6 +866,7 @@ export function replyCards(message, key = null, {
           state,
           canClose: true,
           onStateChange,
+          onOpenGithub,
         })
       : createCardWidget({
           key: `card:${cacheKey || ++cardSerial}`,
@@ -916,7 +918,7 @@ export function replyCards(message, key = null, {
       const nextBase = threadId && !message?.preset
         ? `/threads/${encodeURIComponent(threadId)}/cards/${encodeURIComponent(cid)}`
         : null
-      widget.sync({ state: nextState, movedOn, api, basePath: nextBase, onStateChange })
+      widget.sync({ state: nextState, movedOn, api, basePath: nextBase, onStateChange, onOpenGithub })
     }
   }
 
@@ -952,6 +954,7 @@ export function renderCard(card, {
   contextMeta = null,
   onStateChange = null,
   onOpenThread = null,
+  onOpenGithub = null,
 } = {}) {
   const isInline = card?.source === 'inline'
   const basePath = isInline
@@ -971,7 +974,7 @@ export function renderCard(card, {
   const cached = pendingViews.get(cacheKey)
   if (cached) {
     if (cached.root.isConnected === false) cached.prepareReconnect?.()
-    cached.sync({ state, movedOn: false, api, basePath, onStateChange, onOpenThread })
+    cached.sync({ state, movedOn: false, api, basePath, onStateChange, onOpenThread, onOpenGithub })
     return cached.stub
   }
   const widget = reportInfo.report
@@ -988,6 +991,7 @@ export function renderCard(card, {
         contextMeta,
         onStateChange,
         onOpenThread,
+        onOpenGithub,
       })
     : createCardWidget({
         key: `pcard:${cacheKey}`,
@@ -1019,7 +1023,7 @@ export function renderCard(card, {
 
 // ----------------------------------------- Settings pending-cards controller
 
-export function createPendingCards({ api, changed = () => {}, openThread = null, agentName = (id) => id } = {}) {
+export function createPendingCards({ api, changed = () => {}, openThread = null, openGithub = null, agentName = (id) => id } = {}) {
   const st = { list: [], loaded: false, loading: false }
   let reloadTimer = null
   let reloadQueued = false
@@ -1117,6 +1121,7 @@ export function createPendingCards({ api, changed = () => {}, openThread = null,
             canClose: true,
             contextMeta: { label, threadId: card.thread_id || null },
             onOpenThread: openThread,
+            onOpenGithub: openGithub,
             onStateChange: ({ state }) => {
               const s = state?.status
               if (s === 'answered' || s === 'cancelled' || s === 'expired' || (card.source === 'inline' && s === 'closed')) {

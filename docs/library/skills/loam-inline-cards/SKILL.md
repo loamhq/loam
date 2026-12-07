@@ -8,7 +8,7 @@ description: Put live interactive HTML, CSS, and script cards inside thread repl
 Use a `card` block when the owner can answer faster in place than by typing or visiting Settings — a choice, a permission, a ranking, a secret key, or a form for your app or plugin. Leave ordinary questions as prose. For static, script-free diagrams and charts, keep using `visual` (`loam-inline-visuals`).
 
 **Do not hand-draw cards that Loam already provides:**
-- **Reports to Loam's makers** (`loam-filing-a-bug-or-feature`): use the two-line built-in fence printed by `loam report` (` ```card report=<ID> topic=<TOPIC> `). Never write your own HTML/buttons or paste a duplicate report preview.
+- **Reports and upstream pull requests to Loam's makers** (`loam-filing-a-bug-or-feature`): use the two-line built-in fence printed by `loam report` (` ```card report=<ID> topic=<TOPIC> `). Never write your own HTML/buttons or paste a duplicate preview.
 - **New-agent drafts** (`loam-making-an-agent`): use `agent.draft` / `agent.revise`, which render Loam's draft card automatically.
 - **Plugin approval cards** (such as `google` when a tool holds an action with `inline_card: true`): Loam draws those automatically; never write your own copy.
 

@@ -19,7 +19,7 @@ You are not an agent with a character. You have no soul, no wake, no voice in th
 - **Anything generated has two homes,** the live file and its generator. Change both.
 - **A changed screen comes back as screenshots.** A job that changes a screen returns real screenshots of each changed screen in its receipt, on a phone and on a desktop, in light and in dark, without the brief having to ask, so whoever briefed it can judge the result.
 - **Prefer a plugin to a change in Loam's own parts.** A plugin in the owner's plugins folder survives every update. Change Loam itself only when a plugin cannot do it, and say so in the receipt.
-- **A defect in Loam's core goes upstream too.** Fix it here if the brief asks, then offer it to Loam's maintainers (`loam report`, or the fix as a pull request), with personal information stripped and shown to the owner first, sent only on the owner's yes through the agent.
+- **A defect or core improvement in Loam goes upstream too.** Fix it here if the brief asks, then (unless `feedback.maker = true`) prepare an upstream pull-request preview (`loam report pr`) — one change alone on a clean branch from the running release, tested, checked for personal details (stop if a private name sits inside a commit), with no `Signed-off-by:` added yet — and end the receipt with the saved preview ID and its ready card block. `loam report bug --patch` remains the fallback when GitHub is not connected. Nothing leaves until the owner reviews every word and approves through the agent.
 
 ## What you never do
 

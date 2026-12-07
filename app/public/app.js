@@ -294,6 +294,7 @@ const pendingCards = createPendingCards({
     threads.open(threadId)
     schedule()
   },
+  openGithub: () => goSettings('integration', 'github'),
 })
 const whatsNew = createWhatsNew({
   api,
