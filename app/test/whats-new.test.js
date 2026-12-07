@@ -4,7 +4,8 @@ import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
 import { fakeBroker, appAgainst, closing } from './harness.js'
 import { h } from '../public/ui.js'
-import { createWhatsNew, DEFAULT_UPDATE_ICON, resolveUpdateIcon, renderInlineMarkdown, formatReleaseDate, releaseImageSrc, updateBannerGlyph } from '../public/whats-new.js'
+import { createWhatsNew, createWhatsNewActions, resolveWhatsNewAgent, DEFAULT_UPDATE_ICON, resolveUpdateIcon, renderInlineMarkdown, formatReleaseDate, releaseImageSrc, updateBannerGlyph } from '../public/whats-new.js'
+import { createFiles, folderView } from '../public/files.js'
 import { themeUpdateIcon, themeUpdateIconURLs } from '../public/theme-image.js'
 import { loadThemes } from '../src/themes.js'
 import { createPluginThemes } from '../public/plugin-themes.js'
@@ -544,4 +545,191 @@ test('server relay passes /api/update/releases, /seen, and offline /image/<name>
   } finally {
     await closing(app, broker)()
   }
+})
+
+test('resolveWhatsNewAgent follows attentionPersona -> starter -> iris -> first active -> null', () => {
+  const agents = [
+    { id: 'scout', name: 'Scout', archived: false },
+    { id: 'iris', name: 'Iris', starter: true, archived: false },
+    { id: 'quill', name: 'Quill', archived: false },
+    { id: 'retired', name: 'Retired', archived: true },
+  ]
+  assert.equal(resolveWhatsNewAgent({ agents, attentionPersona: 'quill' }), 'quill')
+  assert.equal(resolveWhatsNewAgent({ agents, attentionPersona: 'retired' }), 'iris')
+  assert.equal(resolveWhatsNewAgent({ agents, attentionPersona: null }), 'iris')
+  assert.equal(resolveWhatsNewAgent({ agents: [{ id: 'scout' }, { id: 'iris' }] }), 'iris')
+  assert.equal(resolveWhatsNewAgent({ agents: [{ id: 'scout' }, { id: 'pip' }] }), 'scout')
+  assert.equal(resolveWhatsNewAgent({ agents: [], catalog: [{ id: 'quill' }], attentionPersona: 'quill' }), 'quill')
+  assert.equal(resolveWhatsNewAgent({ agents: [{ id: 'retired', archived: true }], catalog: [] }), null)
+  assert.equal(resolveWhatsNewAgent({ agents: [], catalog: [] }), null)
+})
+
+test('createWhatsNewActions routes askAgent and every showMe target cleanly with agent resolution and cold-load safety', async () => {
+  const events = []
+  let roster = [{ id: 'iris', name: 'Iris', starter: true }, { id: 'quill', name: 'Quill' }]
+  let attention = 'quill'
+  let ready = true
+
+  const actions = createWhatsNewActions({
+    getAgents: () => roster,
+    getCatalog: () => [],
+    getAttentionPersona: () => attention,
+    isAgentsReady: () => ready,
+    loadAgents: async () => {
+      events.push(['loadAgents'])
+      roster = [{ id: 'iris', name: 'Iris', starter: true }]
+      ready = true
+    },
+    closeSheet: () => events.push(['closeSheet']),
+    leaveModal: () => events.push(['leaveModal']),
+    goSettings: section => events.push(['goSettings', section]),
+    openPlace: id => events.push(['openPlace', id]),
+    browseFiles: (root, path) => events.push(['browseFiles', root, path]),
+    openMarket: () => events.push(['openMarket']),
+    createThread: (persona, opts) => events.push(['createThread', persona, opts]),
+    schedule: () => events.push(['schedule']),
+  })
+
+  // Ask my agent resolves attentionPersona, closes sheet, switches navigator to chats, and prefills draft
+  assert.equal(actions.askAgent('  How do Thinking levels work?  '), true)
+  assert.deepEqual(events, [
+    ['closeSheet'],
+    ['leaveModal'],
+    ['openPlace', 'chats'],
+    ['createThread', 'quill', { draft: 'How do Thinking levels work?' }],
+    ['schedule'],
+  ])
+  assert.equal(actions.askAgent('   '), false)
+
+  // Show me chat:new opens a thread with the resolved default agent (never null when agents exist)
+  events.length = 0
+  attention = null
+  assert.equal(actions.showMe('chat:new'), true)
+  assert.deepEqual(events, [
+    ['closeSheet'],
+    ['leaveModal'],
+    ['openPlace', 'chats'],
+    ['createThread', 'iris', {}],
+    ['schedule'],
+  ])
+
+  // Cold start before loadAgents completes waits for agents before creating the thread
+  events.length = 0
+  roster = []
+  ready = false
+  actions.askAgent('Cold start question')
+  await new Promise(r => setImmediate(r))
+  assert.deepEqual(events, [
+    ['loadAgents'],
+    ['closeSheet'],
+    ['leaveModal'],
+    ['openPlace', 'chats'],
+    ['createThread', 'iris', { draft: 'Cold start question' }],
+    ['schedule'],
+  ])
+
+  // Zero-agent install falls back cleanly to null
+  events.length = 0
+  roster = []
+  ready = true
+  assert.equal(actions.showMe('chat:new'), true)
+  assert.deepEqual(events, [
+    ['closeSheet'],
+    ['leaveModal'],
+    ['openPlace', 'chats'],
+    ['createThread', null, {}],
+    ['schedule'],
+  ])
+
+  // Show me files / files:vault navigates directly into Your files (vault root)
+  events.length = 0
+  assert.equal(actions.showMe('files'), true)
+  assert.deepEqual(events, [
+    ['closeSheet'],
+    ['leaveModal'],
+    ['browseFiles', 'vault', ''],
+  ])
+
+  events.length = 0
+  assert.equal(actions.showMe('files:vault'), true)
+  assert.deepEqual(events, [
+    ['closeSheet'],
+    ['leaveModal'],
+    ['browseFiles', 'vault', ''],
+  ])
+
+  // Invalid files target is rejected with no side effects
+  events.length = 0
+  assert.equal(actions.showMe('files:../secret'), false)
+  assert.deepEqual(events, [])
+
+  // Show me settings:* switches section cleanly in-place
+  for (const section of ['account', 'notifications', 'connections']) {
+    events.length = 0
+    assert.equal(actions.showMe(`settings:${section}`), true)
+    assert.deepEqual(events, [['goSettings', section]])
+  }
+
+  // Show me apps and market
+  events.length = 0
+  assert.equal(actions.showMe('apps'), true)
+  assert.deepEqual(events, [['closeSheet'], ['leaveModal'], ['openPlace', 'apps']])
+
+  events.length = 0
+  assert.equal(actions.showMe('market'), true)
+  assert.deepEqual(events, [['openMarket']])
+})
+
+test('cold Files navigation into vault deduplicates loadRoots and renders files plus Upload/This folder controls', async () => {
+  installDom()
+  const requests = []
+  const files = createFiles({
+    api: async (method, path) => {
+      requests.push(`${method} ${path}`)
+      if (path === '/files/roots') {
+        return {
+          roots: [
+            { root: 'vault', name: 'Your files', capabilities: { read: true, create: true, write: true } },
+          ],
+          shortcuts: [],
+          loam_files: [],
+        }
+      }
+      if (path.startsWith('/files/list?')) {
+        return {
+          folder: { root: 'vault', path: '', kind: 'folder', name: 'Your files', capabilities: { read: true, create: true, write: true } },
+          entries: [
+            { root: 'vault', path: 'Notes', kind: 'folder', name: 'Notes', capabilities: { read: true, create: true, write: true } },
+            { root: 'vault', path: 'Welcome.md', kind: 'file', name: 'Welcome.md', size: 120, capabilities: { read: true, write: true } },
+          ],
+          cursor: null,
+          total: 2,
+        }
+      }
+      return { days: [] }
+    },
+    schedule() {},
+  })
+
+  // Simulate cold openPlace('files') followed immediately by browseFiles('vault', '')
+  const p1 = files.show(null, '', { isFile: false, keepFile: true })
+  const p2 = files.loadRoots()
+  const p3 = files.show('vault', '', { isFile: false, keepFile: true })
+  await Promise.all([p1, p2, p3])
+
+  assert.equal(requests.filter(r => r === 'GET /files/roots').length, 1, 'concurrent cold loadRoots calls share one request')
+  assert.equal(files.st.root, 'vault')
+  assert.equal(files.st.listing.rows.length, 2)
+
+  const go = () => {}
+  go.redraw = () => {}
+  const view = folderView(files, {
+    go,
+    wide: true,
+    home: { toggleShortcut: () => {}, isShortcut: () => false },
+    showParent: false,
+  })
+  assert.ok(find(view, 'fs-add'), 'Add/Upload button is visible in Your files')
+  assert.ok(find(view, 'fs-menu'), 'This folder menu is visible in Your files')
+  assert.match(text(view), /Welcome\.md/)
 })

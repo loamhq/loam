@@ -1,8 +1,99 @@
 import { h, icon } from './ui.js'
-import { askAgentButton } from './error-handoff.js'
+import { askAgentButton, pickDefaultAgent } from './error-handoff.js'
 import { themeUpdateIconURLs } from './theme-image.js'
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const FILES_SHOW_ME_ROOTS = new Set(['vault', 'spaces', 'loam'])
+
+export function resolveWhatsNewAgent({ agents = [], catalog = [], attentionPersona = null } = {}) {
+  const activeOf = list => (Array.isArray(list) ? list : []).filter(a => a && !a.archived && typeof a.id === 'string' && a.id)
+  const fromAgents = activeOf(agents)
+  const list = fromAgents.length ? fromAgents : activeOf(catalog)
+  return pickDefaultAgent(list, attentionPersona)?.id ?? null
+}
+
+export function createWhatsNewActions({
+  getAgents = () => [],
+  getCatalog = () => [],
+  getAttentionPersona = () => null,
+  isAgentsReady = () => true,
+  loadAgents = null,
+  closeSheet = () => {},
+  leaveModal = () => {},
+  goSettings = () => {},
+  openPlace = () => {},
+  browseFiles = () => {},
+  openMarket = () => {},
+  createThread = () => {},
+  schedule = () => {},
+} = {}) {
+  const pickAgent = () => resolveWhatsNewAgent({
+    agents: getAgents(),
+    catalog: getCatalog(),
+    attentionPersona: getAttentionPersona(),
+  })
+
+  function openAgentThread(options = {}) {
+    const start = (persona) => {
+      closeSheet()
+      leaveModal()
+      openPlace('chats')
+      createThread(persona, options)
+      schedule()
+    }
+    const immediate = pickAgent()
+    if (immediate || isAgentsReady() || typeof loadAgents !== 'function') {
+      start(immediate)
+      return
+    }
+    return Promise.resolve(loadAgents()).catch(() => {}).then(() => {
+      start(pickAgent())
+    })
+  }
+
+  function showMe(target) {
+    if (typeof target !== 'string') return false
+    const clean = target.trim()
+    if (!clean) return false
+    if (clean.startsWith('settings:')) {
+      const section = clean.slice('settings:'.length).trim()
+      if (!section) return false
+      goSettings(section)
+      return true
+    }
+    if (clean === 'chat:new') {
+      openAgentThread()
+      return true
+    }
+    if (clean === 'files' || clean.startsWith('files:')) {
+      const root = clean === 'files' ? 'vault' : clean.slice('files:'.length).trim()
+      if (!FILES_SHOW_ME_ROOTS.has(root)) return false
+      closeSheet()
+      leaveModal()
+      browseFiles(root, '')
+      return true
+    }
+    if (clean === 'apps') {
+      closeSheet()
+      leaveModal()
+      openPlace('apps')
+      return true
+    }
+    if (clean === 'market') {
+      openMarket()
+      return true
+    }
+    return false
+  }
+
+  function askAgent(prompt) {
+    if (typeof prompt !== 'string' || !prompt.trim()) return false
+    openAgentThread({ draft: prompt.trim() })
+    return true
+  }
+
+  return { showMe, askAgent, pickAgent }
+}
 
 // Default rendered 3D sprout icon (growing from a small block of loam).
 // Themes that declare `update_icon` in PLUGIN.md override this when any

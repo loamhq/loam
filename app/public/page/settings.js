@@ -103,6 +103,9 @@ settingsEvents?.on('settings.opened', ({ opening, page }) => {
   if (opening || home === 'about') updates.check()
   if (home === 'whats-new') host.whatsNew?.opened?.()
   else if (opening || home === 'root') host.whatsNew?.load?.({ quiet: true })
+  if (opening && (home === 'connections' || home === 'api-key' || home === 'root')) apiKeys.load(home === 'connections')
+  if (opening && home === 'files' && !host.files.st.roots.loaded) host.files.loadRoots()
+  if (opening && home === 'notifications') host.pendingCards?.load({ quiet: true })
 })
 settingsEvents?.on('sheet.changing', ({ sheet }) => { if (sheet?.kind !== 'settings' || sheet.page !== 'account') { passkey.stop(); resetMakersCopy() } })
 settingsEvents?.on('page.leaving', () => { updates.stop(); passkey.stop(); resetMakersCopy() })
@@ -420,18 +423,21 @@ function goSettings(page, provider = null) {
   const group = CONNECTIONS_GROUP[page] ?? null
   if ((page === 'backup' || page === 'git-backup') && !provider) provider = 'git-backup'
   page = settingsHome(page, provider)
-  if (page !== 'provider' || host.state.sheet?.provider !== provider) {
+  const prevSheet = host.state.sheet
+  const pageChanged = prevSheet?.kind === 'settings' && (prevSheet.page !== page || prevSheet.provider !== provider)
+  if (page !== 'provider' || prevSheet?.provider !== provider) {
     host.providerSignIn.cancel()
     backendState.editing = null; backendState.message = ''; backendState.failure = ''; backendState.target = ''
   }
-  if (!host.state.sheet) updates.check()
+  if (!prevSheet) updates.check()
   const sheet = { kind: 'settings', page, provider, ...(group ? { group } : {}) }
-  host.registry.emit('sheet.changing', { previous: host.state.sheet, sheet })
+  host.registry.emit('sheet.changing', { previous: prevSheet, sheet })
   host.state.sheet = sheet
   if (page === 'plugins') syncSettingsPlugin(provider)
   if (page === 'account') { passkey.loadPasskeys(); loadAccount() }
   if (page === 'about') loadServer()
   if (page === 'connections' || page === 'api-key' || page === 'root') apiKeys.load(page === 'connections')
+  if (page === 'files' && !host.files.st.roots.loaded) host.files.loadRoots()
   if (page === 'notifications' || page === 'root') {
     host.notifications?.load({ quiet: page === 'root' })
     host.pendingCards?.load({ quiet: true })
@@ -439,6 +445,10 @@ function goSettings(page, provider = null) {
   if (page === 'chats') host.sendKeys.refresh()
   host.registry.emit('settings.opened', { page })
   if (page === 'agents') host.settingsProfiles.directory()
+  if (pageChanged && !host.state.wide) {
+    const scroller = host.root?.querySelector?.('.sheet.settings')
+    if (scroller && !scroller.classList?.contains?.('twopane')) scroller.scrollTop = 0
+  }
   host.schedule()
 }
 
@@ -467,7 +477,7 @@ function settingsBack(label, page, props, provider = null) {
 function backInSettings() {
   const sheet = host.state.sheet
   const parent = sheet?.kind === 'settings' && settingsParent(sheet)
-  if (!parent) return false
+  if (!parent || (host.state.wide && parent.page === 'root')) return false
   goSettings(parent.page, parent.provider)
   return true
 }

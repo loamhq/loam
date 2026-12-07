@@ -18,7 +18,7 @@ _TAG_LINE_RE = re.compile(
     re.I,
 )
 _IMAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:png|webp|jpe?g)$", re.I)
-_SHOW_ME_RE = re.compile(r"^(?:settings:[a-z0-9-]+|chat:new|files|apps|market)$")
+_SHOW_ME_RE = re.compile(r"^(?:settings:[a-z0-9-]+|chat:new|files(?::(?:vault|spaces|loam))?|apps|market)$")
 _FIELD_RE = re.compile(r"^-\s+\*\*([A-Za-z ]+):?\*\*:?\s*(.+)$")
 _SMALL_TITLE_RE = re.compile(r"^\*\*([^*]+?)\*\*\s*(?:[—–-]\s*|\.\s*)(.*)$")
 _IMAGE_TYPES = {
