@@ -470,3 +470,19 @@ have never met.
   `.say.agent > …` and `.say.agent > .tt-prose-content > …`. See
   `test/style.test.js`, `test/thread-reading-type-browser.mjs`, and
   `docs/evidence/thread-reading-type/README.md`.
+- **Offer-to-Loam card changes box and sign-off wrapping**
+  (`public/report-diff.js`, `public/report-card.js`, `public/style.css`):
+  `parseUnifiedDiff()` parses unified git diffs into structured file sections
+  without altering `report.diff` (so **Copy** still copies the exact raw patch
+  byte-for-byte). Collapsed, **What changes** lists up to 5 files in plain
+  words (`file · N lines added`, `N added, M removed`, new/deleted/renamed/
+  binary/mode-change descriptions, then `and N more files`); expanded (and
+  inside **Show what was sent** / pushed **Details**), each file has a small
+  heading followed by regular-weight added/removed/quiet-context lines with a
+  dashed gap between separate hunks and zero raw `diff --git` / `index ` /
+  `---` / `+++` / `@@` headers. A single commit subject matching the card title
+  is omitted as noise. `splitSignoffLine()` inserts `<wbr>` before `@` (and on
+  long domains before intermediate dots, keeping `.tld>` intact) so long
+  `Signed-off-by:` lines wrap cleanly on 390px phones without stranding `>`.
+  Bug/idea `--patch` reports keep their separate verbatim `report.body` path.
+  See `test/report-diff.test.js` and `test/pr-card-browser.mjs`.

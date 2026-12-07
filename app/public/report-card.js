@@ -6,6 +6,15 @@
 // opens real clickable GitHub links without iframe popup restrictions.
 import { h, kept } from './ui.js'
 import { markdown } from './markdown.js'
+import {
+  COLLAPSED_FILE_LIMIT,
+  describeEmptyHunkNote,
+  describeFileChange,
+  describeFileHeaderMeta,
+  parseUnifiedDiff,
+  significantCommits,
+  splitSignoffLine,
+} from './report-diff.js'
 
 const KIND_LABELS = {
   bug: 'Bug',
@@ -58,26 +67,73 @@ function issueShortLabel(repo, number, url) {
   return String(url ?? '').replace(/^https:\/\//, '') || 'View on GitHub'
 }
 
-function renderDiffNode(diffText, expanded) {
-  const text = String(diffText ?? '')
-  const lines = text.split('\n')
-  const children = lines.map((line, idx) => {
-    const suffix = idx + 1 < lines.length ? '\n' : ''
-    let cls = 'report-card-diff-line'
-    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git ') || line.startsWith('index ')) {
-      cls += ' is-hdr'
-    } else if (line.startsWith('@@')) {
-      cls += ' is-hunk'
-    } else if (line.startsWith('+')) {
-      cls += ' is-add'
-    } else if (line.startsWith('-')) {
-      cls += ' is-del'
-    }
-    return h('span', { class: cls, text: line + suffix })
+function renderSignoffNode(signoffLine) {
+  const { prefix, local, domainParts } = splitSignoffLine(signoffLine)
+  if (!local) return h('span', { class: 'report-card-signoff-text', text: prefix })
+  const addrChildren = [local, h('wbr')]
+  domainParts.forEach((part, idx) => {
+    if (idx > 0) addrChildren.push(h('wbr'))
+    addrChildren.push(part)
   })
-  return h('div', {
-    class: `report-card-body report-card-diff${expanded ? ' is-expanded' : ''}`,
-  }, ...children)
+  return h('span', { class: 'report-card-signoff-text' },
+    prefix,
+    h('span', { class: 'report-card-signoff-addr' }, ...addrChildren))
+}
+
+function renderChangesSummary(parsedFiles, fallbackFiles = []) {
+  const rows = parsedFiles.length
+    ? parsedFiles.map((file) => ({ name: file.path || 'File', stat: describeFileChange(file) }))
+    : fallbackFiles.map((name) => ({ name: String(name), stat: '' }))
+  const shown = rows.slice(0, COLLAPSED_FILE_LIMIT)
+  const hiddenCount = rows.length - shown.length
+  const children = shown.map((row) => h('div', { class: 'report-card-file-row' },
+    h('span', { class: 'report-card-file-name', text: row.name }),
+    row.stat ? h('span', { class: 'report-card-file-sep', 'aria-hidden': 'true', text: ' · ' }) : null,
+    row.stat ? h('span', { class: 'report-card-file-stat', text: row.stat }) : null))
+  if (hiddenCount > 0) {
+    children.push(h('div', {
+      class: 'report-card-files-more',
+      text: `and ${hiddenCount} more ${hiddenCount === 1 ? 'file' : 'files'}`,
+    }))
+  }
+  return h('div', { class: 'report-card-changes-summary' }, ...children)
+}
+
+function renderReadableDiff(parsedFiles, rawDiffText = '') {
+  if (!parsedFiles.length) {
+    return h('div', { class: 'report-card-body report-card-diff is-expanded' },
+      h('div', { class: 'report-card-diff-note', text: String(rawDiffText ?? '').trim() || 'No changes.' }))
+  }
+  const sections = parsedFiles.map((file) => {
+    const meta = describeFileHeaderMeta(file)
+    const bodyNodes = []
+    if (file.hunks.length) {
+      file.hunks.forEach((hunk, hunkIdx) => {
+        if (hunkIdx > 0) {
+          bodyNodes.push(h('div', { class: 'report-card-diff-gap', 'aria-hidden': 'true' }))
+        }
+        const hunkLines = hunk.lines.map((line) => {
+          if (line.kind === 'note') {
+            return h('div', { class: 'report-card-diff-note', text: line.text })
+          }
+          const mark = line.kind === 'add' ? '+' : (line.kind === 'del' ? '−' : ' ')
+          return h('div', { class: `report-card-diff-line is-${line.kind}` },
+            h('span', { class: 'report-card-diff-mark', 'aria-hidden': 'true', text: mark }),
+            h('span', { class: 'report-card-diff-code', text: line.text === '' ? '\u00A0' : line.text }))
+        })
+        bodyNodes.push(h('div', { class: 'report-card-diff-hunk' }, ...hunkLines))
+      })
+    } else {
+      const note = describeEmptyHunkNote(file)
+      if (note) bodyNodes.push(h('div', { class: 'report-card-diff-note', text: note }))
+    }
+    return h('div', { class: 'report-card-diff-file' },
+      h('div', { class: 'report-card-diff-filehead' },
+        h('span', { class: 'report-card-diff-filename', text: file.path || 'File' }),
+        meta ? h('span', { class: 'report-card-diff-filemeta', text: meta }) : null),
+      ...bodyNodes)
+  })
+  return h('div', { class: 'report-card-diff is-expanded' }, ...sections)
 }
 
 function arrowSvg() {
@@ -173,7 +229,6 @@ export function createReportCardWidget({
     copiedKey: '',
     copyTimer: null,
     overflows: false,
-    diffOverflows: false,
     enteredOpen: false,
     awaitingReturn: false,
     returnWatchOn: false,
@@ -522,7 +577,7 @@ export function createReportCardWidget({
         h('div', { class: 'report-card-dl-row' },
           h('dt', { text: 'Sign-off line' }),
           h('dd', { class: 'report-card-dl-mono' },
-            h('span', { text: signoffLine }),
+            renderSignoffNode(signoffLine),
             h('button', {
               class: 'report-card-copy',
               type: 'button',
@@ -545,6 +600,61 @@ export function createReportCardWidget({
       class: `report-card-details${standalone ? ' is-standalone' : ''}`,
       id: standalone ? undefined : detailsId,
     }, h('dl', { class: 'report-card-dl' }, ...rows))
+  }
+
+  function buildChangesBox({
+    diffText = '',
+    files = [],
+    commits = [],
+    reportTitle = '',
+    expanded = false,
+    collapsible = false,
+    isSent = false,
+  }) {
+    const parsedFiles = parseUnifiedDiff(diffText)
+    const fileCount = files.length || parsedFiles.length
+    const label = fileCount
+      ? `What changes · ${fileCount} ${fileCount === 1 ? 'file' : 'files'}`
+      : 'What changes'
+    const shownCommits = significantCommits(commits, reportTitle)
+    const commitSummary = shownCommits.length
+      ? h('div', { class: 'report-card-commits' },
+          ...shownCommits.map((c) => h('div', { class: 'report-card-commit-row' },
+            h('span', { class: 'report-card-commit-dot', 'aria-hidden': 'true', text: '•' }),
+            h('span', { class: 'report-card-commit-subj', text: c.subject || c.sha || '' }))))
+      : null
+    const showExpanded = !collapsible || expanded
+    const hasDiffContent = Boolean(String(diffText || '').trim())
+    const bodyEl = showExpanded
+      ? renderReadableDiff(parsedFiles, diffText)
+      : renderChangesSummary(parsedFiles, files)
+    const toggleBtn = collapsible && hasDiffContent
+      ? h('button', {
+          class: 'report-card-expand',
+          type: 'button',
+          'aria-expanded': String(expanded),
+          text: expanded ? 'Show less' : 'Show all',
+          onclick: (e) => {
+            e.stopPropagation()
+            rec.diffExpanded = !rec.diffExpanded
+            render()
+          },
+        })
+      : null
+    return h('div', {
+      class: `report-card-preview${isSent ? ' is-sent-preview' : ''} is-diff${showExpanded ? ' is-expanded' : ''}`,
+    },
+      h('div', { class: 'report-card-preview-bar' },
+        h('span', { class: 'report-card-preview-label', text: label }),
+        h('button', {
+          class: 'report-card-copy',
+          type: 'button',
+          text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy',
+          onclick: (e) => { e.stopPropagation(); copyText(diffText || '', 'diff') },
+        })),
+      commitSummary,
+      bodyEl,
+      toggleBtn)
   }
 
   function render() {
@@ -625,9 +735,6 @@ export function createReportCardWidget({
           }),
         )
       }
-      const changesLabel = files.length
-        ? `What changes · ${files.length} ${files.length === 1 ? 'file' : 'files'}`
-        : 'What changes'
       const card = h('section', {
         class: 'thread-card report-card is-pushed',
         role: 'status',
@@ -688,16 +795,15 @@ export function createReportCardWidget({
                 renderMarkdownNode(bodyText, true))
             : null,
           rec.sentExpanded && diffText
-            ? h('div', { class: 'report-card-preview is-sent-preview is-diff' },
-                h('div', { class: 'report-card-preview-bar' },
-                  h('span', { class: 'report-card-preview-label', text: changesLabel }),
-                  h('button', {
-                    class: 'report-card-copy',
-                    type: 'button',
-                    text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy',
-                    onclick: (e) => { e.stopPropagation(); copyText(diffText, 'diff') },
-                  })),
-                renderDiffNode(diffText, true))
+            ? buildChangesBox({
+                diffText,
+                files,
+                commits: Array.isArray(report?.commits) ? report.commits : [],
+                reportTitle: rTitle,
+                expanded: true,
+                collapsible: false,
+                isSent: true,
+              })
             : null,
           rec.sentExpanded
             ? buildPrDetailsNode({
@@ -736,10 +842,6 @@ export function createReportCardWidget({
       const followupText = isPr
         ? 'Loam will tell you when they reply.'
         : 'Loam will let you know when a maker replies or a release fixes it.'
-      const changesLabel = files.length
-        ? `What changes · ${files.length} ${files.length === 1 ? 'file' : 'files'}`
-        : 'What changes'
-
       const card = h('section', {
         class: `thread-card report-card is-sent${isPr ? ' is-sent-pr' : ''}`,
         role: 'status',
@@ -802,16 +904,15 @@ export function createReportCardWidget({
                     h('div', { class: 'report-card-body is-expanded', text: bodyText })))
             : null,
           rec.sentExpanded && diffText
-            ? h('div', { class: 'report-card-preview is-sent-preview is-diff' },
-                h('div', { class: 'report-card-preview-bar' },
-                  h('span', { class: 'report-card-preview-label', text: changesLabel }),
-                  h('button', {
-                    class: 'report-card-copy',
-                    type: 'button',
-                    text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy',
-                    onclick: (e) => { e.stopPropagation(); copyText(diffText, 'diff') },
-                  })),
-                renderDiffNode(diffText, true))
+            ? buildChangesBox({
+                diffText,
+                files,
+                commits: Array.isArray(report?.commits) ? report.commits : [],
+                reportTitle: rTitle,
+                expanded: true,
+                collapsible: false,
+                isSent: true,
+              })
             : null,
           rec.sentExpanded && isPr
             ? buildPrDetailsNode({
@@ -1004,40 +1105,15 @@ export function createReportCardWidget({
           },
         }))
 
-      const commitSummary = commits.length
-        ? h('div', { class: 'report-card-commits' },
-            ...commits.map((c) => h('div', { class: 'report-card-commit-row' },
-              h('span', { class: 'report-card-commit-dot', 'aria-hidden': 'true', text: '•' }),
-              h('span', { class: 'report-card-commit-subj', text: c.subject || c.sha || '' }))))
-        : null
-
-      const diffLabel = `What changes · ${files.length} ${files.length === 1 ? 'file' : 'files'}`
-      const diffEl = renderDiffNode(report.diff || '', rec.diffExpanded)
-      const diffWrap = h('div', {
-        class: `report-card-preview is-diff${rec.diffExpanded ? ' is-expanded' : ''}${rec.diffOverflows && !rec.diffExpanded ? ' has-overflow' : ''}`,
-      },
-        h('div', { class: 'report-card-preview-bar' },
-          h('span', { class: 'report-card-preview-label', text: diffLabel }),
-          h('button', {
-            class: 'report-card-copy',
-            type: 'button',
-            text: rec.copiedKey === 'diff' ? 'Copied' : 'Copy',
-            onclick: (e) => { e.stopPropagation(); copyText(report.diff || '', 'diff') },
-          })),
-        commitSummary,
-        h('div', { class: 'report-card-body-clip' }, diffEl),
-        h('button', {
-          class: 'report-card-expand',
-          type: 'button',
-          hidden: !rec.diffOverflows && !rec.diffExpanded,
-          'aria-expanded': String(rec.diffExpanded),
-          text: rec.diffExpanded ? 'Show less' : 'Show all',
-          onclick: (e) => {
-            e.stopPropagation()
-            rec.diffExpanded = !rec.diffExpanded
-            render()
-          },
-        }))
+      const diffWrap = buildChangesBox({
+        diffText: report.diff || '',
+        files,
+        commits,
+        reportTitle: report.title || '',
+        expanded: rec.diffExpanded,
+        collapsible: true,
+        isSent: false,
+      })
 
       const replyWrap = report.reply
         ? h('div', { class: 'report-card-preview' },
@@ -1197,7 +1273,6 @@ export function createReportCardWidget({
 
       root.replaceChildren(card)
       measureOverflow(descEl, descWrap, 'overflows', 'expanded')
-      measureOverflow(diffEl, diffWrap, 'diffOverflows', 'diffExpanded')
       return
     }
 

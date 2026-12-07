@@ -59,6 +59,15 @@ function makeFixturePr(id, { topic, connected = true }) {
   ].join('\n')
 
   const diff = [
+    'diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md',
+    'index 93bce256..0ae33a35 100644',
+    '--- a/CONTRIBUTING.md',
+    '+++ b/CONTRIBUTING.md',
+    '@@ -24,3 +24,5 @@',
+    ' Run the checks before opening a pull request.',
+    '+The runtime suite takes about two minutes on a small server.',
+    '+The web app suite takes about one minute.',
+    ' Keep changes focused on one purpose.',
     'diff --git a/lib/loam_thread_engine.py b/lib/loam_thread_engine.py',
     'index 18a4c2d..9b30f1e 100644',
     '--- a/lib/loam_thread_engine.py',
@@ -71,6 +80,9 @@ function makeFixturePr(id, { topic, connected = true }) {
     '+        if buf or self._pending_flush.pop((tid, msg_id), False):',
     '+            self._write_tail(tid, msg_id, buf, fsync=True)',
     '+            self._notify_flushed(tid, msg_id)',
+    '@@ -455,3 +458,3 @@ class ThreadEngine:',
+    '     async def shutdown(self) -> None:',
+    '         await self.drain_all()',
   ].join('\n')
 
   return {
@@ -82,11 +94,11 @@ function makeFixturePr(id, { topic, connected = true }) {
     body,
     diff,
     diff_sha256: 'deadbeef'.repeat(8),
-    files: ['lib/loam_thread_engine.py'],
-    insertions: 3,
+    files: ['CONTRIBUTING.md', 'lib/loam_thread_engine.py'],
+    insertions: 5,
     deletions: 2,
     commits: [
-      { sha: '9b30f1e2a4', source: '1122334455', subject: 'Flush trailing reply buffer with fsync before shutdown' },
+      { sha: '9b30f1e2a4', source: '1122334455', subject: title },
     ],
     base_branch: 'main',
     base_sha: '001122334455',
@@ -408,6 +420,12 @@ async function checkNoOverflow(page, label) {
   assert.equal(overflow.cardRight, false, `${label}: card clipped past viewport right`)
 }
 
+function assertNoRawPatch(text, label) {
+  for (const pat of [/diff --git/, /\bindex [0-9a-f]+\.\.[0-9a-f]+/, /@@/, /^---\s+a\//m, /^\+\+\+\s+b\//m]) {
+    assert.equal(pat.test(text), false, `${label}: raw patch syntax ${pat} visible in: ${text}`)
+  }
+}
+
 const h = await startHarness()
 const browser = await chromium.launch({
   executablePath: CHROME,
@@ -417,38 +435,58 @@ const browser = await chromium.launch({
 try {
   if (EVIDENCE_DIR) await fsp.mkdir(EVIDENCE_DIR, { recursive: true })
 
-  // 1. Interactive flow: open -> plain language + rendered Markdown + Details -> Leaves Loam -> Send -> One more step -> auto-discover on return -> Sent
+  // 1. Interactive flow: open -> plain language + plain-words What changes + Details -> Leaves Loam -> Send -> One more step -> auto-discover on return -> Sent
   h.state.mode = 'light'
   h.reset('open')
   {
     const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 390, height: 844, mode: 'light' })
+    const expectedDiff = makeFixturePr('b7e2f1094c3a8d62', { topic: 'report:flush-trailing-reply', connected: true }).diff
+    await page.evaluate(() => {
+      window.__copied = []
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => { window.__copied.push(text) },
+        },
+      })
+    })
+
     const cardText = await page.locator('.report-card-pr').textContent()
     assert.ok(cardText.includes('Offer to Loam’s makers'), 'shows plain kicker')
     assert.ok(cardText.includes(`Goes to Loam on GitHub, from your account @${SAMPLE_LOGIN}.`), 'shows plain subtitle')
     assert.ok(cardText.includes('public copy of Loam under your account'), 'shows plain first-time copy note')
     assert.ok(cardText.includes('What it says'), 'shows plain description heading')
-    assert.ok(cardText.includes('What changes · 1 file'), 'shows plain changes heading')
+    assert.ok(cardText.includes('What changes · 2 files'), 'shows plain changes heading')
+    assert.ok(cardText.includes('CONTRIBUTING.md · 2 lines added'), 'collapsed summary shows CONTRIBUTING.md plain words')
+    assert.ok(cardText.includes('lib/loam_thread_engine.py · 3 added, 2 removed'), 'collapsed summary shows python file plain words')
     assert.ok(cardText.includes('Taken out:'), 'shows scrub summary')
     assert.ok(cardText.includes('When you tap Send, your name goes on this change: Ada Sample.'), 'shows plain agreement')
-    assert.ok(cardText.includes('fsync=True'), 'shows diff content')
+    assert.equal(await page.locator('.report-card-commits').count(), 0, 'hides duplicate single commit subject matching title')
+    assertNoRawPatch(cardText, 'ready-collapsed')
 
     // Description renders Markdown rather than raw asterisks
     assert.equal(await page.locator('.report-card-md strong').count() >= 1, true, 'renders Markdown strong elements')
     const mdText = await page.locator('.report-card-md').textContent()
     assert.ok(!mdText.includes('**What must be true'), 'no raw Markdown asterisks in rendered description')
 
-    // Surface chrome (outside rendered body/diff) carries none of the git/legal jargon before Details is opened
+    // Surface chrome AND the collapsed "What changes" box carry none of the git/legal jargon before Details is opened
     const chromeText = await page.evaluate(() => {
       const card = document.querySelector('.report-card-pr')
       const clone = card.cloneNode(true)
-      clone.querySelectorAll('.report-card-md, .report-card-diff, .report-card-commits, .thread-card-pop').forEach((el) => el.remove())
+      clone.querySelectorAll('.report-card-md, .thread-card-pop').forEach((el) => el.remove())
       return clone.textContent || ''
     })
-    for (const jargon of [/\bfork\b/i, /\bbranch\b/i, /\bdiff\b/i, /\bpush/i, /\bsign-?off\b/i, /\bDCO\b/, /\bAGPL\b/]) {
+    for (const jargon of [/\bfork\b/i, /\bbranch\b/i, /\bdiff\b/i, /\bpush/i, /\bsign-?off\b/i, /\bDCO\b/, /\bAGPL\b/, /\bindex /i, /@@/]) {
       assert.equal(jargon.test(chromeText), false, `unexpected jargon ${jargon} in surface chrome: ${chromeText}`)
     }
 
-    // Details disclosure reveals exact repository, copy/branch, sign-off line, DCO 1.1, and AGPL-3.0-only
+    // Copy on "What changes" copies the exact raw patch byte-for-byte
+    await page.click('.report-card-preview.is-diff .report-card-copy')
+    const copied = await page.evaluate(() => window.__copied[window.__copied.length - 1])
+    assert.equal(copied, expectedDiff, 'Copy on What changes gives exact raw patch byte-for-byte')
+
+    // Details disclosure reveals exact repository, copy/branch, sign-off line, DCO 1.1, and AGPL-3.0-only;
+    // and sign-off line never wraps leaving a lone `>` on its own line on a 390px phone
     await page.click('.report-card-details-toggle')
     await page.waitForSelector('.report-card-details')
     const detText = await page.locator('.report-card-details').textContent()
@@ -458,6 +496,31 @@ try {
     assert.ok(detText.includes('flush-trailing-reply-buffer'), 'details shows branch')
     assert.ok(detText.includes(SAMPLE_SIGNOFF), 'details shows exact sign-off line')
     assert.ok(detText.includes('DCO 1.1') && detText.includes('AGPL-3.0-only'), 'details names certificate and licence')
+    const loneAngle = await page.evaluate(() => {
+      const el = document.querySelector('.report-card-signoff-text')
+      if (!el) return { missing: true }
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      let lastNode = null
+      while (walker.nextNode()) {
+        if (walker.currentNode.nodeValue.length) lastNode = walker.currentNode
+      }
+      if (!lastNode || lastNode.nodeValue.length < 2) return { short: true }
+      const r1 = document.createRange()
+      r1.setStart(lastNode, lastNode.nodeValue.length - 1)
+      r1.setEnd(lastNode, lastNode.nodeValue.length)
+      const r2 = document.createRange()
+      r2.setStart(lastNode, lastNode.nodeValue.length - 2)
+      r2.setEnd(lastNode, lastNode.nodeValue.length - 1)
+      const gtRect = r1.getBoundingClientRect()
+      const prevRect = r2.getBoundingClientRect()
+      return {
+        missing: false,
+        sameLine: Math.abs(gtRect.top - prevRect.top) < 2,
+        gtTop: gtRect.top,
+        prevTop: prevRect.top,
+      }
+    })
+    assert.equal(loneAngle.sameLine, true, `sign-off closing > wrapped onto its own line: ${JSON.stringify(loneAngle)}`)
     await page.click('.report-card-details-toggle')
 
     for (const sel of ['.report-card-btn.primary', '.report-card-btn:not(.primary)', '.thread-card-close']) {
@@ -472,16 +535,24 @@ try {
     assert.equal(/\bfork\b|\bbranch\b|\bpush/i.test(popText), false, `jargon in Leaves Loam popover: ${popText}`)
     await page.click('.thread-card-out')
 
-    // Expand full changes and verify added/removed tinted lines are present
+    // Expand full changes and verify clean file headings, tinted added/removed lines, quiet gap, regular weight, and zero raw patch headers
     const expandDiffBtn = page.locator('.report-card-preview.is-diff .report-card-expand')
-    if (await expandDiffBtn.isVisible()) {
-      assert.equal(await expandDiffBtn.textContent(), 'Show all')
-      await expandDiffBtn.click()
-      await page.waitForSelector('.report-card-diff.is-expanded')
-      assert.ok((await page.locator('.report-card-diff-line.is-add').count()) >= 3, 'added diff lines')
-      assert.ok((await page.locator('.report-card-diff-line.is-del').count()) >= 2, 'removed diff lines')
-      await expandDiffBtn.click()
-    }
+    assert.equal(await expandDiffBtn.isVisible(), true, 'Show all button is visible on What changes')
+    assert.equal(await expandDiffBtn.textContent(), 'Show all')
+    await expandDiffBtn.click()
+    await page.waitForSelector('.report-card-diff.is-expanded')
+    await checkNoOverflow(page, 'ready-changes-expanded-390-light')
+    const expandedText = await page.locator('.report-card-pr').textContent()
+    assertNoRawPatch(expandedText, 'ready-expanded')
+    assert.ok(expandedText.includes('fsync=True'), 'expanded shows added line')
+    assert.ok(expandedText.includes('The runtime suite takes about two minutes'), 'expanded shows first file added line')
+    assert.equal(await page.locator('.report-card-diff-file').count(), 2, 'two file sections')
+    assert.equal(await page.locator('.report-card-diff-gap').count(), 1, 'quiet gap between separate hunks')
+    assert.equal(await page.locator('.report-card-diff-line.is-add').count(), 5, 'five added lines total')
+    assert.equal(await page.locator('.report-card-diff-line.is-del').count(), 2, 'two removed lines total')
+    const lineWeight = await page.evaluate(() => getComputedStyle(document.querySelector('.report-card-diff-line')).fontWeight)
+    assert.equal(Number(lineWeight), 400, `diff line weight should be regular 400, got ${lineWeight}`)
+    await expandDiffBtn.click()
 
     // Send -> transitions to "One more step on GitHub" with single primary button + quiet fallback
     await page.click('.report-card-btn.primary')
@@ -510,6 +581,14 @@ try {
     assert.ok(sentText.includes('See it on GitHub'), sentText)
     assert.ok(sentText.includes('Loam will tell you when they reply.'), sentText)
     assert.equal(await page.locator('.report-card-issue-link').getAttribute('href'), 'https://github.com/loamhq/loam/pull/42')
+
+    // Show what was sent -> same clean expanded changes box with zero raw patch syntax
+    await page.click('.report-card.is-sent .report-card-toggle')
+    await page.waitForSelector('.report-card.is-sent .report-card-diff.is-expanded')
+    await checkNoOverflow(page, 'sent-expanded-390-light')
+    const sentExpandedText = await page.locator('.report-card.is-sent').textContent()
+    assertNoRawPatch(sentExpandedText, 'sent-expanded')
+    assert.ok(sentExpandedText.includes('CONTRIBUTING.md') && sentExpandedText.includes('fsync=True'), 'sent expanded shows files and changes')
     await context.close()
   }
 
@@ -581,6 +660,31 @@ try {
               await page.waitForTimeout(100)
               await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-bottom-${vpName}-${mode}.png`) })
             }
+            // Expand What changes and capture both phone and desktop, light and dark
+            await page.click('.report-card-preview.is-diff .report-card-expand')
+            await page.waitForSelector('.report-card-diff.is-expanded')
+            await checkNoOverflow(page, `${slug}-changes-${vpName}-${mode}`)
+            await page.evaluate(() => {
+              const el = document.querySelector('.report-card-preview.is-diff')
+              if (!el) return
+              let sc = el.parentElement
+              while (sc && sc !== document.documentElement) {
+                const oy = getComputedStyle(sc).overflowY
+                if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight) break
+                sc = sc.parentElement
+              }
+              if (!sc || sc === document.documentElement) return
+              const er = el.getBoundingClientRect()
+              const sr = sc.getBoundingClientRect()
+              sc.scrollTop = Math.max(0, sc.scrollTop + (er.top - sr.top) - 62)
+            })
+            await page.waitForTimeout(100)
+            await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-changes-${vpName}-${mode}.png`) })
+            if (vpName === '1440') {
+              await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-changes-card-${vpName}-${mode}.png`) })
+            }
+            await page.click('.report-card-preview.is-diff .report-card-expand')
+
             // Open Details disclosure and capture both phone and desktop, light and dark
             await page.click('.report-card-details-toggle')
             await page.waitForSelector('.report-card-details')
@@ -593,6 +697,30 @@ try {
             await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-details-${vpName}-${mode}.png`) })
             if (vpName === '1440') {
               await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-details-card-${vpName}-${mode}.png`) })
+            }
+          }
+          if (slug === 'pr-sent') {
+            await page.click('.report-card.is-sent .report-card-toggle')
+            await page.waitForSelector('.report-card.is-sent .report-card-diff.is-expanded')
+            await checkNoOverflow(page, `${slug}-expanded-${vpName}-${mode}`)
+            await page.evaluate(() => {
+              const el = document.querySelector('.report-card.is-sent .report-card-preview.is-diff')
+              if (!el) return
+              let sc = el.parentElement
+              while (sc && sc !== document.documentElement) {
+                const oy = getComputedStyle(sc).overflowY
+                if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight) break
+                sc = sc.parentElement
+              }
+              if (!sc || sc === document.documentElement) return
+              const er = el.getBoundingClientRect()
+              const sr = sc.getBoundingClientRect()
+              sc.scrollTop = Math.max(0, sc.scrollTop + (er.top - sr.top) - 62)
+            })
+            await page.waitForTimeout(100)
+            await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-expanded-${vpName}-${mode}.png`) })
+            if (vpName === '1440') {
+              await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-expanded-card-${vpName}-${mode}.png`) })
             }
           }
           if (slug === 'pr-no-github' && vpName === '390') {
