@@ -2728,6 +2728,12 @@ class Server:
                     "agreement_date": info.get("agreement_date"),
                     "agreement_url": info.get("agreement_url"),
                     "agreement_text": info.get("agreement_text"),
+                    "pr_app_configured": bool(info.get("pr_app_configured")),
+                    "has_upstream_grant": bool(info.get("has_upstream_grant")),
+                    "grant_expired": bool(info.get("grant_expired")),
+                    "grant_required": bool(info.get("grant_required")),
+                    "grant_reason": info.get("grant_reason"),
+                    "device_grant": info.get("device_grant"),
                     "reply_result": cstate.get("reply"),
                 })
             if method == "GET":
@@ -2737,8 +2743,222 @@ class Server:
             if method != "POST":
                 raise loam_cards.CardError("Use GET or POST on a report card.", 405)
             act = str((payload if isinstance(payload, dict) else {}).get("action") or "").strip().lower()
-            if act not in ("send", "decline", "discover"):
-                raise loam_cards.CardError("`action` must be send, decline or discover.", 400)
+            if act not in ("send", "decline", "discover", "grant_start", "grant_poll", "grant_cancel"):
+                raise loam_cards.CardError("`action` must be send, decline, discover, grant_start, grant_poll or grant_cancel.", 400)
+            if act == "grant_cancel":
+                if not is_pr:
+                    raise loam_cards.CardError("`grant_cancel` applies only to pull request cards.", 400)
+                flow_id = str((payload if isinstance(payload, dict) else {}).get("flow_id") or "").strip() or None
+                try:
+                    c_res = await asyncio.to_thread(report_delivery.cancel_pr_grant, report_id, flow_id)
+                except ValueError as exc:
+                    raise loam_cards.CardError(str(exc), 404) from None
+                writer.write(response(200, {
+                    **body_base,
+                    "cancelled": bool(c_res.get("cancelled")),
+                    "grant_status": "cancelled",
+                    "grant_required": False,
+                    "grant_reason": None,
+                    "device_grant": None,
+                    "card_state": cstate,
+                }, nocache))
+                await writer.drain()
+                return
+            if act == "grant_start":
+                if not is_pr:
+                    raise loam_cards.CardError("`grant_start` applies only to pull request cards.", 400)
+                import loam_pr_contribution as prc  # noqa: PLC0415
+                purpose = str((payload if isinstance(payload, dict) else {}).get("purpose") or "").strip().lower() or None
+                if purpose not in (None, "pr", "reply"):
+                    raise loam_cards.CardError("`purpose` must be pr or reply.", 400)
+                force_new = bool((payload if isinstance(payload, dict) else {}).get("force_new"))
+                reason = str((payload if isinstance(payload, dict) else {}).get("reason") or "missing").strip() or "missing"
+                try:
+                    g_res = await asyncio.to_thread(
+                        report_delivery.start_pr_grant, report_id,
+                        purpose=purpose, reason=reason, force_new=force_new,
+                    )
+                except loam_offline.Offline:
+                    writer.write(response(503, {"error": "This Loam is offline. Try again when back online.", "code": "offline"}, nocache))
+                    await writer.drain()
+                    return
+                except prc.ContributionError as exc:
+                    st_code = 409 if exc.code in ("no_github", "account_changed", "bad_pr", "grant_unconfigured") else (
+                        400 if exc.code in ("device_flow_disabled", "invalid_client", "bad_input") else 502
+                    )
+                    writer.write(response(st_code, {"error": str(exc), "code": exc.code}, nocache))
+                    await writer.drain()
+                    return
+                except ValueError as exc:
+                    raise loam_cards.CardError(str(exc), 404) from None
+                if g_res.get("state") == "sent" and not g_res.get("updated") and g_res.get("number"):
+                    num_int = int(g_res["number"])
+                    repo_name = g_res.get("repo") or repo
+                    purl = g_res.get("url") or report_delivery.pr_url(repo_name, num_int)
+                    state = await asyncio.to_thread(
+                        loam_cards.mark_inline_answered, thread_id, card_id,
+                        kind="report_sent",
+                        summary=f"Pull request opened: {title}" if title else "Pull request opened",
+                        extra={
+                            "report_id": report_id,
+                            "issue_url": purl,
+                            "issue_number": num_int,
+                            "pr_url": purl,
+                            "pr_number": num_int,
+                            "pr_state": "open",
+                            "repo": repo_name,
+                            "report_title": title,
+                            "report_kind": "pr",
+                        },
+                    )
+                    states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+                    engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+                    writer.write(response(200, {
+                        **body_base,
+                        "state": "sent",
+                        "grant_status": g_res.get("grant_status") or "authorized",
+                        "grant_required": False,
+                        "device_grant": None,
+                        "issue_url": purl,
+                        "issue_number": num_int,
+                        "pr_url": purl,
+                        "pr_number": num_int,
+                        "pr_state": "open",
+                        "repo": repo_name,
+                        "card_state": state,
+                        "card_states": states,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                writer.write(response(200, {
+                    **body_base,
+                    "state": g_res.get("state") or eff_state,
+                    "grant_status": g_res.get("grant_status") or "pending",
+                    "grant_required": bool(g_res.get("device_grant")),
+                    "grant_reason": g_res.get("grant_reason"),
+                    "device_grant": g_res.get("device_grant"),
+                    **({"grant_note": g_res["grant_note"]} if g_res.get("grant_note") else {}),
+                    "card_state": cstate,
+                }, nocache))
+                await writer.drain()
+                return
+            if act == "grant_poll":
+                if not is_pr:
+                    raise loam_cards.CardError("`grant_poll` applies only to pull request cards.", 400)
+                import loam_pr_contribution as prc  # noqa: PLC0415
+                flow_id = str((payload if isinstance(payload, dict) else {}).get("flow_id") or "").strip()
+                if not flow_id:
+                    raise loam_cards.CardError("`flow_id` is required for `grant_poll`.", 400)
+                if eff_state == "sent" and not body_base.get("updated") and issue_url:
+                    await asyncio.to_thread(report_delivery.cancel_pr_grant, report_id, flow_id)
+                    writer.write(response(200, {
+                        **body_base,
+                        "state": "sent",
+                        "grant_status": "authorized",
+                        "grant_required": False,
+                        "device_grant": None,
+                        "card_state": cstate,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                if eff_state == "sent" and body_base.get("updated") and (cstate.get("reply") or {}).get("state") == "posted":
+                    await asyncio.to_thread(report_delivery.cancel_pr_grant, report_id, flow_id)
+                    writer.write(response(200, {
+                        **body_base,
+                        "state": "sent",
+                        "updated": True,
+                        "grant_status": "authorized",
+                        "grant_required": False,
+                        "device_grant": None,
+                        "reply_result": cstate.get("reply"),
+                        "card_state": cstate,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                try:
+                    p_res = await asyncio.to_thread(report_delivery.poll_pr_grant, report_id, flow_id)
+                except loam_offline.Offline:
+                    writer.write(response(503, {"error": "This Loam is offline. Try again when back online.", "code": "offline"}, nocache))
+                    await writer.drain()
+                    return
+                except prc.ContributionError as exc:
+                    st_code = 409 if exc.code in ("no_github", "account_changed", "bad_pr") else 502
+                    writer.write(response(st_code, {"error": str(exc), "code": exc.code}, nocache))
+                    await writer.drain()
+                    return
+                except ValueError as exc:
+                    raise loam_cards.CardError(str(exc), 404) from None
+                if p_res.get("grant_status") == "authorized" and p_res.get("state") == "sent":
+                    num_int = p_res.get("number") or issue_number
+                    repo_name = p_res.get("repo") or repo
+                    purl = p_res.get("url") or (report_delivery.pr_url(repo_name, int(num_int)) if num_int else issue_url)
+                    updated = bool(p_res.get("updated"))
+                    reply_res = p_res.get("reply") if updated else None
+                    state = await asyncio.to_thread(
+                        loam_cards.mark_inline_answered, thread_id, card_id,
+                        kind="report_sent",
+                        summary=(f"Pull request {'updated' if updated else 'opened'}: {title}"
+                                 if title else f"Pull request {'updated' if updated else 'opened'}"),
+                        extra={
+                            "report_id": report_id,
+                            "issue_url": purl,
+                            "issue_number": num_int,
+                            "pr_url": purl,
+                            "pr_number": num_int,
+                            "pr_state": "updated" if updated else "open",
+                            "updated": updated,
+                            "repo": repo_name,
+                            "report_title": title,
+                            "report_kind": "pr",
+                            **({"reply": reply_res} if isinstance(reply_res, dict) else {}),
+                        },
+                    )
+                    states = await asyncio.to_thread(loam_cards.thread_card_states, thread_id)
+                    engine.publish_card(thread_id, {"card_id": card_id, "card_states": states})
+                    print(f"cards: PR grant completed {thread_id}/{card_id} ({report_id}) -> {purl}",
+                          file=sys.stderr, flush=True)
+                    writer.write(response(200, {
+                        **body_base,
+                        "state": "sent",
+                        "grant_status": "authorized",
+                        "grant_required": False,
+                        "grant_reason": None,
+                        "device_grant": None,
+                        "has_upstream_grant": True,
+                        "issue_url": purl,
+                        "issue_number": num_int,
+                        "pr_url": purl,
+                        "pr_number": num_int,
+                        "pr_state": "updated" if updated else "open",
+                        "updated": updated,
+                        **({"reply_result": reply_res} if isinstance(reply_res, dict) else {}),
+                        **({"author": p_res["author"]} if p_res.get("author") else {}),
+                        "repo": repo_name,
+                        "card_state": state,
+                        "card_states": states,
+                    }, nocache))
+                    await writer.drain()
+                    return
+                writer.write(response(200, {
+                    **body_base,
+                    "state": p_res.get("state") or eff_state,
+                    "grant_status": p_res.get("grant_status") or "pending",
+                    "grant_required": bool(p_res.get("grant_required")),
+                    "grant_reason": p_res.get("grant_reason") or body_base.get("grant_reason"),
+                    "device_grant": p_res.get("device_grant"),
+                    **({"interval": p_res["interval"]} if p_res.get("interval") else {}),
+                    **({"wait_seconds": p_res["wait_seconds"]} if p_res.get("wait_seconds") else {}),
+                    **({"slow_down": True} if p_res.get("slow_down") else {}),
+                    **({"message": p_res["message"]} if p_res.get("message") else {}),
+                    **({"grant_note": p_res["grant_note"]} if p_res.get("grant_note") else {}),
+                    **({"got_login": p_res["got_login"], "expected_login": p_res["expected_login"]}
+                       if p_res.get("got_login") else {}),
+                    **({"compare_url": p_res["compare_url"], "compare_fits": bool(p_res.get("compare_fits", True))}
+                       if p_res.get("compare_url") else {}),
+                    "card_state": cstate,
+                }, nocache))
+                await writer.drain()
+                return
             if act == "discover":
                 if not is_pr:
                     raise loam_cards.CardError("`discover` applies only to pull request cards.", 400)
@@ -2896,6 +3116,11 @@ class Server:
                             "head_sha": pr_res.get("head_sha"),
                             "compare_url": pr_res.get("compare_url"),
                             "compare_fits": bool(pr_res.get("compare_fits", True)),
+                            "grant_required": bool(pr_res.get("grant_required")),
+                            "grant_reason": pr_res.get("grant_reason"),
+                            "device_grant": pr_res.get("device_grant"),
+                            **({"grant_unavailable": pr_res["grant_unavailable"]} if pr_res.get("grant_unavailable") else {}),
+                            **({"grant_note": pr_res["grant_note"]} if pr_res.get("grant_note") else {}),
                             "card_state": cstate,
                             "card_states": states,
                         }, nocache))
@@ -2945,6 +3170,10 @@ class Server:
                         "head_branch": pr_res.get("head_branch"),
                         "head_sha": pr_res.get("head_sha"),
                         "reply_result": reply_res,
+                        "grant_required": bool(pr_res.get("grant_required")),
+                        "grant_reason": pr_res.get("grant_reason"),
+                        "device_grant": pr_res.get("device_grant"),
+                        **({"author": pr_res["author"]} if pr_res.get("author") else {}),
                         "repo": repo_name,
                         "card_state": state,
                         "card_states": states,

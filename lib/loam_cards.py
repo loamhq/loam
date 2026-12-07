@@ -704,6 +704,11 @@ def thread_card_states(thread_id: str, msgs: list[dict[str, Any]] | None = None)
             **({"report_id": st["report_id"]} if st.get("report_id") else {}),
             **({"issue_url": st["issue_url"]} if st.get("issue_url") else {}),
             **({"issue_number": st["issue_number"]} if st.get("issue_number") else {}),
+            **({"pr_url": st["pr_url"]} if st.get("pr_url") else {}),
+            **({"pr_number": st["pr_number"]} if st.get("pr_number") else {}),
+            **({"pr_state": st["pr_state"]} if st.get("pr_state") else {}),
+            **({"updated": True} if st.get("updated") else {}),
+            **({"reply": st["reply"]} if isinstance(st.get("reply"), dict) else {}),
             **({"repo": st["repo"]} if st.get("repo") else {}),
             **({"report_title": st["report_title"]} if st.get("report_title") else {}),
             **({"report_kind": st["report_kind"]} if st.get("report_kind") else {}),
@@ -758,7 +763,8 @@ def mark_inline_answered(thread_id: str, card_id: str, *, kind: str,
         if key_label:
             cur["key_label"] = key_label
         if isinstance(extra, dict):
-            for ek in ("report_id", "issue_url", "issue_number", "repo", "report_title", "report_kind", "topic"):
+            for ek in ("report_id", "issue_url", "issue_number", "pr_url", "pr_number",
+                       "pr_state", "updated", "reply", "repo", "report_title", "report_kind", "topic"):
                 if extra.get(ek) is not None and extra.get(ek) != "":
                     cur[ek] = extra[ek]
         tmap[card_id] = cur

@@ -170,16 +170,25 @@ def status_for_card(ident, topic=None):
     if sent_row:
         sdict = dict(sent_row)
         if is_pr:
+            import loam_github_app as gh  # noqa: PLC0415
             import loam_pr_contribution as prc  # noqa: PLC0415
             agr = prc.agreement_info(
                 sdict["repo"],
                 sdict.get("base_branch") or (report.get("base_branch") if isinstance(report, dict) else None) or "main",
                 report,
             )
+            live_login = _local_github_login()
+            gstate = prc.upstream_grant_state(sdict["repo"], live_login or (report.get("account") if isinstance(report, dict) else None))
             num = int(sdict["number"] or 0)
             pstate = sdict.get("pr_state") or ("open" if num > 0 else "pushed")
             if pstate == "pushed" and num == 0:
                 curl = sdict.get("compare_url") or ""
+                active_flow = gh.active_device_flow(
+                    gstate.get("client_id"),
+                    report_id=clean_id,
+                    expected_login=live_login or (report.get("account") if isinstance(report, dict) else None),
+                    purpose="pr",
+                )
                 return {
                     "report_id": clean_id,
                     "topic": eff_topic,
@@ -194,6 +203,12 @@ def status_for_card(ident, topic=None):
                     "head_sha": sdict.get("head_sha"),
                     "compare_url": curl,
                     "compare_fits": len(curl) <= fb.URL_LIMIT and "(Paste the description" not in curl,
+                    "pr_app_configured": bool(gstate.get("configured")),
+                    "has_upstream_grant": bool(gstate.get("ready")),
+                    "grant_expired": bool(gstate.get("grant_expired")),
+                    "grant_required": bool(active_flow),
+                    "grant_reason": active_flow.get("reason") if active_flow else None,
+                    "device_grant": active_flow,
                     "repo": sdict["repo"],
                     "relay_host": "",
                     "outside_host": "github.com",
@@ -203,6 +218,15 @@ def status_for_card(ident, topic=None):
                     "report": report,
                 }
             purl = pr_url(sdict["repo"], num)
+            reply_flow = (
+                gh.active_device_flow(
+                    gstate.get("client_id"),
+                    report_id=clean_id,
+                    expected_login=live_login or (report.get("account") if isinstance(report, dict) else None),
+                    purpose="reply",
+                )
+                if pstate == "updated" else None
+            )
             return {
                 "report_id": clean_id,
                 "topic": eff_topic,
@@ -216,6 +240,12 @@ def status_for_card(ident, topic=None):
                 "fork_repo": sdict.get("fork_repo"),
                 "head_branch": sdict.get("head_branch"),
                 "head_sha": sdict.get("head_sha"),
+                "pr_app_configured": bool(gstate.get("configured")),
+                "has_upstream_grant": bool(gstate.get("ready")),
+                "grant_expired": bool(gstate.get("grant_expired")),
+                "grant_required": bool(reply_flow),
+                "grant_reason": reply_flow.get("reason") if reply_flow else None,
+                "device_grant": reply_flow,
                 "repo": sdict["repo"],
                 "relay_host": "",
                 "outside_host": "github.com",
@@ -269,6 +299,7 @@ def status_for_card(ident, topic=None):
             report.get("base_branch") or "main",
             report,
         )
+        gstate = prc.upstream_grant_state(report.get("repo") or cur_repo, live_login or draft_login)
         return {
             "report_id": clean_id,
             "topic": eff_topic,
@@ -281,6 +312,12 @@ def status_for_card(ident, topic=None):
             "fork_repo": report.get("fork_repo"),
             "head_branch": report.get("head_branch"),
             "head_sha": report.get("head_sha"),
+            "pr_app_configured": bool(gstate.get("configured")),
+            "has_upstream_grant": bool(gstate.get("ready")),
+            "grant_expired": bool(gstate.get("grant_expired")),
+            "grant_required": False,
+            "grant_reason": None,
+            "device_grant": None,
             "repo": report.get("repo") or cur_repo,
             "relay_host": "",
             "outside_host": "github.com",
@@ -398,6 +435,41 @@ def send_pr(ident, yes, *, names=None, paths=None, domain=False):
             return prc.send_preview(db, report, yes, names=names, paths=paths, domain=domain)
 
 
+def start_pr_grant(ident, *, purpose=None, reason="missing", force_new=False):
+    import loam_pr_contribution as prc  # noqa: PLC0415
+    folder = lc.STATE / "reports"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (folder / "send.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with closing(database()) as db, db:
+            report = saved(db, ident)
+            if report.get("kind") != "pr":
+                raise ValueError("that saved preview is not a pull request")
+            return prc.start_pr_grant(db, report, purpose=purpose, reason=reason, force_new=force_new)
+
+
+def poll_pr_grant(ident, flow_id):
+    import loam_pr_contribution as prc  # noqa: PLC0415
+    folder = lc.STATE / "reports"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (folder / "send.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with closing(database()) as db, db:
+            report = saved(db, ident)
+            if report.get("kind") != "pr":
+                raise ValueError("that saved preview is not a pull request")
+            return prc.poll_pr_grant(db, report, flow_id)
+
+
+def cancel_pr_grant(ident, flow_id=None):
+    import loam_pr_contribution as prc  # noqa: PLC0415
+    with closing(database()) as db:
+        report = saved(db, ident)
+    if report.get("kind") != "pr":
+        raise ValueError("that saved preview is not a pull request")
+    return prc.cancel_pr_grant(report, flow_id=flow_id)
+
+
 def discover_pr(ident, get=None):
     import loam_pr_contribution as prc  # noqa: PLC0415
     with closing(database()) as db:
@@ -421,7 +493,23 @@ def send(ident, yes):
                 import loam_pr_contribution as prc  # noqa: PLC0415
                 res = prc.send_preview(db, report, yes)
                 if res.get("state") == "sent" and res.get("url"):
+                    dg = res.get("device_grant")
+                    if res.get("updated") and dg and dg.get("user_code") and dg.get("verification_uri"):
+                        return (
+                            f"{res['url']}\n"
+                            f"One-time permission needed to post your reply in your name: "
+                            f"enter {dg['user_code']} at {dg['verification_uri']} "
+                            "(or complete on the card in Loam, or paste the reply on GitHub)."
+                        )
                     return res["url"]
+                dg = res.get("device_grant")
+                if dg and dg.get("user_code") and dg.get("verification_uri"):
+                    return (
+                        f"Signed off and pushed to {res['fork_repo']} ({res['head_branch']}). "
+                        f"Allow Loam once to open pull requests in your name: enter "
+                        f"{dg['user_code']} at {dg['verification_uri']} (the card in Loam finishes automatically), "
+                        f"or open the pull request on GitHub directly:\n{res['compare_url']}"
+                    )
                 return (
                     f"Signed off and pushed to {res['fork_repo']} ({res['head_branch']}). "
                     f"Open the pull request on GitHub:\n{res['compare_url']}"

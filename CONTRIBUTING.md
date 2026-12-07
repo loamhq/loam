@@ -101,10 +101,21 @@ Loam's own engineer works to:
   `Signed-off-by:` and `Contributor-agreement: CLA-1.0` lines in **Details** —
   on Loam's ready card (`` ```card report=<ID> ``). Only on their tap or direct
   yes does Loam author each commit under their GitHub identity and add both
-  trailers, fork `loamhq/loam` into their account if needed, and push the
-  branch (opening the pull request via API when permitted, or handing a
-  one-click prefilled GitHub compare button after which Loam discovers and
-  follows the pull request automatically). Without GitHub connected, the card
+  trailers, fork `loamhq/loam` into their account if needed, push the branch
+  under their personal connection, and open the pull request in their own
+  GitHub account's name (never a bot's). When the upstream contribution app's
+  public client ID is configured (`feedback.pr_app_client_id`, or once shipped
+  as the default), the first **Send** walks the owner through a one-time GitHub
+  Device Flow code right inside the card (**Allow once on GitHub** — granting
+  only opening pull requests and pull-request replies to Loam in their name,
+  with no client secret on the install), then opens the pull request
+  automatically; every later **Send** (and review reply on `--update N`) opens
+  or posts straight away, re-asking only if the permission expires or is
+  revoked. Whenever direct opening is unavailable (unconfigured, cancelled,
+  offline, or refused by GitHub with HTTP 403/404), the signed-off branch stays
+  pushed on the owner's fork and the card hands a one-click prefilled GitHub
+  compare button (**Finish on GitHub**), after which Loam discovers and follows
+  the pull request automatically. Without GitHub connected, the card
   offers to connect GitHub, and `loam report bug --patch` sends a scrubbed fix
   inside a bug report through the relay (see
   `docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md`).

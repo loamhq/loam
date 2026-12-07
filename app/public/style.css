@@ -3959,6 +3959,24 @@ html.visual-view-open, html.visual-view-open body { overflow:hidden; }
 .report-card-hint.is-discover-note { margin:-4px 0 11px; }
 .md .report-card-hint.is-discover-note, .say.md .report-card-hint.is-discover-note { margin:-4px 0 11px; max-width:none; }
 .report-card-copy-link { display:inline-flex; align-items:center; min-height:max(44px, calc(44px / var(--ui-scale, 1))); padding:0 8px; border:0; background:none; color:var(--paper-ink-2); font:500 13px/1.3 var(--font-body); text-decoration:underline; text-underline-offset:2px; cursor:pointer; touch-action:manipulation; }
+.report-card-codebox { margin:0 0 12px; padding:11px 14px; border-radius:11px; border:1px solid var(--paper-rule-strong); background:color-mix(in srgb, var(--paper-pane) 82%, var(--paper-raised)); display:flex; flex-direction:column; gap:6px; min-width:0; }
+.report-card-codebox-label { font-size:11px; line-height:1.3; letter-spacing:.05em; text-transform:uppercase; font-weight:600; color:var(--paper-ink-3); }
+.report-card-codebox-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
+.report-card-code, .md code.report-card-code, .say.md code.report-card-code { font:700 22px/1.2 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); letter-spacing:.14em; color:var(--paper-ink); background:transparent; padding:2px 0; border:0; border-radius:0; user-select:all; overflow-wrap:anywhere; }
+.report-card-code-copy { display:inline-flex; align-items:center; justify-content:center; min-height:max(44px, calc(44px / var(--ui-scale, 1))); padding:6px 14px; border-radius:999px; border:1px solid var(--paper-rule-strong); background:var(--paper-raised); color:var(--paper-ink); font:600 13px/1.2 var(--font-body); cursor:pointer; touch-action:manipulation; flex:none; transition:background var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard); }
+@media (hover: hover) { .report-card-code-copy:hover { background:var(--paper-hover, var(--paper-hover-alpha)); } }
+.report-card-code-copy:focus-visible { outline:2px solid var(--latte-espresso); outline-offset:2px; }
+.report-card-waiting, .md .report-card-waiting, .say.md .report-card-waiting { margin:10px 0 0; display:flex; align-items:flex-start; gap:8px; font-size:12.5px; line-height:1.42; color:var(--paper-ink-3); max-width:none; }
+.report-card-waiting .reply-visual-dot { flex:none; margin-top:6px; }
+.report-card-fallback-link, .md a.report-card-fallback-link, .say.md a.report-card-fallback-link { display:inline-flex; align-items:center; gap:4px; color:var(--paper-ink-3); text-decoration:underline; text-underline-offset:2px; }
+.report-card-fallback-link svg { width:11px; height:11px; flex:none; }
+@media (hover: hover) { .report-card-fallback-link:hover, .md a.report-card-fallback-link:hover, .say.md a.report-card-fallback-link:hover { color:var(--paper-ink); } }
+.report-card-grant-inline { margin:10px 0 6px; padding:12px 13px; border-radius:11px; border:1px solid var(--paper-rule); background:color-mix(in srgb, var(--paper-pane) 76%, var(--paper-raised)); display:flex; flex-direction:column; gap:0; min-width:0; }
+.report-card-grant-inline-copy, .md .report-card-grant-inline-copy, .say.md .report-card-grant-inline-copy { margin:0 0 10px; font-size:13px; line-height:1.45; color:var(--paper-ink-2); max-width:none; }
+.report-card-grant-inline-copy strong { color:var(--paper-ink); font-weight:600; }
+.report-card-preview-bar-actions { display:flex; align-items:center; gap:12px; flex:none; }
+.report-card-followup.is-reply-posted { margin-top:6px; }
+.md a.report-card-btn:not(.primary), .say.md a.report-card-btn:not(.primary) { text-decoration:none; color:var(--paper-ink); }
 .thread-card-out.is-static { cursor:default; pointer-events:none; }
 @media (hover: hover) {
   .md a.report-card-gh:hover, .say.md a.report-card-gh:hover { color:var(--paper-ink); text-decoration:underline; }
@@ -3971,7 +3989,7 @@ html.visual-view-open, html.visual-view-open body { overflow:hidden; }
   .report-card-body { max-height:178px; font-size:12px; }
   .report-card-gh { margin-left:0; padding:0 2px; width:100%; justify-content:flex-start; min-height:max(44px, calc(44px / var(--ui-scale, 1))); }
 }
-@media (prefers-reduced-motion: reduce) { .report-card-btn, .report-card-expand, .report-card-gh, .report-card-issue-link { transition:none; } }
+@media (prefers-reduced-motion: reduce) { .report-card-btn, .report-card-code-copy, .report-card-expand, .report-card-gh, .report-card-issue-link { transition:none; } }
 
 /* Settings › Notifications. */
 .notifications-sections { display:grid; gap:16px; }

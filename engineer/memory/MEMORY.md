@@ -4026,5 +4026,41 @@ listener for immediate notification in an open page.
   maintainers' external `loam.pushDeny` file carries a narrow `allow CLA.md`
   rule solely for the project owner's name and GitHub login as grantee.
 
+- **2026-12-07 — Opening upstream pull requests as the owner via GitHub Device Flow (`user_grants` in `lib/loam_github_app.py`, `lib/loam_pr_contribution.py`).**
+  Real-GitHub verification against `loamhq/loam` showed: (1) an org-installed
+  GitHub App's **user access token** opens cross-fork PRs (`POST /repos/loamhq/loam/pulls`,
+  `201 Created`, `X-Accepted-GitHub-Permissions: pull_requests=write`) and posts PR
+  comments (`POST /repos/loamhq/loam/issues/<n>/comments`, `201 Created`,
+  `X-Accepted-GitHub-Permissions: issues=write; pull_requests=write`) attributed
+  to the authorizing `User` (never `[bot]`), even when the app is **not** installed
+  on the fork repository (`maintainer_can_modify` came back `false` without
+  erroring); only `pull_requests: write` (plus mandatory `metadata: read`) is
+  needed for both endpoints; (2) a **private** GitHub App (`404` on unauthenticated
+  `GET /apps/<slug>`) can only be authorized by members of its owning organization
+  (per GitHub docs), and unauthenticated `GET /repos/<owner>/<repo>/issues/<n>`
+  exposes the full `performed_via_github_app` object (including `external_url`
+  and all permissions), so the upstream contribution app must be a **dedicated
+  minimal public GitHub App** installed only on `loamhq/loam` with only
+  `pull_requests: write`, a public homepage URL, and Device Flow enabled — never
+  an org-admin operational app; (3) GitHub allows refreshing Device Flow user
+  access tokens (`grant_type=refresh_token`) using `client_id` alone without
+  `client_secret`, and returns HTTP `400` (`device_flow_disabled`) from
+  `POST /login/device/code` when Device Flow is off. Non-member cross-fork
+  `POST /pulls` via a GitHub App user access token remains to be proven with a
+  non-org-member GitHub account once the dedicated public app is registered
+  (set `feedback.pr_app_client_id` in `loam.toml` to test, then populate
+  `DEFAULT_PR_APP_CLIENT_ID`). `lib/loam_github_app.py` stores server-side
+  `device_flows` (`device_code` never leaves the host; `next_poll_at` paces
+  multi-tab polling) and `user_grants[<client_id>]` in `integration.json`
+  (`0600`), verifies `GET /user` login matches the connected owner (rejecting
+  bots and account mismatches), clears grants only on terminal revocation/expiry
+  (preserving on transient network/5xx errors), probes `GET /user` on HTTP `403`
+  so genuine permission refusals fall back to the compare URL without looping,
+  retries `fork_collab`/`maintainer_can_modify` HTTP `422` once with
+  `maintainer_can_modify: false`, and quietly rotates due refresh tokens in
+  `daily_check()`. `lib/loam_cards.py` now also persists `pr_url`, `pr_number`,
+  `pr_state`, `updated`, and `reply` inside `inline-cards.json` so `--update N
+  --reply` states survive reloads and SSE updates.
+
 
 

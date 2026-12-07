@@ -40,11 +40,12 @@ function renderMarkdownNode(mdText, expanded) {
 
 function safeGithubUrl(raw) {
   const s = String(raw ?? '').trim()
-  if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues(?:\/\d+|\/new\?[^\s]*)$/.test(s)) return s
-  if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/.test(s)) return s
+  if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues(?:\/\d+(?:#issuecomment-\d+)?|\/new\?[^\s]*)$/.test(s)) return s
+  if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+(?:#issuecomment-\d+)?$/.test(s)) return s
   if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/[^\s]+$/.test(s)) return s
   if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/fork$/.test(s)) return s
   if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/blob\/[A-Za-z0-9_./-]+\/CLA\.md$/.test(s) && !s.includes('..')) return s
+  if (/^https:\/\/github\.com\/login\/device(?:\?[A-Za-z0-9_=&%-]*)?$/.test(s)) return s
   return ''
 }
 
@@ -177,6 +178,31 @@ function checkSvg() {
   return svg
 }
 
+function keySvg() {
+  const doc = globalThis.document
+  if (!doc?.createElementNS) return h('span', { 'aria-hidden': 'true', text: '⚷' })
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = doc.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 14 14')
+  svg.setAttribute('width', '12')
+  svg.setAttribute('height', '12')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.5')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  const circle = doc.createElementNS(ns, 'circle')
+  circle.setAttribute('cx', '4.6')
+  circle.setAttribute('cy', '7')
+  circle.setAttribute('r', '2.6')
+  const path = doc.createElementNS(ns, 'path')
+  path.setAttribute('d', 'M7.2 7H12.5M10.4 7v2M12.2 7v1.5')
+  svg.appendChild(circle)
+  svg.appendChild(path)
+  return svg
+}
+
 let popSerial = 0
 
 export function createReportCardWidget({
@@ -218,6 +244,13 @@ export function createReportCardWidget({
     loadError: '',
     busy: '',
     autoDiscovering: false,
+    grantPolling: false,
+    grantTimer: null,
+    grantFlowId: '',
+    grantStatus: '',
+    grantMessage: '',
+    grantReason: '',
+    grantPurpose: '',
     error: '',
     discoverNote: '',
     forkUrl: '',
@@ -256,9 +289,62 @@ export function createReportCardWidget({
     return 'loading'
   }
 
+  function activeDeviceGrant() {
+    const dg = rec.data?.device_grant
+    if (!dg || typeof dg !== 'object') return null
+    const fid = String(dg.flow_id || '').trim()
+    const ucode = String(dg.user_code || '').trim()
+    const vuri = safeGithubUrl(dg.verification_uri || '')
+    if (!fid || !ucode || !vuri) return null
+    return { ...dg, flow_id: fid, user_code: ucode, verification_uri: vuri }
+  }
+
+  function stopGrantPoll() {
+    clearTimeout(rec.grantTimer)
+    rec.grantTimer = null
+    rec.grantFlowId = ''
+  }
+
+  function pollDelayMs(seconds, fallback = 5) {
+    const n = Number(seconds)
+    const sec = Number.isFinite(n) && n > 0 ? n : fallback
+    return Math.max(250, Math.min(Math.round(sec * 1000), 120000))
+  }
+
+  function scheduleGrantPoll(delayMs = null, { force = false } = {}) {
+    if (rec.destroyed || !rec.api || !rec.basePath) return
+    const flow = activeDeviceGrant()
+    const mode = effectiveOutcome()
+    const want = Boolean(flow) && (mode === 'pushed' || (mode === 'sent' && (flow.purpose === 'reply')))
+    if (!want) {
+      stopGrantPoll()
+      return
+    }
+    if (rec.grantPolling) return
+    if (rec.grantTimer && rec.grantFlowId === flow.flow_id && !force) return
+    clearTimeout(rec.grantTimer)
+    rec.grantFlowId = flow.flow_id
+    const ms = delayMs !== null ? delayMs : pollDelayMs(flow.interval, 5)
+    rec.grantTimer = setTimeout(() => {
+      rec.grantTimer = null
+      if (!rec.destroyed) doGrantPoll()
+    }, ms)
+  }
+
   function onReturnFromTab() {
-    if (rec.destroyed || effectiveOutcome() !== 'pushed') return
+    if (rec.destroyed) return
     if (globalThis.document?.visibilityState === 'hidden') return
+    const flow = activeDeviceGrant()
+    const mode = effectiveOutcome()
+    if (flow && (mode === 'pushed' || (mode === 'sent' && flow.purpose === 'reply'))) {
+      if (!rec.grantPolling) {
+        clearTimeout(rec.grantTimer)
+        rec.grantTimer = null
+        doGrantPoll()
+      }
+      return
+    }
+    if (mode !== 'pushed') return
     const now = Date.now()
     const minGap = rec.awaitingReturn ? 1000 : 4000
     if (now - rec.lastAutoCheckAt < minGap) return
@@ -301,8 +387,15 @@ export function createReportCardWidget({
       }
       rec.loaded = true
       rec.loading = false
+      if (activeDeviceGrant()) {
+        rec.grantStatus = 'pending'
+        rec.grantReason = res?.grant_reason || res?.device_grant?.reason || rec.grantReason || 'missing'
+        rec.grantPurpose = res?.device_grant?.purpose || (effectiveOutcome() === 'sent' ? 'reply' : 'pr')
+      }
       render()
-      if (effectiveOutcome() === 'pushed' && !rec.didLoadAutoCheck) {
+      if (activeDeviceGrant()) {
+        scheduleGrantPoll()
+      } else if (effectiveOutcome() === 'pushed' && !rec.didLoadAutoCheck) {
         rec.didLoadAutoCheck = true
         doDiscover({ auto: true })
       }
@@ -317,6 +410,7 @@ export function createReportCardWidget({
 
   async function doClose() {
     if (rec.busy) return
+    stopGrantPoll()
     rec.popOpen = false
     const prev = rec.state
     rec.state = { ...prev, status: 'closed' }
@@ -370,9 +464,32 @@ export function createReportCardWidget({
         if (res?.card_state && typeof res.card_state === 'object') {
           rec.state = { ...rec.state, ...res.card_state }
         }
+        if (activeDeviceGrant()) {
+          rec.grantStatus = 'pending'
+          rec.grantMessage = ''
+          rec.grantReason = res?.grant_reason || res?.device_grant?.reason || 'missing'
+          rec.grantPurpose = 'pr'
+        } else {
+          stopGrantPoll()
+          rec.grantStatus = res?.grant_note ? 'fallback' : ''
+          rec.grantMessage = res?.grant_note || ''
+        }
         render()
+        if (activeDeviceGrant()) scheduleGrantPoll(null, { force: true })
         rec.onStateChange?.({ cardId, state: rec.state, response: res })
         return
+      }
+      if (activeDeviceGrant() && res?.updated) {
+        rec.grantStatus = 'pending'
+        rec.grantMessage = ''
+        rec.grantReason = res?.grant_reason || res?.device_grant?.reason || 'missing'
+        rec.grantPurpose = 'reply'
+      } else {
+        stopGrantPoll()
+        rec.grantStatus = ''
+        rec.grantMessage = ''
+        rec.grantReason = ''
+        rec.grantPurpose = ''
       }
       rec.state = res?.card_state || {
         status: 'answered',
@@ -382,11 +499,13 @@ export function createReportCardWidget({
         pr_url: res?.pr_url || null,
         pr_number: res?.pr_number || null,
         updated: Boolean(res?.updated),
+        ...(res?.reply_result ? { reply: res.reply_result } : {}),
         repo: res?.repo,
         report_title: res?.report_title || rec.data?.report?.title || '',
         report_kind: res?.report_kind || rec.data?.report?.kind || '',
       }
       render()
+      if (activeDeviceGrant() && res?.updated) scheduleGrantPoll(null, { force: true })
       rec.onStateChange?.({ cardId, state: rec.state, response: res })
     } catch (err) {
       if (rec.destroyed) return
@@ -398,6 +517,199 @@ export function createReportCardWidget({
       rec.error = body?.error || err?.message || 'Could not reach the destination right now. Your draft is saved — try again.'
       render()
     }
+  }
+
+  async function doGrantStart({ purpose = 'pr', forceNew = false, reason = 'missing' } = {}) {
+    if (rec.destroyed || rec.busy || !rec.api || !rec.basePath) return
+    stopGrantPoll()
+    rec.busy = 'grant_start'
+    rec.error = ''
+    rec.discoverNote = ''
+    rec.grantMessage = ''
+    render()
+    try {
+      const res = await rec.api('POST', `${rec.basePath}/report`, {
+        action: 'grant_start',
+        purpose,
+        force_new: Boolean(forceNew),
+        reason,
+      })
+      if (rec.destroyed) return
+      rec.busy = ''
+      rec.data = { ...(rec.data || {}), ...res }
+      if (res?.state === 'sent' && purpose === 'pr') {
+        rec.grantStatus = ''
+        rec.grantMessage = ''
+        rec.grantReason = ''
+        rec.grantPurpose = ''
+        rec.state = res?.card_state || {
+          status: 'answered',
+          kind: 'report_sent',
+          issue_url: res?.pr_url || res?.issue_url,
+          issue_number: res?.pr_number || res?.issue_number,
+          pr_url: res?.pr_url || null,
+          pr_number: res?.pr_number || null,
+          repo: res?.repo,
+          report_title: res?.report_title || rec.data?.report?.title || '',
+          report_kind: 'pr',
+        }
+        render()
+        rec.onStateChange?.({ cardId, state: rec.state, response: res })
+        return
+      }
+      if (activeDeviceGrant()) {
+        rec.grantStatus = 'pending'
+        rec.grantReason = res?.grant_reason || res?.device_grant?.reason || reason || 'missing'
+        rec.grantPurpose = purpose
+        render()
+        scheduleGrantPoll(null, { force: true })
+        return
+      }
+      rec.grantStatus = res?.grant_note ? 'fallback' : ''
+      rec.grantMessage = res?.grant_note || ''
+      render()
+    } catch (err) {
+      if (rec.destroyed) return
+      rec.busy = ''
+      const body = err?.body && typeof err.body === 'object' ? err.body : null
+      rec.error = body?.error || err?.message || 'Could not start GitHub permission right now. You can still finish on GitHub below.'
+      render()
+    }
+  }
+
+  async function doGrantPoll() {
+    if (rec.destroyed || rec.grantPolling || !rec.api || !rec.basePath) return
+    const flow = activeDeviceGrant()
+    if (!flow) {
+      stopGrantPoll()
+      return
+    }
+    const mode = effectiveOutcome()
+    const isReply = flow.purpose === 'reply' || (mode === 'sent' && Boolean(rec.data?.updated || rec.state?.updated))
+    if (mode !== 'pushed' && !(mode === 'sent' && isReply)) {
+      stopGrantPoll()
+      return
+    }
+    rec.grantPolling = true
+    try {
+      const res = await rec.api('POST', `${rec.basePath}/report`, {
+        action: 'grant_poll',
+        flow_id: flow.flow_id,
+      })
+      if (rec.destroyed) return
+      rec.grantPolling = false
+      const gstat = String(res?.grant_status || '')
+      if (gstat === 'authorized' && res?.state === 'sent') {
+        stopGrantPoll()
+        rec.error = ''
+        rec.discoverNote = ''
+        rec.grantStatus = ''
+        rec.grantMessage = ''
+        rec.grantReason = ''
+        rec.grantPurpose = ''
+        rec.data = { ...(rec.data || {}), ...res, device_grant: null, grant_required: false }
+        rec.state = res?.card_state || {
+          status: 'answered',
+          kind: 'report_sent',
+          issue_url: res?.pr_url || res?.issue_url || rec.state?.issue_url,
+          issue_number: res?.pr_number || res?.issue_number || rec.state?.issue_number,
+          pr_url: res?.pr_url || rec.state?.pr_url || null,
+          pr_number: res?.pr_number || rec.state?.pr_number || null,
+          updated: Boolean(res?.updated || rec.state?.updated),
+          ...(res?.reply_result ? { reply: res.reply_result } : {}),
+          repo: res?.repo || rec.state?.repo,
+          report_title: res?.report_title || rec.data?.report?.title || rec.state?.report_title || '',
+          report_kind: 'pr',
+        }
+        render()
+        rec.onStateChange?.({ cardId, state: rec.state, response: res })
+        return
+      }
+      if (gstat === 'pending') {
+        const nextFlow = res?.device_grant || flow
+        rec.data = { ...(rec.data || {}), device_grant: nextFlow, grant_required: true }
+        rec.grantStatus = 'pending'
+        if (rec.grantMessage && rec.grantStatus === 'pending') {
+          rec.grantMessage = ''
+          render()
+        }
+        const waitSec = res?.wait_seconds || res?.interval || nextFlow?.interval || flow.interval || 5
+        scheduleGrantPoll(pollDelayMs(waitSec, 5), { force: true })
+        return
+      }
+      if (gstat === 'expired' || gstat === 'denied' || gstat === 'wrong_account' || gstat === 'missing') {
+        stopGrantPoll()
+        rec.data = { ...(rec.data || {}), ...res, device_grant: null, grant_required: false }
+        rec.grantStatus = gstat
+        rec.grantPurpose = isReply ? 'reply' : 'pr'
+        rec.grantMessage = res?.message || (
+          gstat === 'expired'
+            ? 'That one-time code expired. Get a new code, or finish on GitHub instead.'
+            : (gstat === 'denied'
+                ? 'Permission was cancelled on GitHub. Your change is still saved.'
+                : 'That code is no longer active. Get a new code, or finish on GitHub instead.')
+        )
+        render()
+        return
+      }
+      if (gstat === 'fallback') {
+        stopGrantPoll()
+        rec.data = { ...(rec.data || {}), ...res, device_grant: null, grant_required: false }
+        rec.grantStatus = 'fallback'
+        rec.grantPurpose = ''
+        rec.grantMessage = res?.grant_note || res?.message || ''
+        render()
+        return
+      }
+      // Transient or unexpected error: stop on terminal codes, else retry cleanly.
+      const ecode = String(res?.error_code || '')
+      if (ecode === 'incorrect_device_code' || ecode === 'incorrect_client_credentials' || ecode === 'unsupported_grant_type' || ecode === 'invalid_actor') {
+        stopGrantPoll()
+        rec.data = { ...(rec.data || {}), device_grant: null, grant_required: false }
+        rec.grantStatus = 'error'
+        rec.grantPurpose = isReply ? 'reply' : 'pr'
+        rec.grantMessage = res?.message || 'Could not complete GitHub permission. Get a new code or finish on GitHub.'
+        render()
+        return
+      }
+      rec.grantMessage = res?.message || 'Waiting to reach GitHub again…'
+      render()
+      scheduleGrantPoll(Math.max(pollDelayMs(flow.interval, 5), 5000), { force: true })
+    } catch {
+      if (rec.destroyed) return
+      rec.grantPolling = false
+      // Keep the flow active across transient blips / brief offline windows.
+      if (activeDeviceGrant()) {
+        scheduleGrantPoll(Math.max(pollDelayMs(flow.interval, 5), 5000), { force: true })
+      }
+    }
+  }
+
+  async function doGrantCancel() {
+    if (rec.destroyed || rec.busy || !rec.api || !rec.basePath) return
+    const flow = activeDeviceGrant()
+    stopGrantPoll()
+    rec.busy = 'grant_cancel'
+    rec.error = ''
+    render()
+    try {
+      await rec.api('POST', `${rec.basePath}/report`, {
+        action: 'grant_cancel',
+        ...(flow?.flow_id ? { flow_id: flow.flow_id } : {}),
+      })
+    } catch {
+      // Fall back to local dismissal even if the cancel POST failed; the code expires on its own.
+    }
+    if (rec.destroyed) return
+    rec.busy = ''
+    if (rec.data) {
+      rec.data = { ...rec.data, device_grant: null, grant_required: false, grant_reason: null }
+    }
+    rec.grantStatus = ''
+    rec.grantMessage = ''
+    rec.grantReason = ''
+    rec.grantPurpose = ''
+    render()
   }
 
   async function doDiscover({ auto = false } = {}) {
@@ -732,9 +1044,24 @@ export function createReportCardWidget({
       toggleBtn)
   }
 
+  function buildCodeBoxNode(flow) {
+    return h('div', { class: 'report-card-codebox', role: 'group', 'aria-label': 'One-time GitHub code' },
+      h('span', { class: 'report-card-codebox-label', text: 'Enter this code on GitHub' }),
+      h('div', { class: 'report-card-codebox-row' },
+        h('code', { class: 'report-card-code', 'data-user-code': flow.user_code, text: flow.user_code }),
+        h('button', {
+          class: 'report-card-code-copy',
+          type: 'button',
+          text: rec.copiedKey === 'code' ? 'Copied' : 'Copy code',
+          onclick: (e) => { e.stopPropagation(); copyText(flow.user_code, 'code') },
+        })))
+  }
+
   function render() {
     const mode = effectiveOutcome()
-    syncReturnWatch(mode === 'pushed')
+    const liveGrant = activeDeviceGrant()
+    syncReturnWatch(mode === 'pushed' || (mode === 'sent' && Boolean(liveGrant && liveGrant.purpose === 'reply')))
+    if (!liveGrant) stopGrantPoll()
     root.dataset.cardState = mode
     root.className = 'thread-card-wrap report-card-wrap'
 
@@ -766,6 +1093,7 @@ export function createReportCardWidget({
       const baseLabel = report?.base_label || ''
       const forkRepo = rec.data?.fork_repo || report?.fork_repo || ''
       const headBranch = rec.data?.head_branch || report?.head_branch || ''
+      const accountLogin = liveGrant?.account || report?.account || rec.data?.github_now_login || ''
       const compareUrl = safeGithubUrl(rec.data?.compare_url || '')
       const compareFits = rec.data?.compare_fits !== false
       const rTitle = report?.title || rec.data?.report_title || title || 'Offer to Loam’s makers'
@@ -785,6 +1113,192 @@ export function createReportCardWidget({
           }, h('span', { 'aria-hidden': 'true', text: '×' }))
         : null
       const outTag = h('span', { class: 'thread-card-out is-static' }, arrowSvg(), h('span', { text: 'Leaves Loam' }))
+      const terminalGrant = !liveGrant
+        && rec.grantPurpose !== 'reply'
+        && (rec.grantStatus === 'expired' || rec.grantStatus === 'denied' || rec.grantStatus === 'wrong_account' || rec.grantStatus === 'missing' || rec.grantStatus === 'error')
+      const showGrant = Boolean(liveGrant && liveGrant.purpose !== 'reply') || terminalGrant
+
+      const sharedDetailsNodes = [
+        rec.sentExpanded && bodyText
+          ? h('div', { class: 'report-card-preview is-sent-preview' },
+              h('div', { class: 'report-card-preview-bar' },
+                h('span', { class: 'report-card-preview-label', text: 'What it says' }),
+                h('button', {
+                  class: 'report-card-copy',
+                  type: 'button',
+                  text: rec.copiedKey === 'body' ? 'Copied' : 'Copy',
+                  onclick: (e) => { e.stopPropagation(); copyText(bodyText, 'body') },
+                })),
+              renderMarkdownNode(bodyText, true))
+          : null,
+        rec.sentExpanded && diffText
+          ? buildChangesBox({
+              diffText,
+              files,
+              commits: Array.isArray(report?.commits) ? report.commits : [],
+              reportTitle: rTitle,
+              expanded: true,
+              collapsible: false,
+              isSent: true,
+            })
+          : null,
+        rec.sentExpanded
+          ? buildPrDetailsNode({
+              repoName,
+              baseBranch,
+              baseLabel,
+              forkRepo,
+              headBranch,
+              signoffLine,
+              signoffNote: report?.signoff_note,
+              agreementLine: report?.agreement || '',
+              agreementVersion: report?.agreement_version || (report?.agreement ? (rec.data?.agreement_version || '1.0') : ''),
+              agreementUrl: report?.agreement_url || rec.data?.agreement_url || '',
+              agreementNote: report?.agreement_note || '',
+              standalone: true,
+            })
+          : null,
+      ]
+      const detailsBtn = (bodyText || diffText || signoffLine)
+        ? h('button', {
+            class: 'report-card-toggle',
+            type: 'button',
+            'aria-expanded': String(rec.sentExpanded),
+            text: rec.sentExpanded ? 'Hide details' : 'Details',
+            onclick: (e) => {
+              e.stopPropagation()
+              rec.sentExpanded = !rec.sentExpanded
+              render()
+            },
+          })
+        : null
+
+      if (showGrant) {
+        const gReason = rec.grantReason || liveGrant?.reason || rec.data?.grant_reason || 'missing'
+        const isRenewal = gReason === 'expired' || gReason === 'revoked'
+        const statusLabel = isRenewal ? 'Allow again on GitHub' : 'Allow once on GitHub'
+        const acctParts = accountLogin
+          ? [' in your name (', h('strong', { text: `@${accountLogin}` }), ')']
+          : [' in your name']
+        const scopeCopy = isRenewal
+          ? h('p', { class: 'report-card-hint is-pushed-hint' },
+              'Your earlier GitHub permission expired or was removed — your change is already saved. Allow Loam to open pull requests to Loam',
+              ...acctParts,
+              '; nothing else.')
+          : h('p', { class: 'report-card-hint is-pushed-hint' },
+              'Your change is ready. Allow Loam once to open pull requests to Loam',
+              ...acctParts,
+              '; nothing else. After this, Send opens them directly.')
+        const isAlertMsg = rec.grantStatus === 'wrong_account' || rec.grantStatus === 'error'
+        const grantActions = []
+        if (liveGrant) {
+          grantActions.push(
+            h('a', {
+              class: 'report-card-btn primary',
+              href: liveGrant.verification_uri,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              onclick: () => { rec.awaitingReturn = true },
+            }, h('span', { text: 'Open GitHub to allow' }), arrowSvg()),
+          )
+          grantActions.push(
+            h('button', {
+              class: 'report-card-btn',
+              type: 'button',
+              disabled: Boolean(rec.busy),
+              text: rec.busy === 'grant_cancel' ? 'Cancelling…' : 'Cancel',
+              onclick: (e) => { e.stopPropagation(); doGrantCancel() },
+            }),
+          )
+        } else {
+          grantActions.push(
+            h('button', {
+              class: 'report-card-btn primary',
+              type: 'button',
+              disabled: Boolean(rec.busy),
+              text: rec.busy === 'grant_start' ? 'Getting code…' : 'Get a new code',
+              onclick: (e) => { e.stopPropagation(); doGrantStart({ purpose: 'pr', forceNew: true, reason: gReason }) },
+            }),
+          )
+          if (compareUrl) {
+            grantActions.push(
+              h('a', {
+                class: 'report-card-btn',
+                href: compareUrl,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                onclick: () => {
+                  rec.awaitingReturn = true
+                  rec.lastAutoCheckAt = 0
+                },
+              }, h('span', { text: 'Finish on GitHub' }), arrowSvg()),
+            )
+          }
+        }
+        const footerItems = []
+        if (liveGrant && compareUrl) {
+          footerItems.push(
+            h('a', {
+              class: 'report-card-toggle report-card-fallback-link',
+              href: compareUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              onclick: () => {
+                rec.awaitingReturn = true
+                rec.lastAutoCheckAt = 0
+              },
+            }, h('span', { text: 'Open on GitHub instead' }), arrowSvg()),
+          )
+        }
+        if (!compareFits && bodyText) {
+          footerItems.push(
+            h('button', {
+              class: 'report-card-toggle',
+              type: 'button',
+              text: rec.copiedKey === 'body' ? 'Copied' : 'Copy what it says',
+              onclick: (e) => { e.stopPropagation(); copyText(bodyText, 'body') },
+            }),
+          )
+        }
+        if (detailsBtn) footerItems.push(detailsBtn)
+
+        root.dataset.grantState = liveGrant ? 'pending' : (rec.grantStatus || 'ended')
+        const card = h('section', {
+          class: 'thread-card report-card is-pushed is-grant',
+          role: 'status',
+          'aria-label': `${statusLabel}: ${rTitle}`,
+        },
+          h('div', { class: 'thread-card-head' },
+            h('div', { class: 'thread-card-head-left' }, metaNode, outTag),
+            closeBtn),
+          h('div', { class: 'report-card-sent-inner flush-top' },
+            h('div', { class: 'report-card-status' },
+              h('span', { class: 'report-card-badge is-step', 'aria-hidden': 'true' }, keySvg()),
+              h('span', { class: 'report-card-status-text', text: statusLabel })),
+            h('h3', { class: 'report-card-title is-settled', text: rTitle }),
+            scopeCopy,
+            liveGrant ? buildCodeBoxNode(liveGrant) : null,
+            rec.error
+              ? h('div', { class: 'report-card-error', role: 'alert', 'data-error-handoff': 'skip', text: rec.error })
+              : null,
+            rec.grantMessage
+              ? (isAlertMsg
+                  ? h('div', { class: 'report-card-error', role: 'alert', 'data-error-handoff': 'skip', text: rec.grantMessage })
+                  : h('p', { class: 'report-card-hint is-discover-note', text: rec.grantMessage }))
+              : null,
+            h('div', { class: 'report-card-actions' }, ...grantActions),
+            liveGrant
+              ? h('p', { class: 'report-card-waiting' },
+                  h('span', { class: 'reply-visual-dot', 'aria-hidden': 'true' }),
+                  h('span', { text: 'Waiting for GitHub… This card finishes on its own once you approve.' }))
+              : null,
+            footerItems.length ? h('div', { class: 'report-card-issue-row' }, ...footerItems) : null,
+            ...sharedDetailsNodes))
+        root.replaceChildren(card)
+        return
+      }
+
+      delete root.dataset.grantState
       const pushedActions = []
       if (compareUrl) {
         pushedActions.push(
@@ -810,6 +1324,8 @@ export function createReportCardWidget({
           }),
         )
       }
+      const fallbackNote = rec.data?.grant_note || (rec.grantStatus === 'fallback' ? rec.grantMessage : '')
+      const canOfferGrant = Boolean(rec.data?.pr_app_configured) && rec.grantStatus !== 'fallback'
       const card = h('section', {
         class: 'thread-card report-card is-pushed',
         role: 'status',
@@ -825,9 +1341,9 @@ export function createReportCardWidget({
           h('h3', { class: 'report-card-title is-settled', text: rTitle }),
           h('p', {
             class: 'report-card-hint is-pushed-hint',
-            text: compareFits
+            text: fallbackNote || (compareFits
               ? 'GitHub asks you to press a button there. Loam takes it from here.'
-              : 'GitHub asks you to press a button there. Copy what it says below to paste it in — Loam takes it from here.',
+              : 'GitHub asks you to press a button there. Copy what it says below to paste it in — Loam takes it from here.'),
           }),
           rec.error
             ? h('div', { class: 'report-card-error', role: 'alert', 'data-error-handoff': 'skip', text: rec.error })
@@ -844,61 +1360,25 @@ export function createReportCardWidget({
               text: rec.busy === 'discover' ? 'Checking GitHub…' : 'Already pressed it? Check now',
               onclick: (e) => { e.stopPropagation(); doDiscover({ auto: false }) },
             }),
-            (bodyText || diffText || signoffLine)
+            canOfferGrant
               ? h('button', {
-                  class: 'report-card-toggle',
+                  class: 'report-card-toggle report-card-grant-offer',
                   type: 'button',
-                  'aria-expanded': String(rec.sentExpanded),
-                  text: rec.sentExpanded ? 'Hide details' : 'Details',
+                  disabled: Boolean(rec.busy),
+                  text: rec.busy === 'grant_start' ? 'Getting code…' : 'Allow once to open automatically',
                   onclick: (e) => {
                     e.stopPropagation()
-                    rec.sentExpanded = !rec.sentExpanded
-                    render()
+                    doGrantStart({ purpose: 'pr', reason: rec.data?.grant_expired ? 'expired' : 'missing' })
                   },
                 })
-              : null),
-          rec.sentExpanded && bodyText
-            ? h('div', { class: 'report-card-preview is-sent-preview' },
-                h('div', { class: 'report-card-preview-bar' },
-                  h('span', { class: 'report-card-preview-label', text: 'What it says' }),
-                  h('button', {
-                    class: 'report-card-copy',
-                    type: 'button',
-                    text: rec.copiedKey === 'body' ? 'Copied' : 'Copy',
-                    onclick: (e) => { e.stopPropagation(); copyText(bodyText, 'body') },
-                  })),
-                renderMarkdownNode(bodyText, true))
-            : null,
-          rec.sentExpanded && diffText
-            ? buildChangesBox({
-                diffText,
-                files,
-                commits: Array.isArray(report?.commits) ? report.commits : [],
-                reportTitle: rTitle,
-                expanded: true,
-                collapsible: false,
-                isSent: true,
-              })
-            : null,
-          rec.sentExpanded
-            ? buildPrDetailsNode({
-                repoName,
-                baseBranch,
-                baseLabel,
-                forkRepo,
-                headBranch,
-                signoffLine,
-                signoffNote: report?.signoff_note,
-                agreementLine: report?.agreement || '',
-                agreementVersion: report?.agreement_version || (report?.agreement ? (rec.data?.agreement_version || '1.0') : ''),
-                agreementUrl: report?.agreement_url || rec.data?.agreement_url || '',
-                agreementNote: report?.agreement_note || '',
-                standalone: true,
-              })
-            : null))
+              : null,
+            detailsBtn),
+          ...sharedDetailsNodes))
       root.replaceChildren(card)
       return
     }
+
+    delete root.dataset.grantState
 
     if (mode === 'sent') {
       const report = rec.data?.report || null
@@ -955,16 +1435,91 @@ export function createReportCardWidget({
                   },
                 })
               : null),
+          replyRes?.state === 'posted'
+            ? (() => {
+                const replyUrl = safeGithubUrl(replyRes.url || '')
+                return h('p', { class: 'report-card-followup is-reply-posted' },
+                  replyUrl
+                    ? h('a', {
+                        class: 'report-card-toggle report-card-fallback-link',
+                        href: replyUrl,
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                      }, h('span', { text: 'Reply posted on GitHub' }), arrowSvg())
+                    : 'Reply posted on GitHub.')
+              })()
+            : null,
+          replyRes?.state === 'manual' && ((liveGrant && liveGrant.purpose === 'reply') || (rec.grantPurpose === 'reply' && rec.grantStatus && rec.grantStatus !== 'pending'))
+            ? (() => {
+                const acct = liveGrant?.account || report?.account || ''
+                const gReason = rec.grantReason || liveGrant?.reason || replyRes?.grant_reason || 'missing'
+                const isAlert = rec.grantStatus === 'wrong_account' || rec.grantStatus === 'error'
+                return h('div', { class: 'report-card-grant-inline' },
+                  h('p', { class: 'report-card-grant-inline-copy' },
+                    'Your updated change is on GitHub. Allow Loam once to post your reply in your name',
+                    ...(acct ? [' (', h('strong', { text: `@${acct}` }), ')'] : []),
+                    '; nothing else — or copy it below.'),
+                  liveGrant ? buildCodeBoxNode(liveGrant) : null,
+                  rec.grantMessage
+                    ? (isAlert
+                        ? h('div', { class: 'report-card-error', role: 'alert', 'data-error-handoff': 'skip', text: rec.grantMessage })
+                        : h('p', { class: 'report-card-hint is-discover-note', text: rec.grantMessage }))
+                    : null,
+                  h('div', { class: 'report-card-actions' },
+                    liveGrant
+                      ? h('a', {
+                          class: 'report-card-btn primary',
+                          href: liveGrant.verification_uri,
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                          onclick: () => { rec.awaitingReturn = true },
+                        }, h('span', { text: 'Open GitHub to allow' }), arrowSvg())
+                      : h('button', {
+                          class: 'report-card-btn primary',
+                          type: 'button',
+                          disabled: Boolean(rec.busy),
+                          text: rec.busy === 'grant_start' ? 'Getting code…' : 'Get a new code',
+                          onclick: (e) => { e.stopPropagation(); doGrantStart({ purpose: 'reply', forceNew: true, reason: gReason }) },
+                        }),
+                    liveGrant
+                      ? h('button', {
+                          class: 'report-card-btn',
+                          type: 'button',
+                          disabled: Boolean(rec.busy),
+                          text: rec.busy === 'grant_cancel' ? 'Cancelling…' : 'Cancel',
+                          onclick: (e) => { e.stopPropagation(); doGrantCancel() },
+                        })
+                      : null),
+                  liveGrant
+                    ? h('p', { class: 'report-card-waiting' },
+                        h('span', { class: 'reply-visual-dot', 'aria-hidden': 'true' }),
+                        h('span', { text: 'Waiting for GitHub… Your reply posts automatically once you approve.' }))
+                    : null)
+              })()
+            : null,
           replyRes?.state === 'manual' && replyRes.text
             ? h('div', { class: 'report-card-preview is-sent-preview' },
                 h('div', { class: 'report-card-preview-bar' },
                   h('span', { class: 'report-card-preview-label', text: 'Reply to paste on GitHub' }),
-                  h('button', {
-                    class: 'report-card-copy',
-                    type: 'button',
-                    text: rec.copiedKey === 'reply' ? 'Copied' : 'Copy reply',
-                    onclick: (e) => { e.stopPropagation(); copyText(replyRes.text, 'reply') },
-                  })),
+                  h('div', { class: 'report-card-preview-bar-actions' },
+                    !liveGrant && rec.data?.pr_app_configured && replyRes.needs_grant
+                      ? h('button', {
+                          class: 'report-card-copy',
+                          type: 'button',
+                          disabled: Boolean(rec.busy),
+                          text: rec.busy === 'grant_start' ? 'Getting code…' : 'Allow once to post',
+                          onclick: (e) => {
+                            e.stopPropagation()
+                            doGrantStart({ purpose: 'reply', reason: replyRes.grant_reason || 'missing' })
+                          },
+                        })
+                      : null,
+                    h('button', {
+                      class: 'report-card-copy',
+                      type: 'button',
+                      text: rec.copiedKey === 'reply' ? 'Copied' : 'Copy reply',
+                      onclick: (e) => { e.stopPropagation(); copyText(replyRes.text, 'reply') },
+                    }))),
                 renderMarkdownNode(replyRes.text, true))
             : null,
           rec.sentExpanded && bodyText
@@ -1611,14 +2166,27 @@ export function createReportCardWidget({
         const merged = nextState ? { ...nextState } : { status: 'open' }
         rec.state = merged
         if (merged.status === 'answered' && merged.kind === 'report_sent' && rec.data) {
+          const replyPosted = merged.reply?.state === 'posted'
+          const keepReplyFlow = Boolean(merged.updated && rec.data.device_grant?.purpose === 'reply' && !replyPosted)
+          if (!keepReplyFlow) {
+            stopGrantPoll()
+            rec.grantStatus = ''
+            rec.grantMessage = ''
+          }
           rec.data = {
             ...rec.data,
             state: 'sent',
             issue_url: merged.issue_url || rec.data.issue_url,
             issue_number: merged.issue_number || rec.data.issue_number,
+            pr_url: merged.pr_url || rec.data.pr_url,
+            pr_number: merged.pr_number || rec.data.pr_number,
+            updated: merged.updated !== undefined ? Boolean(merged.updated) : rec.data.updated,
+            ...(merged.reply ? { reply_result: merged.reply } : {}),
+            ...(!keepReplyFlow ? { device_grant: null, grant_required: false } : {}),
             repo: merged.repo || rec.data.repo,
           }
         } else if (merged.status === 'answered' && merged.kind === 'report_declined' && rec.data) {
+          stopGrantPoll()
           rec.data = { ...rec.data, state: 'declined', topic: merged.topic || rec.data.topic }
         }
       }
@@ -1629,6 +2197,7 @@ export function createReportCardWidget({
     },
     destroy() {
       rec.destroyed = true
+      stopGrantPoll()
       syncReturnWatch(false)
       clearTimeout(rec.copyTimer)
       clearTimeout(rec.retryTimer)

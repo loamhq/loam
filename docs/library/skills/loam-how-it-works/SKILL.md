@@ -573,12 +573,21 @@ opening `CLA.md` inline, and **Details** showing the repository, copy/branch,
 exact `Signed-off-by:` and `Contributor-agreement: CLA-1.0` lines, `CLA 1.0`,
 `DCO 1.1`, and `AGPL-3.0-only`, added only when the owner taps **Send** — an
 agent never agrees for a person; fast-forward updates use `Updates #N` through
-a fresh card). Where GitHub does not allow a personal GitHub App to
-call `POST /pulls` on `loamhq/loam`, the signed-off branch is pushed to the
-owner's fork and the card shows **One more step on GitHub** (**Finish on
-GitHub**), then finds the opened pull request automatically when the owner
-returns to Loam and switches to **Sent to Loam's makers** (**See it on
-GitHub**). Without GitHub connected, the card
+a fresh card). Forking and pushing use the owner's personal GitHub App; opening
+the pull request (and posting optional `--reply` comments on `Updates #N`) runs
+under the owner's own GitHub account (never a bot's) via a covering org app or
+a one-time GitHub Device Flow user-to-server grant
+(`feedback.pr_app_client_id`, holding no client secret on the install, tokens
+stored in `<state>/github/integration.json` mode `0600` and auto-refreshed).
+The first time (or if that permission expires or is revoked), the card saves
+the pushed branch and shows **Allow once on GitHub** (a short code for
+`github.com/login/device`), then opens the pull request automatically and turns
+into **Sent to Loam's makers** (**See it on GitHub**); subsequent sends skip
+the code step. Whenever direct opening is unavailable (unconfigured, cancelled,
+offline, or HTTP 403/404), the signed-off branch stays on the owner's fork and
+the card falls back to **One more step on GitHub** (**Finish on GitHub**),
+discovering the opened pull request automatically when the owner returns to
+Loam. Without GitHub connected, the card
 offers **Connect GitHub** and `loam report bug --patch` via the relay still
 works (`loam-filing-a-bug-or-feature`).
 

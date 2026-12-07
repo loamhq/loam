@@ -178,25 +178,61 @@ async function startHarness() {
   const state = {
     mode: 'light',
     theme: 'latte',
-    cardMode: 'open', // 'open' | 'no-github' | 'pushed' | 'sent' | 'declined'
+    cardMode: 'open', // 'open' | 'no-github' | 'pushed' | 'grant' | 'grant-renew' | 'sent' | 'declined'
     prNumber: null,
     prUrl: null,
     compareUrl: null,
     cardStates: {},
     discoverReady: false,
     branchMoved: false,
+    prAppConfigured: false,
+    sendStartsGrant: false,
+    deviceGrant: null,
+    grantReason: null,
+    grantPollQueue: [],
+    grantPollCount: 0,
+    grantSeq: 0,
+  }
+
+  function makeGrant({ reason = 'missing', purpose = 'pr', interval = 1 } = {}) {
+    state.grantSeq += 1
+    return {
+      flow_id: `flow-${state.grantSeq}`,
+      user_code: reason === 'revoked' ? 'RENEW-4K9' : 'WDJB-MJHT',
+      verification_uri: 'https://github.com/login/device',
+      expires_at: '2026-12-07T12:15:00Z',
+      expires_in: 900,
+      interval,
+      account: SAMPLE_LOGIN,
+      repo: 'loamhq/loam',
+      purpose,
+      reason,
+    }
   }
 
   function reset(nextMode = 'open') {
     state.cardMode = nextMode
     state.discoverReady = false
     state.branchMoved = false
+    state.prAppConfigured = nextMode === 'grant' || nextMode === 'grant-renew'
+    state.sendStartsGrant = false
+    state.deviceGrant = null
+    state.grantReason = null
+    state.grantPollQueue = []
+    state.grantPollCount = 0
     const rep = makeFixturePr(reportId, { topic, connected: nextMode !== 'no-github' })
-    if (nextMode === 'pushed') {
+    if (nextMode === 'pushed' || nextMode === 'grant' || nextMode === 'grant-renew') {
       state.prNumber = null
       state.prUrl = null
       state.compareUrl = `https://github.com/loamhq/loam/compare/main...${SAMPLE_LOGIN}:flush-trailing-reply-buffer?expand=1&title=${encodeURIComponent(rep.title)}`
       state.cardStates = {}
+      if (nextMode === 'grant') {
+        state.grantReason = 'missing'
+        state.deviceGrant = makeGrant({ reason: 'missing', interval: 60 })
+      } else if (nextMode === 'grant-renew') {
+        state.grantReason = 'revoked'
+        state.deviceGrant = makeGrant({ reason: 'revoked', interval: 60 })
+      }
     } else if (nextMode === 'sent') {
       state.prNumber = 42
       state.prUrl = 'https://github.com/loamhq/loam/pull/42'
@@ -243,7 +279,9 @@ async function startHarness() {
   function payload() {
     const connected = state.cardMode !== 'no-github'
     const rep = makeFixturePr(reportId, { topic, connected })
-    const stName = state.cardMode === 'no-github' ? 'open' : state.cardMode
+    const stName = state.cardMode === 'no-github'
+      ? 'open'
+      : ((state.cardMode === 'grant' || state.cardMode === 'grant-renew') ? 'pushed' : state.cardMode)
     return {
       ok: true,
       card_id: 'm2:0',
@@ -260,6 +298,12 @@ async function startHarness() {
       head_sha: rep.head_sha,
       compare_url: state.compareUrl,
       compare_fits: true,
+      pr_app_configured: state.prAppConfigured,
+      has_upstream_grant: false,
+      grant_expired: false,
+      grant_required: Boolean(state.deviceGrant),
+      grant_reason: state.deviceGrant ? state.grantReason : null,
+      device_grant: state.deviceGrant,
       outside_host: 'github.com',
       repo: 'loamhq/loam',
       report_title: rep.title,
@@ -346,8 +390,63 @@ async function startHarness() {
       if (req.method === 'POST') {
         const body = await readJson(req)
         if (body.action === 'send') {
+          const wantGrant = state.sendStartsGrant
+          const queue = [...state.grantPollQueue]
+          const reason = state.grantReason || 'missing'
           reset('pushed')
+          if (wantGrant) {
+            state.prAppConfigured = true
+            state.grantReason = reason
+            state.deviceGrant = makeGrant({ reason, interval: 0.3 })
+            state.grantPollQueue = queue
+          }
           return jsonRes(res, 200, payload())
+        }
+        if (body.action === 'grant_start') {
+          state.prAppConfigured = true
+          state.grantReason = body.reason || 'missing'
+          state.deviceGrant = makeGrant({ reason: state.grantReason, purpose: body.purpose || 'pr', interval: 0.3 })
+          return jsonRes(res, 200, { ...payload(), grant_status: 'pending' })
+        }
+        if (body.action === 'grant_cancel') {
+          state.deviceGrant = null
+          state.grantReason = null
+          return jsonRes(res, 200, { ...payload(), cancelled: true, grant_status: 'cancelled' })
+        }
+        if (body.action === 'grant_poll') {
+          state.grantPollCount += 1
+          const nxt = state.grantPollQueue.length ? state.grantPollQueue.shift() : 'pending'
+          if (nxt === 'authorized') {
+            const polls = state.grantPollCount
+            reset('sent')
+            state.grantPollCount = polls
+            state.prAppConfigured = true
+            return jsonRes(res, 200, { ...payload(), grant_status: 'authorized', author: SAMPLE_LOGIN })
+          }
+          if (nxt === 'expired') {
+            state.deviceGrant = null
+            return jsonRes(res, 200, {
+              ...payload(),
+              grant_status: 'expired',
+              message: 'That one-time code expired. Get a new code, or finish on GitHub instead.',
+            })
+          }
+          if (nxt === 'wrong_account') {
+            state.deviceGrant = null
+            return jsonRes(res, 200, {
+              ...payload(),
+              grant_status: 'wrong_account',
+              got_login: 'bob-other',
+              expected_login: SAMPLE_LOGIN,
+              message: `You approved on GitHub as @bob-other, but this offer is under @${SAMPLE_LOGIN}. Sign in as @${SAMPLE_LOGIN} on GitHub and get a new code.`,
+            })
+          }
+          return jsonRes(res, 200, {
+            ...payload(),
+            grant_status: 'pending',
+            interval: state.deviceGrant?.interval || 0.3,
+            wait_seconds: state.deviceGrant?.interval || 0.3,
+          })
         }
         if (body.action === 'discover') {
           if (!state.discoverReady) {
@@ -655,9 +754,70 @@ try {
     await context.close()
   }
 
+  // 2b. Interactive Device Flow one-time grant: Send -> Allow once on GitHub
+  //     (code box, plain scope wording, Copy code, touch targets >= 44px,
+  //     quiet compare fallback) -> auto-poll pending -> auto-poll authorized
+  //     -> transitions automatically to Sent to Loam's makers!
+  h.reset('open')
+  h.state.prAppConfigured = true
+  h.state.sendStartsGrant = true
+  h.state.grantPollQueue = ['pending', 'pending', 'pending']
+  {
+    const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 390, height: 844, mode: 'light' })
+    await page.click('.report-card-btn.primary')
+    await page.waitForSelector('.report-card.is-grant')
+    const grantText = await page.locator('.report-card.is-grant').textContent()
+    assert.ok(grantText.includes('Allow once on GitHub'), grantText)
+    assert.ok(grantText.includes('open pull requests to Loam'), grantText)
+    assert.ok(grantText.includes('nothing else'), grantText)
+    assert.ok(grantText.includes(`@${SAMPLE_LOGIN}`), grantText)
+    assert.equal(await page.locator('.report-card-code').textContent(), 'WDJB-MJHT')
+    const allowHref = await page.locator('.report-card.is-grant a.report-card-btn.primary').getAttribute('href')
+    assert.equal(allowHref, 'https://github.com/login/device')
+    const fallbackHref = await page.locator('.report-card-fallback-link').getAttribute('href')
+    assert.ok(fallbackHref?.includes('/compare/main...'), fallbackHref)
+    const copyRect = await page.locator('.report-card-code-copy').boundingBox()
+    assert.ok(copyRect && copyRect.height >= 43.5, `Copy code touch target < 44px: ${JSON.stringify(copyRect)}`)
+    const allowRect = await page.locator('.report-card.is-grant a.report-card-btn.primary').boundingBox()
+    assert.ok(allowRect && allowRect.height >= 43.5, `Allow button touch target < 44px: ${JSON.stringify(allowRect)}`)
+    await checkNoOverflow(page, 'grant-interactive-390-light')
+    // Now simulate the owner approving on GitHub -> card finishes automatically with zero extra click!
+    h.state.grantPollQueue = ['pending', 'authorized']
+    await page.waitForSelector('.report-card.is-sent', { timeout: 6000 })
+    assert.ok(h.state.grantPollCount >= 2, `expected >= 2 automatic polls, got ${h.state.grantPollCount}`)
+    assert.equal(await page.locator('.report-card-issue-link').getAttribute('href'), 'https://github.com/loamhq/loam/pull/42')
+    await context.close()
+  }
+
+  // 2c. Expired code -> Get a new code, wrong account alert, and Cancel -> compare fallback
+  h.reset('open')
+  h.state.prAppConfigured = true
+  h.state.sendStartsGrant = true
+  h.state.grantPollQueue = ['expired']
+  {
+    const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 390, height: 844, mode: 'light' })
+    await page.click('.report-card-btn.primary')
+    await page.waitForFunction(() => document.querySelector('.report-card.is-grant')?.textContent?.includes('Get a new code'), { timeout: 6000 })
+    h.state.grantPollQueue = ['wrong_account']
+    await page.click('.report-card.is-grant .report-card-btn.primary')
+    await page.waitForFunction(() => document.querySelector('.report-card-error')?.textContent?.includes('@bob-other'), { timeout: 6000 })
+    // Get a new code again (stays pending), then Cancel -> falls back cleanly to compare page
+    h.state.grantPollQueue = ['pending', 'pending', 'pending', 'pending']
+    await page.click('.report-card.is-grant .report-card-btn.primary')
+    await page.waitForSelector('.report-card-code')
+    await page.click('.report-card.is-grant button.report-card-btn:not(.primary)')
+    await page.waitForSelector('.report-card.is-pushed:not(.is-grant)')
+    const afterCancel = await page.locator('.report-card.is-pushed').textContent()
+    assert.ok(afterCancel.includes('One more step on GitHub'), afterCancel)
+    assert.ok(afterCancel.includes('Allow once to open automatically'), afterCancel)
+    await context.close()
+  }
+
   // 3. Matrix & screenshots: phone (390x844) & desktop (1440x900), light & dark, plus ready with Details open
   const cases = [
     ['pr-open', 'open'],
+    ['pr-grant', 'grant'],
+    ['pr-grant-renew', 'grant-renew'],
     ['pr-pushed', 'pushed'],
     ['pr-sent', 'sent'],
     ['pr-no-github', 'no-github'],
@@ -806,7 +966,7 @@ try {
       }
     }
   }
-  console.log(`PASS  pr-card browser flow & 24-view matrix (390/1440, light/dark, open/open-agreement/open-details/pushed/sent/no-github)${EVIDENCE_DIR ? ` -> ${EVIDENCE_DIR}` : ''}`)
+  console.log(`PASS  pr-card browser flow & 32-view matrix (390/1440, light/dark, open/open-agreement/open-details/grant/grant-renew/pushed/sent/no-github)${EVIDENCE_DIR ? ` -> ${EVIDENCE_DIR}` : ''}`)
 } finally {
   await browser.close()
   await h.close()

@@ -56,6 +56,7 @@ place on a particular machine. Added 2026-11-14 (first release, job L1).
 | `feedback.repo` | the repository whose new-issue page `loam report` links a bug, a feature request or an idea to (lib/loam_feedback.py) | absent: `loamhq/loam` |
 | `feedback.relay` | full HTTPS intake URL for one-tap account-free report sending (`lib/loam_report_delivery.py`); set to `""` to disable direct relay sending and use GitHub links only | absent: the makers' report relay (`https://report.<BASE_DOMAIN>/v1/reports`, derived from `lib/loam_install.py`) when `feedback.repo` is `loamhq/loam` (else off) |
 | `feedback.maker` | boolean; when `true`, marks a maintainer's own install so unsolicited engineer fix-report drafts and persona `loam report offer` checks (outside `market:*`) stay quiet while explicit owner-requested reports still work (`lib/loam_feedback.py`) | absent: `false` |
+| `feedback.pr_app_client_id` | public GitHub App client ID (never a secret) for one-time Device Flow user authorization so `loam report pr` opens pull requests and posts `--update N --reply` comments directly in the owner's own GitHub name; set to `""` to disable Device Flow and always use the prefilled compare-page link (`lib/loam_pr_contribution.py`) | absent: `DEFAULT_PR_APP_CLIENT_ID` when `feedback.repo` is `loamhq/loam` (else off) |
 | `keys.providers` | provider definitions for this host’s plugins, including optional key checks and named projects (docs/plugins.md, “Keys”) | empty |
 | `marketplace.list`, `marketplace.repo` | the marketplace's list (an https URL; `""` turns the section off) and the repository a listing is asked for in (docs/plugins.md, "The marketplace") | absent: `loamhq/marketplace`'s `list.json` on `main` |
 | `edge.*` | an install's name on the web: its domain, address, the app at the domain itself, the records it serves, how DNS is asked, local certificates for a rehearsal, the DNS gate, and `own_domain` when the domain is the owner's own rather than a hosted name under Loam's domain (first release L12; 0.2.8; docs/install.md) | absent: the deploy layer reads `deploy/loam.toml` and serves every record, as the first install always has |
@@ -208,6 +209,16 @@ skipping unsolicited report offers, error handoffs omit the report suggestion,
 and `loam report offer` returns “Maker's install. Stay quiet…” for non-`market:`
 topics. Explicit `loam report` drafts/cards requested by the owner and `market:*`
 offers keep working as normal.
+
+`feedback.pr_app_client_id` sets the public client ID of a public GitHub App
+(with Device Flow enabled and `pull_requests: write` on `feedback.repo`) used
+to request a one-time user-to-server token in the owner's own GitHub name. No
+client secret is ever stored on an install; the owner's device-flow token and
+refresh token live in `<state>/github/integration.json` (`0600`) under
+`user_grants` and refresh via `client_id` alone (as GitHub permits for tokens
+minted with Device Flow). Set `feedback.pr_app_client_id = ""` to force the
+prefilled compare-page fallback. Custom `feedback.repo` forks stay on the
+compare-page fallback unless they configure their own `feedback.pr_app_client_id`.
 
 On the maintainers’ install, `bin/report-relay` binds only to 127.0.0.1
 and prints its URL. It dry-runs issue creation by default.

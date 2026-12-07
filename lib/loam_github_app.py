@@ -95,6 +95,17 @@ USER_REFRESH_MARGIN_S = 3600  # refresh the user token within an hour of expiry
 REFRESH_WARN_DAYS = 14        # the nightly check's warning window
 PROVE_TRIES, PROVE_WAIT_S = 3, 2.0  # a new repo's token, before it counts as covered
 JWT_LIFETIME_S = 540          # GitHub's ceiling is ten minutes
+DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
+DEVICE_FLOW_MAX = 20          # cap pending device-flow records in integration.json
+_TERMINAL_REFRESH_ERRORS = frozenset({
+    "bad_refresh_token",
+    "invalid_grant",
+    "expired_token",
+    "token_expired",
+    "access_denied",
+    "unauthorized_client",
+    "incorrect_client_credentials",
+})
 
 
 class IntegrationError(Exception):
@@ -103,6 +114,14 @@ class IntegrationError(Exception):
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
         self.status = status
+
+
+class GrantError(IntegrationError):
+    """Structured failure for a GitHub App Device Flow user-to-server grant."""
+
+    def __init__(self, message: str, *, reason: str = "missing", status: int = 409) -> None:
+        super().__init__(message, status=status)
+        self.reason = reason
 
 
 # ---------------------------------------------------------------------------
@@ -1558,7 +1577,8 @@ def forget_account(login: str) -> dict:
                      "revoke_url": None, "delete_app_url": None}
         else:
             forgot += row["also"]
-            for key in ("app", "installation", "added_installations", "user"):
+            for key in ("app", "installation", "added_installations", "user",
+                        "user_grants", "device_flows"):
                 data.pop(key, None)
             data["health"] = {}
             pages = {"uninstall_url": f"{WEB}/settings/installations",
@@ -1632,4 +1652,567 @@ def daily_check(today: str | None = None) -> list[str] | None:
         pass
     STORE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     CHECKED_PATH.write_text(today + "\n", encoding="utf-8")
+    refresh_user_grants_quietly()
     return nightly_warnings()
+
+
+# ---------------------------------------------------------------------------
+# Device Flow user-to-server grants (no client_secret on the install)
+# ---------------------------------------------------------------------------
+#
+# Used when an owner authorizes a public GitHub App installed on an upstream
+# repository (e.g. Loam's contribution app installed on ``loamhq/loam``) so
+# their install can open pull requests and post review replies under their
+# own GitHub account without installing that app on their account or holding
+# a client secret. Tokens live in ``integration.json`` (mode 0600) under
+# ``user_grants[<client_id>]``; GitHub allows refreshing device-flow tokens
+# via ``grant_type=refresh_token`` with ``client_id`` alone (no client_secret).
+
+def _user_grants(data: dict) -> dict[str, dict]:
+    raw = data.get("user_grants")
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def _device_flows(data: dict) -> dict[str, dict]:
+    raw = data.get("device_flows")
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def _prune_device_flows(flows: dict[str, dict], at: float) -> dict[str, dict]:
+    live = {}
+    for fid, entry in flows.items():
+        exp = parse_iso(entry.get("expires_at"))
+        if exp is None or exp > at:
+            live[fid] = entry
+    if len(live) > DEVICE_FLOW_MAX:
+        keep = sorted(live.items(), key=lambda kv: parse_iso(kv[1].get("started_at")) or 0.0)
+        live = dict(keep[-DEVICE_FLOW_MAX:])
+    return live
+
+
+def _public_flow(flow_id: str, entry: dict, at: float | None = None) -> dict:
+    """Safe view of a pending device flow. Never exposes ``device_code``."""
+    cur = now() if at is None else at
+    exp = parse_iso(entry.get("expires_at"))
+    remaining = max(0, int(exp - cur)) if exp is not None else int(entry.get("expires_in") or 0)
+    return {
+        "flow_id": flow_id,
+        "user_code": str(entry.get("user_code") or ""),
+        "verification_uri": str(entry.get("verification_uri") or ""),
+        "expires_at": entry.get("expires_at"),
+        "expires_in": remaining,
+        "interval": int(entry.get("interval") or 5),
+        "account": entry.get("login"),
+        "repo": entry.get("repo"),
+        "purpose": entry.get("purpose") or "pr",
+        "reason": entry.get("reason") or "missing",
+        "report_id": entry.get("report_id"),
+        "started_at": entry.get("started_at"),
+    }
+
+
+def _oauth_raw(path: str, fields: dict) -> tuple[int, dict]:
+    """Form-encoded POST to GitHub's OAuth/device endpoint returning ``(status, payload)``
+    for normal OAuth error codes (HTTP 200/400/401/403/422) without leaking tokens."""
+    return _request(
+        "POST",
+        WEB.rstrip("/") + path,
+        fields,
+        form=True,
+        ok=(200, 400, 401, 403, 404, 422),
+    )
+
+
+def _valid_verification_uri(uri: str) -> bool:
+    if not isinstance(uri, str) or not uri.strip():
+        return False
+    base = WEB.rstrip("/") + "/"
+    if not uri.startswith(base):
+        return False
+    parsed = urllib.parse.urlsplit(uri)
+    return parsed.scheme in ("https", "http") and bool(parsed.netloc) and parsed.path.startswith("/login/device")
+
+
+def start_device_flow(client_id: str, *, expected_login: str, repo: str,
+                      purpose: str = "pr", report_id: str | None = None,
+                      reason: str = "missing") -> dict:
+    """Start a GitHub App Device Flow (`POST /login/device/code`) using the
+    app's public ``client_id`` alone (no client secret). Stores the server-side
+    ``device_code`` in ``integration.json`` (mode 0600) and returns a safe
+    public dict containing ``flow_id``, ``user_code`` and ``verification_uri``."""
+    cid = str(client_id or "").strip()
+    login = str(expected_login or "").strip()
+    if not cid:
+        raise GrantError("no GitHub App client ID is configured for direct pull requests",
+                         reason="unconfigured", status=409)
+    if not login:
+        raise GrantError("connect your GitHub account before requesting pull-request permission",
+                         reason="missing_account", status=409)
+    try:
+        status_code, payload = _oauth_raw("/login/device/code", {"client_id": cid})
+    except IntegrationError as exc:
+        raise GrantError(str(exc), reason="network", status=502) from None
+    err = str(payload.get("error") or "").strip()
+    if err or status_code != 200:
+        desc = str(payload.get("error_description") or payload.get("message") or "").strip()
+        if err == "device_flow_disabled":
+            raise GrantError(
+                "GitHub device flow is not enabled on the contribution app yet"
+                + (f" ({desc})" if desc else ""),
+                reason="device_flow_disabled", status=400,
+            )
+        if err in ("incorrect_client_credentials", "invalid_client", "not_found") or status_code == 404:
+            raise GrantError(
+                "GitHub did not recognize the contribution app client ID"
+                + (f" ({desc})" if desc else ""),
+                reason="invalid_client", status=400,
+            )
+        detail = err or f"HTTP {status_code}"
+        if desc:
+            detail = f"{detail} ({desc})"
+        raise GrantError(f"GitHub refused to start device authorization: {detail}",
+                         reason="github_error", status=502)
+    device_code = str(payload.get("device_code") or "").strip()
+    user_code = str(payload.get("user_code") or "").strip()
+    verification_uri = str(payload.get("verification_uri") or "").strip()
+    if not device_code or not user_code or not _valid_verification_uri(verification_uri):
+        raise GrantError("GitHub's device flow response was incomplete or unexpected",
+                         reason="github_error", status=502)
+    try:
+        interval = int(payload.get("interval") or 5)
+    except (TypeError, ValueError):
+        interval = 5
+    interval = max(1, min(interval, 60))
+    try:
+        expires_in = int(payload.get("expires_in") or 900)
+    except (TypeError, ValueError):
+        expires_in = 900
+    expires_in = max(30, min(expires_in, 3600))
+    at = now()
+    flow_id = secrets.token_urlsafe(18)
+    entry = {
+        "client_id": cid,
+        "repo": str(repo or ""),
+        "login": login,
+        "purpose": str(purpose or "pr"),
+        "reason": str(reason or "missing"),
+        "report_id": str(report_id) if report_id else None,
+        "device_code": device_code,
+        "user_code": user_code,
+        "verification_uri": verification_uri,
+        "interval": interval,
+        "expires_in": expires_in,
+        "expires_at": iso(at + expires_in),
+        "next_poll_at": at + interval,
+        "started_at": iso(at),
+    }
+    with locked():
+        data = load()
+        flows = _prune_device_flows(_device_flows(data), at)
+        # Replace any older pending flow for the same app + card/purpose.
+        flows = {
+            k: v for k, v in flows.items()
+            if not (
+                v.get("client_id") == cid
+                and v.get("report_id") == entry["report_id"]
+                and v.get("purpose") == entry["purpose"]
+            )
+        }
+        flows[flow_id] = entry
+        data["device_flows"] = flows
+        save(data)
+    return _public_flow(flow_id, entry, at=at)
+
+
+def active_device_flow(client_id: str | None, *, report_id: str | None = None,
+                       expected_login: str | None = None,
+                       purpose: str | None = None) -> dict | None:
+    """Return the public view of an unexpired pending device flow without hitting
+    the network or modifying disk, or ``None``."""
+    cid = str(client_id or "").strip()
+    if not cid:
+        return None
+    try:
+        data = load()
+    except IntegrationError:
+        return None
+    at = now()
+    matches: list[tuple[float, str, dict]] = []
+    for fid, entry in _device_flows(data).items():
+        if entry.get("client_id") != cid:
+            continue
+        if report_id is not None and entry.get("report_id") != str(report_id):
+            continue
+        if purpose is not None and (entry.get("purpose") or "pr") != purpose:
+            continue
+        if expected_login and (entry.get("login") or "").lower() != expected_login.lower():
+            continue
+        exp = parse_iso(entry.get("expires_at"))
+        if exp is not None and exp <= at:
+            continue
+        matches.append((parse_iso(entry.get("started_at")) or 0.0, fid, entry))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: item[0], reverse=True)
+    _, fid, entry = matches[0]
+    return _public_flow(fid, entry, at=at)
+
+
+def cancel_device_flow(flow_id: str | None = None, *, client_id: str | None = None,
+                       report_id: str | None = None) -> bool:
+    """Remove one pending device flow (or all for ``client_id`` / ``report_id``)."""
+    with locked():
+        data = load()
+        flows = _device_flows(data)
+        before = len(flows)
+        at = now()
+        kept = {}
+        for fid, entry in _prune_device_flows(flows, at).items():
+            drop = False
+            if flow_id and fid == flow_id:
+                drop = True
+            elif not flow_id and (client_id or report_id):
+                cid_ok = (not client_id) or entry.get("client_id") == client_id
+                rep_ok = (not report_id) or entry.get("report_id") == str(report_id)
+                drop = cid_ok and rep_ok
+            if not drop:
+                kept[fid] = entry
+        changed = len(kept) != before or set(kept) != set(flows)
+        if kept:
+            data["device_flows"] = kept
+        else:
+            data.pop("device_flows", None)
+        if changed:
+            save(data)
+        return changed
+
+
+def poll_device_flow(flow_id: str, *, expected_login: str | None = None) -> dict:
+    """Poll a pending Device Flow authorization once, respecting server-side
+    ``next_poll_at`` pacing so concurrent tabs never trip ``slow_down``.
+
+    Returns one of:
+      - ``{"status": "pending", "interval": int, "wait_seconds": int, "flow": {...}}``
+      - ``{"status": "authorized", "login": str, "client_id": str, "purpose": str, "repo": str}``
+      - ``{"status": "expired"}``
+      - ``{"status": "denied"}``
+      - ``{"status": "wrong_account", "got_login": str, "expected_login": str}``
+      - ``{"status": "missing"}``
+      - ``{"status": "error", "error": str, "message": str}``
+    """
+    fid = str(flow_id or "").strip()
+    if not fid:
+        return {"status": "missing"}
+    at = now()
+    with locked():
+        data = load()
+        flows = _device_flows(data)
+        entry = flows.get(fid)
+        if not entry:
+            return {"status": "missing"}
+        exp = parse_iso(entry.get("expires_at"))
+        if exp is not None and exp <= at:
+            flows.pop(fid, None)
+            if flows:
+                data["device_flows"] = flows
+            else:
+                data.pop("device_flows", None)
+            save(data)
+            return {"status": "expired"}
+        interval = max(1, int(entry.get("interval") or 5))
+        next_at = float(entry.get("next_poll_at") or 0.0)
+        if at < next_at:
+            wait_s = max(1, int(-(-(next_at - at) // 1)))
+            return {
+                "status": "pending",
+                "interval": interval,
+                "wait_seconds": wait_s,
+                "flow": _public_flow(fid, entry, at=at),
+            }
+        # Reserve the poll window before releasing the lock so parallel tabs wait.
+        entry["next_poll_at"] = at + interval
+        flows[fid] = entry
+        data["device_flows"] = flows
+        save(data)
+        snap = dict(entry)
+
+    cid = str(snap["client_id"])
+    want_login = str(expected_login or snap.get("login") or "").strip()
+    try:
+        status_code, payload = _oauth_raw("/login/oauth/access_token", {
+            "client_id": cid,
+            "device_code": snap["device_code"],
+            "grant_type": DEVICE_GRANT_TYPE,
+        })
+    except IntegrationError as exc:
+        return {"status": "error", "error": "network", "message": str(exc)}
+
+    err = str(payload.get("error") or "").strip()
+    if err == "authorization_pending":
+        return {
+            "status": "pending",
+            "interval": interval,
+            "wait_seconds": interval,
+            "flow": _public_flow(fid, snap, at=now()),
+        }
+    if err == "slow_down":
+        raw_iv = payload.get("interval")
+        try:
+            new_iv = int(raw_iv) if raw_iv is not None else interval + 5
+        except (TypeError, ValueError):
+            new_iv = interval + 5
+        new_iv = max(interval + 1, min(new_iv, 120))
+        cur = now()
+        with locked():
+            data = load()
+            flows = _device_flows(data)
+            if fid in flows:
+                flows[fid]["interval"] = new_iv
+                flows[fid]["next_poll_at"] = cur + new_iv
+                data["device_flows"] = flows
+                save(data)
+                snap = dict(flows[fid])
+        return {
+            "status": "pending",
+            "interval": new_iv,
+            "wait_seconds": new_iv,
+            "slow_down": True,
+            "flow": _public_flow(fid, snap, at=cur),
+        }
+    if err in ("expired_token", "token_expired"):
+        cancel_device_flow(fid)
+        return {"status": "expired"}
+    if err == "access_denied":
+        cancel_device_flow(fid)
+        return {"status": "denied"}
+    if err or status_code != 200 or not payload.get("access_token"):
+        if err in ("incorrect_device_code", "incorrect_client_credentials", "unsupported_grant_type"):
+            cancel_device_flow(fid)
+        desc = str(payload.get("error_description") or payload.get("message") or "").strip()
+        return {
+            "status": "error",
+            "error": err or f"http_{status_code}",
+            "message": desc or err or f"GitHub returned HTTP {status_code}",
+        }
+
+    # Token issued: verify the authorizing GitHub account matches the owner's
+    # connected account and is a real User (never a Bot) before storing.
+    got_at = now()
+    tok_val = str(payload["access_token"])
+    try:
+        _, me = api("GET", "/user", tok_val)
+    except IntegrationError as exc:
+        return {"status": "error", "error": "user_lookup", "message": str(exc)}
+    got_login = str(me.get("login") or "").strip()
+    got_type = str(me.get("type") or "").strip()
+    if not got_login or got_type == "Bot" or got_login.lower().endswith("[bot]"):
+        cancel_device_flow(fid)
+        return {
+            "status": "error",
+            "error": "invalid_actor",
+            "message": "GitHub did not identify a user account for that authorization.",
+        }
+    if want_login and got_login.lower() != want_login.lower():
+        cancel_device_flow(fid)
+        return {
+            "status": "wrong_account",
+            "got_login": got_login,
+            "expected_login": want_login,
+        }
+
+    grant = {
+        "client_id": cid,
+        "repo": snap.get("repo") or "",
+        "login": got_login,
+        **_user_fields(payload, got_at),
+        "authorized_at": iso(got_at),
+        "refreshed_at": None,
+        "grant_source": "device_flow",
+    }
+    with locked():
+        data = load()
+        grants = _user_grants(data)
+        grants[cid] = grant
+        data["user_grants"] = grants
+        flows = _device_flows(data)
+        flows.pop(fid, None)
+        if flows:
+            data["device_flows"] = flows
+        else:
+            data.pop("device_flows", None)
+        save(data)
+    return {
+        "status": "authorized",
+        "login": got_login,
+        "client_id": cid,
+        "purpose": snap.get("purpose") or "pr",
+        "repo": snap.get("repo") or "",
+        "report_id": snap.get("report_id"),
+    }
+
+
+def user_grant_status(client_id: str | None, *, expected_login: str | None = None) -> dict:
+    """Local-only non-secret status of a stored Device Flow grant."""
+    cid = str(client_id or "").strip()
+    if not cid:
+        return {"configured": False, "authorized": False, "login": None, "expired": False}
+    try:
+        data = load()
+    except IntegrationError:
+        return {"configured": True, "authorized": False, "login": None, "expired": False}
+    grant = _user_grants(data).get(cid)
+    if not grant or not grant.get("token"):
+        return {"configured": True, "authorized": False, "login": None, "expired": False}
+    glogin = str(grant.get("login") or "").strip()
+    if expected_login and glogin.lower() != expected_login.lower():
+        return {"configured": True, "authorized": False, "login": glogin or None,
+                "expired": False, "account_mismatch": True}
+    cur = now()
+    tok_exp = parse_iso(grant.get("token_expires_at"))
+    ref_exp = parse_iso(grant.get("refresh_expires_at"))
+    has_ref = bool(grant.get("refresh_token"))
+    expired = False
+    if has_ref and ref_exp is not None and ref_exp <= cur:
+        expired = True
+    elif not has_ref and tok_exp is not None and tok_exp <= cur:
+        expired = True
+    return {
+        "configured": True,
+        "authorized": not expired,
+        "login": glogin or None,
+        "token_expires_at": grant.get("token_expires_at"),
+        "refresh_expires_at": grant.get("refresh_expires_at"),
+        "authorized_at": grant.get("authorized_at"),
+        "expired": expired,
+    }
+
+
+def clear_user_grant(client_id: str, *, login: str | None = None) -> bool:
+    """Remove a stored Device Flow grant for ``client_id`` (optionally only when
+    matching ``login``)."""
+    cid = str(client_id or "").strip()
+    if not cid:
+        return False
+    with locked():
+        data = load()
+        grants = _user_grants(data)
+        cur = grants.get(cid)
+        if not cur:
+            return False
+        if login and (cur.get("login") or "").lower() != login.lower():
+            return False
+        grants.pop(cid, None)
+        if grants:
+            data["user_grants"] = grants
+        else:
+            data.pop("user_grants", None)
+        save(data)
+        return True
+
+
+def user_grant_token(client_id: str, *, expected_login: str | None = None,
+                     force_refresh: bool = False) -> str:
+    """Return a valid user access token for a stored Device Flow grant,
+    refreshing under the store lock without a ``client_secret`` when due.
+
+    Clears the stored grant only when GitHub explicitly indicates expiry or
+    revocation (never on transient network errors or 5xx responses).
+    """
+    cid = str(client_id or "").strip()
+    if not cid:
+        raise GrantError("no GitHub App client ID is configured", reason="unconfigured", status=409)
+    with locked():
+        data = load()
+        grants = _user_grants(data)
+        grant = grants.get(cid)
+        if not grant or not grant.get("token"):
+            raise GrantError("no one-time pull-request permission saved yet", reason="missing", status=409)
+        glogin = str(grant.get("login") or "").strip()
+        if expected_login and glogin.lower() != expected_login.lower():
+            raise GrantError(
+                f"stored permission belongs to @{glogin}, not @{expected_login}",
+                reason="account_mismatch", status=409,
+            )
+        cur = now()
+        expires = parse_iso(grant.get("token_expires_at"))
+        due = expires is not None and expires - cur < USER_REFRESH_MARGIN_S
+        if not (force_refresh or due):
+            return str(grant["token"])
+
+        def _drop() -> None:
+            grants.pop(cid, None)
+            if grants:
+                data["user_grants"] = grants
+            else:
+                data.pop("user_grants", None)
+            save(data)
+
+        if not grant.get("refresh_token"):
+            if force_refresh or (expires is not None and expires <= cur):
+                reason = "revoked" if force_refresh else "expired"
+                _drop()
+                raise GrantError("the saved GitHub permission is no longer valid; allow it again",
+                                 reason=reason, status=409)
+            return str(grant["token"])
+
+        refresh_expires = parse_iso(grant.get("refresh_expires_at"))
+        if refresh_expires is not None and refresh_expires <= cur:
+            _drop()
+            raise GrantError("the saved GitHub permission expired; allow it again",
+                             reason="expired", status=409)
+
+        at = now()
+        try:
+            status_code, payload = _oauth_raw("/login/oauth/access_token", {
+                "client_id": cid,
+                "grant_type": "refresh_token",
+                "refresh_token": grant["refresh_token"],
+            })
+        except IntegrationError as exc:
+            # Keep the grant intact on transient network errors or 5xx responses.
+            raise GrantError(str(exc), reason="network", status=502) from None
+
+        err = str(payload.get("error") or "").strip()
+        if err in _TERMINAL_REFRESH_ERRORS:
+            _drop()
+            reason = "expired" if err in ("expired_token", "token_expired") else "revoked"
+            raise GrantError(
+                f"the saved GitHub permission was revoked or expired ({err}); allow it again",
+                reason=reason, status=409,
+            )
+        if err or status_code != 200 or not payload.get("access_token"):
+            if status_code in (401, 403):
+                _drop()
+                raise GrantError("the saved GitHub permission was revoked; allow it again",
+                                 reason="revoked", status=409)
+            desc = str(payload.get("error_description") or payload.get("message") or err or f"HTTP {status_code}")
+            raise GrantError(f"could not refresh GitHub permission right now: {desc}",
+                             reason="network", status=502)
+
+        grant.update(_user_fields(payload, at))
+        grant["refreshed_at"] = iso(at)
+        grants[cid] = grant
+        data["user_grants"] = grants
+        save(data)
+        return str(grant["token"])
+
+
+def refresh_user_grants_quietly() -> None:
+    """Best-effort rotation of due Device Flow refresh tokens during nightly
+    housekeeping so an owner's one-time grant stays rolling across long quiet
+    stretches. Never raises and never affects personal/org app health."""
+    try:
+        grants = _user_grants(load())
+    except IntegrationError:
+        return
+    for cid, grant in list(grants.items()):
+        if not grant.get("refresh_token"):
+            continue
+        try:
+            user_grant_token(cid, expected_login=grant.get("login"))
+        except (GrantError, IntegrationError, loam_offline.Offline, OSError, ValueError):
+            pass

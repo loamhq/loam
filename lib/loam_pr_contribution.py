@@ -24,11 +24,17 @@ Design notes:
 - Personal GitHub Apps are not installed on ``loamhq/loam``: GitHub allows
   forking a public repository (``POST /repos/<repo>/forks``) and pushing to
   the owner's fork, while refusing cross-repo ``POST /repos/<repo>/pulls``
-  with ``403 Resource not accessible by integration``. When ``POST /pulls``
-  succeeds (e.g. an installation covering ``feedback.repo``), the PR is
-  recorded immediately (``state="sent"``). When it returns ``403``/``404``,
-  the signed-off branch is already on the owner's fork and Loam returns
-  GitHub's prefilled compare URL (``state="pushed"``), then discovers and
+  with ``403 Resource not accessible by integration``. When an org installation
+  or a one-time Device Flow user-to-server grant for the upstream contribution
+  app (``feedback.pr_app_client_id`` / ``DEFAULT_PR_APP_CLIENT_ID``, no client
+  secret on any install) is present, ``POST /pulls`` (and review reply comments
+  on ``--update N``) runs as the owner's own GitHub user account and records
+  the PR immediately (``state="sent"``). When no grant exists yet (or a grant
+  expired / was revoked) and ``feedback.pr_app_client_id`` is configured, Loam
+  saves the signed-off pushed branch (``state="pushed"``) and starts a one-time
+  GitHub Device Flow grant on the card, completing automatically once approved.
+  When unconfigured, offline, disabled, cancelled or refused (``403``/``404``),
+  Loam falls back cleanly to GitHub's prefilled compare URL and discovers and
   follows the PR automatically once opened (unauthenticated).
 """
 
@@ -59,6 +65,14 @@ REMOTE_BASE = "https://github.com"
 FORK_READY_TRIES = 10
 FORK_READY_WAIT_S = 2.0
 DIFF_MAX_BYTES = 512 * 1024  # generous safety cap for storing full diff in preview JSON
+
+# Public client ID of the dedicated minimal public GitHub App installed on
+# `loamhq/loam` (`pull_requests: write` + `metadata: read`, Device Flow enabled,
+# no client secret on any install). Left empty until that app is registered on
+# `loamhq` (override per install with `feedback.pr_app_client_id` in loam.toml;
+# set `feedback.pr_app_client_id = ""` to disable Device Flow explicitly).
+DEFAULT_PR_APP_CLIENT_ID = ""
+_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{6,80}$")
 
 # Re-exported from `loam_pr_terms` (single source of truth with `.github/workflows/checks.yml`).
 CLA_VERSION = pr_terms.CLA_VERSION
@@ -852,21 +866,376 @@ def _find_existing_fork(repository: str, login: str, token: str) -> dict | None:
     return None
 
 
-def _token_for_upstream(repository: str, login: str) -> str | None:
-    """User token for an app installation covering ``repository`` whose user
-    matches ``login``, if one is recorded (e.g. an org app on ``repository``)."""
+def upstream_pr_app_client_id(repository: str | None = None) -> str | None:
+    """Public client ID of the GitHub App used for one-time Device Flow user
+    authorization to open pull requests on ``repository`` (never a secret).
+
+    Reads ``feedback.pr_app_client_id`` from ``loam.toml``; an explicit empty
+    string ``""`` disables Device Flow. When absent, falls back to
+    ``DEFAULT_PR_APP_CLIENT_ID`` only for the stock ``loamhq/loam`` repo.
+    """
+    value = lc.get("feedback.pr_app_client_id")
+    if value is None:
+        try:
+            target = repository or fb.repo()
+        except ValueError:
+            target = fb.DEFAULT_REPO
+        value = DEFAULT_PR_APP_CLIENT_ID if target.lower() == fb.DEFAULT_REPO.lower() else ""
+    if value is False or value == "":
+        return None
+    clean = str(value).strip()
+    if not clean:
+        return None
+    if not _CLIENT_ID_RE.fullmatch(clean):
+        raise ValueError("feedback.pr_app_client_id is not a valid GitHub App client ID")
+    return clean
+
+
+def _has_local_org_app_token(repository: str, login: str | None) -> bool:
+    try:
+        data = gh.load()
+        slot, _inst = gh.route(data, repository)
+    except (gh.IntegrationError, OSError, ValueError):
+        return False
+    user_slot = slot.get("user") if isinstance(slot, dict) else None
+    if not isinstance(user_slot, dict) or not user_slot.get("token"):
+        return False
+    if login and (user_slot.get("login") or "").lower() != login.lower():
+        return False
+    return True
+
+
+def upstream_grant_state(repository: str, login: str | None = None) -> dict:
+    """Local-only (no network) view of how this install can open PRs on ``repository``."""
+    try:
+        cid = upstream_pr_app_client_id(repository)
+    except ValueError:
+        cid = None
+    has_org = _has_local_org_app_token(repository, login)
+    gstat = gh.user_grant_status(cid, expected_login=login) if cid else {
+        "configured": False, "authorized": False, "expired": False, "login": None,
+    }
+    has_grant = bool(gstat.get("authorized"))
+    return {
+        "client_id": cid,
+        "configured": bool(cid),
+        "has_org_app": has_org,
+        "has_user_grant": has_grant,
+        "grant_expired": bool(gstat.get("expired")),
+        "ready": has_org or has_grant,
+    }
+
+
+def _resolve_upstream_token(repository: str, login: str, *,
+                            force_refresh: bool = False) -> tuple[str | None, str, str | None]:
+    """Return ``(token, source, failure_reason)`` for user-attributed writes on
+    ``repository`` as ``login``.
+
+    ``source`` is one of:
+      - ``"org_app"`` — recorded GitHub App installation covering ``repository``
+      - ``"user_grant"`` — stored Device Flow user-to-server token (no client secret)
+      - ``"none"`` — ``feedback.pr_app_client_id`` is configured, grant needed (``failure_reason`` explains why)
+      - ``"network_error"`` — transient error refreshing a stored Device Flow grant (grant kept)
+      - ``"unconfigured"`` — no covering installation and no ``feedback.pr_app_client_id``
+    """
     try:
         data = gh.load()
         slot, _inst = gh.route(data, repository)
         org = slot.get("org")
         user_slot = slot.get("user") if isinstance(slot, dict) else None
-        if not isinstance(user_slot, dict) or not user_slot.get("token"):
-            return None
-        if (user_slot.get("login") or "").lower() != login.lower():
-            return None
-        return gh.user_token(org=org)
+        if (isinstance(user_slot, dict) and user_slot.get("token")
+                and (user_slot.get("login") or "").lower() == login.lower()):
+            return gh.user_token(force_refresh=force_refresh, org=org), "org_app", None
     except (gh.IntegrationError, OSError, ValueError):
-        return None
+        pass
+
+    try:
+        cid = upstream_pr_app_client_id(repository)
+    except ValueError:
+        cid = None
+    if not cid:
+        return None, "unconfigured", None
+
+    try:
+        tok = gh.user_grant_token(cid, expected_login=login, force_refresh=force_refresh)
+        return tok, "user_grant", None
+    except gh.GrantError as exc:
+        if exc.reason == "network":
+            return None, "network_error", "network"
+        return None, "none", exc.reason
+
+
+def _token_for_upstream(repository: str, login: str) -> str | None:
+    """User token for ``repository`` whose user matches ``login``, from either
+    a recorded covering installation or a stored Device Flow user grant."""
+    tok, _source, _reason = _resolve_upstream_token(repository, login)
+    return tok
+
+
+def _is_maintainer_modify_422(payload) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    parts = [str(payload.get("message") or "")]
+    for err in payload.get("errors") or []:
+        if isinstance(err, dict):
+            parts.append(str(err.get("field") or ""))
+            parts.append(str(err.get("message") or ""))
+        else:
+            parts.append(str(err))
+    blob = " ".join(parts).lower()
+    return "fork_collab" in blob or "maintainer_can_modify" in blob
+
+
+def _probe_token_revoked(token: str) -> bool:
+    """Distinguish a revoked user token (HTTP 401 on ``GET /user``) from a
+    valid token refused on a specific endpoint (HTTP 403)."""
+    try:
+        st, _ = gh.api("GET", "/user", token, ok=(200, 401, 403))
+        return st == 401
+    except (gh.IntegrationError, OSError, ValueError):
+        return False
+
+
+def _start_grant_safe(client_id: str | None, login: str, repository: str,
+                      ident: str, *, purpose: str, reason: str) -> tuple[dict | None, str | None]:
+    if not client_id:
+        return None, "unconfigured"
+    try:
+        flow = gh.start_device_flow(
+            client_id,
+            expected_login=login,
+            repo=repository,
+            purpose=purpose,
+            report_id=ident,
+            reason=reason or "missing",
+        )
+        return flow, None
+    except gh.GrantError as exc:
+        return None, exc.reason
+    except (gh.IntegrationError, loam_offline.Offline, OSError, ValueError):
+        return None, "network"
+
+
+def _actor_login(payload, fallback: str) -> str:
+    user = payload.get("user") if isinstance(payload, dict) else None
+    if isinstance(user, dict) and user.get("login"):
+        return str(user["login"])
+    return fallback
+
+
+def _try_open_pr(repository: str, preview: dict, fork_repo: str, head_branch: str,
+                 base_branch: str, login: str, user_tok: str) -> dict:
+    """Attempt ``POST /repos/<repository>/pulls`` using an owner user token.
+
+    Never uses an installation/bot token. Refreshes once on HTTP 401, probes
+    ``GET /user`` on HTTP 403 for Device Flow grants to tell revocation apart
+    from a genuine permission refusal (avoiding re-auth loops), and retries
+    once with ``maintainer_can_modify: False`` on a ``fork_collab`` 422.
+    """
+    fk_owner, _, fk_name = fork_repo.partition("/")
+    _, _, up_name = repository.partition("/")
+    head_param = f"{fk_owner}:{head_branch}" if fork_repo.lower() != repository.lower() else head_branch
+    pr_payload = {
+        "title": preview["title"],
+        "head": head_param,
+        "base": base_branch,
+        "body": preview["body"],
+        "maintainer_can_modify": True,
+    }
+    if fork_repo.lower() != repository.lower() and fk_name.lower() != up_name.lower():
+        pr_payload["head_repo"] = fork_repo
+
+    try:
+        cid = upstream_pr_app_client_id(repository)
+    except ValueError:
+        cid = None
+
+    token, source, fail_reason = _resolve_upstream_token(repository, login)
+    if source == "none":
+        return {"outcome": "needs_grant", "reason": fail_reason or "missing", "status": 0, "source": source}
+    if source == "network_error":
+        return {"outcome": "forbidden", "status": 0, "source": source}
+    if source == "unconfigured":
+        token = user_tok
+        source = "personal_app"
+
+    def _post(tok: str, body: dict) -> tuple[int, dict]:
+        return gh.api("POST", f"/repos/{repository}/pulls", tok, body=body,
+                      ok=(201, 401, 403, 404, 422))
+
+    status, pr_data = _post(token, pr_payload)
+    if status == 401 and source in ("user_grant", "org_app"):
+        refreshed, ref_src, ref_reason = _resolve_upstream_token(repository, login, force_refresh=True)
+        if refreshed and ref_src == source:
+            token = refreshed
+            status, pr_data = _post(token, pr_payload)
+        elif source == "user_grant":
+            if ref_src == "network_error":
+                return {"outcome": "forbidden", "status": 401, "source": "network_error"}
+            if cid:
+                gh.clear_user_grant(cid, login=login)
+            return {"outcome": "needs_grant", "reason": ref_reason or "revoked", "status": 401, "source": source}
+
+    if status == 401 and source == "user_grant":
+        if cid:
+            gh.clear_user_grant(cid, login=login)
+        return {"outcome": "needs_grant", "reason": "revoked", "status": 401, "source": source}
+
+    if status == 422 and pr_payload.get("maintainer_can_modify") and _is_maintainer_modify_422(pr_data):
+        retry_body = {**pr_payload, "maintainer_can_modify": False}
+        status, pr_data = _post(token, retry_body)
+
+    if status == 201 and isinstance(pr_data, dict) and pr_data.get("number"):
+        num = int(pr_data["number"])
+        return {
+            "outcome": "opened",
+            "number": num,
+            "url": pr_data.get("html_url") or pr_url(repository, num),
+            "author": _actor_login(pr_data, login),
+            "source": source,
+            "status": 201,
+        }
+
+    if status == 422:
+        query = urllib.parse.urlencode({"head": f"{fk_owner}:{head_branch}", "state": "open"})
+        st_l, open_prs = gh.api("GET", f"/repos/{repository}/pulls?{query}", token, ok=(200, 401, 403, 404))
+        if st_l == 200 and isinstance(open_prs, list) and open_prs:
+            num = int(open_prs[0]["number"])
+            return {
+                "outcome": "opened",
+                "number": num,
+                "url": open_prs[0].get("html_url") or pr_url(repository, num),
+                "author": _actor_login(open_prs[0], login),
+                "source": source,
+                "status": 200,
+            }
+        raise ContributionError(
+            f"Branch pushed to {fork_repo}:{head_branch}, but GitHub refused the pull request "
+            f"(HTTP 422: {pr_data.get('message', '')}).",
+            code="github_error",
+        )
+
+    if status == 403 and source == "user_grant" and _probe_token_revoked(token):
+        if cid:
+            gh.clear_user_grant(cid, login=login)
+        return {"outcome": "needs_grant", "reason": "revoked", "status": 401, "source": source}
+
+    return {"outcome": "forbidden", "status": status, "source": source}
+
+
+def _try_post_reply(repository: str, number: int, reply_text: str,
+                    login: str, user_tok: str) -> dict:
+    """Post a review reply comment on ``repository#number`` using an owner user token."""
+    try:
+        cid = upstream_pr_app_client_id(repository)
+    except ValueError:
+        cid = None
+
+    token, source, fail_reason = _resolve_upstream_token(repository, login)
+    if source == "none":
+        return {
+            "state": "manual",
+            "status": 0,
+            "text": reply_text,
+            "url": pr_url(repository, number),
+            "needs_grant": True,
+            "grant_reason": fail_reason or "missing",
+            "detail": (
+                f"Your commits are pushed to #{number}. Allow the one-time GitHub permission "
+                "to post your reply in your name, or copy the reply below to paste it on GitHub."
+            ),
+        }
+    if source == "network_error":
+        return {
+            "state": "manual",
+            "status": 0,
+            "text": reply_text,
+            "url": pr_url(repository, number),
+            "detail": (
+                f"Your commits are pushed to #{number}, but GitHub could not be reached to "
+                "refresh your permission. Copy the reply below to paste it on GitHub."
+            ),
+        }
+    if source == "unconfigured":
+        token = user_tok
+        source = "personal_app"
+
+    def _post(tok: str) -> tuple[int, dict]:
+        return gh.api("POST", f"/repos/{repository}/issues/{number}/comments", tok,
+                      body={"body": reply_text}, ok=(201, 401, 403, 404))
+
+    st_c, cdata = _post(token)
+    if st_c == 401 and source in ("user_grant", "org_app"):
+        refreshed, ref_src, ref_reason = _resolve_upstream_token(repository, login, force_refresh=True)
+        if refreshed and ref_src == source:
+            token = refreshed
+            st_c, cdata = _post(token)
+        elif source == "user_grant":
+            if ref_src != "network_error" and cid:
+                gh.clear_user_grant(cid, login=login)
+            return {
+                "state": "manual",
+                "status": 401,
+                "text": reply_text,
+                "url": pr_url(repository, number),
+                "needs_grant": ref_src != "network_error",
+                "grant_reason": (ref_reason or "revoked") if ref_src != "network_error" else None,
+                "detail": (
+                    f"Your commits are pushed to #{number}, and your earlier GitHub permission "
+                    "expired or was removed. Allow it again to post your reply, or copy it below."
+                ),
+            }
+
+    if st_c == 401 and source == "user_grant":
+        if cid:
+            gh.clear_user_grant(cid, login=login)
+        return {
+            "state": "manual",
+            "status": 401,
+            "text": reply_text,
+            "url": pr_url(repository, number),
+            "needs_grant": True,
+            "grant_reason": "revoked",
+            "detail": (
+                f"Your commits are pushed to #{number}, and your earlier GitHub permission "
+                "was revoked. Allow it again to post your reply, or copy it below."
+            ),
+        }
+
+    if st_c == 201 and isinstance(cdata, dict):
+        return {
+            "state": "posted",
+            "url": cdata.get("html_url"),
+            "id": cdata.get("id"),
+            "author": _actor_login(cdata, login),
+        }
+
+    if st_c == 403 and source == "user_grant" and _probe_token_revoked(token):
+        if cid:
+            gh.clear_user_grant(cid, login=login)
+        return {
+            "state": "manual",
+            "status": 401,
+            "text": reply_text,
+            "url": pr_url(repository, number),
+            "needs_grant": True,
+            "grant_reason": "revoked",
+            "detail": (
+                f"Your commits are pushed to #{number}, and your earlier GitHub permission "
+                "was revoked. Allow it again to post your reply, or copy it below."
+            ),
+        }
+
+    return {
+        "state": "manual",
+        "status": st_c,
+        "text": reply_text,
+        "url": pr_url(repository, number),
+        "detail": (
+            f"Your commits are pushed to #{number}, but GitHub returned HTTP {st_c} "
+            "for posting a comment automatically. Copy the reply below to post it on GitHub."
+        ),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1507,6 +1876,460 @@ def discover_pr(db, row: dict, get=None) -> dict | None:
     return dict(fresh) if fresh else None
 
 
+def _record_opened_pr(db, ident: str, repository: str, num: int, preview: dict,
+                      fork_repo: str, head_branch: str, base_branch: str,
+                      signed_sha: str, src_commits: list[str], pids: list[str],
+                      base_sha: str, head_sha: str) -> None:
+    if signed_sha:
+        try:
+            _git(prs_repo(), "update-ref", pr_head_ref(num), signed_sha, check=False)
+        except Exception:  # noqa: BLE001
+            pass
+    with db:
+        db.execute(
+            "INSERT OR REPLACE INTO sent("
+            "id, repo, number, title, kind, pr_state, fork_repo, head_branch, base_branch, "
+            "head_sha, source_commits, patch_ids, pr_base_sha, pr_tip_sha"
+            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ident, repository, num, preview["title"], "pr", "open",
+             fork_repo, head_branch, base_branch, signed_sha,
+             json.dumps(src_commits), json.dumps(pids), base_sha, head_sha),
+        )
+
+
+def _pushed_response(preview: dict, repository: str, fork_repo: str | None,
+                     head_branch: str | None, head_sha: str | None, curl: str,
+                     *, created_fork: bool = False, api_status: int | None = None,
+                     device_grant: dict | None = None, grant_reason: str | None = None,
+                     grant_unavailable: str | None = None,
+                     grant_note: str | None = None) -> dict:
+    fits = len(curl) <= fb.URL_LIMIT and "(Paste the description" not in curl
+    out = {
+        "state": "pushed",
+        "updated": False,
+        "url": None,
+        "number": None,
+        "repo": repository,
+        "fork_repo": fork_repo,
+        "head_branch": head_branch,
+        "head_sha": head_sha,
+        "compare_url": curl,
+        "compare_fits": fits,
+        "signoff": preview.get("signoff"),
+        "agreement": preview.get("agreement"),
+        "agreement_id": preview.get("agreement_id"),
+        "grant_required": bool(device_grant),
+        "device_grant": device_grant,
+        "grant_reason": grant_reason if device_grant else None,
+    }
+    if created_fork:
+        out["created_fork"] = True
+    if api_status is not None:
+        out["api_status"] = api_status
+    if grant_unavailable:
+        out["grant_unavailable"] = grant_unavailable
+    if grant_note:
+        out["grant_note"] = grant_note
+    return out
+
+
+def _verified_connected_login(preview: dict) -> tuple[str, str]:
+    """Verify the live connected personal GitHub login matches ``preview['account']``
+    and return ``(login, personal_user_token)``."""
+    want = str(preview.get("account") or "").strip()
+    if not want:
+        raise ContributionError(
+            "GitHub was not connected when this preview was saved.",
+            code="no_github",
+        )
+    try:
+        data = gh.load()
+    except gh.IntegrationError as exc:
+        raise ContributionError(str(exc), code="no_github") from None
+    user_slot = data.get("user") if isinstance(data, dict) else None
+    local_login = str((user_slot or {}).get("login") or "").strip()
+    if not data.get("app") or not isinstance(user_slot, dict) or not user_slot.get("token") or not local_login:
+        raise ContributionError(
+            "GitHub is no longer connected. Reconnect in Settings › Connections › GitHub.",
+            code="no_github",
+        )
+    if local_login.lower() != want.lower():
+        raise ContributionError(
+            f"The connected GitHub account changed (@{want} → @{local_login}) since this preview was saved.",
+            code="account_changed",
+        )
+    try:
+        tok = gh.user_token(org=None)
+    except gh.IntegrationError as exc:
+        raise ContributionError(str(exc), code="no_github") from None
+    return local_login, tok
+
+
+def open_pushed_pr(db, preview: dict, row: dict, *, start_grant: bool = False,
+                   after_fresh_grant: bool = False) -> dict:
+    """Try opening an already-pushed fork branch (``sent.pr_state == 'pushed'``,
+    ``number == 0``) as a pull request under the owner's GitHub account.
+
+    Never re-pushes commits. Falls back cleanly to ``state='pushed'`` with the
+    stored compare URL whenever opening via API is not possible.
+    """
+    ident = preview["id"]
+    repository = row.get("repo") or preview["repo"]
+    fork_repo = row.get("fork_repo") or preview.get("fork_repo") or ""
+    head_branch = row.get("head_branch") or preview.get("head_branch") or ""
+    base_branch = row.get("base_branch") or preview.get("base_branch") or "main"
+    signed_sha = row.get("head_sha") or preview.get("head_sha") or ""
+    curl = row.get("compare_url") or ""
+    if not curl and fork_repo and head_branch:
+        curl, _ = compare_url(repository, base_branch, fork_repo, head_branch,
+                              preview["title"], preview["body"])
+    src_commits = _load_json_list(row.get("source_commits")) or list(preview.get("source_commits") or [])
+    pids = _load_json_list(row.get("patch_ids")) or list(preview.get("patch_ids") or [])
+    base_sha = row.get("pr_base_sha") or preview.get("base_sha") or ""
+    head_sha = row.get("pr_tip_sha") or preview.get("head_sha") or ""
+
+    try:
+        login, user_tok = _verified_connected_login(preview)
+    except ContributionError:
+        return _pushed_response(preview, repository, fork_repo, head_branch, signed_sha, curl)
+
+    if not fork_repo or not head_branch:
+        return _pushed_response(preview, repository, fork_repo, head_branch, signed_sha, curl)
+
+    try:
+        cid = upstream_pr_app_client_id(repository)
+    except ValueError:
+        cid = None
+
+    if not cid and not _has_local_org_app_token(repository, login):
+        return _pushed_response(preview, repository, fork_repo, head_branch, signed_sha, curl)
+
+    attempt = _try_open_pr(repository, preview, fork_repo, head_branch, base_branch, login, user_tok)
+    if attempt["outcome"] == "opened":
+        num = int(attempt["number"])
+        _record_opened_pr(
+            db, ident, repository, num, preview, fork_repo, head_branch,
+            base_branch, signed_sha, src_commits, pids, base_sha, head_sha,
+        )
+        if cid:
+            gh.cancel_device_flow(client_id=cid, report_id=ident)
+        return {
+            "state": "sent",
+            "updated": False,
+            "url": attempt.get("url") or pr_url(repository, num),
+            "number": num,
+            "author": attempt.get("author") or login,
+            "via_grant": attempt.get("source"),
+            "repo": repository,
+            "fork_repo": fork_repo,
+            "head_branch": head_branch,
+            "head_sha": signed_sha,
+            "signoff": preview.get("signoff"),
+            "agreement": preview.get("agreement"),
+            "agreement_id": preview.get("agreement_id"),
+        }
+
+    if attempt["outcome"] == "needs_grant" and cid:
+        reason = attempt.get("reason") or "missing"
+        existing = gh.active_device_flow(cid, report_id=ident, expected_login=login, purpose="pr")
+        if existing:
+            return _pushed_response(
+                preview, repository, fork_repo, head_branch, signed_sha, curl,
+                device_grant=existing, grant_reason=existing.get("reason") or reason,
+            )
+        if start_grant:
+            flow, unavail = _start_grant_safe(
+                cid, login, repository, ident, purpose="pr", reason=reason,
+            )
+            return _pushed_response(
+                preview, repository, fork_repo, head_branch, signed_sha, curl,
+                device_grant=flow, grant_reason=reason, grant_unavailable=unavail,
+            )
+
+    note = None
+    if after_fresh_grant and attempt["outcome"] == "forbidden":
+        st_num = attempt.get("status")
+        note = (
+            f"Permission was saved for @{login}, but GitHub still did not allow opening "
+            f"this pull request automatically"
+            + (f" (HTTP {st_num})" if st_num else "")
+            + ". Your branch is already pushed — press Finish on GitHub below."
+        )
+    return _pushed_response(
+        preview, repository, fork_repo, head_branch, signed_sha, curl,
+        api_status=attempt.get("status") or None,
+        grant_note=note,
+    )
+
+
+def start_pr_grant(db, preview: dict, *, purpose: str | None = None,
+                   reason: str = "missing", force_new: bool = False) -> dict:
+    """Start (or resume) a one-time GitHub Device Flow grant for a pushed PR
+    card or an updated PR's pending review reply comment."""
+    ident = preview["id"]
+    repository = preview["repo"]
+    updates_pr = preview.get("updates_pr")
+    eff_purpose = purpose or ("reply" if updates_pr is not None else "pr")
+
+    try:
+        cid = upstream_pr_app_client_id(repository)
+    except ValueError as exc:
+        raise ContributionError(str(exc), code="grant_unconfigured") from None
+    if not cid:
+        raise ContributionError(
+            "One-time GitHub pull-request permission is not configured on this install yet.",
+            code="grant_unconfigured",
+        )
+
+    login, _user_tok = _verified_connected_login(preview)
+    prior = db.execute("SELECT * FROM sent WHERE id=?", (ident,)).fetchone()
+    if not prior:
+        raise ContributionError("Send the card first so your signed change is saved on your fork.", code="bad_pr")
+    prow = dict(prior)
+
+    if eff_purpose == "pr":
+        if int(prow.get("number") or 0) > 0:
+            num = int(prow["number"])
+            return {
+                "state": "sent",
+                "updated": False,
+                "url": pr_url(repository, num),
+                "number": num,
+                "repo": repository,
+                "fork_repo": prow.get("fork_repo"),
+                "head_branch": prow.get("head_branch"),
+                "head_sha": prow.get("head_sha"),
+                "grant_status": "already_sent",
+            }
+        # If a valid grant already exists (e.g. authorized on another card), open now!
+        gstat = gh.user_grant_status(cid, expected_login=login)
+        if gstat.get("authorized") and not force_new:
+            res = open_pushed_pr(db, preview, prow, start_grant=True)
+            res["grant_status"] = "authorized" if res.get("state") == "sent" else (
+                "pending" if res.get("device_grant") else "fallback"
+            )
+            return res
+    else:
+        reply_text = (preview.get("reply") or "").strip()
+        if not reply_text:
+            raise ContributionError("This update has no reply comment to post.", code="bad_input")
+
+    if not force_new:
+        existing = gh.active_device_flow(cid, report_id=ident, expected_login=login, purpose=eff_purpose)
+        if existing:
+            return {
+                "state": "sent" if eff_purpose == "reply" else "pushed",
+                "updated": eff_purpose == "reply",
+                "grant_status": "pending",
+                "grant_required": True,
+                "grant_reason": existing.get("reason") or reason,
+                "device_grant": existing,
+                "compare_url": prow.get("compare_url") or "",
+                "compare_fits": (
+                    len(prow.get("compare_url") or "") <= fb.URL_LIMIT
+                    and "(Paste the description" not in (prow.get("compare_url") or "")
+                ),
+                "repo": repository,
+            }
+
+    try:
+        flow = gh.start_device_flow(
+            cid,
+            expected_login=login,
+            repo=repository,
+            purpose=eff_purpose,
+            report_id=ident,
+            reason=reason,
+        )
+    except gh.GrantError as exc:
+        raise ContributionError(str(exc), code=exc.reason) from None
+    return {
+        "state": "sent" if eff_purpose == "reply" else "pushed",
+        "updated": eff_purpose == "reply",
+        "grant_status": "pending",
+        "grant_required": True,
+        "grant_reason": flow.get("reason") or reason,
+        "device_grant": flow,
+        "compare_url": prow.get("compare_url") or "",
+        "compare_fits": (
+            len(prow.get("compare_url") or "") <= fb.URL_LIMIT
+            and "(Paste the description" not in (prow.get("compare_url") or "")
+        ),
+        "repo": repository,
+    }
+
+
+def poll_pr_grant(db, preview: dict, flow_id: str) -> dict:
+    """Poll a pending Device Flow grant and, once GitHub returns the user token
+    for the owner's account, immediately open the pushed pull request (or post
+    the pending ``--update N --reply`` comment) with no extra user click."""
+    ident = preview["id"]
+    repository = preview["repo"]
+    updates_pr = preview.get("updates_pr")
+    prior = db.execute("SELECT * FROM sent WHERE id=?", (ident,)).fetchone()
+    if not prior:
+        raise ContributionError("No pushed change was found for this card.", code="bad_pr")
+    prow = dict(prior)
+    curl = prow.get("compare_url") or ""
+    fits = len(curl) <= fb.URL_LIMIT and "(Paste the description" not in curl
+
+    try:
+        cid = upstream_pr_app_client_id(repository)
+    except ValueError:
+        cid = None
+
+    if updates_pr is None and int(prow.get("number") or 0) > 0:
+        num = int(prow["number"])
+        if flow_id:
+            gh.cancel_device_flow(flow_id=flow_id)
+        return {
+            "grant_status": "authorized",
+            "state": "sent",
+            "updated": False,
+            "url": pr_url(repository, num),
+            "number": num,
+            "repo": repository,
+            "fork_repo": prow.get("fork_repo"),
+            "head_branch": prow.get("head_branch"),
+            "head_sha": prow.get("head_sha"),
+        }
+
+    login, user_tok = _verified_connected_login(preview)
+    res = gh.poll_device_flow(flow_id, expected_login=login)
+    gstatus = res.get("status")
+
+    # Handle cross-tab race: another tab may have just finished the same flow.
+    if gstatus == "missing" and cid and gh.user_grant_status(cid, expected_login=login).get("authorized"):
+        gstatus = "authorized"
+        res = {"status": "authorized", "login": login, "client_id": cid,
+               "purpose": "reply" if updates_pr is not None else "pr"}
+
+    is_reply = (res.get("purpose") == "reply") or (updates_pr is not None)
+    base_state = "sent" if is_reply else "pushed"
+
+    if gstatus == "pending":
+        return {
+            "grant_status": "pending",
+            "state": base_state,
+            "updated": is_reply,
+            "interval": int(res.get("interval") or 5),
+            "wait_seconds": int(res.get("wait_seconds") or res.get("interval") or 5),
+            "slow_down": bool(res.get("slow_down")),
+            "grant_required": True,
+            "device_grant": res.get("flow"),
+            "compare_url": curl,
+            "compare_fits": fits,
+            "repo": repository,
+        }
+    if gstatus == "expired":
+        return {
+            "grant_status": "expired",
+            "state": base_state,
+            "updated": is_reply,
+            "grant_required": False,
+            "device_grant": None,
+            "message": "That one-time code expired. Get a new code, or finish on GitHub instead.",
+            "compare_url": curl,
+            "compare_fits": fits,
+            "repo": repository,
+        }
+    if gstatus == "denied":
+        return {
+            "grant_status": "denied",
+            "state": base_state,
+            "updated": is_reply,
+            "grant_required": False,
+            "device_grant": None,
+            "message": "Permission was cancelled on GitHub. Your change is still saved — get a new code or finish on GitHub.",
+            "compare_url": curl,
+            "compare_fits": fits,
+            "repo": repository,
+        }
+    if gstatus == "wrong_account":
+        got = res.get("got_login") or "another account"
+        want = res.get("expected_login") or login
+        return {
+            "grant_status": "wrong_account",
+            "state": base_state,
+            "updated": is_reply,
+            "grant_required": False,
+            "device_grant": None,
+            "got_login": got,
+            "expected_login": want,
+            "message": (
+                f"You approved on GitHub as @{got}, but this offer is under @{want}. "
+                f"Sign in as @{want} on GitHub and get a new code."
+            ),
+            "compare_url": curl,
+            "compare_fits": fits,
+            "repo": repository,
+        }
+    if gstatus == "missing":
+        return {
+            "grant_status": "missing",
+            "state": base_state,
+            "updated": is_reply,
+            "grant_required": False,
+            "device_grant": None,
+            "message": "That code is no longer active. Get a new code, or finish on GitHub instead.",
+            "compare_url": curl,
+            "compare_fits": fits,
+            "repo": repository,
+        }
+    if gstatus != "authorized":
+        return {
+            "grant_status": "error",
+            "state": base_state,
+            "updated": is_reply,
+            "error_code": res.get("error") or "github_error",
+            "message": res.get("message") or "Could not check GitHub permission right now.",
+            "compare_url": curl,
+            "compare_fits": fits,
+            "repo": repository,
+        }
+
+    # Authorized as the verified owner account: continue automatically!
+    if is_reply:
+        num = int(updates_pr or prow.get("number") or 0)
+        reply_text = (preview.get("reply") or "").strip()
+        reply_res = (
+            _try_post_reply(repository, num, reply_text, login, user_tok)
+            if (num > 0 and reply_text) else {"state": "none"}
+        )
+        return {
+            "grant_status": "authorized",
+            "state": "sent",
+            "updated": True,
+            "url": pr_url(repository, num) if num > 0 else None,
+            "number": num or None,
+            "repo": repository,
+            "fork_repo": prow.get("fork_repo"),
+            "head_branch": prow.get("head_branch"),
+            "head_sha": prow.get("head_sha"),
+            "reply": reply_res,
+            "grant_required": False,
+            "device_grant": None,
+        }
+
+    opened = open_pushed_pr(db, preview, prow, start_grant=False, after_fresh_grant=True)
+    opened["grant_status"] = "authorized" if opened.get("state") == "sent" else "fallback"
+    return opened
+
+
+def cancel_pr_grant(preview: dict, flow_id: str | None = None) -> dict:
+    """Cancel any pending Device Flow for ``preview`` without losing the pushed branch."""
+    try:
+        cid = upstream_pr_app_client_id(preview.get("repo"))
+    except ValueError:
+        cid = None
+    cancelled = gh.cancel_device_flow(
+        flow_id=flow_id or None,
+        client_id=cid,
+        report_id=preview.get("id"),
+    )
+    return {"cancelled": bool(cancelled)}
+
+
 def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain=False) -> dict:
     """Sign off commits as the owner, fork ``feedback.repo`` if needed, push to
     the owner's fork, and open (or update) the pull request."""
@@ -1538,22 +2361,16 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
                     "agreement_id": preview.get("agreement_id"),
                     "updated": False,
                 }
-            curl = prow.get("compare_url") or ""
-            return {
-                "state": "pushed",
-                "url": None,
-                "number": None,
-                "repo": repository,
-                "fork_repo": prow.get("fork_repo"),
-                "head_branch": prow.get("head_branch"),
-                "head_sha": prow.get("head_sha"),
-                "compare_url": curl,
-                "compare_fits": len(curl) <= fb.URL_LIMIT and "(Paste the description" not in curl,
-                "signoff": preview.get("signoff"),
-                "agreement": preview.get("agreement"),
-                "agreement_id": preview.get("agreement_id"),
-                "updated": False,
-            }
+            # If the owner has since granted permission (or a Device Flow app is
+            # configured), complete opening without re-pushing commits.
+            try:
+                return open_pushed_pr(db, preview, prow, start_grant=bool(yes))
+            except (gh.IntegrationError, loam_offline.Offline, ContributionError, ValueError, OSError):
+                curl = prow.get("compare_url") or ""
+                return _pushed_response(
+                    preview, repository, prow.get("fork_repo"),
+                    prow.get("head_branch"), prow.get("head_sha"), curl,
+                )
         num = int(prow["number"])
         return {
             "state": "sent",
@@ -1715,28 +2532,23 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
                  json.dumps(src_commits), json.dumps(pids), base_sha, head_sha, "updated"),
             )
         reply_result = {"state": "none"}
+        reply_grant = None
+        reply_grant_reason = None
+        reply_grant_unavail = None
         reply_text = (preview.get("reply") or "").strip()
         if reply_text:
-            post_tok = _token_for_upstream(repository, live["login"]) or user_tok
-            st_c, cdata = gh.api(
-                "POST", f"/repos/{repository}/issues/{num}/comments", post_tok,
-                body={"body": reply_text}, ok=(201, 403, 404),
-            )
-            if st_c == 201 and isinstance(cdata, dict):
-                reply_result = {"state": "posted", "url": cdata.get("html_url"), "id": cdata.get("id")}
-            else:
-                reply_result = {
-                    "state": "manual",
-                    "status": st_c,
-                    "text": reply_text,
-                    "url": pr_url(repository, num),
-                    "detail": (
-                        f"Your commits are pushed to #{num}, but GitHub returned HTTP {st_c} "
-                        "for posting a comment from a personal GitHub App. Copy the reply below "
-                        "to post it on GitHub."
-                    ),
-                }
-        return {
+            reply_result = _try_post_reply(repository, num, reply_text, live["login"], user_tok)
+            if reply_result.get("state") == "manual" and reply_result.get("needs_grant"):
+                try:
+                    cid = upstream_pr_app_client_id(repository)
+                except ValueError:
+                    cid = None
+                reply_grant_reason = reply_result.get("grant_reason") or "missing"
+                reply_grant, reply_grant_unavail = _start_grant_safe(
+                    cid, live["login"], repository, ident,
+                    purpose="reply", reason=reply_grant_reason,
+                )
+        out_upd = {
             "state": "sent",
             "updated": True,
             "url": pr_url(repository, num),
@@ -1749,47 +2561,33 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
             "agreement": live_agreement,
             "agreement_id": CLA_ID,
             "reply": reply_result,
+            "grant_required": bool(reply_grant),
+            "device_grant": reply_grant,
+            "grant_reason": reply_grant_reason if reply_grant else None,
         }
+        if reply_grant_unavail:
+            out_upd["grant_unavailable"] = reply_grant_unavail
+        return out_upd
 
-    # New PR: try opening via API first (succeeds when an installation covers
-    # `repository` or if GitHub allows cross-fork PRs); on 403/404 fall back
-    # to GitHub's prefilled compare URL with automatic discovery.
-    fk_owner, _, fk_name = fork_repo.partition("/")
-    _, _, up_name = repository.partition("/")
-    head_param = f"{fk_owner}:{head_branch}" if fork_repo.lower() != repository.lower() else head_branch
-    pr_payload = {
-        "title": preview["title"],
-        "head": head_param,
-        "base": base_branch,
-        "body": preview["body"],
-        "maintainer_can_modify": True,
-    }
-    if fork_repo.lower() != repository.lower() and fk_name.lower() != up_name.lower():
-        pr_payload["head_repo"] = fork_repo
-
-    open_tok = _token_for_upstream(repository, live["login"]) or user_tok
-    status, pr_data = gh.api(
-        "POST", f"/repos/{repository}/pulls", open_tok,
-        body=pr_payload, ok=(201, 403, 404, 422),
-    )
-    if status == 201 and isinstance(pr_data, dict) and pr_data.get("number"):
-        num = int(pr_data["number"])
-        _git(bare, "update-ref", pr_head_ref(num), signed_sha)
-        with db:
-            db.execute(
-                "INSERT OR REPLACE INTO sent("
-                "id, repo, number, title, kind, pr_state, fork_repo, head_branch, base_branch, "
-                "head_sha, source_commits, patch_ids, pr_base_sha, pr_tip_sha"
-                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (ident, repository, num, preview["title"], "pr", "open",
-                 fork_repo, head_branch, base_branch, signed_sha,
-                 json.dumps(src_commits), json.dumps(pids), base_sha, head_sha),
-            )
+    # New PR: open via owner user token (recorded covering installation or
+    # stored Device Flow grant). When a Device Flow app is configured and no
+    # valid grant exists yet (or the grant expired/was revoked), record the
+    # signed-off pushed branch first, then start the one-time grant. Always
+    # keep the prefilled compare URL fallback so nothing is ever lost.
+    attempt = _try_open_pr(repository, preview, fork_repo, head_branch, base_branch, live["login"], user_tok)
+    if attempt["outcome"] == "opened":
+        num = int(attempt["number"])
+        _record_opened_pr(
+            db, ident, repository, num, preview, fork_repo, head_branch,
+            base_branch, signed_sha, src_commits, pids, base_sha, head_sha,
+        )
         return {
             "state": "sent",
             "updated": False,
-            "url": pr_data.get("html_url") or pr_url(repository, num),
+            "url": attempt.get("url") or pr_url(repository, num),
             "number": num,
+            "author": attempt.get("author") or live["login"],
+            "via_grant": attempt.get("source"),
             "repo": repository,
             "fork_repo": fork_repo,
             "created_fork": created_fork,
@@ -1800,46 +2598,10 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
             "agreement_id": CLA_ID,
         }
 
-    if status == 422:
-        # Check if a matching open PR already exists (idempotent retry).
-        query = urllib.parse.urlencode({"head": f"{fk_owner}:{head_branch}", "state": "open"})
-        st_l, open_prs = gh.api("GET", f"/repos/{repository}/pulls?{query}", open_tok, ok=(200, 403, 404))
-        if st_l == 200 and isinstance(open_prs, list) and open_prs:
-            num = int(open_prs[0]["number"])
-            _git(bare, "update-ref", pr_head_ref(num), signed_sha)
-            with db:
-                db.execute(
-                    "INSERT OR REPLACE INTO sent("
-                    "id, repo, number, title, kind, pr_state, fork_repo, head_branch, base_branch, "
-                    "head_sha, source_commits, patch_ids, pr_base_sha, pr_tip_sha"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (ident, repository, num, preview["title"], "pr", "open",
-                     fork_repo, head_branch, base_branch, signed_sha,
-                     json.dumps(src_commits), json.dumps(pids), base_sha, head_sha),
-                )
-            return {
-                "state": "sent",
-                "updated": False,
-                "url": open_prs[0].get("html_url") or pr_url(repository, num),
-                "number": num,
-                "repo": repository,
-                "fork_repo": fork_repo,
-                "created_fork": created_fork,
-                "head_branch": head_branch,
-                "head_sha": signed_sha,
-                "signoff": live_signoff,
-                "agreement": live_agreement,
-                "agreement_id": CLA_ID,
-            }
-        raise ContributionError(
-            f"Branch pushed to {fork_repo}:{head_branch}, but GitHub refused the pull request "
-            f"(HTTP 422: {pr_data.get('message', '')}).",
-            code="github_error",
-        )
-
-    # 403 / 404: expected for a personal GitHub App not installed on `repository`.
-    curl, fits = compare_url(repository, base_branch, fork_repo, head_branch,
-                             preview["title"], preview["body"])
+    # Record pushed branch & prefilled compare URL before attempting Device Flow
+    # so even a cancelled/disabled/interrupted grant never loses the signed push.
+    curl, _fits = compare_url(repository, base_branch, fork_repo, head_branch,
+                              preview["title"], preview["body"])
     with db:
         db.execute(
             "INSERT OR REPLACE INTO sent("
@@ -1850,23 +2612,28 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
              fork_repo, head_branch, base_branch, signed_sha,
              json.dumps(src_commits), json.dumps(pids), base_sha, head_sha, curl),
         )
-    return {
-        "state": "pushed",
-        "updated": False,
-        "url": None,
-        "number": None,
-        "repo": repository,
-        "fork_repo": fork_repo,
-        "created_fork": created_fork,
-        "head_branch": head_branch,
-        "head_sha": signed_sha,
-        "compare_url": curl,
-        "compare_fits": fits,
-        "signoff": live_signoff,
-        "agreement": live_agreement,
-        "agreement_id": CLA_ID,
-        "api_status": status,
-    }
+
+    device_grant = None
+    grant_reason = None
+    grant_unavail = None
+    if attempt["outcome"] == "needs_grant":
+        try:
+            cid = upstream_pr_app_client_id(repository)
+        except ValueError:
+            cid = None
+        grant_reason = attempt.get("reason") or "missing"
+        device_grant, grant_unavail = _start_grant_safe(
+            cid, live["login"], repository, ident, purpose="pr", reason=grant_reason,
+        )
+
+    return _pushed_response(
+        preview, repository, fork_repo, head_branch, signed_sha, curl,
+        created_fork=created_fork,
+        api_status=attempt.get("status") or None,
+        device_grant=device_grant,
+        grant_reason=grant_reason,
+        grant_unavailable=grant_unavail,
+    )
 
 
 def _load_json_list(raw) -> list[str]:
