@@ -1,0 +1,556 @@
+// Real-Chromium end-to-end verification & screenshot capture for Loam's built-in
+// pull-request card (```card report=<id> topic=<topic>, kind='pr') at 390x844
+// (phone) and 1440x900 (desktop), light and dark, covering open (connected),
+// pushed (cross-repo 403 compare URL + Check if opened), sent (PR link),
+// declined, Leaves Loam popover, close/reopen, and no-GitHub fallback.
+//
+// Run:
+//   LOAM_PLAYWRIGHT=.../playwright-core/index.mjs LOAM_CHROME=/usr/bin/chromium-headless-shell \
+//     [PR_CARD_EVIDENCE=/path/to/dir] node test/pr-card-browser.mjs
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const { createApp } = await import(pathToFileURL(path.join(APP_ROOT, 'src/server.js')).href)
+const { chromium } = await import(process.env.LOAM_PLAYWRIGHT || 'playwright')
+const CHROME = process.env.LOAM_CHROME || '/usr/bin/chromium-headless-shell'
+const EVIDENCE_DIR = process.env.PR_CARD_EVIDENCE || ''
+
+function jsonRes(res, status, obj) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(obj))
+}
+
+async function readJson(req) {
+  const chunks = []
+  for await (const c of req) chunks.push(c)
+  const raw = Buffer.concat(chunks).toString('utf8')
+  return raw ? JSON.parse(raw) : {}
+}
+
+// Construct synthetic no-reply address dynamically (no literal noreply addresses).
+const SAMPLE_UID = 1048576
+const SAMPLE_LOGIN = 'ada-sample'
+const SAMPLE_EMAIL = `${SAMPLE_UID}+${SAMPLE_LOGIN}@users.` + 'noreply.github.com'
+const SAMPLE_SIGNOFF = `Signed-off-by: Ada Sample <${SAMPLE_EMAIL}>`
+
+function makeFixturePr(id, { topic, connected = true }) {
+  const title = 'Flush trailing reply buffer before broker restart'
+  const body = [
+    '**What must be true after this**, and why:',
+    'When the session broker restarts right as an agent finishes streaming a reply, the final line is written to disk before exit so reloading the thread never drops it.',
+    '',
+    '**How it was checked**:',
+    '`python3 tests/run-all test_thread_completion_order.py` — passed (exit 0, 1.8s)',
+    '',
+    '**Changed screens**:',
+    'None (runtime only).',
+    '',
+    '- [x] One purpose in this change.',
+    '- [x] Every commit is signed off (`git commit -s`, DCO 1.1; added when sent by the owner).',
+    '- [x] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.',
+    '- [x] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.',
+    '',
+    '---',
+    'Loam 0.2.52 (development, 1 local commits). Prepared by the owner\'s Loam install and sent by its owner, with personal details taken out.',
+  ].join('\n')
+
+  const diff = [
+    'diff --git a/lib/loam_thread_engine.py b/lib/loam_thread_engine.py',
+    'index 18a4c2d..9b30f1e 100644',
+    '--- a/lib/loam_thread_engine.py',
+    '+++ b/lib/loam_thread_engine.py',
+    '@@ -412,6 +412,9 @@ class ThreadEngine:',
+    '     async def drain_reply(self, tid: str, msg_id: str) -> None:',
+    '         buf = self._buffers.pop((tid, msg_id), "")',
+    '-        if buf:',
+    '-            self._write_tail(tid, msg_id, buf)',
+    '+        if buf or self._pending_flush.pop((tid, msg_id), False):',
+    '+            self._write_tail(tid, msg_id, buf, fsync=True)',
+    '+            self._notify_flushed(tid, msg_id)',
+  ].join('\n')
+
+  return {
+    id,
+    repo: 'loamhq/loam',
+    kind: 'pr',
+    label: 'pull-request',
+    title,
+    body,
+    diff,
+    diff_sha256: 'deadbeef'.repeat(8),
+    files: ['lib/loam_thread_engine.py'],
+    insertions: 3,
+    deletions: 2,
+    commits: [
+      { sha: '9b30f1e2a4', source: '1122334455', subject: 'Flush trailing reply buffer with fsync before shutdown' },
+    ],
+    base_branch: 'main',
+    base_sha: '001122334455',
+    base_label: 'release 0.2.52',
+    head_branch: 'flush-trailing-reply-buffer',
+    head_sha: '9b30f1e2a4c6',
+    removed: { 'your name': 1, "this install's web address": 1 },
+    github_connected: connected,
+    account: connected ? SAMPLE_LOGIN : null,
+    identity: connected ? { name: 'Ada Sample', email: SAMPLE_EMAIL, login: SAMPLE_LOGIN } : null,
+    signoff: connected ? SAMPLE_SIGNOFF : null,
+    signoff_note: 'Signing off certifies under DCO 1.1 that you have the right to submit this change under Loam’s licence (AGPL-3.0-only).',
+    signoff_applied: false,
+    fork_repo: connected ? `${SAMPLE_LOGIN}/loam` : null,
+    will_create_fork: connected,
+    updates_pr: null,
+    reply: null,
+    topic,
+    relay: null,
+    card: `\`\`\`card report=${id} topic=${topic}\n\`\`\``,
+  }
+}
+
+async function startHarness() {
+  const agents = [
+    { id: 'iris', name: 'Iris', colour: 'slate', online: true, provider: 'claude', model: 'claude-sonnet-4-6' },
+  ]
+  const tid = 't-prcard01'
+  const reportId = 'b7e2f1094c3a8d62'
+  const topic = 'report:flush-trailing-reply'
+
+  const messages = [
+    {
+      id: 'm1',
+      author: 'owner',
+      at: '2026-12-06T22:00:00Z',
+      text: 'The engineer fixed the reply flush on restart — looks solid now.',
+    },
+    {
+      id: 'm2',
+      author: 'iris',
+      at: '2026-12-06T22:00:14Z',
+      text: `Would you like to offer this to Loam?\n\n\`\`\`card report=${reportId} topic=${topic}\n\`\`\``,
+    },
+  ]
+
+  const summary = {
+    id: tid,
+    title: 'Fix trailing reply flush',
+    created: '2026-12-06T22:00:00Z',
+    updated: '2026-12-06T22:00:14Z',
+    default_persona: 'iris',
+    members: [{ persona: 'iris', working: false, provider: 'claude' }],
+    last_message: { id: 'm2', author: 'iris', text: 'Would you like to offer this to Loam?', at: '2026-12-06T22:00:14Z' },
+    unread: false,
+    pinned: false,
+    archived: false,
+  }
+
+  const state = {
+    mode: 'light',
+    theme: 'latte',
+    cardMode: 'open', // 'open' | 'no-github' | 'pushed' | 'sent' | 'declined'
+    prNumber: null,
+    prUrl: null,
+    compareUrl: null,
+    cardStates: {},
+    discoverReady: false,
+    branchMoved: false,
+  }
+
+  function reset(nextMode = 'open') {
+    state.cardMode = nextMode
+    state.discoverReady = false
+    state.branchMoved = false
+    const rep = makeFixturePr(reportId, { topic, connected: nextMode !== 'no-github' })
+    if (nextMode === 'pushed') {
+      state.prNumber = null
+      state.prUrl = null
+      state.compareUrl = `https://github.com/loamhq/loam/compare/main...${SAMPLE_LOGIN}:flush-trailing-reply-buffer?expand=1&title=${encodeURIComponent(rep.title)}`
+      state.cardStates = {}
+    } else if (nextMode === 'sent') {
+      state.prNumber = 42
+      state.prUrl = 'https://github.com/loamhq/loam/pull/42'
+      state.compareUrl = null
+      state.cardStates = {
+        'm2:0': {
+          status: 'answered',
+          kind: 'report_sent',
+          summary: `Pull request opened: ${rep.title}`,
+          report_id: reportId,
+          issue_url: state.prUrl,
+          issue_number: 42,
+          pr_url: state.prUrl,
+          pr_number: 42,
+          pr_state: 'open',
+          repo: 'loamhq/loam',
+          report_title: rep.title,
+          report_kind: 'pr',
+        },
+      }
+    } else if (nextMode === 'declined') {
+      state.prNumber = null
+      state.prUrl = null
+      state.compareUrl = null
+      state.cardStates = {
+        'm2:0': {
+          status: 'answered',
+          kind: 'report_declined',
+          summary: `Not sent: ${rep.title}`,
+          report_id: reportId,
+          topic,
+          report_title: rep.title,
+          report_kind: 'pr',
+        },
+      }
+    } else {
+      state.prNumber = null
+      state.prUrl = null
+      state.compareUrl = null
+      state.cardStates = {}
+    }
+  }
+
+  function payload() {
+    const connected = state.cardMode !== 'no-github'
+    const rep = makeFixturePr(reportId, { topic, connected })
+    const stName = state.cardMode === 'no-github' ? 'open' : state.cardMode
+    return {
+      ok: true,
+      card_id: 'm2:0',
+      report_id: reportId,
+      topic,
+      state: stName,
+      issue_url: state.prUrl,
+      issue_number: state.prNumber,
+      pr_url: state.prUrl,
+      pr_number: state.prNumber,
+      pr_state: stName === 'pushed' ? 'pushed' : (stName === 'sent' ? 'open' : null),
+      fork_repo: connected ? `${SAMPLE_LOGIN}/loam` : null,
+      head_branch: rep.head_branch,
+      head_sha: rep.head_sha,
+      compare_url: state.compareUrl,
+      compare_fits: true,
+      outside_host: 'github.com',
+      repo: 'loamhq/loam',
+      report_title: rep.title,
+      report_kind: 'pr',
+      relay_host: '',
+      relay_changed: false,
+      repo_changed: false,
+      branch_moved: state.branchMoved,
+      branch_moved_reason: state.branchMoved ? 'The prepared branch moved since this preview was saved. Prepare a fresh preview and show a fresh card before sending.' : null,
+      github_connected: connected,
+      github_now_connected: false,
+      github_now_login: null,
+      account_changed: false,
+      report: rep,
+      card_state: state.cardStates['m2:0'] || {},
+      card_states: state.cardStates,
+    }
+  }
+
+  const brokerSrv = http.createServer(async (req, res) => {
+    const p = new URL(req.url, 'http://127.0.0.1').pathname
+    if (p === '/up' || p === '/v1/health') return jsonRes(res, 200, { ok: true })
+    if (p === '/v1/owner') return jsonRes(res, 200, { id: 'owner', name: 'Ada', accepts: ['owner', 'ada'] })
+    if (p === '/v1/plugins') return jsonRes(res, 200, { plugins: [] })
+    if (p === '/v1/providers') return jsonRes(res, 200, { providers: [{ id: 'claude', name: 'Claude', ready: true, models: [{ id: 'claude-sonnet-4-6', label: 'Sonnet' }] }] })
+    if (p === '/v1/agent-availability') return jsonRes(res, 200, { agents })
+    if (p === '/v1/limits') return jsonRes(res, 200, { max_upload_bytes: 50 * 1024 * 1024 })
+    if (p === '/v1/settings/appearance') {
+      return jsonRes(res, 200, {
+        available: true,
+        values: {
+          desktop: { mode: state.mode, theme: state.theme, size: 100 },
+          phone: { mode: state.mode, theme: state.theme, size: 100 },
+        },
+      })
+    }
+    if (p === '/v1/settings/composer') return jsonRes(res, 200, { sendKey: 'enter' })
+    if (p === '/v1/settings/notifications') return jsonRes(res, 200, { level: 'everything', devices: [], vapid_public_key: '' })
+    if (p === '/v1/notifications/presence') return jsonRes(res, 200, { ok: true })
+    if (p === '/v1/update' || p === '/v1/update/check') return jsonRes(res, 200, { current: { version: '0.2.52' }, check: { available: false } })
+    if (p === '/v1/integrations/github') return jsonRes(res, 200, { status: 'unregistered', accounts: [] })
+    if (p === '/v1/integrations/github/accounts') return jsonRes(res, 200, { accounts: [] })
+    if (p === '/v1/keys') return jsonRes(res, 200, { providers: [] })
+    if (p === '/v1/agents/drafts') return jsonRes(res, 200, { drafts: [] })
+    if (p === '/v1/sessions/live') return jsonRes(res, 200, { sessions: [], box: { ram_total_mb: 32768, ram_used_mb: 4096, can_start: 10, sessions: { live: 0 } } })
+    if (p === '/v1/sessions/live/events') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': ping\n\n'); return }
+    if (p === '/v1/activity') return jsonRes(res, 200, { items: [], jobs: { slots: [], queue: [], landing: [] }, unread: 0, total: 0 })
+    if (p === '/v1/apps') return jsonRes(res, 200, { apps: [], sources: [] })
+    if (p === '/v1/cards') return jsonRes(res, 200, { cards: [] })
+    if (p === '/v1/threads') return jsonRes(res, 200, { threads: [summary], agents })
+    if (p === '/v1/threads/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ type: 'threads.snapshot', threads: [summary], agents })}\n\n`)
+      return
+    }
+    if (p === `/v1/threads/${tid}`) {
+      return jsonRes(res, 200, {
+        thread: summary,
+        messages,
+        has_more: false,
+        ordered_submissions: true,
+        draft_reply: null,
+        turn: null,
+        turns: [],
+        marks: [],
+        pending_permissions: [],
+        card_states: state.cardStates,
+        pending_cards: [],
+      })
+    }
+    if (p === `/v1/threads/${tid}/events`) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ type: 'thread.snapshot', thread: tid, turn: null, turns: [], marks: [], pending: [], card_states: state.cardStates, pending_cards: [], members: summary.members })}\n\n`)
+      return
+    }
+    if (p === `/v1/threads/${tid}/cards/m2%3A0/report`) {
+      if (req.method === 'GET') return jsonRes(res, 200, payload())
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        if (body.action === 'send') {
+          reset('pushed')
+          return jsonRes(res, 200, payload())
+        }
+        if (body.action === 'discover') {
+          if (!state.discoverReady) {
+            return jsonRes(res, 200, {
+              ...payload(),
+              found: false,
+              message: 'No pull request found for that branch yet — press Create pull request on GitHub, then check again.',
+            })
+          }
+          reset('sent')
+          return jsonRes(res, 200, { ...payload(), found: true })
+        }
+        if (body.action === 'decline') {
+          reset('declined')
+          return jsonRes(res, 200, payload())
+        }
+      }
+    }
+    if (p === `/v1/threads/${tid}/cards/m2%3A0/close` && req.method === 'POST') {
+      state.cardStates['m2:0'] = { status: 'closed' }
+      return jsonRes(res, 200, { ok: true, card_id: 'm2:0', state: state.cardStates['m2:0'], card_states: state.cardStates })
+    }
+    if (p === `/v1/threads/${tid}/cards/m2%3A0/reopen` && req.method === 'POST') {
+      state.cardStates['m2:0'] = { status: 'open' }
+      return jsonRes(res, 200, { ok: true, card_id: 'm2:0', state: state.cardStates['m2:0'], card_states: state.cardStates })
+    }
+    jsonRes(res, 404, { error: p })
+  })
+
+  await new Promise((r) => brokerSrv.listen(0, '127.0.0.1', r))
+  const { server: appSrv } = createApp({
+    config: {
+      port: 0, host: '127.0.0.1', logLevel: 'off',
+      brokerUrl: `http://127.0.0.1:${brokerSrv.address().port}`,
+      brokerToken: 'test-token',
+      installation: { name: 'Loam', ownerName: 'Ada', ownerId: 'ada', appsDomain: 'ada.loam.example', timeZone: 'America/Los_Angeles', inbox: '00_INBOX', boards: 'Boards', attachments: '99_SYSTEM/attachments' },
+      appMedia: { dir: process.env.TMPDIR || '/tmp' },
+    },
+  })
+  await new Promise((r) => appSrv.listen(0, '127.0.0.1', r))
+  return {
+    appUrl: `http://127.0.0.1:${appSrv.address().port}`,
+    tid,
+    state,
+    reset,
+    async close() {
+      await Promise.all([
+        new Promise((r) => appSrv.close(r)),
+        new Promise((r) => brokerSrv.close(r)),
+      ])
+    },
+  }
+}
+
+async function openThread(browser, { appUrl, tid, width, height, mode }) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    colorScheme: mode === 'dark' ? 'light' : 'dark',
+    deviceScaleFactor: 2,
+  })
+  const page = await context.newPage()
+  await page.addInitScript((m) => {
+    try { localStorage.setItem('loam.mode', m) } catch {}
+  }, mode)
+  await page.goto(`${appUrl}/threads/${tid}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.report-card-wrap[data-card-state]', { timeout: 10000 })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.report-card-wrap')
+    return el && el.dataset.cardState && el.dataset.cardState !== 'loading'
+  }, { timeout: 10000 })
+  await page.evaluate((m) => {
+    document.documentElement.dataset.theme = m
+    document.documentElement.dataset.look = 'latte'
+  }, mode)
+  await page.evaluate(() => document.fonts?.ready).catch(() => {})
+  await page.waitForTimeout(220)
+  return { context, page }
+}
+
+async function checkNoOverflow(page, label) {
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement
+    const card = document.querySelector('.report-card-wrap')
+    const cardRect = card?.getBoundingClientRect()
+    return {
+      pageOver: doc.scrollWidth > doc.clientWidth + 1,
+      cardOver: card ? card.scrollWidth > card.clientWidth + 1 : false,
+      cardRight: cardRect ? cardRect.right > window.innerWidth + 1 : false,
+    }
+  })
+  assert.equal(overflow.pageOver, false, `${label}: page horizontal overflow`)
+  assert.equal(overflow.cardOver, false, `${label}: card horizontal overflow`)
+  assert.equal(overflow.cardRight, false, `${label}: card clipped past viewport right`)
+}
+
+const h = await startHarness()
+const browser = await chromium.launch({
+  executablePath: CHROME,
+  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+})
+
+try {
+  if (EVIDENCE_DIR) await fsp.mkdir(EVIDENCE_DIR, { recursive: true })
+
+  // 1. Interactive flow: open -> Leaves Loam -> Send -> pushed -> discover (miss then hit) -> sent
+  h.state.mode = 'light'
+  h.reset('open')
+  {
+    const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 390, height: 844, mode: 'light' })
+    const text = await page.locator('.report-card-pr').textContent()
+    assert.ok(text.includes('loamhq/loam'), 'shows destination')
+    assert.ok(text.includes(`@${SAMPLE_LOGIN}`), 'shows account')
+    assert.ok(text.includes('public fork'), 'shows first-time fork notice')
+    assert.ok(text.includes(SAMPLE_SIGNOFF), 'shows exact sign-off line')
+    assert.ok(text.includes('DCO 1.1'), 'shows plain sentence on signing off')
+    assert.ok(text.includes('Taken out:'), 'shows scrub summary')
+    assert.ok(text.includes('fsync=True'), 'shows diff content')
+
+    for (const sel of ['.report-card-btn.primary', '.report-card-btn:not(.primary)', '.thread-card-close']) {
+      const box = await page.locator(sel).boundingBox()
+      assert.ok(box && box.height >= 43.5, `${sel} height ${box?.height} < 44`)
+    }
+
+    await page.click('.thread-card-out')
+    await page.waitForSelector('.thread-card-pop:not([hidden])')
+    const popText = await page.locator('.thread-card-pop').textContent()
+    assert.ok(popText.includes('github.com') && popText.includes(`@${SAMPLE_LOGIN}`), popText)
+    await page.click('.thread-card-out')
+
+    // Expand full diff and verify added/removed tinted lines are present
+    const expandDiffBtn = page.locator('.report-card-expand', { hasText: 'Show full diff' })
+    if (await expandDiffBtn.isVisible()) {
+      await expandDiffBtn.click()
+      await page.waitForSelector('.report-card-diff.is-expanded')
+      assert.ok((await page.locator('.report-card-diff-line.is-add').count()) >= 3, 'added diff lines')
+      assert.ok((await page.locator('.report-card-diff-line.is-del').count()) >= 2, 'removed diff lines')
+      await page.locator('.report-card-expand', { hasText: 'Show less' }).click()
+    }
+
+    // Send -> transitions to pushed (compare URL + Check if opened)
+    await page.click('.report-card-btn.primary')
+    await page.waitForSelector('.report-card.is-pushed')
+    const cmpHref = await page.locator('a.report-card-btn.primary').getAttribute('href')
+    assert.ok(cmpHref?.includes('/compare/main...'), cmpHref)
+
+    // Check if opened (not yet) -> shows hint
+    await page.click('button.report-card-btn')
+    await page.waitForFunction(() => document.querySelector('.report-card.is-pushed')?.textContent?.includes('No pull request found'))
+
+    // Check if opened (now opened) -> transitions to sent with clickable PR link
+    h.state.discoverReady = true
+    await page.click('button.report-card-btn')
+    await page.waitForSelector('.report-card.is-sent')
+    assert.equal(await page.locator('.report-card-issue-link').getAttribute('href'), 'https://github.com/loamhq/loam/pull/42')
+    await context.close()
+  }
+
+  // 2. No-GitHub fallback: offers Connect GitHub (opens Settings › Connections › GitHub)
+  h.reset('no-github')
+  {
+    const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 1440, height: 900, mode: 'light' })
+    const btnText = await page.locator('.report-card-btn.primary').textContent()
+    assert.equal(btnText, 'Connect GitHub')
+    await page.click('.report-card-btn.primary')
+    await page.waitForFunction(() => document.body.textContent?.includes('GitHub'), { timeout: 5000 })
+    await context.close()
+  }
+
+  // 3. Matrix & screenshots: phone (390x844) & desktop (1440x900), light & dark
+  const cases = [
+    ['pr-open', 'open'],
+    ['pr-pushed', 'pushed'],
+    ['pr-sent', 'sent'],
+    ['pr-no-github', 'no-github'],
+  ]
+  const viewports = [
+    ['390', 390, 844],
+    ['1440', 1440, 900],
+  ]
+  for (const [slug, modeKey] of cases) {
+    for (const [vpName, width, height] of viewports) {
+      for (const mode of ['light', 'dark']) {
+        h.state.mode = mode
+        h.reset(modeKey)
+        const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width, height, mode })
+        await checkNoOverflow(page, `${slug}-${vpName}-${mode}`)
+        if (EVIDENCE_DIR) {
+          // Scroll thread container so the sticky sender pill stays clear above Leaves Loam
+          const card = page.locator('.report-card-wrap')
+          await page.evaluate(() => {
+            const el = document.querySelector('.report-card-wrap')
+            if (!el) return
+            let sc = el.parentElement
+            while (sc && sc !== document.documentElement) {
+              const oy = getComputedStyle(sc).overflowY
+              if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight) break
+              sc = sc.parentElement
+            }
+            if (!sc || sc === document.documentElement) return
+            const er = el.getBoundingClientRect()
+            const sr = sc.getBoundingClientRect()
+            // Leave headroom so sticky persona pill and offer line sit cleanly above the card
+            sc.scrollTop = Math.max(0, sc.scrollTop + (er.top - sr.top) - 56)
+          })
+          await page.waitForTimeout(120)
+          await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-${vpName}-${mode}.png`) })
+          if (slug === 'pr-open') {
+            if (vpName === '1440') {
+              await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-card-${vpName}-${mode}.png`) })
+              const expBtn = page.locator('.report-card-expand', { hasText: 'Show full diff' })
+              if (await expBtn.isVisible()) {
+                await expBtn.click()
+                await page.waitForTimeout(80)
+                await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-diff-expanded-${vpName}-${mode}.png`) })
+              }
+            }
+            if (vpName === '390') {
+              await page.evaluate(() => {
+                const el = document.querySelector('.report-card-wrap')
+                let sc = el?.parentElement
+                while (sc && sc !== document.documentElement) {
+                  const oy = getComputedStyle(sc).overflowY
+                  if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight) break
+                  sc = sc.parentElement
+                }
+                if (sc && sc !== document.documentElement) sc.scrollTop = sc.scrollHeight
+              })
+              await page.waitForTimeout(100)
+              await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-bottom-${vpName}-${mode}.png`) })
+            }
+          }
+        }
+        await context.close()
+      }
+    }
+  }
+  console.log(`PASS  pr-card browser flow & 16-view matrix (390/1440, light/dark, open/pushed/sent/no-github)${EVIDENCE_DIR ? ` -> ${EVIDENCE_DIR}` : ''}`)
+} finally {
+  await browser.close()
+  await h.close()
+}

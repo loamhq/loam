@@ -1995,6 +1995,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       states: st.open.cardStates ?? null,
       api: st.fixture ? null : transport,
       onStateChange: handleCardChange,
+      onOpenGithub: openSettings ? () => openSettings('integration', 'github') : null,
     })
     const segments = messageSegments(m), lastText = segments.findLastIndex((part) => part.text?.trim())
     const cardOffsets = new Map()

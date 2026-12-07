@@ -179,10 +179,11 @@ body into your prose — the card already holds every exact word.
 - **Uncertain delivery:** Retry with the exact same preview `ID`; the relay
   deduplicates retries so a lost response never files a second issue.
 
-Loam checks tracked public issues nightly without signing in. When a maker
-replies or a tagged release fixes a reported bug, the agent chosen for
-install news tells the owner in one line with the issue link. Stay quiet
-between updates.
+Loam checks tracked public issues and pull requests nightly without signing
+in. When a maker replies, requests a change, merges or closes a pull request,
+or ships a tagged release that fixes a reported bug, the agent chosen for
+install news tells the owner in one line with the link. Stay quiet between
+updates.
 
 ## Fix it here, if it cannot wait
 
@@ -205,17 +206,97 @@ asks you to sort it out with the owner; nothing of theirs is lost. So:
 
 ## Offer the fix upstream
 
-When the engineer has fixed a core bug here, the fix can go with the report:
+When the engineer has made a change to Loam's own code here (on a non-maker
+install; when `feedback.maker = true`, skip unsolicited offers unless the owner
+asks), check `loam report offer TOPIC` first. On **“Offer once.”**, offer it
+once in plain words beside the ready card: *“Would you like to offer this to
+Loam?”*
+
+### As a real pull request (owner's GitHub connected)
+
+The engineer prepares only that one change on a clean branch based on the
+running release (or `origin/main` when tracking `main` — maintainers rebase
+accepted work on merge, so contributors never have to chase `main`):
 
 ```
-loam report bug --title "…" --body-file report.md --patch
+loam report pr \
+  --title "Keep trailing message flush across broker restart" \
+  --body-file desc.md \
+  --commits BASE..FIX \
+  --run-tests "python3 tests/run-all" \
+  --screens "None (no screen changed)." \
+  --topic report:restart-flush
 ```
 
-`--patch` adds the diff of this install's own changes to Loam since the
-release it runs, with the same things taken out. Prefer `--patch BASE..FIX`
-to include only the fix in question. On non-maker installs, end the engineer's
-receipt with the draft, patch and saved preview ID; the briefing agent checks
-`loam report offer TOPIC` and makes the single offer with the ready `card`
-block above (`loam report card ID --topic TOPIC`). On a maker's install
-(`feedback.maker = true`), skip unsolicited fix drafts and offers unless the
-owner asks. The makers decide how to implement a fix.
+- **Isolated and unsigned:** staged under `<state>/reports/prs.git` (leaving
+  Loam's checkout clean for updates) with provider attribution stripped and no
+  `Signed-off-by:` trailer yet. The description follows
+  `.github/pull_request_template.md`, states that the change was prepared by
+  the owner's Loam and sent by its owner, and names no agent. Use `--tests "…"`
+  when the tests were already run on that clean branch, or `--run-tests CMD` to
+  execute them in a fresh checkout of the staged branch. Include sample-data
+  screenshot details (`?threads=fixture`, phone and desktop, light and dark)
+  whenever a screen changed.
+- **Strict privacy hold:** title and description are scrubbed with `loam report`
+  rules (and removals are listed). Every commit message, changed path and added
+  line is also scanned; if a private name, path, address, IP, note name or key
+  appears inside a commit, preparation **stops and says where** without
+  silently rewriting code.
+- **Same ready card:** post the exact two-line `card` block returned by
+  `loam report pr` (or `loam report card ID --topic TOPIC`):
+  `` ```card report=PREVIEW_ID topic=report:short-topic ``. It works
+  identically on Claude, Codex, Antigravity and OpenCode, and from wakes or
+  crons. The card shows title, destination, the owner's connected GitHub
+  account, a first-time fork notice, the complete description, the complete
+  diff, what was taken out, the exact `Signed-off-by:` line to be added with a
+  one-sentence explanation (DCO 1.1), Loam's **Leaves Loam** mark, and
+  **Send** / **Not now**. Any change to the draft or branch needs a fresh
+  preview and a fresh card; if the prepared branch moved, sending refuses.
+- **At the owner's yes:** tapping **Send** (or `loam report send ID --yes` on a
+  direct verbal yes) re-authors each commit under the owner's resolved GitHub
+  identity (name and GitHub no-reply address from `GET /user`), appends
+  `Signed-off-by:`, creates a fork of `feedback.repo` (default `loamhq/loam`)
+  under their account the first time (if GitHub refuses automatic forking, the
+  card links to GitHub's Fork page for one click before retry), and pushes the
+  exact branch shown on the card.
+  - Because a personal GitHub App is not installed on `loamhq/loam`, GitHub
+    allows forking and pushing to the owner's fork but refuses cross-repo
+    `POST /pulls` with HTTP 403 (`Resource not accessible by integration`).
+    When `POST /pulls` succeeds (for instance where an app installation covers
+    `feedback.repo`), the card turns straight into the clickable pull-request
+    link. Otherwise, the signed-off branch is already pushed and the card shows
+    **Open pull request on GitHub** (a prefilled compare link) plus **Check if
+    opened**; once submitted there, Loam discovers and tracks the pull request
+    automatically without signing in (`loam report track ID PR_URL` also works).
+- **Follow-up and revisions:** nightly `loam report check` watches open pull
+  requests unauthenticated for maintainer comments, change requests, merges and
+  closes.
+  - **Change requested / comment:** the install-news agent tells the owner in
+    one line with the link. To revise the same pull request, brief project
+    `Loam` with a title beginning `Updates #N: …`. The engineer lands the
+    revision on the install's local `main`, runs
+    `loam report pr --update N --commits RANGE --body "…" [--reply "…"]`, and
+    returns a fresh card; sending fast-forwards the existing fork branch (never
+    force-pushing; if posting a review comment returns HTTP 403 on a personal
+    app, the card gives a one-tap copy of the reply).
+  - **Merged:** the owner is told. When the release carrying that rebased
+    change arrives, `loam update` takes it without conflicting on the same
+    content and dissolves the install's local copy.
+  - **Closed / declined:** the owner is told, and the local change stays theirs
+    on this install.
+
+### Without GitHub connected (fallback)
+
+If GitHub is not connected, a `loam report pr` card still renders the full
+scrubbed preview and offers **Connect GitHub** (**Settings › Connections ›
+GitHub**). Sending a scrubbed patch inside an issue report through the relay
+keeps working unchanged with no GitHub account:
+
+```
+loam report bug --title "…" --body-file report.md --patch BASE..FIX
+```
+
+`--patch` adds the scrubbed diff of this install's own commits since the
+release (or `BASE..FIX` for just the fix in question). End the engineer's
+receipt with the saved preview ID and its ready card block. The makers decide
+how to implement a fix.

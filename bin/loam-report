@@ -4,16 +4,18 @@
   loam report bug --title "…" [--body "…" | --body-file F | stdin] [--patch [RANGE]] [--json]
   loam report feature --title "…" [--body …] [--json]
   loam report idea --title "…" [--body …] [--json]     anything else: I wish, I love, this confused me
+  loam report pr --title "…" [--body …] [--commits SPEC] [--base REF] [--run-tests CMD | --tests TEXT]
+                 [--screens TEXT] [--contracts TEXT] [--branch NAME] [--update N] [--reply TEXT] [--json]
   loam report scrub [--json] < text      what would be taken out of a text
 
 Drafts are saved locally. Offer them in a thread with the ready report card.
   loam report card ID [--topic T] ready ```card block for that saved preview
   loam report preview ID [--json]
-  loam report send ID --yes       approved frozen preview, when the relay is configured
-  loam report track ID ISSUE_URL  after the owner submits the GitHub form
+  loam report send ID --yes [--json] approved frozen preview (relay for issues, owner's GitHub fork for PRs)
+  loam report track ID URL        after the owner submits the GitHub issue or pull request form
   loam report offer TOPIC         one offer per topic (including a Market offer)
   loam report decline TOPIC       remember the decision
-  loam report check               check submitted issues for news
+  loam report check               check submitted issues and pull requests for news
 
 `--patch` adds the diff of this checkout's own commits since the running
 release (or of RANGE), for a bug this install's engineer has fixed already.
@@ -41,7 +43,7 @@ from loam_report_diagnostics import instant
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="loam report", description=__doc__.split("\n\n")[0])
-    ap.add_argument("kind", choices=[*fb.KINDS, "scrub", "card", "preview", "send", "track", "offer", "decline", "check"])
+    ap.add_argument("kind", choices=[*fb.KINDS, "pr", "scrub", "card", "preview", "send", "track", "offer", "decline", "check"])
     ap.add_argument("values", nargs="*")
     ap.add_argument("--yes", action="store_true", help="the owner approved this exact preview")
     ap.add_argument("--diagnostics", action=argparse.BooleanOptionalAction, default=None,
@@ -53,6 +55,23 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--body-file")
     ap.add_argument("--patch", nargs="?", const=True, default=False,
                     help="add this checkout's own commits since the release (or RANGE)")
+    ap.add_argument("--commits", "--range", action="append", dest="commits",
+                    help="commit SHA or range A..B for `pr` (repeatable or comma-separated)")
+    ap.add_argument("--base", help="base commit or tag for the clean `pr` branch")
+    ap.add_argument("--base-branch", default="main", help="upstream target branch name (default: main)")
+    ap.add_argument("--branch", help="desired branch name on the owner's fork")
+    ap.add_argument("--source-branch", help="local branch name to track for movement before sending")
+    ap.add_argument("--update", type=int, dest="updates_pr",
+                    help="update an existing tracked open pull request (#N), fast-forward only")
+    ap.add_argument("--reply", help="optional review reply comment when updating a pull request")
+    ap.add_argument("--tests", help="how the change was checked (commands and results)")
+    ap.add_argument("--run-tests", dest="run_tests_cmd",
+                    help="run this test command on the isolated clean `pr` branch and record its result")
+    ap.add_argument("--allow-failed-tests", action="store_true",
+                    help="save the `pr` preview even when --run-tests exits non-zero")
+    ap.add_argument("--screens", help="screenshot notes when a screen changed")
+    ap.add_argument("--contracts", help="changed plugin seams, /v1 routes, file formats, or library pages")
+    ap.add_argument("--repo-dir", help="source git checkout (defaults to current job tree or paths.root)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -73,7 +92,15 @@ def main(argv: list[str]) -> int:
         print(json.dumps(report, indent=2) if args.json else fb.show(report))
         return 0
     if args.kind == "send":
-        print(delivery.send(args.values[0], args.yes))
+        if args.json:
+            with closing(delivery.database()) as db:
+                report = delivery.saved(db, args.values[0])
+            if report.get("kind") == "pr":
+                print(json.dumps(delivery.send_pr(args.values[0], args.yes), indent=2))
+            else:
+                print(json.dumps({"url": delivery.send(args.values[0], args.yes)}, indent=2))
+        else:
+            print(delivery.send(args.values[0], args.yes))
         return 0
     if args.kind == "track":
         print(delivery.track(*args.values))
@@ -100,6 +127,28 @@ def main(argv: list[str]) -> int:
         body = Path(args.body_file).read_text(encoding="utf-8")
     elif body is None and not sys.stdin.isatty():
         body = sys.stdin.read()
+    if args.kind == "pr":
+        import loam_pr_contribution as prc  # noqa: PLC0415
+        preview = prc.prepare(
+            title=args.title or "",
+            body=body or "",
+            commits=args.commits,
+            base=args.base,
+            base_branch=args.base_branch,
+            branch=args.branch,
+            source_branch=args.source_branch,
+            updates_pr=args.updates_pr,
+            reply=args.reply or "",
+            tests=args.tests,
+            run_tests_cmd=args.run_tests_cmd,
+            allow_failed_tests=args.allow_failed_tests,
+            screens=args.screens,
+            contracts=args.contracts,
+            repo_dir=args.repo_dir,
+        )
+        saved_pr = delivery.save(preview, topic=args.topic)
+        print(json.dumps(saved_pr, indent=2) if args.json else fb.show(saved_pr))
+        return 0
     at = instant(args.at) if args.at else None
     report = delivery.save(fb.draft(args.kind, args.title or "", body or "", patch=args.patch,
                                     diagnostics=args.diagnostics, at=at), topic=args.topic)

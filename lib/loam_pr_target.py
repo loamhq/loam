@@ -91,13 +91,67 @@ def fetch(repo: str, number: int) -> dict | None:
         raise loam_github.GitHubError(f"could not reach GitHub: {exc}") from None
 
 
+def fetch_public(repo: str, number: int) -> dict | None:
+    """Unauthenticated ``GET /repos/<repo>/pulls/<n>`` for a tracked upstream
+    contribution on a public repository, or None on 404."""
+    url = f"{API}/repos/{repo}/pulls/{number}"
+    loam_offline.guard_url(url, "a public GitHub PR read")
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28",
+                 "User-Agent": "loam-runtime"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise ValueError(f"GitHub returned {exc.code} for pull request #{number}") from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise ValueError(f"could not reach GitHub: {exc}") from None
+
+
+def _platform_refusal(number: int) -> str | None:
+    """Validate ``Updates #<n>`` on the platform (``Loam``) project against
+    tracked upstream pull requests in ``reports.sqlite3``."""
+    import loam_feedback as fb  # noqa: PLC0415
+    import loam_pr_contribution as prc  # noqa: PLC0415
+
+    repo = fb.repo()
+    row = prc.tracked_pr(number, repo)
+    if not row:
+        return (f"Refused before starting: pull request #{number} is not a "
+                f"tracked upstream contribution from this install on {repo}. "
+                f"Drop `Updates #{number}` from the title, or run "
+                f"`loam report track ID https://github.com/{repo}/pull/{number}` first.")
+    if row.get("pr_state") in ("merged", "closed"):
+        return (f"Refused before starting: pull request #{number} is already "
+                f"{row['pr_state']} on {repo}. Drop `Updates #{number}` from "
+                f"the title to prepare a new pull request.")
+    try:
+        pr = fetch_public(repo, number)
+    except (ValueError, loam_offline.Offline):
+        pr = None
+    else:
+        if pr is None or pr.get("state") != "open":
+            state = "does not exist" if pr is None else (
+                "merged" if (pr.get("merged") or pr.get("merged_at")) else f"is {pr.get('state')}"
+            )
+            return (f"Refused before starting: pull request #{number} {state} "
+                    f"on {repo}; only an open pull request can be updated.")
+    return None
+
+
 def refusal(project, title: str | None) -> str | None:
     """Why a brief with this title must not start, or None. None, without a
     call anywhere, for a title that names no pull request."""
     number = of_title(title)
     if number is None:
         return None
-    if project.platform or project.record.get("landing") != "pull_request":
+    if project.platform:
+        return _platform_refusal(number)
+    if project.record.get("landing") != "pull_request":
         return (f"Refused before starting: the title names pull request "
                 f"#{number}, and {project.name} does not land by pull request. "
                 f"Drop `Updates #{number}` from the title.")

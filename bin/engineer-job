@@ -372,10 +372,26 @@ def tree_note(project: eng.Project, record: dict, title: str | None = None) -> s
                 pr_file="pull-request.md", reply_file=loam_pr_target.REPLY_FILE,
                 job_dir=eng.job_dir(project, record["job"]))
         return note
-    return TREE_NOTE.format(
+    note = TREE_NOTE.format(
         tree=wt.session_dir(project, Path(record["path"])),
         branch=record["branch"], canonical=canonical, opened=opened,
         live=LIVE_NOTE.format(canonical=canonical) if project.platform else "")
+    if project.platform:
+        number = target_pr(title)
+        if number is not None:
+            import loam_feedback as fb  # noqa: PLC0415
+            note += (
+                f"\n\nThis job also prepares a follow-up update to the open upstream "
+                f"pull request #{number} on `{fb.repo()}`: your commits still land on "
+                f"this install's own `main` first, and nothing is pushed upstream "
+                f"automatically. Before writing your receipt, run "
+                f"`loam report pr --update {number} --commits <range> --body \"…\" "
+                f"[--reply \"…\"] [--tests \"…\" | --run-tests \"…\"]` (which stages a "
+                f"fast-forward update with no sign-off yet and scrubs personal details), "
+                f"and end your receipt with the saved preview ID and its exact two-line "
+                f"ready `card` block so the owner reviews and sends it on a fresh card."
+            )
+    return note
 
 
 def die(message: str, code: int = 64) -> int:
@@ -2797,11 +2813,17 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     if project.platform:
         import loam_feedback as fb  # noqa: PLC0415
         if not fb.is_maker():
-            note += ("\nIf this job fixes a defect in Loam itself, end the receipt with the exact "
-                     "scrubbed report preview, including `loam report bug --patch BASE..FIX` "
-                     "for just that fix and the saved preview ID. The briefing agent offers it "
-                     "once with the ready report card using loam-filing-a-bug-or-feature. "
-                     "Only the owner can approve sending.")
+            note += ("\nIf this job fixes a defect or makes a shareable core improvement in Loam "
+                     "itself, end the receipt with a prepared upstream pull-request preview "
+                     "(`loam report pr --title \"…\" --body-file desc.md --commits BASE..FIX "
+                     "--tests \"…\"` — or `--run-tests CMD` to test the clean branch; one "
+                     "change alone, no private names in messages/paths/added lines, no "
+                     "sign-off added before the owner approves) including the saved preview ID "
+                     "and its two-line ready card block. If GitHub is not connected, the card "
+                     "offers to connect GitHub, and `loam report bug --patch BASE..FIX` stays "
+                     "available as the account-free relay fallback. The briefing agent offers "
+                     "it once (`loam report offer TOPIC`) with the ready card using "
+                     "loam-filing-a-bug-or-feature. Only the owner can approve sending.")
     if meta["read_only"]:
         note += READ_ONLY_NOTE
         if not vault_dir:

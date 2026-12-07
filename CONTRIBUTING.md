@@ -80,9 +80,21 @@ Loam's own engineer works to:
 
 - **Pull request (recommended):** fork `loamhq/loam`, commit your changes with
   `git commit -s`, and open a pull request against `main`.
-- **From a running Loam install:** an install's engineer can still send a
-  scrubbed fix as a patch inside a bug report with `loam report bug --patch`
-  (see `docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md`).
+- **From a running Loam install:** when the owner has connected GitHub
+  (**Settings › Connections › GitHub**), the install's engineer prepares the
+  one change on a clean branch from the running release, checks messages,
+  paths and added lines for personal details (stopping without rewriting code
+  if anything private appears), runs the tests, and saves an unsigned preview
+  with `loam report pr`. The owner reviews every word — description, full diff,
+  removal list, fork notice and the `Signed-off-by:` line — on Loam's ready
+  card (`` ```card report=<ID> ``). Only on their tap or direct yes does Loam
+  author and sign off each commit under their GitHub identity, fork
+  `loamhq/loam` into their account if needed, and push the branch (opening the
+  pull request via API when permitted, or handing a one-click prefilled GitHub
+  compare button after which Loam discovers and follows the pull request
+  automatically). Without GitHub connected, the card offers to connect GitHub,
+  and `loam report bug --patch` sends a scrubbed fix inside a bug report
+  through the relay (see `docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md`).
 
 ## What happens next
 

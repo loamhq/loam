@@ -22,12 +22,11 @@ drives this (``loam-filing-a-bug-or-feature``) tells the agent never to quote
 a note, a thread or a memory into a report, and the owner reads every word
 before it goes.
 
-**A patch.** A core bug the box's engineer has already fixed can go upstream
-with its fix: ``draft(..., patch=True)`` appends the diff of the checkout's
-own commits since the running release (or a range given), scrubbed the same
-way. A real pull request would need a fork and a push from the owner's
-account, which needs the same credential the direct route lacks; until then
-maintainers can use the patch to understand the change.
+**A patch or pull request.** A core change the box's engineer has already
+made can go upstream either as a real pull request from the owner's connected
+GitHub account (``loam report pr``, ``lib/loam_pr_contribution.py``), or as a
+scrubbed diff pasted into an issue when GitHub is not connected
+(``draft(..., patch=True)``, ``loam report bug --patch``).
 
 The upstream repository is ``feedback.repo`` in loam.toml (default
 ``loamhq/loam``). The tests are tests/test_feedback.py.
@@ -437,6 +436,9 @@ def draft(kind: str, title: str, body: str, *, patch: bool | str = False,
 
 def show(report: dict) -> str:
     """The words for the agent to show the owner before they say yes."""
+    if report.get("kind") == "pr":
+        import loam_pr_contribution as prc  # noqa: PLC0415
+        return prc.show_pr(report)
     removed = report["removed"]
     taken = ("Taken out: " + "; ".join(f"{what} ({n})" for what, n in sorted(removed.items()))
              + ".") if removed else "Nothing personal was found to take out."

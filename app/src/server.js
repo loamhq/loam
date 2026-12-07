@@ -520,7 +520,7 @@ export function createApp({
       if (body instanceof Error) return sendJson(res, body.tooLarge ? 413 : 400, { error: body.tooLarge ? 'Card payload is too large.' : body.message })
       if (action === 'send') return await relayCardSend(base, body)
       const bodyOut = body && typeof body === 'object' && !Array.isArray(body) ? { ...body, _app_host: String(req.headers.host || '').trim() } : body
-      const timeoutMs = action === 'report' ? 40000 : action === 'save-key' ? 25000 : 15000
+      const timeoutMs = action === 'report' ? 120000 : action === 'save-key' ? 25000 : 15000
       return await relayJson(res, 'POST', `${base}/${action}`, bodyOut, { signal: AbortSignal.timeout(timeoutMs) })
     }
     const cardsRoute = /^\/cards(?:\/([^/]+)(?:\/(resolve|respond|save-key|send|close|reopen))?)?$/.exec(rest)

@@ -1601,11 +1601,13 @@ def list_pending_cards(*, thread_id: str | None = None,
                     try:
                         import loam_report_delivery as report_delivery  # noqa: PLC0415
                         rstat = report_delivery.status_for_card(report_id, report_topic or None)
-                        if rstat["state"] != "open":
+                        if rstat["state"] not in ("open", "pushed"):
                             stale_keys.append((tid, cid))
                             continue
                         if rstat.get("relay_host") and rstat["relay_host"] not in declared:
                             declared.append(rstat["relay_host"])
+                        if rstat.get("outside_host") and rstat["outside_host"] not in declared:
+                            declared.append(rstat["outside_host"])
                         rtitle = (rstat.get("report") or {}).get("title") or ""
                         if rtitle:
                             title = rtitle
