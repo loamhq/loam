@@ -137,7 +137,9 @@ Entry points: `bin/settings`, `bin/loam-tell`, `bin/sweep-commons`,
   reviewer lanes), `hooks/loading_size.py` and `hooks/antigravity_loading_size.py`
   (post-write warnings on auto-loaded files and filenames),
   `hooks/transcript_capture.py` (Claude Code session transcript writer),
-  `hooks/antigravity_images.py` (Antigravity image hook).
+  `hooks/workspace_permission.py` (unattended Claude Code workspace-internal
+  PermissionRequest auto-allow hook), `hooks/antigravity_images.py`
+  (Antigravity image hook).
 
 ### 5. Schedules, wakes, activity and the nightly reviewer
 Entry points: `bin/wake`, `bin/wake-failed`, `bin/schedule`, `bin/review`,

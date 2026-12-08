@@ -4062,5 +4062,28 @@ listener for immediate notification in an open page.
   `pr_state`, `updated`, and `reply` inside `inline-cards.json` so `--update N
   --reply` states survive reloads and SSE updates.
 
+- **2026-12-08 — Workspace-internal auto-allow across all four providers (`lib/loam_permissions.py`, `hooks/workspace_permission.py`).**
+  Even under `bypassPermissions`, Claude Code 2.1.328 raises `safetyCheck` /
+  `subcommandResults` prompts (such as `Dangerous rm operation on working
+  directory or its ancestor: <path>`) — pausing on a `can_use_tool` card in
+  interactive sessions and silently denying in headless `-p` wakes. A
+  `PreToolUse` hook returning `permissionDecision: "allow"` does **not** bypass
+  Claude Code's `safetyCheck`, whereas a `PermissionRequest` hook returning
+  `decision: {behavior: "allow"}` does work in headless `-p --output-format
+  json` (`bin/wake`), and `Session._handle` answers `can_use_tool` directly in
+  interactive threads. Meanwhile, Codex 0.170.0 has a built-in default
+  `exec_policy` prompt for `rm -f` / `rm -rf` (`rm -f style commands are not
+  permitted`) that turns into an automatic rejection under
+  `approval_policy = "never"`; setting `approvalPolicy: "on-request"` on
+  persona `thread/start` and `thread/resume` (keeping `sandbox_mode =
+  "danger-full-access"` and `default_tools_approval_mode = "approve"` so
+  ordinary commands, `apply_patch`, and MCP calls trigger zero approvals) lets
+  Loam auto-accept strictly workspace-internal deletions in both `CodexSession`
+  and `loam_codex_wake` while still prompting/declining outside-workspace
+  deletions. Antigravity 1.5.12 (`--dangerously-skip-permissions`) and OpenCode
+  1.19.6 (`permission: "allow"`, plus `OpenCodeSession` workspace auto-reply on
+  `permission.asked`) allow workspace-internal deletes without pausing.
+
+
 
 

@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loam_codex as codex
+import loam_permissions
 import loam_waiters as lw
 
 # The line the runtime adds at the top of a wake's instructions: the
@@ -107,9 +108,17 @@ def instructions(workspace: Path, lane_label: str, lane_path: Path | None,
     return base
 
 
-def unattended_answer(method: str, params: dict) -> dict | None:
+def unattended_answer(method: str, params: dict, *,
+                      workspace: Path | None = None) -> dict | None:
     """What an unattended run answers a server request with, or None for
-    one it does not handle (refused, as the broker refuses it)."""
+    one it does not handle (refused, as the broker refuses it).
+
+    When ``workspace`` is provided, command-execution and file-change approvals
+    (such as Codex's built-in ``rm -f`` exec-policy prompt under
+    ``approvalPolicy="on-request"``) are accepted only when strictly inside
+    ``workspace`` and declined otherwise, matching Claude Code's unattended
+    workspace-internal auto-allow boundary.
+    """
     if method not in APPROVALS:
         return None
     if method == "item/tool/requestUserInput":
@@ -125,6 +134,16 @@ def unattended_answer(method: str, params: dict) -> dict | None:
         return {"action": "decline"} if asked else {"action": "accept", "content": {}}
     if method == "item/permissions/requestApproval":
         return {"permissions": params.get("permissions") or {}, "scope": "turn"}
+    if workspace is not None and method in (
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "execCommandApproval",
+        "applyPatchApproval",
+    ):
+        allowed = loam_permissions.allow_codex_request(method, params, workspace)
+        if method in ("execCommandApproval", "applyPatchApproval"):
+            return {"decision": "approved" if allowed else "denied"}
+        return {"decision": "accept" if allowed else "decline"}
     if method in ("execCommandApproval", "applyPatchApproval"):
         return {"decision": "approved"}
     return {"decision": "accept"}
@@ -352,10 +371,13 @@ def probe_argv(workspace: Path) -> list[str]:
 def start_thread(server: AppServer, workspace: Path, instructions_text: str,
                  model: str | None, ephemeral: bool = False, *,
                  probe: bool = False) -> dict:
-    params: dict = {"cwd": str(workspace), "baseInstructions": instructions_text}
+    params: dict = {
+        "cwd": str(workspace),
+        "baseInstructions": instructions_text,
+        "approvalPolicy": "on-request",
+    }
     if probe:
         params["sandbox"] = "read-only"
-        params["approvalPolicy"] = "on-request"
     else:
         params["developerInstructions"] = codex.SUBAGENT_ASK
     if model:
@@ -371,6 +393,7 @@ def resume_thread(server: AppServer, thread_id: str, workspace: Path,
         "threadId": thread_id,
         "cwd": str(workspace),
         "excludeTurns": True,
+        "approvalPolicy": "on-request",
         "baseInstructions": instructions_text,
         "developerInstructions": codex.SUBAGENT_ASK,
     }
@@ -382,7 +405,8 @@ def resume_thread(server: AppServer, thread_id: str, workspace: Path,
 def drive(server: AppServer, thread_id: str, prompt: str, *,
           model: str | None = None, effort: str | None = None,
           outcome: Outcome | None = None, deadline: float | None = None,
-          allow_approvals: bool = True) -> Outcome:
+          allow_approvals: bool = True,
+          workspace: Path | None = None) -> Outcome:
     """Run ``prompt`` as a root turn of ``thread_id`` and everything it
     leads to: subagents that finish after the root's turn, and calls the
     root left running, each handed back in a new root turn, until nothing
@@ -431,7 +455,8 @@ def drive(server: AppServer, thread_id: str, prompt: str, *,
         method = obj.get("method")
         params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
         if "id" in obj and method:
-            answer = (unattended_answer(method, params) if allow_approvals
+            answer = (unattended_answer(method, params, workspace=workspace)
+                      if allow_approvals
                       else probe_refuse_answer(method, params))
             if answer is None:
                 server.send({"id": obj["id"], "error": {
@@ -673,7 +698,7 @@ def run(workspace: Path, instructions_text: str, prompt: str, *,
         out = Outcome(thread_id=tid,
                       model=opened.get("model") or model)
         return drive(server, out.thread_id, prompt, model=model, effort=effort,
-                     outcome=out, deadline=deadline)
+                     outcome=out, deadline=deadline, workspace=workspace)
     finally:
         if server is not None:
             server.close()
