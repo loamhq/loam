@@ -3931,7 +3931,9 @@ class Server:
                 raise BrokerError(409, "a turn is running in this thread; "
                                        "delete it when the turn has finished")
             by = author(payload)
+            kept_sessions = threads_rec.load_state("sessions.json").get(thread_id) or {}
             gone = threads_rec.delete(thread_id, only_empty=truthy(params.get("empty")))
+            await engine.close_thread_sessions(thread_id, kept_map=kept_sessions)
             loam_cards.forget_thread(thread_id)
             print(f"threads: deleted {thread_id}{f' by {by}' if by else ''}: "
                   f"{', '.join(gone['removed'])}",
@@ -4024,6 +4026,9 @@ class Server:
                 if (after["engines"].get(persona) != before["engines"].get(persona)
                         or (after.get("archived") and not before.get("archived"))):
                     engine.handoffs.expedite((thread_id, persona))
+            removed_members = [p for p in before["members"] if p not in after["members"]]
+            if removed_members:
+                await engine.close_thread_sessions(thread_id, personas=removed_members)
             if after["default"] != before["default"]:
                 # Changing the default changes who receives unaddressed messages.
                 said = (f"{who} made {threads_rec.display(after['default'])} "

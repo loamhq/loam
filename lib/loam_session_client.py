@@ -75,8 +75,9 @@ class RemoteSession:
                     "answers": answers, "updatedPermissions": updates}
         self.apply(await self.control("answer", request_id=request_id, decision=decision))
 
-    async def stop(self, *, idle=False):
-        self.apply(await self.control("stop", idle=idle))
+    async def stop(self, *, idle=False, superseded=False):
+        extra = {"superseded": True} if superseded else {}
+        self.apply(await self.control("stop", idle=idle, **extra))
 
     async def dispatch(self, key, text, attachments=None, *, steer=False):
         # A lost reply is ambiguous until the host answers for the same key.
@@ -292,4 +293,9 @@ class RemoteRegistry:
         extra = {"loam_thread_id": loam_thread_id} if loam_thread_id else {}
         data = await self.client.call("start", session_id=sid, agent=agent, resume=resume,
                                       provider=provider, model=model, effort=effort, **extra)
-        return RemoteSession(self.client, data)
+        for gone in data.pop("superseded_stopped", None) or ():
+            self.sessions.pop(gone, None)
+        session = RemoteSession(self.client, data)
+        if session.state == "running":
+            self.sessions[session.id] = RemoteSession(self.client, data)
+        return session

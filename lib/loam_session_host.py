@@ -101,6 +101,10 @@ class SessionHost:
         self._starting: set[str] = set()
         self._summaries: dict[str, asyncio.Task] = {}
         self._opening: dict[str, tuple[str, str, asyncio.Task]] = {}
+        # Superseded thread sessions that were busy when replaced; closed as
+        # soon as they become idle so an active turn is never killed mid-flight.
+        self._superseded: set[str] = set()
+        self._superseded_tasks: dict[str, asyncio.Task] = {}
         # Subscribers watch the whole catalog across session arrivals and departures.
         self.record_subscribers: set[asyncio.Queue] = set()
         # Publish a residency event only when the resident count changes.
@@ -225,6 +229,98 @@ class SessionHost:
         # against the cap, which no single row can be read for. Sent after
         # the record, so a client applies the row and then the total.
         self.announce_residency()
+        if session.id in self._superseded:
+            self._maybe_schedule_superseded_stop(session)
+
+    def _session_thread(self, session: Session) -> str | None:
+        tid = getattr(session, "loam_thread_id", None)
+        if isinstance(tid, str) and tid.strip():
+            return tid.strip()
+        return self._thread_for_session(session.id)
+
+    def _can_stop_superseded(self, session: Session) -> bool:
+        if session.state != "running" or session._stop_requested:
+            return False
+        if session.busy() is not None:
+            return False
+        if session.id in self._opening:
+            return False
+        if any(not task.done()
+               for task in getattr(session, "_dispatches", {}).values()):
+            return False
+        return True
+
+    async def stop_superseded_session(self, session: Session) -> bool:
+        """Close one superseded thread session cleanly once idle; defer if it
+        is still running an active turn or waiting on background work."""
+        if session.state != "running" or session._stop_requested:
+            self._superseded.discard(session.id)
+            return False
+        if not self._can_stop_superseded(session):
+            if session.id not in self._superseded:
+                self._superseded.add(session.id)
+                print(f"superseded: deferring {session.agent}/{session.id} "
+                      f"({session.busy() or 'busy'})",
+                      file=sys.stderr, flush=True)
+            return False
+        self._superseded.discard(session.id)
+        tid = self._session_thread(session)
+        print(f"superseded: ending {session.agent}/{session.id}"
+              + (f" (thread {tid})" if tid else ""),
+              file=sys.stderr, flush=True)
+        await session.stop(reason="superseded")
+        task = getattr(session, "stdout_task", None)
+        if task is not None and not task.done():
+            try:
+                async with asyncio.timeout(5):
+                    await task
+            except (TimeoutError, asyncio.CancelledError):
+                pass
+        return True
+
+    async def close_superseded(self, agent: str, thread_id: str,
+                               keep_session_id: str | None = None) -> list[str]:
+        """Close any other running session for ``(agent, thread_id)``."""
+        clean_tid = (thread_id or "").strip()
+        if not clean_tid:
+            return []
+        matches = [
+            s for s in list(self.sessions.values())
+            if s.id != keep_session_id
+            and s.agent == agent
+            and s.state == "running"
+            and not s._stop_requested
+            and self._session_thread(s) == clean_tid
+        ]
+        stopped: list[str] = []
+        for old in matches:
+            if await self.stop_superseded_session(old):
+                stopped.append(old.id)
+        return stopped
+
+    def _maybe_schedule_superseded_stop(self, session: Session) -> None:
+        if self.stopping:
+            return
+        if session.state != "running" or session._stop_requested:
+            self._superseded.discard(session.id)
+            return
+        if not self._can_stop_superseded(session) or session.id in self._superseded_tasks:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _run() -> None:
+            try:
+                await self.stop_superseded_session(session)
+            except Exception as exc:  # noqa: BLE001 - next reap_once retries
+                print(f"superseded: {session.agent}/{session.id}: {exc!r}",
+                      file=sys.stderr, flush=True)
+            finally:
+                self._superseded_tasks.pop(session.id, None)
+
+        self._superseded_tasks[session.id] = loop.create_task(_run())
 
     def load(self, session_id: str) -> Session:
         """Reuse the resident object so one session has only one writer. Load ended sessions
@@ -333,6 +429,10 @@ class SessionHost:
                 if existing.busy() or (not images_mismatch and not thread_mismatch):
                     if clean_tid and existing.loam_thread_id != clean_tid:
                         existing.loam_thread_id = clean_tid
+                    self._superseded.discard(existing.id)
+                    if clean_tid:
+                        await self.close_superseded(agent, clean_tid,
+                                                    keep_session_id=existing.id)
                     # Refresh activity on reuse so a concurrent room/idle/pressure
                     # pass cannot reclaim this session before its turn dispatches.
                     existing.last_activity = time.time()
@@ -352,6 +452,7 @@ class SessionHost:
             try:
                 if self.stopping:
                     raise BrokerError(503, "the broker is stopping")
+                self._superseded.discard(sid)
                 if retire is not None:
                     if not retire._stop_requested and retire.busy():
                         return retire
@@ -361,6 +462,9 @@ class SessionHost:
                             await retire.stdout_task
                         except asyncio.CancelledError:
                             pass
+                if clean_tid:
+                    await self.close_superseded(agent, clean_tid,
+                                                keep_session_id=sid)
                 await self.make_room(agent)
                 if self.stopping:
                     raise BrokerError(503, "the broker is stopping")
@@ -672,6 +776,17 @@ class SessionHost:
         """Preserve sessions waiting on a decision. Deny an expired request and restart its
         idle clock from the answer. Log each session's failure and continue the pass.
         """
+        for sid in list(self._superseded):
+            session = self.sessions.get(sid)
+            if session is None or session.state != "running" or session._stop_requested:
+                self._superseded.discard(sid)
+                continue
+            if self._can_stop_superseded(session):
+                try:
+                    await self.stop_superseded_session(session)
+                except Exception as exc:  # noqa: BLE001 - the next pass retries
+                    print(f"superseded: {session.agent}/{session.id}: {exc!r}",
+                          file=sys.stderr, flush=True)
         protected = self.protected_sessions()
         for session in self.live():
             try:

@@ -2326,10 +2326,80 @@ class ThreadEngine:
                         "carries a terminal error step in its trajectory")
         return None
 
+    async def _close_superseded_session(self, thread_id: str, persona: str,
+                                        old_sid: str) -> None:
+        """Close a superseded idle session if the host did not already close it
+        during ``start_session`` (e.g., an in-process test broker, thread
+        deletion, member removal, or a session host awaiting restart)."""
+        sessions = getattr(self.broker, "sessions", None)
+        if not isinstance(sessions, dict):
+            return
+        old = sessions.get(old_sid)
+        if old is None:
+            return
+        is_live = getattr(old, "is_live", None)
+        running = (callable(is_live) and is_live()) or getattr(old, "state", None) == "running"
+        if not running:
+            return
+        busy = getattr(old, "busy", None)
+        if (callable(busy) and busy()) or self.background_of(old) or working_now(old):
+            return
+        stop = getattr(old, "stop", None)
+        if not callable(stop):
+            return
+        try:
+            if getattr(self.broker, "remote", False):
+                if _accepts_kwarg(stop, "superseded"):
+                    await stop(superseded=True)
+                else:
+                    await stop()
+                if getattr(old, "state", None) != "running":
+                    sessions.pop(old_sid, None)
+            elif _accepts_kwarg(stop, "reason"):
+                await stop(reason="superseded")
+            else:
+                await stop()
+        except Exception as exc:  # noqa: BLE001 - teardown must never fail the replacement turn
+            if getattr(exc, "status", None) not in (404, 409):
+                steps.log(f"{thread_id} {persona}: failed to close superseded "
+                          f"session {old_sid[:8]} ({exc})")
+
+    async def close_thread_sessions(self, thread_id: str,
+                                    personas: list[str] | None = None,
+                                    kept_map: dict | None = None) -> None:
+        """Close idle resident sessions for ``thread_id`` (all members, or only
+        ``personas``) when a thread is deleted or members are removed."""
+        kept = kept_map if kept_map is not None else (
+            threads.load_state("sessions.json").get(thread_id) or {})
+        targets = set(personas) if personas is not None else None
+        sids: list[tuple[str, str]] = []
+        for persona, row in kept.items():
+            if targets is not None and persona not in targets:
+                continue
+            sid = row.get("session_id") if isinstance(row, dict) else None
+            if sid:
+                sids.append((persona, sid))
+        sessions = getattr(self.broker, "sessions", None)
+        if isinstance(sessions, dict):
+            seen = {sid for _, sid in sids}
+            for sid, sess in list(sessions.items()):
+                if sid in seen:
+                    continue
+                if getattr(sess, "loam_thread_id", None) != thread_id:
+                    continue
+                persona = getattr(sess, "agent", "")
+                if targets is not None and persona not in targets:
+                    continue
+                sids.append((persona, sid))
+        for persona, sid in sids:
+            self.stop_tail(thread_id, persona)
+            await self._close_superseded_session(thread_id, persona, sid)
+
     async def _session(self, turn: Turn, meta: dict, engine: str,
                        model: str | None = None, fresh: bool = False,
                        effort: str | None = None):
         kept = threads.session_for(turn.thread_id, turn.persona)
+        old_sid = kept.get("session_id") if isinstance(kept, dict) else None
         resume = bool(kept and kept.get("engine") == engine) and not fresh
         deadline = time.monotonic() + CAP_WAIT_S
         said_wait = False
@@ -2442,6 +2512,8 @@ class ThreadEngine:
         active = self.turns.get(turn.key)
         if active is not None:
             active.pop("waiting", None)
+        if old_sid and getattr(session, "id", None) != old_sid:
+            await self._close_superseded_session(turn.thread_id, turn.persona, old_sid)
         title = f"Thread · {meta['title']}"
         configure = getattr(session, "configure_thread", None)
         if configure is None:
@@ -2488,9 +2560,18 @@ class ThreadEngine:
             cid, why = poisoned
             steps.log(f"{turn.thread_id} {turn.persona}: Antigravity conversation "
                       f"{cid[:8]} {why}; this turn starts a fresh session")
+        fresh_start = rotated is not None or force_fresh or bool(gone) or bool(poisoned)
+        if rotated is None:
+            old = threads.session_for(turn.thread_id, turn.persona) or {}
+            if old.get("session_id") and (fresh_start or old.get("engine") != engine):
+                prior = self.live_session(turn.thread_id, turn.persona) or \
+                    (getattr(self.broker, "sessions", None) or {}).get(old.get("session_id"))
+                if prior is not None:
+                    await self.recover_late(turn, prior, old,
+                                            old.get("engine") or engine, model)
         session, kept = await self._session(
             turn, meta, engine, model,
-            fresh=rotated is not None or force_fresh or bool(gone) or bool(poisoned),
+            fresh=fresh_start,
             effort=effort)
         # The thread as it stands now the session is open: another member may
         # have spoken while this one waited for its seat.

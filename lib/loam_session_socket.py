@@ -250,10 +250,23 @@ class SessionSocket:
                         extra["loam_thread_id"] = ltid
                 except (TypeError, ValueError):
                     pass
+            before_running = (
+                {s.id for s in self.host.sessions.values()
+                 if s.agent == agent and s.state == "running" and s.id != sid}
+                if ltid else set()
+            )
             session = await self.host.start_session(agent, sid, req["resume"],
                                                     req.get("provider"), req.get("model"),
                                                     req.get("effort"), **extra)
-            await write_frame(writer, {"ok": snapshot(session)})
+            snap = snapshot(session)
+            if before_running:
+                gone = [old_id for old_id in before_running
+                        if old_id != session.id
+                        and (old := self.host.sessions.get(old_id)) is not None
+                        and old.state != "running"]
+                if gone:
+                    snap["superseded_stopped"] = gone
+            await write_frame(writer, {"ok": snap})
             return
         session = self.host.load(sid)
         if op == "watch":
@@ -274,10 +287,13 @@ class SessionSocket:
                                             updates or None)
             answer = snapshot(session)
         elif op == "stop":
-            if req.get("idle") and (self.host.hold_reason(session) or
-                                    time.time() - session.last_activity < cfg.EVICT_GRACE_S):
+            if req.get("superseded"):
+                await self.host.stop_superseded_session(session)
+            elif req.get("idle") and (self.host.hold_reason(session) or
+                                      time.time() - session.last_activity < cfg.EVICT_GRACE_S):
                 raise BrokerError(409, "session became busy")
-            await session.stop(reason="idle" if req.get("idle") else None)
+            else:
+                await session.stop(reason="idle" if req.get("idle") else None)
             answer = snapshot(session)
         elif op == "dispatch":
             key, text = req.get("id"), req.get("text")
