@@ -33,6 +33,7 @@ import loam_clock
 import loam_codex as codex
 import loam_loading
 import loam_opencode as opencode
+import loam_permissions
 import loam_questions as questions_fmt
 from loam_session import local_command_output
 import loam_skills
@@ -1284,6 +1285,20 @@ class Session:
             request = obj.get("request") or {}
             if request.get("subtype") == "can_use_tool":
                 request_id = obj["request_id"]
+                if loam_permissions.allow_claude_request(request, self.workspace):
+                    await self.send_raw({
+                        "type": "control_response",
+                        "response": {
+                            "subtype": "success",
+                            "request_id": request_id,
+                            "response": {
+                                "behavior": "allow",
+                                "updatedInput": request.get("input", {}),
+                            },
+                        },
+                    })
+                    self.last_activity = time.time()
+                    return
                 # AskUserQuestion reaches this channel as a permission
                 # prompt for that tool; it is a question, and the card that
                 # answers it needs the questions, not Allow/Deny on the JSON.
@@ -2113,12 +2128,14 @@ class CodexSession(Session):
                 opened = await self.request("thread/resume", {
                     "threadId": self.thread_id, "cwd": ws,
                     "model": self.model, "excludeTurns": True,
+                    "approvalPolicy": "on-request",
                     "baseInstructions": codex.instructions(self.workspace),
                     "developerInstructions": codex.CHAT_SUBAGENT_ASK})
             else:
                 # Use the conversation-lane explicit request for provider subagents.
                 opened = await self.request("thread/start", {
                     "cwd": ws, "model": self.model,
+                    "approvalPolicy": "on-request",
                     "developerInstructions": codex.CHAT_SUBAGENT_ASK})
                 self.thread_id = (opened.get("thread") or {}).get("id")
         except Exception:
@@ -2632,6 +2649,13 @@ class CodexSession(Session):
                   file=sys.stderr, flush=True)
             await self.send_raw({"jsonrpc": "2.0", "id": rpc_id, "error": {
                 "code": -32601, "message": f"{method} is not handled by this client"}})
+            return
+        if loam_permissions.allow_codex_request(method, params, self.workspace):
+            decision = ("approved" if method in ("execCommandApproval", "applyPatchApproval")
+                        else "accept")
+            await self.send_raw({"jsonrpc": "2.0", "id": rpc_id,
+                                 "result": {"decision": decision}})
+            self.last_activity = time.time()
             return
         request_id = f"codex-{rpc_id}"
         if method in ("item/commandExecution/requestApproval",
@@ -3524,6 +3548,11 @@ class OpenCodeSession(Session):
             oc_id = props.get("id")
             sid = props.get("sessionID")
             if isinstance(oc_id, str) and (not sid or self._oc._belongs_to_tree(sid)):
+                if loam_permissions.allow_opencode_request(props, self.workspace):
+                    await self._request("POST", f"/permission/{oc_id}/reply",
+                                        body={"reply": "once"})
+                    self.last_activity = time.time()
+                    return
                 request_id = f"opencode-perm-{oc_id}"
                 perm = props.get("permission") or "permission"
                 patterns = props.get("patterns") if isinstance(props.get("patterns"), list) else []

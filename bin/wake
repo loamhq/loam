@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,31 @@ NO_CHANGES = "No changes since last wake."
 # The flag is not passed at all: an empty `--disallowed-tools` is a usage
 # error (exit 1, measured 2026-09-05).
 LANE_SETTINGS = {"outputStyle": "none"}
+WORKSPACE_PERMISSION_HOOK = (
+    Path(__file__).resolve().parent.parent / "hooks" / "workspace_permission.py"
+)
+
+
+def _lane_settings(workspace: Path) -> dict:
+    """Settings passed on each unattended Claude launch: suppress outputStyle
+    and auto-allow workspace-internal changes/deletions via the shared
+    PermissionRequest hook."""
+    return {
+        **LANE_SETTINGS,
+        "hooks": {
+            "PermissionRequest": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": (
+                        f"/usr/bin/python3 {shlex.quote(str(WORKSPACE_PERMISSION_HOOK))} "
+                        f"--workspace {shlex.quote(str(workspace))}"
+                    ),
+                    "timeout": 15,
+                }],
+            }],
+        },
+    }
 
 
 def claude_argv(agent: str, lane: str, prompt: str, lane_file: Path | None,
@@ -129,7 +155,8 @@ def claude_argv(agent: str, lane: str, prompt: str, lane_file: Path | None,
     same id (a result run, 2026-11-19)."""
     model = model or LANE_MODEL
     effort = effort if effort is not None else LANE_EFFORT
-    name_line = loam_loading.display_name_line(workspace or loam_cron.AI_LABS / agent)
+    ws = workspace or loam_cron.AI_LABS / agent
+    name_line = loam_loading.display_name_line(ws)
     return [
         CLAUDE, "-p", f"{name_line}\n\n{prompt}",
         *(["--resume", resume] if resume else
@@ -140,7 +167,7 @@ def claude_argv(agent: str, lane: str, prompt: str, lane_file: Path | None,
         *(["--max-turns", str(max_turns)] if max_turns else []),
         "--output-format", "json",
         *(["--append-system-prompt-file", str(lane_file)] if lane_file else []),
-        "--settings", json.dumps(LANE_SETTINGS),
+        "--settings", json.dumps(_lane_settings(ws)),
     ]
 
 
