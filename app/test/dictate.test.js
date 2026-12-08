@@ -731,6 +731,7 @@ test('a take is drawn in the field: the clock, the bars, ✕ and ✓, and the ro
   assert.equal(locks.at(-1).by, 'page', 'the cap left the screen held on')
   await until(() => takeClass() === 'take record cleaning')
   assert.equal(clockSays(), 'Cleaning…')
+  assert.equal(take().getAttribute('aria-label'), 'Cleaning the dictation')
   assert.deepEqual(
     find(root, 'take-controls').childNodes.map((b) => [b.getAttribute('class'), b.getAttribute('title')]),
     [['takebtn discard', 'Cancel']],
@@ -1403,6 +1404,83 @@ test('the Style setting round-trips through the page: Clean by default, Rewrite 
   await closeSettings()
 })
 
+test('processing labels and aria-labels match the active style, stay locked mid-flight, and survive Retry', async () => {
+  const cases = [
+    ['As I said it', 'said', 'Transcribing…', 'Transcribing the dictation'],
+    ['Clean', 'clean', 'Cleaning…', 'Cleaning the dictation'],
+    ['Rewrite', 'rewrite', 'Rewriting…', 'Rewriting the dictation'],
+  ]
+  try {
+    for (const [choice, styleId, expectedLabel, expectedAria] of cases) {
+      await openDictation()
+      const styleCard = () => card('Style')
+      all(styleCard(), 'segmented')[0].childNodes.find((b) => text(b) === choice).fire('click')
+      await until(() => held()?.style === styleId)
+      await closeSettings()
+
+      hold()
+      answers.push(words(`${styleId} landed.`))
+      const asking = heard.length
+      mic().fire('click')
+      await until(() => FakeRecorder.last?.state === 'recording' && keep())
+      keep().fire('click')
+      await until(() => takeClass() === 'take record cleaning')
+      assert.equal(clockSays(), expectedLabel, `${styleId} label`)
+      assert.equal(take().getAttribute('aria-label'), expectedAria, `${styleId} aria-label`)
+
+      // Changing stored dictation style mid-flight does not change the label of the in-flight take.
+      const otherStyle = styleId === 'said' ? 'rewrite' : 'said'
+      globalThis.localStorage.setItem('loam-ui.dictation', JSON.stringify({ ...held(), style: otherStyle }))
+      await until(() => heard.length === asking + 1)
+      assert.equal(clockSays(), expectedLabel, `${styleId} label changed mid-flight`)
+      assert.equal(take().getAttribute('aria-label'), expectedAria, `${styleId} aria-label changed mid-flight`)
+
+      release()
+      await until(() => !take() && field().value === `${styleId} landed.`)
+      field().value = ''
+      field().fire('input')
+      globalThis.localStorage.setItem('loam-ui.dictation', JSON.stringify({ ...held(), style: styleId }))
+    }
+
+    // Retry preserves the original take's style (label, aria-label, and submitted style),
+    // even if another tab/device updates stored dictation settings before Retry is pressed.
+    await openDictation()
+    all(card('Style'), 'segmented')[0].childNodes.find((b) => text(b) === 'As I said it').fire('click')
+    await until(() => held()?.style === 'said')
+    await closeSettings()
+
+    answers.push([500, { error: { message: 'Internal error' } }])
+    mic().fire('click')
+    await until(() => FakeRecorder.last?.state === 'recording' && keep())
+    keep().fire('click')
+    await until(() => offer())
+
+    // Change stored style to Rewrite while Retry offer is standing; Retry must keep `said`.
+    globalThis.localStorage.setItem('loam-ui.dictation', JSON.stringify({ ...held(), style: 'rewrite' }))
+
+    const sent = await takesSent(async () => {
+      hold()
+      answers.push(words('Retried as said.'))
+      const asking = heard.length
+      offer().fire('click')
+      await until(() => takeClass() === 'take record cleaning')
+      assert.equal(clockSays(), 'Transcribing…')
+      assert.equal(take().getAttribute('aria-label'), 'Transcribing the dictation')
+      await until(() => heard.length === asking + 1)
+      release()
+      await until(() => !take() && field().value === 'Retried as said.')
+    })
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].style, 'said', 'Retry must send the original take style')
+    assert.match(heard.at(-1).system_instruction, /repeated words, false starts and self-corrections/)
+    field().value = ''
+    field().fire('input')
+  } finally {
+    release()
+    globalThis.localStorage.setItem('loam-ui.dictation', JSON.stringify({ ...held(), style: 'clean' }))
+  }
+})
+
 test('when Flash replies as a chatbot, fallback lands verbatim words and shows a quiet notice', async () => {
   const fbBefore = fallbacks.length
   answers.push(words('Here’s the polished transcript:\n\nThe deploy is done.'))
@@ -1706,9 +1784,11 @@ test('Live makes the next press the browser’s recogniser, and Record and clean
   const modes = () => all(card('Mode'), 'segmented')[0].childNodes
   assert.deepEqual(modes().map(text), ['Record first', 'As you speak'])
   assert.equal(modes()[0].getAttribute('class'), 'on')
+  assert.match(text(card('Mode')), /Finish speaking, then transcribe in your chosen style\./)
   const recordingChoices = held()
   modes()[1].fire('click')
   await until(() => modes()[1].getAttribute('class') === 'on')
+  assert.match(text(card('Mode')), /Words appear as you speak, without your chosen style or terms note\./)
   assert.deepEqual(cards().map(c => text(find(c, 'kicker'))), ['Mode'])
   assert.deepEqual(held(), { ...recordingChoices, mode: 'browser' })
   await closeSettings()

@@ -21,7 +21,12 @@
   font-variant-numeric: tabular-nums; min-width: 30px;
   transition: color .3s;
 }
-.take.cleaning .take-clock { min-width: 0; }
+.take.cleaning .take-clock {
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--paper-ink-2);
+  font-variant-numeric: normal;
+}
 /* The loudness, `loamWave`'s bars made live: each one a tenth of a second,
  * its height the level, centred on the field's middle line so it reads as a
  * waveform. The row runs right to left with the newest bar first, so the
@@ -38,16 +43,47 @@
 }
 .take.closing .take-clock, .take.closing .take-bars { color: var(--warning); }
 .take.closing .take-bars i { opacity: .8; }
-/* Cleaning: the bars settle flat and faint, and one soft band of light moves
- * slowly across them — calm, low-contrast, no spinner. */
-.take.cleaning .take-bars i { opacity: .22; transition: height .5s ease, opacity .5s ease; }
-.take.cleaning .take-bars::after {
-  content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: 999px;
-  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, currentColor 16%, transparent) 50%, transparent 100%);
-  background-size: 45% 100%; background-repeat: no-repeat;
-  animation: loamShimmer 2.6s ease-in-out infinite;
+/* Processing: the bars settle to a quiet 4px row, and one soft band of ink
+ * glides across the bars themselves — calm, no tall halo, no spinner. */
+.take.cleaning .take-bars {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    rgb(0 0 0 / .28) 0%,
+    rgb(0 0 0 / .28) 40%,
+    rgb(0 0 0 / 1) 50%,
+    rgb(0 0 0 / .28) 60%,
+    rgb(0 0 0 / .28) 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    rgb(0 0 0 / .28) 0%,
+    rgb(0 0 0 / .28) 40%,
+    rgb(0 0 0 / 1) 50%,
+    rgb(0 0 0 / .28) 60%,
+    rgb(0 0 0 / .28) 100%
+  );
+  -webkit-mask-size: 300% 100%;
+  mask-size: 300% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: loamShimmer 2.4s ease-in-out infinite;
 }
-@keyframes loamShimmer { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+.take.cleaning .take-bars i {
+  opacity: .72;
+  transition: height .5s ease, opacity .5s ease;
+}
+@keyframes loamShimmer {
+  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+  to { -webkit-mask-position: 0% 0; mask-position: 0% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .take.cleaning .take-bars {
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: none;
+  }
+  .take.cleaning .take-bars i { opacity: .28; }
+}
 /* Live mode: what the browser hears, in the field's own type, where the bars
  * would be. It wraps and grows as the field would, to the field's own six
  * lines, and the clock and the controls stay on its last line. */

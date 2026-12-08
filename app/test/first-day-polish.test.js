@@ -230,7 +230,7 @@ test('4. dictation without a key explains browser speech and opens the key setti
     for (let i = 0; i < 40 && !state.takeNotice; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
     const notice = service.takeNoticeLine()
     assert.equal(text(notice), 'Without a Gemini or OpenAI key, dictation uses browser speech recognition. · Add a key')
-    assert.doesNotMatch(text(notice), /Couldn’t clean/)
+    assert.doesNotMatch(text(notice), /Couldn’t (?:clean|transcribe)/)
     find(notice, 'noticerow-act').fire('click')
     assert.deepEqual(went, [['plugins', 'dictation']], 'straight to the Dictation plugin, where its key goes')
     state.termsNote = { loaded: true, found: false, vaultPath: 'System/Dictation terms.md', error: '' }

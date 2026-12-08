@@ -774,3 +774,16 @@ test('agent replies use open reading type and progressive prose shares the measu
   assert.notEqual(toolChild, null)
   assert.match(toolChild[1], /font-size:\s*13\.5px/)
 })
+
+test('dictation processing status stays single-line in secondary ink and shimmers on the bars with reduced-motion fallback', () => {
+  const clockRule = /\.take\.cleaning \.take-clock\s*\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(clockRule, null)
+  assert.match(clockRule[1], /white-space:\s*nowrap/)
+  assert.match(clockRule[1], /color:\s*var\(--paper-ink-2\)/)
+  assert.doesNotMatch(CSS, /\.take\.cleaning \.take-bars::after/, 'shimmer must live on the settled bars, not a full-height ::after halo')
+  const barsRule = /\.take\.cleaning \.take-bars\s*\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(barsRule, null)
+  assert.match(barsRule[1], /mask-image:/)
+  assert.match(barsRule[1], /animation:\s*loamShimmer/)
+  assert.match(CSS, /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)\s*\{[\s\S]*?\.take\.cleaning \.take-bars\s*\{[^}]*animation:\s*none/)
+})

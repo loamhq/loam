@@ -5,7 +5,7 @@ import { createPreferences } from './settings.js'
 export function activate(loam) {
   loam.ui.styles.add('page/style.css')
   const store = createPreferences(loam.settings)
-  const guide = speechGuide(loam, 'dictation', 'Get tidier words with a free Gemini key')
+  const guide = speechGuide(loam, 'dictation', 'Get better transcripts with a free Gemini key')
   const suggestionKey = 'gemini-suggestion', settingsPath = '/plugins/dictation/settings'
   let provider = null, revision = 0, suggestion = null
   const dismissedKey = 'gemini-suggestion-dismissed'
