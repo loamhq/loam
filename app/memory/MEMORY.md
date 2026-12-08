@@ -464,12 +464,17 @@ have never met.
   cards, and plugin guides untouched (while `.tool-children .say.agent` resets
   to compact `13.5px / 1.45`). Owner bubbles (`.say`) use `16px / 1.45` with
   `.say.user.clamped::after { height: 4.35em }` (`3 × 1.45`) to match three
-  lines of leading. Because `progressiveProse` wraps completed replies in
-  `.tt-prose-content`, the `56ch` prose measure (landing at ~78 chars in Figtree
-  and ~63 in system-ui, keeping tables/code/visuals full-width) applies to both
-  `.say.agent > …` and `.say.agent > .tt-prose-content > …`. See
-  `test/style.test.js`, `test/thread-reading-type-browser.mjs`, and
-  `docs/evidence/thread-reading-type/README.md`.
+  lines of leading. `.msgcol` (`max-width: 760px` on desktop, full width on
+  phone) sets the reading column width directly — agent reply prose
+  (`.say.agent`, `.tt-prose-content`, `.tt-interim`, and expanded
+  `.tt-step-said`) fills the full column width with no inner `ch` cap so
+  paragraphs, lists, quotes, headings, and rules align cleanly with tables,
+  code blocks, the reply action footer, and the composer (while `.line.right`
+  keeps its `56px` left inset for owner bubbles and `.reply-caption` keeps its
+  `62ch` caption cap). See `test/style.test.js`,
+  `test/thread-reading-type-browser.mjs`,
+  `test/full-width-agent-replies-browser.mjs`, and
+  `docs/evidence/full-width-agent-replies/README.md`.
 - **Offer-to-Loam card changes box and sign-off wrapping**
   (`public/report-diff.js`, `public/report-card.js`, `public/style.css`):
   `parseUnifiedDiff()` parses unified git diffs into structured file sections

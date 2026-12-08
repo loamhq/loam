@@ -562,9 +562,8 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .say { padding: 9px 14px; font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .line { display: flex; }
 .line.right { justify-content: flex-end; padding-left: 56px; }
-/* No right inset on the agent's side: the fold, a table and a code block run to
- * the edge of the column, and the measure for prose is on the paragraphs
- * themselves below. */
+/* No right inset on the agent's side: prose, folds, tables and code blocks all
+ * run to the right edge of the `.msgcol` reading column. */
 .line.left { justify-content: flex-start; }
 /* The person's bubble is one warm step off the chat ground in either theme.
  * Its fill and long-message fade share --paper-card; primary buttons keep --latte-espresso. */
@@ -607,42 +606,10 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
   --md-table-gap: 1em;
 }
 
-/* **The measure, and what is allowed past it.** A line of prose is comfortable
- * at 70–75 characters and unreadable at the 760px column's full 95; a table, a
- * code block and the steps fold are the opposite — they want every pixel there
- * is. So the measure is on the prose blocks and on nothing else.
- *
- * `ch` is the width of a `0`, which in Figtree is ~1.35× an average lowercase
- * letter, so 56ch lands right around 74–76 characters in Latte (and ~70 in
- * system-ui Plain) rather than at 56. Completed thread replies wrap markdown
- * inside `.tt-prose-content`, so both direct children (streaming / transcript)
- * and `.tt-prose-content` children carry the measure. */
-.say.agent > p,
-.say.agent > ul,
-.say.agent > ol,
-.say.agent > blockquote,
-.say.agent > hr,
-.say.agent > h1,
-.say.agent > h2,
-.say.agent > h3,
-.say.agent > h4,
-.say.agent > h5,
-.say.agent > h6 {
-  max-width: 56ch;
-}
-.say.agent > .tt-prose-content > p,
-.say.agent > .tt-prose-content > ul,
-.say.agent > .tt-prose-content > ol,
-.say.agent > .tt-prose-content > blockquote,
-.say.agent > .tt-prose-content > hr,
-.say.agent > .tt-prose-content > h1,
-.say.agent > .tt-prose-content > h2,
-.say.agent > .tt-prose-content > h3,
-.say.agent > .tt-prose-content > h4,
-.say.agent > .tt-prose-content > h5,
-.say.agent > .tt-prose-content > h6 {
-  max-width: 56ch;
-}
+/* `.msgcol` sets the 760px desktop reading column width (full width on phone),
+ * and agent reply prose fills it edge-to-edge without an inner `ch` cap so
+ * paragraphs, lists, headings, quotes and rules align cleanly with tables, code
+ * blocks, the reply action footer and the composer. */
 
 /* Keep the collapsed height in sync with MINE_MAX_PX. Fade the text with the bubble color so its rounded edge stays opaque. */
 /* hidden would still let focus/selection scroll the content and carry the

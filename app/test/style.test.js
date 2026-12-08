@@ -587,20 +587,18 @@ test('the agent’s words have no fill and no radius, and mine keep both', () =>
   assert.match(/\.line\.right\s*\{([^}]*)\}/.exec(CSS)[1], /padding-left:\s*56px/)
 })
 
-test('the measure is on the prose and on nothing else', () => {
-  // 70–75 characters is a line of prose; the 760px column is nearer 95. The
-  // measure is on the blocks that are prose and is deliberately *not* on the
-  // table's scroller or the code block, which want every pixel there is.
-  const measure = /((?:\.say\.agent > \w+,?\s*)+)\{([^}]*)\}/.exec(CSS)
-  assert.notEqual(measure, null, 'the agent’s prose has no measure')
-  assert.match(measure[2], /max-width:\s*\d+ch/, 'the measure is not stated in characters')
-  for (const block of ['p', 'ul', 'ol', 'blockquote', 'h1', 'h2', 'h3']) {
-    assert.match(measure[1], new RegExp(`\\.say\\.agent > ${block},`), `${block} is outside the measure`)
-  }
-  assert.doesNotMatch(measure[1], /tablewrap|pre/, 'a table or a code block was given the measure for prose')
-  // Both of those are still capped by the column itself and nothing else.
-  assert.match(/\.md pre\s*\{([^}]*)\}/.exec(CSS)[1], /max-width:\s*100%/)
-  assert.match(/\.md \.tablewrap\s*\{([^}]*)\}/.exec(CSS)[1], /max-width:\s*100%/)
+test('agent prose fills the 760px chat column alongside code blocks and tables', () => {
+  // `.msgcol` sets the 760px reading column width and agent prose fills it
+  // edge-to-edge without an inner `ch` cap, aligning with code blocks, tables,
+  // the reply action footer and the composer.
+  const clean = CSS.replace(/\/\*[\s\S]*?\*\//g, '')
+  const msgcol = /\n\.msgcol\s*\{([^}]*)\}/.exec(clean)
+  assert.notEqual(msgcol, null, '.msgcol rule is missing')
+  assert.match(msgcol[1], /max-width:\s*760px/, '.msgcol lost its 760px desktop width')
+  assert.doesNotMatch(clean, /\.say\.agent\s*>[^{]*\{[^}]*max-width:\s*\d+ch/, 'agent prose still has a narrow ch cap')
+  // Code blocks and tables stay capped by the column itself and nothing else.
+  assert.match(/\.md pre\s*\{([^}]*)\}/.exec(clean)[1], /max-width:\s*100%/)
+  assert.match(/\.md \.tablewrap\s*\{([^}]*)\}/.exec(clean)[1], /max-width:\s*100%/)
 })
 
 // **The clamp has two homes and this is the drift check.** The height a sent
@@ -743,15 +741,25 @@ test('the read-aloud menu’s line under its word wraps and is never cut with an
 
 })
 
-test('agent replies use open reading type and progressive prose shares the measure', () => {
+test('agent replies use open reading type and fill the full 760px chat column', () => {
   const say = /\n\.say\s*\{([^}]*)\}/.exec(CSS)
   assert.notEqual(say, null)
   assert.match(say[1], /font-size:\s*16px/)
   assert.match(say[1], /line-height:\s*1\.45/)
   assert.match(/\.say\.user\.clamped::after\s*\{([^}]*)\}/.exec(CSS)[1], /height:\s*4\.35em/)
 
+  const userLine = /\n\.line\.right\s*\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(userLine, null)
+  assert.match(userLine[1], /padding-left:\s*56px/)
+
+  const msgcol = /\n\.msgcol\s*\{([^}]*)\}/.exec(CSS)
+  assert.notEqual(msgcol, null)
+  assert.match(msgcol[1], /width:\s*100%/)
+  assert.match(msgcol[1], /max-width:\s*760px/)
+
   const agent = /\n\.say\.agent\s*\{([^}]*)\}/.exec(CSS)
   assert.notEqual(agent, null)
+  assert.match(agent[1], /width:\s*100%/)
   assert.match(agent[1], /font-size:\s*17px/)
   assert.match(agent[1], /line-height:\s*1\.62/)
   assert.match(agent[1], /--md-p-gap:\s*0\.95em/)
@@ -762,13 +770,13 @@ test('agent replies use open reading type and progressive prose shares the measu
   assert.match(agent[1], /--md-quote-gap:\s*1em/)
   assert.match(agent[1], /--md-hr-gap:\s*1\.35em/)
 
-  const progressiveMeasure = /((?:\.say\.agent > \.tt-prose-content > \w+,?\s*)+)\{([^}]*)\}/.exec(CSS)
-  assert.notEqual(progressiveMeasure, null, 'completed progressive prose lost the reading measure')
-  assert.match(progressiveMeasure[2], /max-width:\s*56ch/)
-  for (const block of ['p', 'ul', 'ol', 'blockquote', 'hr', 'h1', 'h2', 'h3']) {
-    assert.match(progressiveMeasure[1], new RegExp(`\\.say\\.agent > \\.tt-prose-content > ${block},`), `${block} is outside progressive measure`)
-  }
-  assert.doesNotMatch(progressiveMeasure[1], /tablewrap|pre/)
+  // Agent reply prose fills .msgcol without an inner max-width: 56ch cap.
+  const styleClean = CSS.replace(/\/\*[\s\S]*?\*\//g, '')
+  const threadsCss = readFileSync(new URL('../public/threads.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.doesNotMatch(styleClean, /\.say\.agent\s*>[^{]*\{[^}]*max-width:\s*\d+ch/, 'agent reply prose must not carry a narrow ch cap')
+  const stepSaid = /\.tt-message\s+\.fold-body\s+\.tt-step-said\s*\{([^}]*)\}/.exec(threadsCss)
+  assert.notEqual(stepSaid, null)
+  assert.doesNotMatch(stepSaid[1], /max-width:\s*\d+ch/, 'expanded working-note prose (.tt-step-said) must fill the chat column')
 
   const toolChild = /\.tool-children \.say\.agent\s*\{([^}]*)\}/.exec(CSS)
   assert.notEqual(toolChild, null)

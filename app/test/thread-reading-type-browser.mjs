@@ -1,7 +1,7 @@
 // Browser regression test and before/after captures for thread reading type
-// (agent reply size, leading, rhythm, 62ch measure, owner bubble, and Files
-// preview non-regression) at 390x844 (phone) and 1440x900 (desktop), light and
-// dark, at the default 100% app size (--ui-scale: 0.9).
+// (agent reply size, leading, rhythm, full-width 760px column fill, owner
+// bubble, and Files preview non-regression) at 390x844 (phone) and 1440x900
+// (desktop), light and dark, at the default 100% app size (--ui-scale: 0.9).
 //
 // Run from app/:
 //   LOAM_PLAYWRIGHT=/path/to/playwright-core/index.mjs \
@@ -306,10 +306,11 @@ async function runCase({ width, mode, theme = 'latte', capture = false }) {
       assert.ok(measured.agent.bqMarginTop >= 14 && measured.agent.bqMarginBottom >= 14, `${tag}: blockquote spacing`)
       assert.ok(measured.agent.hrMarginTop >= 18 && measured.agent.hrMarginBottom >= 18, `${tag}: hr spacing`)
 
-      // Desktop measure lands near 70 characters (62ch applied to progressive prose too).
+      // Desktop agent prose fills the full 760px .msgcol column (no inner ch cap).
       if (wide) {
-        assert.ok(measured.agent.firstLineChars >= 62 && measured.agent.firstLineChars <= 82, `${tag}: desktop line length ${measured.agent.firstLineChars} chars`)
-        assert.ok(measured.agent.pLayoutWidth < measured.agent.msgcolLayoutWidth, `${tag}: prose capped below 760px column (${measured.agent.pLayoutWidth} vs ${measured.agent.msgcolLayoutWidth})`)
+        assert.equal(measured.agent.pMaxWidth, 'none', `${tag}: prose has no narrow max-width cap`)
+        assert.equal(measured.agent.msgcolLayoutWidth, 760, `${tag}: .msgcol stays 760px on desktop`)
+        assert.ok(Math.abs(measured.agent.pLayoutWidth - measured.agent.msgcolLayoutWidth) <= 1, `${tag}: prose fills full 760px column (${measured.agent.pLayoutWidth} vs ${measured.agent.msgcolLayoutWidth})`)
       }
 
       // Code blocks and tables keep their own sizes.
