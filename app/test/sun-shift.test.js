@@ -5,6 +5,7 @@ import '../public/sun.js'
 import { createTheme } from '../public/theme.js'
 import {
   SUN_TRANSITIONS,
+  normalizeTransition,
   transitionMs,
   parseColor,
   toOklch,
@@ -22,8 +23,8 @@ import { allRoots, readThemeCSS } from './listed-themes.mjs'
 
 const place = { latitude: 37.8, longitude: -122.4, source: 'geolocation', timeZone: 'America/Los_Angeles' }
 const held = () => ({
-  phone: { mode: 'system', transition: 'normal', size: 100 },
-  desktop: { mode: 'sun', transition: 'normal', size: 100 },
+  phone: { mode: 'system', transition: '10s', size: 100 },
+  desktop: { mode: 'sun', transition: '10s', size: 100 },
   location: place,
 })
 
@@ -115,8 +116,8 @@ test('classifyTokens sorts surfaces vs inks and pairs inverted button inks acros
     assert.equal(byName.has('--persona-rust'), false, `${id}: unchanged token skipped`)
     assert.equal(byName.has('--shadow-float'), false, `${id}: non-colour shadow token skipped`)
 
-    // Across all three durations and both directions, body text & primary button stay <3:1 well under 1 s.
-    for (const dur of Object.values(SUN_TRANSITIONS)) {
+    // Across all gradual durations and both directions, body text & primary button stay <3:1 well under 1 s.
+    for (const dur of Object.values(SUN_TRANSITIONS).filter((ms) => ms > 0)) {
       for (const toMode of ['dark', 'light']) {
         let bodyLow = 0, btnLow = 0
         const steps = 1000
@@ -207,8 +208,26 @@ test('createShift updates surfaces then flips inks and data-theme at midpoint, l
   }
 })
 
-test('Sun boundary triggers shift only when visible and reduced-motion is off; hidden/reduced-motion/manual snap cleanly', async () => {
-  // 1. Live boundary with visible page & reduced-motion off -> starts shift with chosen duration.
+test('SUN_TRANSITIONS exposes instant/3s/10s and normalizes legacy persisted values', () => {
+  assert.deepEqual(SUN_TRANSITIONS, { instant: 0, '3s': 3000, '10s': 10000 })
+  assert.equal(normalizeTransition('instant'), 'instant')
+  assert.equal(normalizeTransition('3s'), '3s')
+  assert.equal(normalizeTransition('10s'), '10s')
+  assert.equal(normalizeTransition('fast'), '3s')
+  assert.equal(normalizeTransition('normal'), '10s')
+  assert.equal(normalizeTransition('long'), '10s')
+  assert.equal(normalizeTransition('unknown'), '10s')
+  assert.equal(normalizeTransition(undefined), '10s')
+  assert.equal(transitionMs('instant'), 0)
+  assert.equal(transitionMs('3s'), 3000)
+  assert.equal(transitionMs('10s'), 10000)
+  assert.equal(transitionMs('fast'), 3000)
+  assert.equal(transitionMs('normal'), 10000)
+  assert.equal(transitionMs('long'), 10000)
+})
+
+test('Sun boundary triggers shift for 3s/10s when visible and reduced-motion is off; instant/hidden/reduced-motion/manual snap cleanly', async () => {
+  // 1. Live boundary with visible page & reduced-motion off -> starts shift with chosen duration (3s and 10s).
   const { start } = globalThis.LoamSun.state(Date.parse('2026-11-13T12:00:00-08:00'), place)
   let now = start - 10
   page({ hidden: false, visibilityState: 'visible' })
@@ -221,7 +240,7 @@ test('Sun boundary triggers shift only when visible and reduced-motion is off; h
   }
   const theme = createTheme(null, {
     kind: 'desktop',
-    boot: { values: { ...held(), desktop: { mode: 'sun', transition: 'long', size: 100, theme: 'latte' } }, available: true },
+    boot: { values: { ...held(), desktop: { mode: 'sun', transition: '3s', size: 100, theme: 'latte' } }, available: true },
     now: () => now,
     reducedMotion: { matches: false },
     shift: fakeShift,
@@ -234,7 +253,7 @@ test('Sun boundary triggers shift only when visible and reduced-motion is off; h
   now = start + 1
   await new Promise((resolve) => setTimeout(resolve, 40))
   assert.equal(shifts.length, 1)
-  assert.deepEqual([shifts[0].fromMode, shifts[0].toMode, shifts[0].duration], ['dark', 'light', transitionMs('long')])
+  assert.deepEqual([shifts[0].fromMode, shifts[0].toMode, shifts[0].duration], ['dark', 'light', transitionMs('3s')])
   assert.equal(theme.shifting, true)
 
   // Refresh with unchanged mode/theme while visible keeps the active shift running.
@@ -247,6 +266,41 @@ test('Sun boundary triggers shift only when visible and reduced-motion is off; h
   assert.equal(cancels.length, 1)
   assert.equal(theme.shifting, false)
   assert.equal(theme.current, 'dark')
+
+  // 1b. Instant transition (0s) at live visible boundary -> immediate switch, never starts shift.
+  now = start - 10
+  page({ hidden: false, visibilityState: 'visible' })
+  shifts.length = 0
+  const instantTheme = createTheme(null, {
+    kind: 'desktop',
+    boot: { values: { ...held(), desktop: { mode: 'sun', transition: 'instant', size: 100, theme: 'latte' } }, available: true },
+    now: () => now,
+    reducedMotion: { matches: false },
+    shift: fakeShift,
+  })
+  assert.equal(instantTheme.apply(), 'dark')
+  now = start + 1
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(shifts.length, 0)
+  assert.equal(instantTheme.shifting, false)
+  assert.equal(instantTheme.current, 'light')
+
+  // 1c. 10s default transition starts shift with 10000ms.
+  now = start - 10
+  page({ hidden: false, visibilityState: 'visible' })
+  shifts.length = 0
+  const tenSecTheme = createTheme(null, {
+    kind: 'desktop',
+    boot: { values: { ...held(), desktop: { mode: 'sun', transition: '10s', size: 100, theme: 'latte' } }, available: true },
+    now: () => now,
+    reducedMotion: { matches: false },
+    shift: fakeShift,
+  })
+  assert.equal(tenSecTheme.apply(), 'dark')
+  now = start + 1
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(shifts.length, 1)
+  assert.equal(shifts[0].duration, 10000)
 
   // 2. Reduced motion ON -> instant snap, never shifts.
   now = start - 10
@@ -283,7 +337,7 @@ test('Sun boundary triggers shift only when visible and reduced-motion is off; h
   assert.equal(hiddenTheme.current, 'light')
 })
 
-test('transition setting persists via host route and uses older-host fallback cache', async () => {
+test('transition setting persists via host route, rejects legacy ids on write, normalizes legacy reads, and uses older-host fallback cache', async () => {
   page()
   const storage = new Map()
   globalThis.localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: (k) => storage.delete(k) }
@@ -302,15 +356,17 @@ test('transition setting persists via host route and uses older-host fallback ca
         return structuredClone(host)
       },
     })
-    theme.set({ transition: 'invalid' })
-    assert.equal(theme.value.transition, 'normal')
-    theme.set({ transition: 'fast' })
-    assert.equal(theme.value.transition, 'fast')
+    for (const rejected of ['invalid', 'fast', 'normal', 'long']) {
+      theme.set({ transition: rejected })
+      assert.equal(theme.value.transition, '10s', `rejected write ${rejected}`)
+    }
+    theme.set({ transition: '3s' })
+    assert.equal(theme.value.transition, '3s')
     await theme.save()
     assert.equal(writes, 1)
     assert.equal(theme.status.error, null)
     assert.equal(theme.status.localOnly, true)
-    assert.equal(globalThis.LoamSun.local('desktop').transition, 'fast')
+    assert.equal(globalThis.LoamSun.local('desktop').transition, '3s')
 
     // Host later supports transition: next load migrates and clears local cache.
     refuseTransition = false
@@ -323,10 +379,15 @@ test('transition setting persists via host route and uses older-host fallback ca
         return structuredClone(host)
       },
     })
-    assert.equal(migrated.value.transition, 'fast')
+    assert.equal(migrated.value.transition, '3s')
     await migrated.save()
-    assert.equal(host.desktop.transition, 'fast')
+    assert.equal(host.desktop.transition, '3s')
     assert.deepEqual(globalThis.LoamSun.local('desktop'), {})
+
+    // Legacy localStorage cache entry normalizes cleanly to 3s/10s.
+    storage.set('loam.appearance.sun', JSON.stringify({ desktop: { transition: 'fast' }, phone: { transition: 'long' } }))
+    assert.equal(globalThis.LoamSun.local('desktop').transition, '3s')
+    assert.equal(globalThis.LoamSun.local('phone').transition, '10s')
   } finally {
     delete globalThis.localStorage
   }

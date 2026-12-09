@@ -123,8 +123,11 @@
         else localStorage.removeItem(key)
       }
       const clean = {}
+      const legacyTransition = { fast: '3s', normal: '10s', long: '10s' }
       if (['sun', 'light', 'dark', 'system'].includes(stored[kind]?.mode)) clean.mode = stored[kind].mode
-      if (['fast', 'normal', 'long'].includes(stored[kind]?.transition)) clean.transition = stored[kind].transition
+      const rawTransition = stored[kind]?.transition
+      if (['instant', '3s', '10s'].includes(rawTransition)) clean.transition = rawTransition
+      else if (Object.hasOwn(legacyTransition, rawTransition)) clean.transition = legacyTransition[rawTransition]
       if (location(stored.location)) clean.location = location(stored.location)
       return clean
     } catch { return {} }

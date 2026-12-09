@@ -137,10 +137,10 @@ own `thread.*` rows cover the same things.
 | `notifications.device.enabled` | Whether one subscribed device receives push notifications (`true` or `false`) | PATCH /api/notifications/devices/{device} | persona | no |
 | `notifications.device.remove` | Remove a subscribed notification device | DELETE /api/notifications/devices/{device} | persona, conversation only | no |
 | `appearance.phone.mode` | The account's mode: light, dark, sun or system | PATCH /api/settings/appearance | persona | no |
-| `appearance.phone.transition` | The phone's Sun mode transition: fast (3 s), normal (10 s) or long (20 s) | PATCH /api/settings/appearance | persona | no |
+| `appearance.phone.transition` | The phone's Sun mode transition: instant (0 s), 3s or 10s | PATCH /api/settings/appearance | persona | no |
 | `appearance.phone.size` | The phone's page size, 60–200 % in 5s | PATCH /api/settings/appearance | persona | no |
 | `appearance.desktop.mode` | Alias for the account's mode | PATCH /api/settings/appearance | persona | no |
-| `appearance.desktop.transition` | The desktop's Sun mode transition: fast (3 s), normal (10 s) or long (20 s) | PATCH /api/settings/appearance | persona | no |
+| `appearance.desktop.transition` | The desktop's Sun mode transition: instant (0 s), 3s or 10s | PATCH /api/settings/appearance | persona | no |
 | `appearance.desktop.size` | The desktop's page size, 60–200 % in 5s | PATCH /api/settings/appearance | persona | no |
 | `appearance.phone.theme` | The account's active theme (Latte, Plain or any installed theme) | PATCH /api/settings/appearance | persona | no |
 | `appearance.desktop.theme` | Alias for the account's active theme | PATCH /api/settings/appearance | persona | no |
@@ -268,16 +268,16 @@ is), so an unreadable handoff cannot turn Sun into System on the next write
 of another field. When loam-ui adds a fifth mode to its handoff, it is
 settable here with no change.
 
-**The Sun transition** (2026-11-16; loam-ui's `sun-shift.js`, its contract
-in the app's `docs/appearance.md`; the owner asked that evening for a
-Transition setting). Each kind also keeps `transition`, how long the page
-takes to shift between light and dark at a Sun boundary: `fast` (3 s),
-`normal` (10 s, the default) or `long` (20 s). The host keeps the id and
+**The Sun transition** (2026-11-16; updated 2026-12-08; loam-ui's `sun-shift.js`, its contract
+in the app's `docs/appearance.md`). Each kind also keeps `transition`, how long the page
+takes to shift between light and dark at a Sun boundary: `instant` (0 s),
+`3s` (3 s) or `10s` (10 s, the default). The host keeps the id and
 the page owns the durations. The three ids are fixed in
 `lib/loam_appearance.py` (`TRANSITIONS`), like the size's range, and the
 parity test holds them to the enum of `appearance.<kind>.transition` in the
-handoff; anything else is a 400, and a stored id outside them reads as
-`normal`. The page's body is `{"desktop": {"transition": "long"}}`; a
+handoff; anything else is a 400 on writes. Legacy persisted values from earlier
+versions normalize cleanly on read (`fast` → `3s`, `normal` → `10s`, `long` → `10s`),
+and any other stored id reads as `10s`. The page's body is `{"desktop": {"transition": "3s"}}`; a
 persona's keys are `appearance.<kind>.transition`. Until this landed the
 host refused the field and the page kept it only in that browser's
 `loam.appearance.sun`; the page clears that once a reading carries it.

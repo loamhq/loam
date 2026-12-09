@@ -249,8 +249,8 @@ function makeFixture({ evilOrigin, udpPort }) {
   }
 
   let appearance = {
-    phone: { mode: 'light', transition: 'normal', size: 100, theme: 'latte' },
-    desktop: { mode: 'light', transition: 'normal', size: 90, theme: 'latte' },
+    phone: { mode: 'light', transition: '10s', size: 100, theme: 'latte' },
+    desktop: { mode: 'light', transition: '10s', size: 90, theme: 'latte' },
   }
 
   const agents = [{ id: 'iris', name: 'Iris', display: 'Iris', initial: 'I', color: 'sage', archived: false }]

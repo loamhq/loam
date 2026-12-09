@@ -16,7 +16,7 @@ export function appearanceRegistry(themes) {
     const key = field => `appearance.${kind}.${field}`
     settings.push(
       { key: key('mode'), type: 'string', enum: ['light', 'dark', 'sun', 'system'], default: 'system' },
-      { key: key('transition'), type: 'string', enum: ['fast', 'normal', 'long'], default: 'normal' },
+      { key: key('transition'), type: 'string', enum: ['instant', '3s', '10s'], default: '10s' },
       { key: key('size'), type: 'integer', minimum: SIZE_MIN, maximum: SIZE_MAX, multipleOf: SIZE_STEP, default: SIZE_DEFAULT },
       { key: key('theme'), type: 'string', enum: themes.map(t => t.id), default: 'latte' },
     )

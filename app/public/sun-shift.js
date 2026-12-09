@@ -2,13 +2,27 @@
 // Surfaces drift across the whole duration; inks hold contrast and flip near the midpoint.
 
 export const SUN_TRANSITIONS = Object.freeze({
-  fast: 3000,
-  normal: 10000,
-  long: 20000,
+  instant: 0,
+  '3s': 3000,
+  '10s': 10000,
 })
 
+const LEGACY_TRANSITIONS = Object.freeze({
+  fast: '3s',
+  normal: '10s',
+  long: '10s',
+})
+
+export function normalizeTransition(id) {
+  if (typeof id === 'string') {
+    if (Object.hasOwn(SUN_TRANSITIONS, id)) return id
+    if (Object.hasOwn(LEGACY_TRANSITIONS, id)) return LEGACY_TRANSITIONS[id]
+  }
+  return '10s'
+}
+
 export function transitionMs(id) {
-  return SUN_TRANSITIONS[id] ?? SUN_TRANSITIONS.normal
+  return SUN_TRANSITIONS[normalizeTransition(id)]
 }
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v))

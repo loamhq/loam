@@ -63,7 +63,7 @@ HANDOFF_ROWS = [
       for k in ("phone", "desktop")],
     # Sun transition
     *[{"key": f"appearance.{k}.transition", "type": "string",
-       "enum": ["fast", "normal", "long"], "default": "normal"}
+       "enum": ["instant", "3s", "10s"], "default": "10s"}
       for k in ("phone", "desktop")]]
 HANDOFF.write_text(json.dumps({"route": "/v1/settings/appearance",
                                "settings": HANDOFF_ROWS}))
@@ -415,10 +415,10 @@ async def main():
 
         # -- Appearance -------------------------------------------------------
         def full(phone, desktop, popts=None, dopts=None, location=None):
-            return {"phone": {"transition": "normal",
+            return {"phone": {"transition": "10s",
                               **dict(zip(("mode", "size", "theme"), phone)),
                               "options": popts or LATTE_DEFAULTS},
-                    "desktop": {"transition": "normal",
+                    "desktop": {"transition": "10s",
                                 **dict(zip(("mode", "size", "theme"), desktop)),
                                 "options": dopts or LATTE_DEFAULTS},
                     "location": location}
@@ -496,7 +496,7 @@ async def main():
                                   {"phone": {"theme": "sepia-night", "mode": "light"}})
         check("a theme added to the folder is settable with no code change",
               status == 200 and body["phone"] == {"mode": "light",
-                                                   "transition": "normal", "size": 125,
+                                                   "transition": "10s", "size": 125,
                                                    "theme": "sepia-night",
                                                    "options": LATTE_DEFAULTS}, body)
         status, body = await http(port, "PATCH", "/v1/settings/appearance",
@@ -1004,12 +1004,12 @@ async def main():
               and out2.get("value") == "light", (out, out2))
         # Sun transition
         status, body = await http(port, "GET", "/v1/settings/appearance")
-        check("a reading carries each kind's transition, normal by default",
-              body["phone"]["transition"] == "normal"
-              and body["desktop"]["transition"] == "normal", body)
+        check("a reading carries each kind's transition, 10s by default",
+              body["phone"]["transition"] == "10s"
+              and body["desktop"]["transition"] == "10s", body)
         before = body
         for kind in ("phone", "desktop"):
-            for value in ("fast", "long", "normal"):
+            for value in ("instant", "3s", "10s"):
                 status, body = await http(port, "PATCH", "/v1/settings/appearance",
                                           {kind: {"transition": value}})
                 status2, again = await http(port, "GET", "/v1/settings/appearance")
@@ -1023,27 +1023,56 @@ async def main():
                       == {f: v for f, v in before[kind].items() if f != "transition"}
                       and again["location"] == before["location"], (status, again))
         status, body = await http(port, "PATCH", "/v1/settings/appearance",
-                                  {"desktop": {"transition": "long", "mode": "sun"}})
+                                  {"desktop": {"transition": "3s", "mode": "sun"}})
         check("the page's Sun body with a transition: both in one PATCH",
-              status == 200 and body["desktop"]["transition"] == "long"
+              status == 200 and body["desktop"]["transition"] == "3s"
               and body["desktop"]["mode"] == "sun", body)
         stored = json.loads(Path(os.environ["LOAM_HOST_SETTINGS"]).read_text())
         check("...persisted in the host settings file",
-              stored["appearance"]["desktop"]["transition"] == "long", stored)
-        for patch in ({"desktop": {"transition": "slow"}},
+              stored["appearance"]["desktop"]["transition"] == "3s", stored)
+        for patch in ({"desktop": {"transition": "long"}},
+                      {"desktop": {"transition": "fast"}},
+                      {"desktop": {"transition": "normal"}},
+                      {"desktop": {"transition": "slow"}},
                       {"phone": {"transition": 10}},
                       {"phone": {"transition": None}},
-                      {"phone": {"transition": "Fast"}},
+                      {"phone": {"transition": "Instant"}},
                       {"phone": {"size": 90, "transition": "medium"}}):
             status, body = await http(port, "PATCH", "/v1/settings/appearance", patch)
             check(f"PATCH refused with a sentence: {json.dumps(patch)}",
-                  status == 400 and "transition is fast, normal or long"
+                  status == 400 and "transition is instant, 3s or 10s"
                   in body.get("error", ""), (status, body))
         status, body = await http(port, "GET", "/v1/settings/appearance")
         check("...and none of them wrote anything",
-              body["desktop"]["transition"] == "long"
-              and body["phone"]["transition"] == "normal"
+              body["desktop"]["transition"] == "3s"
+              and body["phone"]["transition"] == "10s"
               and body["phone"]["size"] == before["phone"]["size"], body)
+
+        # Backward-compatible migration of legacy persisted transition values
+        saved_before_legacy = settings_file.read_text(encoding="utf-8")
+        try:
+            for legacy_phone, legacy_desktop, exp_phone, exp_desktop in (
+                ("fast", "normal", "3s", "10s"),
+                ("long", "fast", "10s", "3s"),
+                ("normal", "long", "10s", "10s"),
+            ):
+                raw_cfg = json.loads(saved_before_legacy)
+                raw_cfg["appearance"]["phone"]["transition"] = legacy_phone
+                raw_cfg["appearance"]["desktop"]["transition"] = legacy_desktop
+                settings_file.write_text(json.dumps(raw_cfg), encoding="utf-8")
+                status, body = await http(port, "GET", "/v1/settings/appearance")
+                out_p = await cli(port, "get", "appearance.phone.transition")
+                out_d = await cli(port, "get", "appearance.desktop.transition")
+                check(f"legacy persisted {legacy_phone}/{legacy_desktop} reads as {exp_phone}/{exp_desktop}",
+                      status == 200
+                      and body["phone"]["transition"] == exp_phone
+                      and body["desktop"]["transition"] == exp_desktop
+                      and out_p.get("value") == exp_phone
+                      and out_d.get("value") == exp_desktop,
+                      (body["phone"]["transition"], body["desktop"]["transition"], out_p, out_d))
+        finally:
+            settings_file.write_text(saved_before_legacy, encoding="utf-8")
+
         send_key = "/v1/settings/composer"
         status, body = await http(port, "GET", send_key)
         check("unset send key defaults to Enter", status == 200 and body == {"send_key": "enter"}, body)
@@ -1064,29 +1093,29 @@ async def main():
         out = await cli(port, "describe", "appearance.phone.transition")
         row = out.get("setting") or {}
         check("describe appearance.phone.transition: the three ids",
-              row.get("allowed") == ["fast", "normal", "long"]
-              and "default normal" in row.get("values", ""), out)
+              row.get("allowed") == ["instant", "3s", "10s"]
+              and "default 10s" in row.get("values", ""), out)
         out = await cli(port, "get", "appearance.desktop.transition")
-        check("get appearance.desktop.transition as a persona: the page's long",
-              out.get("ok") and out.get("value") == "long", out)
+        check("get appearance.desktop.transition as a persona: the page's 3s",
+              out.get("ok") and out.get("value") == "3s", out)
         print("QUOTE get appearance.desktop.transition ->", json.dumps(out))
-        out = await cli(port, "set", "appearance.phone.transition", "fast")
-        check("set appearance.phone.transition fast as a persona: read back",
-              out.get("ok") and out.get("value") == "fast", out)
-        print("QUOTE set appearance.phone.transition fast ->", json.dumps(out))
+        out = await cli(port, "set", "appearance.phone.transition", "instant")
+        check("set appearance.phone.transition instant as a persona: read back",
+              out.get("ok") and out.get("value") == "instant", out)
+        print("QUOTE set appearance.phone.transition instant ->", json.dumps(out))
         status, body = await http(port, "GET", "/v1/settings/appearance")
         check("...the same value the page's GET reads",
-              body["phone"]["transition"] == "fast", body)
-        out = await cli(port, "set", "appearance.phone.transition", "glacial")
-        check("set appearance.phone.transition glacial: the broker's refusal",
+              body["phone"]["transition"] == "instant", body)
+        out = await cli(port, "set", "appearance.phone.transition", "long")
+        check("set appearance.phone.transition long: the broker's refusal",
               out.get("ok") is False
-              and "transition is fast, normal or long" in out.get("error", ""), out)
-        print("QUOTE set appearance.phone.transition glacial ->", json.dumps(out))
-        out = await cli(port, "set", "appearance.phone.transition", "normal")
-        out2 = await cli(port, "set", "appearance.desktop.transition", "normal")
+              and "transition is instant, 3s or 10s" in out.get("error", ""), out)
+        print("QUOTE set appearance.phone.transition long ->", json.dumps(out))
+        out = await cli(port, "set", "appearance.phone.transition", "10s")
+        out2 = await cli(port, "set", "appearance.desktop.transition", "10s")
         out3 = await cli(port, "set", "appearance.desktop.mode", "light")
         check("...and the transitions and the desktop mode go back",
-              out.get("value") == "normal" and out2.get("value") == "normal"
+              out.get("value") == "10s" and out2.get("value") == "10s"
               and out3.get("value") == "light", (out, out2, out3))
 
         status, body = await http(port, "PATCH", "/v1/settings/appearance",

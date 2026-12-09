@@ -39,10 +39,10 @@ test('fresh browsers use host values, writes merge one device kind and leave oth
   assert.equal(held.desktop.size, 95)
   page()
   const fresh = createTheme(null, { kind: 'desktop', boot: { values: structuredClone(held), available: true }, request })
-  assert.deepEqual(fresh.value, { mode: 'system', transition: 'normal', size: 95, theme: 'latte' })
+  assert.deepEqual(fresh.value, { mode: 'system', transition: '10s', size: 95, theme: 'latte' })
   held.desktop = { mode: 'dark', size: 85 }
   await fresh.refresh()
-  assert.deepEqual(fresh.value, { ...held.desktop, transition: 'normal', theme: 'latte' }, 'a persona change arrives on refresh')
+  assert.deepEqual(fresh.value, { ...held.desktop, transition: '10s', theme: 'latte' }, 'a persona change arrives on refresh')
 })
 
 test('system mode follows media; the quick toggle writes an explicit host mode', async () => {
@@ -123,7 +123,9 @@ test('host boot runs before styles/app, ignores browser theme storage, and selec
 })
 
 test('public boot filters unrelated host data; failures fall back without leaking a token', async () => {
-  assert.deepEqual(appearanceValues({ phone: { mode: 'invalid', transition: 'invalid', size: 94 } }), { phone: { mode: 'system', transition: 'normal', size: 100, theme: 'latte' }, desktop: { mode: 'system', transition: 'normal', size: 100, theme: 'latte' } })
+  assert.deepEqual(appearanceValues({ phone: { mode: 'invalid', transition: 'invalid', size: 94 } }), { phone: { mode: 'system', transition: '10s', size: 100, theme: 'latte' }, desktop: { mode: 'system', transition: '10s', size: 100, theme: 'latte' } })
+  assert.deepEqual(appearanceValues({ phone: { transition: 'fast' }, desktop: { transition: 'long' } }), { phone: { mode: 'system', transition: '3s', size: 100, theme: 'latte' }, desktop: { mode: 'system', transition: '10s', size: 100, theme: 'latte' } })
+  assert.deepEqual(appearanceValues({ phone: { transition: 'normal' }, desktop: { transition: 'instant' } }), { phone: { mode: 'system', transition: '10s', size: 100, theme: 'latte' }, desktop: { mode: 'system', transition: 'instant', size: 100, theme: 'latte' } })
   const source = await appearanceBoot({ json: async () => ({ status: 200, body: JSON.stringify({ ...values(), secret: 'must-not-appear' }) }) })
   assert.doesNotMatch(source, /must-not-appear/)
   const failed = await appearanceBoot({ json: async () => { throw new Error('secret-in-error') } })
@@ -167,8 +169,8 @@ test('the registry handoff covers every manifest option and the UI limits', asyn
     const size = registry.settings.find((s) => s.key === `appearance.${kind}.size`)
     assert.deepEqual(mode.enum, ['light', 'dark', 'sun', 'system'])
     assert.equal(mode.default, 'system')
-    assert.deepEqual(transition.enum, ['fast', 'normal', 'long'])
-    assert.equal(transition.default, 'normal')
+    assert.deepEqual(transition.enum, ['instant', '3s', '10s'])
+    assert.equal(transition.default, '10s')
     assert.deepEqual([size.minimum, size.maximum, size.multipleOf, size.default], [SIZE_MIN, SIZE_MAX, SIZE_STEP, SIZE_DEFAULT])
   }
   const source = await readFile(new URL('../public/page/settings.js', import.meta.url), 'utf8')
@@ -185,7 +187,7 @@ test('a delayed host refresh cannot roll back a newer saved edit', async () => {
   const refreshing = theme.refresh()
   theme.set({ mode: 'dark', size: 125 }); await theme.save()
   finish(values()); await refreshing
-  assert.deepEqual(theme.value, { mode: 'dark', transition: 'normal', size: 125, theme: 'latte' })
+  assert.deepEqual(theme.value, { mode: 'dark', transition: '10s', size: 125, theme: 'latte' })
 })
 
 test('new 0.9-base scale, step sizes, legacy migration formula, and uiScale bounds', () => {

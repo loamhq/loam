@@ -33,8 +33,9 @@ SIZE_BASE = 0.9
 SIZE_VERSION = 2
 SIZE_VERSION_KEY = "size_version"
 # The Sun transition's ids, the page's (app/public/sun-shift.js).
-TRANSITIONS = ("fast", "normal", "long")
-DEFAULT = {"mode": "system", "transition": "normal", "size": 100, "theme": "latte"}
+TRANSITIONS = ("instant", "3s", "10s")
+LEGACY_TRANSITIONS = {"fast": "3s", "normal": "10s", "long": "10s"}
+DEFAULT = {"mode": "system", "transition": "10s", "size": 100, "theme": "latte"}
 # A theme id as loam-ui's loader accepts one (src/themes.js, `slug`).
 THEME_ID = re.compile(r"^[a-z][a-z0-9-]*$")
 
@@ -314,6 +315,17 @@ def _merge_options(target: dict, patch: dict) -> None:
         target.setdefault(theme, {}).update(options)
 
 
+def normalize_transition(v) -> str:
+    """Normalize a stored Sun transition id, migrating legacy fast/normal/long
+    choices cleanly without error or blank selection."""
+    if isinstance(v, str):
+        if v in TRANSITIONS:
+            return v
+        if v in LEGACY_TRANSITIONS:
+            return LEGACY_TRANSITIONS[v]
+    return DEFAULT["transition"]
+
+
 def _fill(stored) -> dict:
     """Read the account record, or derive it from legacy rows until the first write.
 
@@ -335,8 +347,7 @@ def _fill(stored) -> dict:
             size = DEFAULT["size"]
         out[kind] = {
             **row,
-            "transition": (row["transition"] if row.get("transition") in TRANSITIONS
-                           else DEFAULT["transition"]),
+            "transition": normalize_transition(row.get("transition")),
             "size": size,
         }
     saved = stored.get(ACCOUNT)
@@ -419,7 +430,7 @@ def validate(patch) -> dict:
             elif name == "transition":
                 if not isinstance(value, str) or value not in TRANSITIONS:
                     raise AppearanceError(
-                        f"{kind} transition is fast, normal or long, not {value!r}")
+                        f"{kind} transition is instant, 3s or 10s, not {value!r}")
             elif name == "size":
                 if not _valid_size(value):
                     raise AppearanceError(

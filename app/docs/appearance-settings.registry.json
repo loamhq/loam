@@ -57,11 +57,11 @@
       "key": "appearance.phone.transition",
       "type": "string",
       "enum": [
-        "fast",
-        "normal",
-        "long"
+        "instant",
+        "3s",
+        "10s"
       ],
-      "default": "normal"
+      "default": "10s"
     },
     {
       "key": "appearance.phone.size",
@@ -133,11 +133,11 @@
       "key": "appearance.desktop.transition",
       "type": "string",
       "enum": [
-        "fast",
-        "normal",
-        "long"
+        "instant",
+        "3s",
+        "10s"
       ],
-      "default": "normal"
+      "default": "10s"
     },
     {
       "key": "appearance.desktop.size",

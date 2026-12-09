@@ -160,10 +160,10 @@ store and expose these **same base keys** through its persona settings tool:
 | Registry key | Values | Default |
 | --- | --- | --- |
 | `appearance.phone.mode` | `light`, `dark`, `sun`, `system` | `system` |
-| `appearance.phone.transition` | `fast`, `normal`, `long` | `normal` |
+| `appearance.phone.transition` | `instant`, `3s`, `10s` | `10s` |
 | `appearance.phone.size` | integer 60–200, step 5 | 100 |
 | `appearance.desktop.mode` | `light`, `dark`, `sun`, `system` | `system` |
-| `appearance.desktop.transition` | `fast`, `normal`, `long` | `normal` |
+| `appearance.desktop.transition` | `instant`, `3s`, `10s` | `10s` |
 | `appearance.desktop.size` | integer 60–200, step 5 | 100 |
 | `appearance.phone.theme` | installed theme ID (Latte, Plain and any installed theme) | `latte` |
 | `appearance.desktop.theme` | installed theme ID (Latte, Plain and any installed theme) | `latte` |
@@ -197,9 +197,11 @@ local edit is pending. There is no new settings poll or stream contract.
 Sun is light from sunrise minus 30 minutes (inclusive) to sunset plus 30 minutes
 (exclusive) at the saved place. On a live boundary while the page is open and
 visible (and `prefers-reduced-motion` is not `reduce`), `public/sun-shift.js`
-gradually shifts the active theme's resolved colour tokens in OKLCH over the
-selected **Transition** duration (`fast` 3 s, `normal` 10 s default, `long` 20 s):
-surfaces drift across the whole shift, inks hold their contrast and flip quickly
+shifts the active theme's resolved colour tokens in OKLCH over the
+selected **Transition** duration (`instant` 0 s, `3s` 3 s, `10s` 10 s default;
+legacy persisted `fast` / `normal` / `long` normalize to `3s` / `10s` / `10s`):
+with `instant`, the mode switches immediately without a gradual fade; with `3s`
+or `10s`, surfaces drift across the whole shift, inks hold their contrast and flip quickly
 near the midpoint (`0.485`–`0.515` of surface progress), and non-token state
 (`data-theme`, `theme-color` meta, cover images, embeds) switches at the midpoint
 before clearing all inline overrides at the end. First paint, hidden tabs,

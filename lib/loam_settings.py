@@ -606,8 +606,7 @@ ENTRIES: list[Entry] = [
                              "sunrise to 30 min after sunset at "
                              "appearance.location -- or system, the device's "
                              "own); default system",
-                    "transition": "fast (3 s), normal (10 s) or long (20 s); "
-                                  "default normal",
+                    "transition": "instant (0 s), 3s or 10s; default 10s",
                     "size": "a whole percent, 60 to 200 in steps of 5; default 100",
                     "theme": "an installed theme's id (describe lists them); "
                              "default latte"}[field],

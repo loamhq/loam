@@ -4,7 +4,7 @@ import { optionValues, mergeAppearance, applyOptions } from './theme-options.js'
 import './sun.js'
 import './size-local.js'
 import { SIZE_DEFAULT, isValidSize, clampSize, sizeToScale, stepSize } from './scale.js'
-import { createShift, transitionMs } from './sun-shift.js'
+import { createShift, normalizeTransition, transitionMs } from './sun-shift.js'
 import { formatTime, browserTimeZone } from './time.js'
 
 export function createTheme(media = globalThis.matchMedia?.('(prefers-color-scheme: dark)'), {
@@ -29,11 +29,11 @@ export function createTheme(media = globalThis.matchMedia?.('(prefers-color-sche
   const root = document.documentElement
   const installed = boot?.themes || [{ id: 'latte', name: 'Latte & Newspaper' }, { id: 'plain', name: 'Plain' }]
   const themeId = id => installed.some(t => t.id === id) ? id : 'latte'
-  const transitionId = id => ['fast', 'normal', 'long'].includes(id) ? id : 'normal'
+  const transitionId = id => normalizeTransition(id)
   const sun = globalThis.LoamSun
   const sizeLocal = globalThis.LoamSize
   let draft = sun.local(kind), sizeDraft = sizeLocal?.local(kind), localOnly = false, sunUnsupported = false, sizeLocalOnly = false, sizeUnsupported = false, locating = false, sunTimer, activeMode = null
-  let value = { mode: 'system', transition: 'normal', size: SIZE_DEFAULT, ...boot?.values?.[kind], ...(sun.location(boot?.values?.location) ? { location: sun.location(boot.values.location) } : {}), ...draft, ...(sizeDraft !== undefined ? { size: sizeDraft } : {}), theme: themeId(boot?.values?.[kind]?.theme), transition: transitionId(draft.transition ?? boot?.values?.[kind]?.transition) }
+  let value = { mode: 'system', transition: '10s', size: SIZE_DEFAULT, ...boot?.values?.[kind], ...(sun.location(boot?.values?.location) ? { location: sun.location(boot.values.location) } : {}), ...draft, ...(sizeDraft !== undefined ? { size: sizeDraft } : {}), theme: themeId(boot?.values?.[kind]?.theme), transition: transitionId(draft.transition ?? boot?.values?.[kind]?.transition) }
   let withOptions = installed.some(t => t.options?.length)
   if (withOptions) value.options = optionValues(value.options, installed)
   let pending = { ...draft, ...(sizeDraft !== undefined ? { size: sizeDraft } : {}) }, timer, saving = false, revision = 0, reading = 0
@@ -88,21 +88,24 @@ export function createTheme(media = globalThis.matchMedia?.('(prefers-color-sche
     }
     if (allowShift && value.mode === 'sun' && activeMode && activeMode !== chosen && !isHidden() && !isReducedMotion()) {
       const fromMode = activeMode
-      root.dataset.look = look
-      globalThis.LoamThemeFonts?.(look)
-      applyOptions(root, value.options, installed, look)
-      root.style.setProperty('--ui-scale', sizeToScale(value.size))
-      if (shift.start({
-        fromMode,
-        toMode: chosen,
-        duration: transitionMs(value.transition),
-        look,
-        optionsKey: optKey,
-        onMidpoint: () => changed(),
-        onComplete: () => changed(),
-      })) {
-        activeMode = chosen
-        return chosen
+      const duration = transitionMs(value.transition)
+      if (duration > 0) {
+        root.dataset.look = look
+        globalThis.LoamThemeFonts?.(look)
+        applyOptions(root, value.options, installed, look)
+        root.style.setProperty('--ui-scale', sizeToScale(value.size))
+        if (shift.start({
+          fromMode,
+          toMode: chosen,
+          duration,
+          look,
+          optionsKey: optKey,
+          onMidpoint: () => changed(),
+          onComplete: () => changed(),
+        })) {
+          activeMode = chosen
+          return chosen
+        }
       }
     }
     shift.cancel()
@@ -183,7 +186,7 @@ export function createTheme(media = globalThis.matchMedia?.('(prefers-color-sche
     }
     if (patch.theme !== undefined && themeId(patch.theme) !== patch.theme) return
     if (patch.mode !== undefined && !['light', 'dark', 'sun', 'system'].includes(patch.mode)) return
-    if (patch.transition !== undefined && !['fast', 'normal', 'long'].includes(patch.transition)) return
+    if (patch.transition !== undefined && !['instant', '3s', '10s'].includes(patch.transition)) return
     if (patch.location !== undefined) {
       patch.location = sun.location(patch.location)
       if (!patch.location) return
