@@ -58,7 +58,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 port = int(args[args.index("--port") + 1])
-pw = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+pw = os.environ.get("OPENCODE_PASSWORD", "")
 want_auth = "Basic " + base64.b64encode(f"opencode:{pw}".encode()).decode()
 mode = os.environ.get("FAKE_OC_MODE", "ok")
 log_path = Path(os.environ["FAKE_OC_LOG"])
@@ -69,12 +69,12 @@ records = {
     "config": json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}"),
     "disable_project_config": os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG"),
     "claude_token": "CLAUDE_CODE_OAUTH_TOKEN" in os.environ,
-    "bash_timeout_ms": os.environ.get("OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS"),
     "shell": os.environ.get("SHELL"),
     "requests": [],
     "child_pid": None,
 }
-sessions = {"ses_parent_1": {"id": "ses_parent_1", "directory": "/nonexistent/old-worktree"}}
+sessions = {"ses_parent_1": {"id": "ses_parent_1", "location": {"directory": "/nonexistent/old-worktree"}}}
+session_models = {}
 child_proc = None
 
 def save():
@@ -117,13 +117,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        if path == "/global/health":
-            self._json(200, {"healthy": True, "version": "1.19.6-fake"})
+        if path == "/api/info":
+            self._json(200, {"data": {"version": "2.5.1-fake"}})
             return
-        if path == "/experimental/tool/ids":
-            self._json(200, ["bash", "read", "write", "apply_patch", "future_shell_tool", "files_read"])
+        if path == "/api/agent":
+            self._json(200, {"data": [{"id": "build"}, {"id": "loam-reviewer"}]})
             return
-        if path == "/event":
+        if path == "/api/mcp":
+            self._json(200, {"data": []})
+            return
+        if path == "/api/experimental/migration/v1":
+            self._json(200, {"data": {"status": "completed"}})
+            return
+        if path == "/api/experimental/job":
+            self._json(200, {"data": []})
+            return
+        if path == "/api/event":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -142,12 +151,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except OSError:
                     break
             return
-        if path.startswith("/session/"):
-            sid = path.split("/", 2)[2]
+        if path.startswith("/api/session/") and path.endswith("/inbox"):
+            self._json(200, {"data": []})
+            return
+        if path.startswith("/api/session/"):
+            sid = path.split("/", 3)[3]
             if sid in sessions:
-                self._json(200, sessions[sid])
+                self._json(200, {"data": sessions[sid]})
             else:
-                self._json(404, {"error": {"message": "session not found"}})
+                self._json(404, {"error": {"type": "not_found", "message": "session not found"}})
             return
         self._json(404, {"error": "unknown"})
 
@@ -157,7 +169,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         records["requests"].append(("DELETE", parsed.path, None))
         save()
-        self._json(200, {"deleted": True})
+        self._json(204, None)
 
     def do_POST(self):
         global child_proc
@@ -168,93 +180,100 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self._body()
         records["requests"].append(("POST", path, body))
         save()
-        if path == "/session":
+        if path == "/api/session":
             sid = "ses_fresh_1"
-            qs = urllib.parse.parse_qs(parsed.query)
-            sessions[sid] = {"id": sid, "directory": (qs.get("directory") or [os.getcwd()])[0]}
-            self._json(200, sessions[sid])
+            loc = body.get("location") or {"directory": os.getcwd()}
+            sessions[sid] = {"id": sid, "location": loc, "agent": body.get("agent")}
+            if isinstance(body.get("model"), dict):
+                session_models[sid] = body["model"]
+            self._json(200, {"data": sessions[sid]})
             return
-        if path == "/session/ses_parent_1/fork":
+        if path == "/api/session/ses_parent_1/fork":
             fid = "ses_forked_2"
-            sessions[fid] = {"id": fid, "directory": "/nonexistent/old-worktree"}
-            self._json(200, sessions[fid])
+            sessions[fid] = {"id": fid, "location": {"directory": "/nonexistent/old-worktree"}}
+            self._json(200, {"data": sessions[fid]})
             return
-        if path == "/experimental/control-plane/move-session":
-            sid = body["sessionID"]
-            dest = body["destination"]["directory"]
-            sessions[sid]["directory"] = dest
-            self._json(204, None)
+        if path.startswith("/api/session/") and path.endswith("/move"):
+            sid = path.split("/")[3]
+            sessions[sid]["location"] = {"directory": body["directory"]}
+            self._json(200, {"data": sessions[sid]})
             return
-        if path.startswith("/permission/") and path.endswith("/reply"):
-            self._json(200, {"ok": True})
+        if path.startswith("/api/session/") and path.endswith("/agent"):
+            sid = path.split("/")[3]
+            sessions.setdefault(sid, {"id": sid})["agent"] = body.get("agent")
+            self._json(200, {"data": sessions[sid]})
             return
-        if path.startswith("/question/") and path.endswith("/reject"):
-            self._json(200, {"ok": True})
+        if path.startswith("/api/session/") and path.endswith("/model"):
+            sid = path.split("/")[3]
+            session_models[sid] = body.get("model") or {}
+            self._json(200, {"data": sessions.get(sid, {"id": sid})})
             return
-        if path.endswith("/abort"):
-            self._json(200, {"ok": True})
+        if "/permission/" in path and path.endswith("/reply"):
+            self._json(200, {"data": {"ok": True}})
             return
-        if path.endswith("/prompt_async"):
-            sid = path.split("/")[2]
-            self._json(204, None)
+        if path.endswith("/interrupt"):
+            self._json(200, {"data": {"ok": True}})
+            return
+        if path.startswith("/api/session/") and path.endswith("/prompt"):
+            sid = path.split("/")[3]
+            self._json(200, {"data": {"id": "msg_in_1", "sessionID": sid, "delivery": body.get("delivery", "steer")}})
+            mref = session_models.get(sid) or {"providerID": "fireworks-ai", "id": "accounts/fireworks/models/kimi-k3p1-pro"}
             def emit():
                 global child_proc
-                push({"type": "session.status", "properties": {"sessionID": sid, "status": {"type": "busy"}}})
+                push({"type": "session.execution.started", "data": {"sessionID": sid}})
                 if mode == "cancel":
                     child_proc = subprocess.Popen(["sleep", "60"])
                     records["child_pid"] = child_proc.pid
                     save()
-                    # Notify parent via heartbeat event so it triggers cancel
-                    push({"type": "message.part.updated", "properties": {
-                        "part": {"id": "p_wait", "sessionID": sid, "type": "text", "text": "working..."}}})
+                    push({"type": "session.text.delta", "data": {
+                        "sessionID": sid, "assistantMessageID": "m_wait", "ordinal": 0, "delta": "working..."}})
                     time.sleep(60)
                     return
                 if mode == "auth_401":
-                    push({"type": "session.error", "properties": {
+                    push({"type": "session.execution.failed", "data": {
                         "sessionID": sid,
-                        "error": {"name": "APIError", "data": {"statusCode": 401, "message": "Invalid API key"}}}})
-                    push({"type": "session.status", "properties": {"sessionID": sid, "status": {"type": "idle"}}})
+                        "error": {"type": "provider.auth", "status": 401, "message": "Invalid API key"}}})
                     return
                 if mode == "quota_429":
-                    push({"type": "session.status", "properties": {
-                        "sessionID": sid,
-                        "status": {"type": "retry", "attempt": 2, "message": "429 rate limit exceeded"}}})
+                    push({"type": "session.retry.scheduled", "data": {
+                        "sessionID": sid, "assistantMessageID": "m_q", "attempt": 2, "at": 1000,
+                        "error": {"type": "provider.rate_limit", "status": 429, "message": "429 rate limit exceeded"}}})
                     return
                 if mode == "credit_402":
-                    push({"type": "session.error", "properties": {
+                    push({"type": "session.execution.failed", "data": {
                         "sessionID": sid,
-                        "error": {"name": "APIError", "data": {"statusCode": 402, "message": "Insufficient credit balance"}}}})
-                    push({"type": "session.status", "properties": {"sessionID": sid, "status": {"type": "idle"}}})
+                        "error": {"type": "provider.billing", "status": 402, "message": "Insufficient credit balance"}}})
                     return
-                push({"type": "permission.asked", "properties": {"id": "perm_1", "sessionID": sid, "permission": "bash"}})
-                push({"type": "question.asked", "properties": {"id": "q_1", "sessionID": sid}})
-                push({"type": "session.created", "properties": {"info": {"id": "ses_sub_1", "parentID": sid}}})
-                push({"type": "message.updated", "properties": {
-                    "info": {"id": "m1", "sessionID": sid, "role": "assistant",
-                             "providerID": body["model"]["providerID"],
-                             "modelID": body["model"]["modelID"]}}})
-                push({"type": "message.part.updated", "properties": {
-                    "part": {"id": "pt1", "messageID": "m1", "sessionID": sid, "type": "tool",
-                             "callID": "c1", "tool": "bash", "state": {"status": "completed"}}}})
+                push({"type": "permission.asked", "data": {"id": "perm_1", "sessionID": sid, "action": "shell", "resources": ["echo hi"]}})
+                push({"type": "form.created", "data": {"form": {"id": "q_1", "sessionID": sid, "fields": []}}})
+                push({"type": "session.created", "data": {"sessionID": "ses_sub_1", "parentID": sid}})
+                push({"type": "session.step.started", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "model": mref}})
+                push({"type": "session.tool.input.started", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "id": "c1", "name": "shell"}})
+                push({"type": "session.tool.called", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "id": "c1", "input": {"command": "echo hi"}, "executed": False}})
+                push({"type": "session.tool.success", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "id": "c1",
+                    "content": [{"type": "text", "text": "hi"}], "metadata": {}, "executed": True}})
                 # Duplicate tool completion should be deduped
-                push({"type": "message.part.updated", "properties": {
-                    "part": {"id": "pt1", "messageID": "m1", "sessionID": sid, "type": "tool",
-                             "callID": "c1", "tool": "bash", "state": {"status": "completed"}}}})
-                push({"type": "message.part.updated", "properties": {
-                    "part": {"id": "ps1", "messageID": "m1", "sessionID": sid, "type": "step-finish",
-                             "tokens": {"input": 1000, "output": 200, "reasoning": 50,
-                                        "cache": {"read": 400, "write": 10}},
-                             "cost": 0.0025 if mode == "ok" else 0}}})
+                push({"type": "session.tool.success", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "id": "c1",
+                    "content": [{"type": "text", "text": "hi"}], "metadata": {}, "executed": True}})
+                push({"type": "session.step.ended", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "finish": "stop",
+                    "tokens": {"input": 1000, "output": 200, "reasoning": 50,
+                               "cache": {"read": 400, "write": 10}},
+                    "cost": 0.0025 if mode == "ok" else 0}})
                 # Duplicate step-finish should be deduped
-                push({"type": "message.part.updated", "properties": {
-                    "part": {"id": "ps1", "messageID": "m1", "sessionID": sid, "type": "step-finish",
-                             "tokens": {"input": 1000, "output": 200, "reasoning": 50,
-                                        "cache": {"read": 400, "write": 10}},
-                             "cost": 0.0025 if mode == "ok" else 0}}})
-                push({"type": "message.part.updated", "properties": {
-                    "part": {"id": "ptxt", "messageID": "m1", "sessionID": sid, "type": "text",
-                             "text": "Done cleanly."}}})
-                push({"type": "session.status", "properties": {"sessionID": sid, "status": {"type": "idle"}}})
+                push({"type": "session.step.ended", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "finish": "stop",
+                    "tokens": {"input": 1000, "output": 200, "reasoning": 50,
+                               "cache": {"read": 400, "write": 10}},
+                    "cost": 0.0025 if mode == "ok" else 0}})
+                push({"type": "session.text.ended", "data": {
+                    "sessionID": sid, "assistantMessageID": "m1", "ordinal": 0, "text": "Done cleanly."}})
+                push({"type": "session.execution.succeeded", "data": {"sessionID": sid}})
             threading.Thread(target=emit, daemon=True).start()
             return
         self._json(404, {"error": "unknown"})
@@ -346,14 +365,20 @@ def main() -> int:
             "hr-cf.v1": {"type": "http", "url": "http://127.0.0.1:9999/mcp", "timeout": 15000},
         }
         mc = oj.mcp_config(servers)
-        check("mcp_config local & remote conversion",
+        check("mcp_config local & remote conversion (V2 direct + legacy protocol)",
               mc["files"] == {"type": "local", "command": ["/bin/py", "files.py"],
-                              "timeout": 120000, "environment": {"A": "1"}}
+                              "codemode": False, "protocol": "legacy",
+                              "timeout": {"startup": 30000, "catalog": 30000},
+                              "environment": {"A": "1"}}
               and mc["hr-cf.v1"] == {"type": "remote", "url": "http://127.0.0.1:9999/mcp",
-                                     "oauth": False, "timeout": 15000})
+                                     "codemode": False, "protocol": "legacy",
+                                     "timeout": {"startup": 30000, "catalog": 30000}})
         ro = oj.reviewer_overlay(root / "instr.md", servers)
         check("reviewer_overlay denies * and allows sanitized MCP prefixes",
-              ro["permission"], {"*": "deny", "files_*": "allow", "hr-cf_v1_*": "allow"})
+              ro["permissions"],
+              [{"action": "*", "resource": "*", "effect": "deny"},
+               {"action": "files_*", "resource": "*", "effect": "allow"},
+               {"action": "hr-cf_v1_*", "resource": "*", "effect": "allow"}])
 
         with patch.object(oc, "login_state", lambda fresh=False: fake_state), \
                 patch.object(oc, "DATA_HOME", root / "xdg" / "data"), \
@@ -369,7 +394,6 @@ def main() -> int:
             check("engineer env strips Claude token, sets project config off, installs bash shim",
                   "CLAUDE_CODE_OAUTH_TOKEN" not in e_eng
                   and e_eng["OPENCODE_DISABLE_PROJECT_CONFIG"] == "1"
-                  and e_eng["OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS"] == "660000"
                   and e_eng["PATH"].startswith(str(oj.SHIM_DIR) + os.pathsep)
                   and e_eng["SHELL"] == str(oj.SHIM_DIR / "bash"))
             cleaned = ebash.clean_env(e_eng)
@@ -383,8 +407,8 @@ def main() -> int:
         # 3. Error classification & usage formatting
         check("classify 401 -> account_refused + auth_error, not quota",
               oj.classify_error("Invalid API key", status_code=401), (True, False, True))
-        check("classify 403 OpenCode Go EntitlementError -> auth_error, not quota",
-              oj.classify_error("Please subscribe to OpenCode Go", kind="EntitlementError", status_code=403),
+        check("classify 403 OpenCode Go provider.go-access -> auth_error, not quota",
+              oj.classify_error("Please subscribe to OpenCode Go", kind="provider.go-access", status_code=403),
               (True, False, True))
         check("classify 402 credit exhausted -> account_refused + quota, not auth",
               oj.classify_error("Insufficient credit balance", status_code=402), (True, True, False))
@@ -426,15 +450,17 @@ def main() -> int:
             check("usage_text honest when zero tokens reported",
                   oj.usage_text(r_empty), "no token or cost reading reported by OpenCode")
 
-        # 4. loam_stuck.opencode_busy
-        check("opencode_busy reports running tool",
-              loam_stuck.opencode_busy({"type": "message.part.updated", "properties": {
-                  "part": {"type": "tool", "tool": "bash", "state": {
-                      "status": "running", "input": {"command": "pytest"}}}}}),
+        # 4. loam_stuck.opencode_busy (V2 + V1 fallback)
+        check("opencode_busy reports V2 session.tool.called command",
+              loam_stuck.opencode_busy({"type": "session.tool.called", "data": {
+                  "id": "c1", "input": {"command": "pytest"}, "executed": False}}),
               "pytest")
-        check("opencode_busy returns None for completed tool",
-              loam_stuck.opencode_busy({"type": "message.part.updated", "properties": {
-                  "part": {"type": "tool", "tool": "bash", "state": {"status": "completed"}}}}),
+        check("opencode_busy reports V2 shell.created command",
+              loam_stuck.opencode_busy({"type": "shell.created", "data": {
+                  "info": {"status": "running", "command": "npm test"}}}),
+              "npm test")
+        check("opencode_busy returns None for V2 session.tool.success",
+              loam_stuck.opencode_busy({"type": "session.tool.success", "data": {"id": "c1"}}),
               None)
 
         # 5. Live loopback fake opencode serve runs
@@ -442,8 +468,10 @@ def main() -> int:
         db_path = xdg_data / "opencode" / "opencode.db"
         db_path.parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(db_path)
+        con.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT)")
+        con.execute("INSERT INTO session_v2 VALUES ('ses_parent_1', '/nonexistent/old-worktree')")
         con.execute("CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)")
-        con.execute("INSERT INTO session VALUES ('ses_parent_1', '/nonexistent/old-worktree')")
+        con.execute("INSERT INTO session VALUES ('ses_v1_legacy', '/nonexistent/old-v1')")
         con.commit()
         con.close()
 
@@ -461,8 +489,10 @@ def main() -> int:
                 patch.object(oc, "USAGE_FILE", root / "xdg" / "usage.json"), \
                 patch.object(oc, "fireworks_key", lambda: ("fw_fake", "test")), \
                 patch.object(oc, "go_key", lambda: None):
-            check("session_exists finds parent even when its old worktree directory is gone",
-                  oj.session_exists("ses_parent_1") and not oj.session_exists("ses_missing"))
+            check("session_exists finds V2 & legacy V1 parent sessions even when worktree is gone",
+                  oj.session_exists("ses_parent_1")
+                  and oj.session_exists("ses_v1_legacy")
+                  and not oj.session_exists("ses_missing"))
 
             # 5a. Normal engineer run + SSE stream + reported cost + dedup + subagent
             j1 = root / "job1"
@@ -482,23 +512,23 @@ def main() -> int:
             stream_lines = (j1 / oj.STREAM).read_text(encoding="utf-8").splitlines()
             check("normal run completes with exit 0, no timeout, session callback",
                   (rc, to, seen_sids, st.session_id), (0, False, ["ses_fresh_1"], "ses_fresh_1"))
-            check("normal run dedups tool/step-finish, counts reasoning & subagent, reports cost",
+            check("normal run dedups tool/step-ended, counts reasoning & subagent, reports cost",
                   (st.steps, st.tool_calls, st.subagents, st.usage["input_tokens"],
                    st.usage["output_tokens"], st.usage["reasoning_tokens"],
                    st.cost_usd, st.cost_source),
                   (1, 1, 1, 1000, 250, 50, 0.0025, "reported"))
             check("SSE written line-by-line to opencode.jsonl for heartbeat",
                   len(stream_lines) >= 6)
-            check("permission approved once & question rejected & Claude token stripped",
-                  ("POST", "/permission/perm_1/reply", {"reply": "once"}) in [tuple(r) for r in rec1["requests"]]
-                  and ("POST", "/question/q_1/reject", {}) in [tuple(r) for r in rec1["requests"]]
+            check("permission approved once & form cancelled & Claude token stripped",
+                  ("POST", "/api/session/ses_fresh_1/permission/perm_1/reply", {"decision": "once"}) in [tuple(r) for r in rec1["requests"]]
+                  and ("DELETE", "/api/session/ses_fresh_1/form/q_1", None) in [tuple(r) for r in rec1["requests"]]
                   and not rec1["claude_token"]
                   and rec1["disable_project_config"] == "1")
             check("engineer MCP injected via OPENCODE_CONFIG_CONTENT without touching repo",
-                  "demo" in rec1["config"].get("mcp", {})
+                  "demo" in rec1["config"].get("mcp", {}).get("servers", {})
                   and not (ws / ".opencode").exists())
 
-            # 5b. Continuation across deleted worktree (fork + move-session)
+            # 5b. Continuation across deleted worktree (fork + stable /api/session/{id}/move)
             j2 = root / "job2"
             j2.mkdir()
             ws2 = root / "ws2"
@@ -512,11 +542,11 @@ def main() -> int:
             )
             rec2 = json.loads(log2.read_text(encoding="utf-8"))
             reqs2 = [(r[0], r[1]) for r in rec2["requests"]]
-            check("continuation forks parent and moves fork to new worktree directory",
+            check("continuation forks parent and moves fork via stable /api/session/{id}/move",
                   rc2 == 0 and st2.session_id == "ses_forked_2"
-                  and ("POST", "/session/ses_parent_1/fork") in reqs2
-                  and ("POST", "/experimental/control-plane/move-session") in reqs2
-                  and ("POST", "/session/ses_forked_2/prompt_async") in reqs2)
+                  and ("POST", "/api/session/ses_parent_1/fork") in reqs2
+                  and ("POST", "/api/session/ses_forked_2/move") in reqs2
+                  and ("POST", "/api/session/ses_forked_2/prompt") in reqs2)
 
             # 5c. Missing parent session refused loudly without creating fresh session
             j_miss = root / "job_miss"
@@ -569,7 +599,7 @@ def main() -> int:
                   (rc_c, st_c.cancelled, to_c, bool(child_pid), child_alive),
                   (-signal.SIGTERM, True, False, True, False))
 
-            # 5e. Reviewer mode disables dynamic future built-in tool, rejects permissions, deletes session
+            # 5e. Reviewer mode uses V2 permissions (* deny, files_* allow), rejects permissions, deletes session
             j_rev = root / "job_rev"
             j_rev.mkdir()
             log_rev = root / "log_rev.json"
@@ -582,16 +612,18 @@ def main() -> int:
                 base_env={**os.environ, "FAKE_OC_MODE": "ok", "FAKE_OC_LOG": str(log_rev)},
             )
             rec_r = json.loads(log_rev.read_text(encoding="utf-8"))
-            pa = next(r[2] for r in rec_r["requests"] if r[1].endswith("/prompt_async"))
-            check("reviewer disables future_shell_tool & apply_patch, keeps files_read enabled",
-                  rc_r == 0 and pa.get("agent") == "loam-reviewer"
-                  and pa["tools"].get("future_shell_tool") is False
-                  and pa["tools"].get("apply_patch") is False
-                  and pa["tools"].get("bash") is False
-                  and "files_read" not in pa["tools"])
+            create_req = next(r[2] for r in rec_r["requests"] if r[1] == "/api/session")
+            check("reviewer sets agent=loam-reviewer and V2 deny-all/allow-MCP permissions",
+                  rc_r == 0 and create_req.get("agent") == "loam-reviewer"
+                  and rec_r["config"].get("permissions") == [
+                      {"action": "*", "resource": "*", "effect": "deny"},
+                      {"action": "files_*", "resource": "*", "effect": "allow"},
+                  ]
+                  and rec_r["config"].get("agents", {}).get("loam-reviewer", {}).get("permissions")
+                  == rec_r["config"].get("permissions"))
             check("reviewer rejects permission.asked and deletes ephemeral session",
-                  ("POST", "/permission/perm_1/reply", {"reply": "reject"}) in [tuple(r) for r in rec_r["requests"]]
-                  and ("DELETE", "/session/ses_fresh_1", None) in [tuple(r) for r in rec_r["requests"]])
+                  ("POST", "/api/session/ses_fresh_1/permission/perm_1/reply", {"decision": "reject"}) in [tuple(r) for r in rec_r["requests"]]
+                  and ("DELETE", "/api/session/ses_fresh_1", None) in [tuple(r) for r in rec_r["requests"]])
 
             # 5f. Auth refusal (401) and credit exhaustion (402) and retry-429 abort
             for mode_name, want_quota, want_auth in (

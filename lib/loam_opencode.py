@@ -14,15 +14,20 @@ Stdlib only. Never prints or returns secret values.
 from __future__ import annotations
 
 import base64
+import gzip
+import http.client
 import json
 import os
 import re
+import secrets
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -329,9 +334,93 @@ def sign_out_go() -> dict:
 
 # -- OpenCode built-in catalog enrichment -------------------------------------
 
+def _normalize_catalog_model(info: dict) -> dict:
+    """Normalize a V2 (or V1) models.dev model record into a uniform lookup dict."""
+    if not isinstance(info, dict):
+        return {}
+    out = dict(info)
+    # V2 capabilities.tools -> tool_call compatibility
+    caps = info.get("capabilities")
+    if isinstance(caps, dict) and "tools" in caps and "tool_call" not in out:
+        out["tool_call"] = bool(caps.get("tools"))
+    if info.get("disabled") is True and "status" not in out:
+        out["status"] = "deprecated"
+    # V2 variants is a list of {id, ...}; V1 is a dict {id: {...}}
+    variants = info.get("variants")
+    if isinstance(variants, list):
+        vdict: dict = {}
+        for v in variants:
+            if isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"]:
+                vdict[v["id"]] = v
+        out["variants"] = vdict
+    # V2 cost may be a list of tier objects [{input, output, cache: {read, write}}]
+    cost = info.get("cost")
+    if isinstance(cost, list) and cost and isinstance(cost[0], dict):
+        out["cost"] = cost[0]
+    return out
+
+
+def _catalog_from_db() -> dict:
+    """Read OpenCode 2.x's cached models.dev catalog from ``opencode.db`` ``kv``
+    (stored base64+gzip under ``models-dev:*:catalog``)."""
+    db = DATA_HOME / "opencode" / "opencode.db"
+    if not db.is_file():
+        return {}
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        row = con.execute(
+            "SELECT value FROM kv WHERE key LIKE 'models-dev:%:catalog' ORDER BY key DESC LIMIT 1"
+        ).fetchone()
+    except (OSError, sqlite3.Error):
+        return {}
+    finally:
+        if con is not None:
+            con.close()
+    if not row or not isinstance(row[0], str):
+        return {}
+    try:
+        wrapper = json.loads(row[0])
+        raw_base = wrapper.get("base") if isinstance(wrapper, dict) else None
+        if not isinstance(raw_base, str) or not raw_base:
+            return {}
+        decoded = gzip.decompress(base64.b64decode(raw_base))
+        entries = json.loads(decoded)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(entries, list):
+        return {}
+    out: dict = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        pid = (item.get("info") or {}).get("id") if isinstance(item.get("info"), dict) else item.get("id")
+        if not isinstance(pid, str) or not pid:
+            continue
+        raw_models = item.get("models")
+        models_map: dict[str, dict] = {}
+        if isinstance(raw_models, list):
+            for m in raw_models:
+                if isinstance(m, dict):
+                    mid = m.get("id") or m.get("modelID")
+                    if isinstance(mid, str) and mid:
+                        models_map[mid] = _normalize_catalog_model(m)
+        elif isinstance(raw_models, dict):
+            for mid, m in raw_models.items():
+                if isinstance(mid, str) and isinstance(m, dict):
+                    models_map[mid] = _normalize_catalog_model(m)
+        if models_map:
+            out[pid] = {"models": models_map}
+    return out
+
+
 def _opencode_models_cache() -> dict:
-    """Read OpenCode's local models.dev cache if present (used only to enrich
-    live Fireworks model names, reasoning variants, and per-token pricing)."""
+    """Read OpenCode's local models.dev catalog (V2 SQLite ``kv`` first, then
+    legacy ``models.json``) to enrich live Fireworks model names, reasoning
+    variants, and per-token pricing."""
+    from_db = _catalog_from_db()
+    if from_db:
+        return from_db
     candidates = [
         CACHE_HOME / "opencode" / "models.json",
         lc.HOME / ".cache" / "opencode" / "models.json",
@@ -339,7 +428,18 @@ def _opencode_models_cache() -> dict:
     for path in candidates:
         data = _read_json(path)
         if data:
-            return data
+            normalized: dict = {}
+            for pid, pval in data.items():
+                if isinstance(pval, dict) and isinstance(pval.get("models"), dict):
+                    normalized[pid] = {
+                        "models": {
+                            mid: _normalize_catalog_model(m)
+                            for mid, m in pval["models"].items()
+                            if isinstance(m, dict)
+                        }
+                    }
+            if normalized:
+                return normalized
     return {}
 
 
@@ -532,36 +632,110 @@ def _fetch_free_models() -> list[dict]:
     models = _from_cache()
     if not models and os.access(OPENCODE, os.X_OK):
         # Never call env() here: env() calls login_state() -> _probe() -> here.
+        # OpenCode 2.x `opencode models <provider>` fails (#68364); query
+        # `GET /api/model` from a short-lived `opencode serve` instead.
+        port = pick_port()
+        pw = secrets.token_urlsafe(16)
+        auth = basic_auth_header(pw)
+        for d in (DATA_HOME, CONFIG_HOME, STATE_HOME, CACHE_HOME):
+            d.mkdir(parents=True, exist_ok=True)
         probe_env = {k: v for k, v in os.environ.items() if k not in STRIPPED_ENV}
         probe_env.update({
             "XDG_DATA_HOME": str(DATA_HOME),
             "XDG_CONFIG_HOME": str(CONFIG_HOME),
             "XDG_STATE_HOME": str(STATE_HOME),
             "XDG_CACHE_HOME": str(CACHE_HOME),
+            "OPENCODE_PASSWORD": pw,
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
-            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+            "OPENCODE_DISABLE_FILEWATCHER": "1",
+            "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+            "OPENCODE_CONFIG_CONTENT": json.dumps({
+                "update": "disable",
+                "automations": False,
+                "share": "disabled",
+                "snapshots": False,
+                "policies": [
+                    {"action": "plugin.use", "resource": "*", "effect": "deny"},
+                    {"action": "mcp.use", "resource": "*", "effect": "deny"},
+                    {"action": "provider.use", "resource": "*", "effect": "deny"},
+                    {"action": "provider.use", "resource": "opencode", "effect": "allow"},
+                ],
+            }),
         })
+        proc = None
         try:
-            proc = subprocess.run(
-                [OPENCODE, "models", "opencode"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                timeout=20, env=probe_env,
+            proc = subprocess.Popen(
+                serve_argv(port),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env=probe_env, start_new_session=True,
             )
-            models = _from_cache()
-            if not models and proc.returncode == 0:
-                for line in proc.stdout.splitlines():
-                    line = line.strip()
-                    if line.startswith("opencode/"):
-                        raw_id = line.split("/", 1)[1]
-                        if raw_id.endswith("-free") or raw_id == "big-pickle":
-                            models.append({
-                                "id": line, "raw_id": raw_id, "name": _slug_to_name(raw_id),
-                                "backend": "opencode-free", "opencode_provider": "opencode",
-                                "source": "OpenCode Free", "efforts": [], "context_window": None,
-                                "open_weights": True, "in_catalog": True,
-                            })
-        except (OSError, subprocess.SubprocessError):
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and proc.poll() is None:
+                try:
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+                    c.request("GET", "/api/info", headers={"Authorization": auth})
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    if r.status == 200:
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            # Trigger location boot & query /api/model
+            for _ in range(20):
+                if proc.poll() is not None:
+                    break
+                try:
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+                    c.request("GET", "/api/model", headers={"Authorization": auth, "Accept": "application/json"})
+                    r = c.getresponse()
+                    raw = r.read().decode("utf-8", errors="replace")
+                    c.close()
+                    if r.status == 200:
+                        payload = unwrap_data(json.loads(raw))
+                        if isinstance(payload, list) and payload:
+                            for m in payload:
+                                if not isinstance(m, dict) or m.get("providerID") != "opencode":
+                                    continue
+                                norm = _normalize_catalog_model(m)
+                                cost = norm.get("cost") if isinstance(norm.get("cost"), dict) else {}
+                                if (cost.get("input") or 0) > 0 or (cost.get("output") or 0) > 0:
+                                    continue
+                                if norm.get("tool_call") is False or norm.get("status") == "deprecated":
+                                    continue
+                                raw_id = m.get("id") or m.get("modelID")
+                                if not isinstance(raw_id, str) or not raw_id:
+                                    continue
+                                variants = list((norm.get("variants") or {}).keys()) if isinstance(norm.get("variants"), dict) else []
+                                ctx = (norm.get("limit") or {}).get("context") if isinstance(norm.get("limit"), dict) else None
+                                models.append({
+                                    "id": f"opencode/{raw_id}",
+                                    "raw_id": raw_id,
+                                    "name": norm.get("name") or _slug_to_name(raw_id),
+                                    "backend": "opencode-free",
+                                    "opencode_provider": "opencode",
+                                    "source": "OpenCode Free",
+                                    "efforts": variants,
+                                    "context_window": int(ctx) if isinstance(ctx, int) and ctx > 0 else None,
+                                    "open_weights": True,
+                                    "in_catalog": True,
+                                })
+                            break
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.25)
+            if not models:
+                models = _from_cache()
+        except OSError:
             pass
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
     models.sort(key=_model_sort_key)
     return models
 
@@ -1192,29 +1366,295 @@ def reader() -> usage_store.Reader:
 
 # -- runtime environment & config overlay -------------------------------------
 
+_MCP_SANITIZE_RE = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def sanitize_mcp_prefix(name: str) -> str:
+    """Match OpenCode's MCP tool-name prefix sanitization."""
+    return _MCP_SANITIZE_RE.sub("_", name)
+
+
+def mcp_servers_v2(mcp_servers: dict | None, *, timeout_ms: int = 30000) -> dict:
+    """Translate a Claude/Loam ``mcpServers`` map into OpenCode 2.x
+    ``mcp.servers`` entries with direct tool listing (``codemode: false``) and
+    ``protocol: "legacy"`` so every MCP tool stays directly callable."""
+    out: dict = {}
+    for name, spec in (mcp_servers or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        timeouts = {"startup": timeout_ms, "catalog": timeout_ms}
+        if spec.get("type") == "http" or spec.get("url"):
+            url = spec.get("url")
+            if not url:
+                continue
+            entry: dict = {
+                "type": "remote",
+                "url": str(url),
+                "codemode": False,
+                "protocol": "legacy",
+                "timeout": timeouts,
+            }
+            headers = spec.get("headers")
+            if isinstance(headers, dict) and headers:
+                entry["headers"] = {str(k): str(v) for k, v in headers.items()}
+            out[name] = entry
+            continue
+        cmd_raw = spec.get("command")
+        if isinstance(cmd_raw, list):
+            cmd = [str(c) for c in cmd_raw]
+        elif isinstance(cmd_raw, str) and cmd_raw:
+            cmd = [cmd_raw] + [str(a) for a in (spec.get("args") or [])]
+        else:
+            continue
+        entry = {
+            "type": "local",
+            "command": cmd,
+            "codemode": False,
+            "protocol": "legacy",
+            "timeout": timeouts,
+        }
+        if isinstance(spec.get("cwd"), str) and spec["cwd"]:
+            entry["cwd"] = spec["cwd"]
+        env_map = spec.get("env") or spec.get("environment")
+        if isinstance(env_map, dict) and env_map:
+            entry["environment"] = {str(k): str(v) for k, v in env_map.items()}
+        out[name] = entry
+    return out
+
+
+def persona_permissions_v2(*, deny_question: bool = False,
+                           deny_tools: tuple[str, ...] | list[str] = ()) -> list[dict]:
+    """Ordered OpenCode 2.x ``permissions`` ruleset for Loam lanes.
+
+    Matches Claude Code's ``bypassPermissions`` and Codex's
+    ``danger-full-access`` (including reading the vault and shared commons
+    outside the workspace directory), while explicitly denying OpenCode's
+    built-in media generation and desktop browser tools (leaving Loam's own
+    ``images_*`` and ``browser_*`` MCP tools untouched).
+    """
+    rules: list[dict] = [
+        {"action": "*", "resource": "*", "effect": "allow"},
+        {"action": "generate_image", "resource": "*", "effect": "deny"},
+        {"action": "generate_video", "resource": "*", "effect": "deny"},
+        {"action": "browser", "resource": "*", "effect": "deny"},
+    ]
+    if deny_question:
+        rules.append({"action": "question", "resource": "*", "effect": "deny"})
+    seen: set[str] = set()
+    for tool in deny_tools:
+        if isinstance(tool, str) and tool and tool not in seen:
+            seen.add(tool)
+            rules.append({"action": tool, "resource": "*", "effect": "deny"})
+    return rules
+
+
+def unwrap_data(payload):
+    """Unwrap OpenCode 2.x ``{"data": ...}`` REST envelopes."""
+    if isinstance(payload, dict) and "data" in payload:
+        return payload["data"]
+    return payload
+
+
+def error_details(err) -> tuple[str, str]:
+    """Extract ``(error_type, error_message)`` from an OpenCode 2.x
+    ``Session.StructuredError`` (or V1 error dict / string)."""
+    if isinstance(err, str):
+        return ("", err.strip())
+    if not isinstance(err, dict):
+        return ("", "")
+    err_type = str(err.get("type") or err.get("name") or "")
+    msg = err.get("message")
+    if not msg and isinstance(err.get("data"), dict):
+        msg = err["data"].get("message")
+    resp = err.get("response")
+    body = resp.get("body") if isinstance(resp, dict) else None
+    if not msg and isinstance(body, str) and body.strip():
+        msg = body.strip()[:300]
+    return (err_type, str(msg or err_type or "").strip())
+
+
+def model_ref(model: str | None, *, variant: str | None = None) -> dict | None:
+    """Convert ``"provider/model"`` (plus optional variant) into OpenCode 2.x
+    ``Model.Ref`` (``{"providerID": ..., "id": ..., "variant"?: ...}``)."""
+    split = split_model(model)
+    if split is None:
+        return None
+    ref: dict = {"providerID": split[0], "id": split[1]}
+    if variant:
+        ref["variant"] = variant
+    return ref
+
+
+def format_tool_content(content) -> str:
+    """Flatten OpenCode 2.x ``Tool.Content[]`` into a single string for Loam's
+    ``tool_result.content``."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                if item:
+                    parts.append(item)
+            elif isinstance(item, dict):
+                kind = item.get("type")
+                if kind == "text" and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                elif kind == "file":
+                    name = item.get("name") or item.get("uri") or "file"
+                    mime = item.get("mime") or ""
+                    parts.append(f"[{name} ({mime})]" if mime else f"[{name}]")
+                else:
+                    parts.append(json.dumps(item))
+        return "\n".join(parts)
+    return json.dumps(content)
+
+
+def directory_header(directory: Path | str) -> str:
+    """Encode a workspace directory for the ``x-opencode-directory`` header."""
+    return urllib.parse.quote(str(directory), safe="/")
+
+
+def session_db() -> Path:
+    return DATA_HOME / "opencode" / "opencode.db"
+
+
+def session_exists_in_db(session_id: str | None) -> bool:
+    """Check whether ``session_id`` exists in OpenCode's SQLite store, checking
+    2.x ``session_v2`` first and falling back to 1.x ``session`` (pre-migration)."""
+    if not session_id:
+        return False
+    db = session_db()
+    if not db.is_file():
+        return False
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
+        for table in ("session_v2", "session"):
+            try:
+                row = conn.execute(
+                    f"SELECT 1 FROM {table} WHERE id = ? LIMIT 1", (session_id,),
+                ).fetchone()
+                if row is not None:
+                    return True
+            except sqlite3.OperationalError:
+                continue
+        return False
+    except sqlite3.Error:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def wait_location_ready_sync(req_fn, *, expected_agent: str | None = None,
+                             wait_mcp: bool = False,
+                             timeout: float = 15.0) -> None:
+    """Wait after ``/api/info`` for OpenCode 2.x's asynchronous location boot
+    (project config, custom agents, and MCP servers) to finish loading."""
+    deadline = time.monotonic() + timeout
+    agent_ok = expected_agent is None
+    mcp_ok = not wait_mcp
+    while time.monotonic() < deadline and not (agent_ok and mcp_ok):
+        if not agent_ok:
+            try:
+                st, payload = req_fn("GET", "/api/agent", timeout=2.0)
+                if st == 200:
+                    agents = unwrap_data(payload)
+                    if isinstance(agents, list) and any(
+                        isinstance(a, dict) and a.get("id") == expected_agent
+                        for a in agents
+                    ):
+                        agent_ok = True
+            except OSError:
+                pass
+        if agent_ok and not mcp_ok:
+            try:
+                st, payload = req_fn("GET", "/api/mcp", timeout=2.0)
+                if st == 200:
+                    mcps = unwrap_data(payload)
+                    if isinstance(mcps, list):
+                        still_booting = False
+                        for item in mcps:
+                            if not isinstance(item, dict):
+                                continue
+                            status_obj = item.get("status")
+                            st_val = (status_obj.get("status")
+                                      if isinstance(status_obj, dict) else status_obj)
+                            if st_val in ("connecting", "pending"):
+                                still_booting = True
+                                break
+                        if not still_booting:
+                            mcp_ok = True
+            except OSError:
+                pass
+        if not (agent_ok and mcp_ok):
+            time.sleep(0.1)
+
+
+def wait_v1_migration_sync(req_fn, *, timeout: float = 30.0) -> dict | None:
+    """Poll ``/api/experimental/migration/v1`` while OpenCode 2.x migrates 1.x
+    sessions in the background after boot."""
+    deadline = time.monotonic() + timeout
+    last: dict | None = None
+    while time.monotonic() < deadline:
+        try:
+            st, payload = req_fn("GET", "/api/experimental/migration/v1", timeout=3.0)
+        except OSError:
+            return last
+        if st != 200:
+            return last
+        data = unwrap_data(payload)
+        if not isinstance(data, dict):
+            return last
+        last = data
+        if data.get("status") not in ("required", "running"):
+            return data
+        time.sleep(0.15)
+    return last
+
+
 def _runtime_config_overlay(extra_config: dict | None = None) -> dict:
-    """Build ``OPENCODE_CONFIG_CONTENT`` for a launched ``opencode`` process:
-    restrict active providers strictly to connected Loam backends and register
-    any live Fireworks models missing from OpenCode's bundled catalog."""
+    """Build native OpenCode 2.x ``OPENCODE_CONFIG_CONTENT`` for a launched
+    ``opencode`` process: disable auto-updates, automations, sharing, snapshots,
+    and built-in media/browser tools; restrict active providers via ``policies``;
+    and register any live Fireworks models missing from OpenCode's catalog."""
     state = login_state()
     enabled = list(state.get("opencode_providers") or [])
     if _allow_free() and "opencode" not in enabled:
         enabled.append("opencode")
 
+    policies: list[dict] = [
+        {"action": "plugin.use", "resource": "*", "effect": "deny"},
+        {"action": "experimental.server.pair", "resource": "*", "effect": "deny"},
+        {"action": "tool.use", "resource": "generate_image:*", "effect": "deny"},
+        {"action": "tool.use", "resource": "generate_video:*", "effect": "deny"},
+        {"action": "tool.use", "resource": "browser:*", "effect": "deny"},
+    ]
+    if enabled:
+        policies.append({"action": "provider.use", "resource": "*", "effect": "deny"})
+        for pid in enabled:
+            policies.append({"action": "provider.use", "resource": pid, "effect": "allow"})
+
     overlay: dict = {
         "update": "disable",
+        "automations": False,
         "share": "disabled",
         "snapshots": False,
+        "policies": policies,
     }
-    if enabled:
-        overlay["enabled_providers"] = enabled
 
     providers_cfg: dict = {}
     fw_custom_models: dict = {}
     for m in state.get("models") or []:
         if m.get("opencode_provider") == "fireworks-ai" and not m.get("in_catalog"):
             raw_id = m.get("raw_id") or m["id"].split("/", 1)[1]
-            spec: dict = {"name": m.get("name") or raw_id, "tool_call": True}
+            spec: dict = {
+                "name": m.get("name") or raw_id,
+                "capabilities": {"tools": True},
+            }
             if m.get("context_window"):
                 spec["limit"] = {"context": m["context_window"], "output": 32768}
             fw_custom_models[raw_id] = spec
@@ -1223,21 +1663,23 @@ def _runtime_config_overlay(extra_config: dict | None = None) -> dict:
     if fw_custom_models or fw_override:
         fw_entry: dict = {}
         if fw_override:
-            fw_entry["options"] = {"baseURL": _fireworks_base()}
+            fw_entry["settings"] = {"baseURL": _fireworks_base()}
         if fw_custom_models:
             fw_entry["models"] = fw_custom_models
         providers_cfg["fireworks-ai"] = fw_entry
 
     go_override = os.environ.get("LOAM_OPENCODE_GO_URL")
     if go_override:
-        providers_cfg["opencode-go"] = {"options": {"baseURL": _go_base()}}
+        providers_cfg["opencode-go"] = {"settings": {"baseURL": _go_base()}}
 
     if providers_cfg:
-        overlay["provider"] = providers_cfg
+        overlay["providers"] = providers_cfg
 
     if isinstance(extra_config, dict):
         for k, v in extra_config.items():
-            if isinstance(v, dict) and isinstance(overlay.get(k), dict):
+            if k == "policies" and isinstance(v, list):
+                overlay["policies"] = [*overlay["policies"], *v]
+            elif isinstance(v, dict) and isinstance(overlay.get(k), dict):
                 overlay[k] = {**overlay[k], **v}
             else:
                 overlay[k] = v
@@ -1246,9 +1688,10 @@ def _runtime_config_overlay(extra_config: dict | None = None) -> dict:
 
 def env(base: dict | None = None, *, extra_config: dict | None = None,
         server_password: str | None = None) -> dict:
-    """Environment for an ``opencode`` child process. Strips foreign LLM keys,
-    injects only connected Loam backend keys, isolates XDG paths under Loam's
-    state directory, and disables auto-update and raw CLAUDE.md loading."""
+    """Environment for an ``opencode`` 2.x child process. Strips foreign LLM
+    keys, injects only connected Loam backend keys, isolates XDG paths under
+    Loam's state directory, and disables auto-update, filewatcher, and raw
+    CLAUDE.md loading."""
     out = dict(os.environ if base is None else base)
     for name in STRIPPED_ENV:
         out.pop(name, None)
@@ -1271,12 +1714,9 @@ def env(base: dict | None = None, *, extra_config: dict | None = None,
     out["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
     out["OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"] = "1"
     out["OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"] = "1"
-    out["OPENCODE_DISABLE_LSP_DOWNLOAD"] = "1"
-    out["OPENCODE_DISABLE_DEFAULT_PLUGINS"] = "1"
-    out["OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER"] = "1"
-    out["OPENCODE_ENABLE_QUESTION_TOOL"] = "1"
+    out["OPENCODE_DISABLE_FILEWATCHER"] = "1"
     if server_password:
-        out["OPENCODE_SERVER_PASSWORD"] = server_password
+        out["OPENCODE_PASSWORD"] = server_password
     out["OPENCODE_CONFIG_CONTENT"] = json.dumps(_runtime_config_overlay(extra_config))
     return out
 
@@ -1293,7 +1733,7 @@ def pick_port() -> int:
 
 
 def serve_argv(port: int) -> list[str]:
-    return [OPENCODE, "serve", "--hostname", "127.0.0.1", "--port", str(port), "--pure"]
+    return [OPENCODE, "serve", "--hostname", "127.0.0.1", "--port", str(port)]
 
 
 # -- persona instructions -----------------------------------------------------
@@ -1371,15 +1811,21 @@ def _model_context_window(model_id: str | None) -> int | None:
 
 
 class Translator:
-    """Translate ``opencode serve`` SSE events for one root turn into Loam's
-    broker event stream.
+    """Translate OpenCode 2.x ``opencode serve`` SSE events (``/api/event``)
+    into Loam's broker event stream.
 
     Subagent isolation: child sessions (``sessionID != root_session_id``) are
-    tracked via ``session.created`` / ``session.updated`` ``parentID`` and via
-    the root ``task`` tool call's metadata. Child events never emit root
-    ``stream_event`` deltas and carry ``parent_tool_use_id`` so a subagent's
-    text never posts as the persona's reply while its tool activity nests under
-    the spawning ``Agent`` step.
+    tracked via ``session.created``, ``experimental.job.updated``, and
+    ``session.tool.progress`` / ``session.tool.success`` metadata. Child events
+    never emit root ``stream_event`` deltas and carry ``parent_tool_use_id`` so
+    a subagent's text never posts as the persona's reply while its tool
+    activity nests under the spawning ``Agent`` step.
+
+    Background subagents: when a child subagent continues running after the
+    root turn ends, ``experimental.job.updated`` drives
+    ``system/background_tasks_changed`` and ``system/task_notification``, and
+    OpenCode's automatic parent follow-up (``session.execution.started`` on the
+    root session) opens a fresh turn cleanly.
     """
 
     def __init__(self, session_id: str, root_session_id: str | None = None) -> None:
@@ -1388,21 +1834,19 @@ class Translator:
         self.model: str | None = None
         self.done = False
         self.turn_started = False
+        self._had_turn = False
         self._started_at: float | None = None
         self._init_emitted = False
-        self._msg_roles: dict[str, str] = {}           # messageID -> role
-        self._msg_sessions: dict[str, str] = {}        # messageID -> sessionID
-        self._part_types: dict[str, str] = {}          # partID -> part.type
-        self._part_text: dict[str, str] = {}           # partID -> text streamed so far
-        self._part_open: set[str] = set()              # open root text partIDs
-        self._part_closed: set[str] = set()            # closed partIDs
-        self._pending_deltas: dict[str, list[str]] = {}  # deltas before part.type known
-        self._ignored_parts: set[str] = set()          # synthetic/ignored text partIDs
+        self._part_text: dict[str, str] = {}           # part_key -> text streamed so far
+        self._part_open: set[str] = set()              # open root text part keys
+        self._part_closed: set[str] = set()            # closed part keys
+        self._tool_names: dict[str, str] = {}          # callID -> tool name
         self._tool_started: set[str] = set()           # callIDs whose tool_use was emitted
         self._tool_done: set[str] = set()              # callIDs whose tool_result was emitted
         self._child_parents: dict[str, str] = {}       # child_sid -> parent_sid
-        self._child_calls: dict[str, str] = {}         # child_sid -> spawning task callID
+        self._child_calls: dict[str, str] = {}         # child_sid -> spawning subagent callID
         self._last_task_call: str | None = None
+        self._bg_jobs: dict[str, dict] = {}            # jobID -> running background job info
         self._usage_total: dict = {
             "input_tokens": 0, "cache_read_input_tokens": 0,
             "cache_creation_input_tokens": 0, "output_tokens": 0,
@@ -1414,8 +1858,17 @@ class Translator:
         self._last_text: str = ""
         self._error: str | None = None
         self._aborted: bool = False
-        self._stale_idle_kind: str | None = None
-        self._saw_turn_activity: bool = False
+
+    @property
+    def has_background_jobs(self) -> bool:
+        return bool(self._bg_jobs)
+
+    @property
+    def background_child_sessions(self) -> list[str]:
+        return [
+            j["child_session_id"] for j in self._bg_jobs.values()
+            if isinstance(j.get("child_session_id"), str) and j["child_session_id"]
+        ]
 
     def reset_turn(self, model: str | None = None) -> list[dict]:
         """Begin a new root turn on the same OpenCode session."""
@@ -1423,14 +1876,12 @@ class Translator:
             self.model = model
         self.done = False
         self.turn_started = True
-        self._saw_turn_activity = False
+        self._had_turn = True
         self._started_at = time.monotonic()
         self._init_emitted = True
         self._part_text.clear()
         self._part_open.clear()
         self._part_closed.clear()
-        self._pending_deltas.clear()
-        self._ignored_parts.clear()
         self._tool_started.clear()
         self._tool_done.clear()
         self._usage_total = {
@@ -1480,6 +1931,21 @@ class Translator:
             cur = parent
         return f"opencode-sub-{sid}"
 
+    def _open_root_part(self, pid: str) -> list[dict]:
+        out: list[dict] = []
+        if self._part_open:
+            out.extend(self._close_open_root_parts())
+        self._part_open.add(pid)
+        self._part_text.setdefault(pid, "")
+        out += [
+            self._stream({"type": "message_start",
+                          "message": {"id": pid, "role": "assistant",
+                                      "model": self.model, "content": []}}),
+            self._stream({"type": "content_block_start", "index": 0,
+                          "content_block": {"type": "text", "text": ""}}),
+        ]
+        return out
+
     def _close_open_root_parts(self) -> list[dict]:
         out: list[dict] = []
         for pid in list(self._part_open):
@@ -1498,268 +1964,282 @@ class Translator:
             ]
         return out
 
+    def _bg_tasks_payload(self) -> list[dict]:
+        return [
+            {
+                "task_id": j["task_id"],
+                "task_type": j["task_type"],
+                "description": j["description"],
+            }
+            for j in self._bg_jobs.values()
+        ]
+
     def feed(self, obj: dict) -> list[dict]:
         if not isinstance(obj, dict):
             return []
         kind = obj.get("type")
-        props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
 
-        if kind in ("session.created", "session.updated"):
-            info = props.get("info") if isinstance(props.get("info"), dict) else {}
-            sid = info.get("id") or props.get("sessionID")
-            parent_id = info.get("parentID")
+        if kind == "session.created":
+            sid = data.get("sessionID")
+            parent_id = data.get("parentID")
             if isinstance(sid, str) and isinstance(parent_id, str) and parent_id:
                 self._child_parents[sid] = parent_id
                 if parent_id == self.root_session_id and self._last_task_call and sid not in self._child_calls:
                     self._child_calls[sid] = self._last_task_call
             return []
 
-        if not self.turn_started or self.done:
-            if kind == "session.idle" and props.get("sessionID") == self.root_session_id:
-                if self._stale_idle_kind == "session.idle":
-                    self._stale_idle_kind = None
-            elif kind == "session.status" and props.get("sessionID") == self.root_session_id:
-                status = props.get("status") if isinstance(props.get("status"), dict) else {}
-                if status.get("type") == "idle" and self._stale_idle_kind == "session.status":
-                    self._stale_idle_kind = None
+        if kind == "experimental.job.updated":
+            info = data.get("info") if isinstance(data.get("info"), dict) else {}
+            jkind = info.get("kind")
+            jid = info.get("id")
+            status = info.get("status")
+            owner_sid = info.get("sessionID")
+            if jkind == "subagent":
+                child_sid = info.get("childSessionID")
+                if isinstance(child_sid, str) and isinstance(owner_sid, str) and owner_sid:
+                    self._child_parents[child_sid] = owner_sid
+                    if (owner_sid == self.root_session_id
+                            and self._last_task_call
+                            and child_sid not in self._child_calls):
+                        self._child_calls[child_sid] = self._last_task_call
+            if (not isinstance(jid, str) or jkind not in ("subagent", "shell")
+                    or not self._belongs_to_tree(owner_sid)):
+                return []
+            if status == "running":
+                desc = info.get("description") or info.get("title") or info.get("command") or jkind
+                self._bg_jobs[jid] = {
+                    "task_id": jid,
+                    "task_type": jkind,
+                    "description": str(desc),
+                    "owner_session_id": owner_sid,
+                    "child_session_id": info.get("childSessionID"),
+                }
+                return [self._base("system", subtype="background_tasks_changed",
+                                   tasks=self._bg_tasks_payload())]
+            if status in ("completed", "error", "cancelled") and jid in self._bg_jobs:
+                job = self._bg_jobs.pop(jid)
+                out = [self._base("system", subtype="background_tasks_changed",
+                                  tasks=self._bg_tasks_payload())]
+                # OpenCode wakes the root session automatically when a direct
+                # child subagent finishes (completed/error). Emit
+                # task_notification so Session holds `working` smoothly across
+                # the millisecond gap before `session.execution.started`.
+                if (jkind == "subagent"
+                        and owner_sid == self.root_session_id
+                        and status in ("completed", "error")
+                        and not self._aborted):
+                    out.append(self._base(
+                        "system", subtype="task_notification",
+                        task_id=jid,
+                        status="completed" if status == "completed" else "failed",
+                        summary=job.get("description") or "",
+                    ))
+                return out
             return []
 
-        if kind == "message.updated":
-            info = props.get("info") if isinstance(props.get("info"), dict) else {}
-            sid = info.get("sessionID") or props.get("sessionID")
-            if not self._belongs_to_tree(sid):
-                return []
-            self._saw_turn_activity = True
-            self._stale_idle_kind = None
-            mid = info.get("id")
-            role = info.get("role")
-            if isinstance(mid, str) and isinstance(role, str):
-                self._msg_roles[mid] = role
-                if isinstance(sid, str):
-                    self._msg_sessions[mid] = sid
-            if sid == self.root_session_id and role == "assistant":
-                prov_id = info.get("providerID")
-                mod_id = info.get("modelID")
-                if isinstance(prov_id, str) and isinstance(mod_id, str) and prov_id and mod_id:
-                    self.model = f"{prov_id}/{mod_id}"
-                err = info.get("error")
-                if isinstance(err, dict):
-                    err_name = str(err.get("name") or "")
-                    err_data = err.get("data") if isinstance(err.get("data"), dict) else {}
-                    err_msg = err_data.get("message") or err.get("message") or err_name
-                    if "Abort" in err_name:
-                        self._aborted = True
-                    elif err_msg:
-                        self._error = str(err_msg)
+        if kind == "session.execution.started":
+            sid = data.get("sessionID")
+            if sid == self.root_session_id and self._had_turn and (self.done or not self.turn_started):
+                return self.reset_turn()
             return []
 
-        if kind == "message.part.delta":
-            sid = props.get("sessionID")
-            if sid != self.root_session_id:
+        sid = data.get("sessionID")
+        if not self._belongs_to_tree(sid):
+            return []
+        is_root = (sid == self.root_session_id)
+        if is_root and (not self.turn_started or self.done):
+            return []
+        if not is_root and not (self.turn_started or self._bg_jobs):
+            return []
+        parent = self._parent_for(sid)
+
+        if kind == "session.step.started":
+            if is_root:
+                mref = data.get("model")
+                if isinstance(mref, dict):
+                    prov_id = mref.get("providerID")
+                    mod_id = mref.get("id")
+                    if isinstance(prov_id, str) and isinstance(mod_id, str) and prov_id and mod_id:
+                        self.model = f"{prov_id}/{mod_id}"
+            return []
+
+        if kind == "session.text.started":
+            if not is_root:
                 return []
-            self._saw_turn_activity = True
-            self._stale_idle_kind = None
-            mid = props.get("messageID")
-            if mid and self._msg_roles.get(mid) == "user":
+            mid = data.get("assistantMessageID") or ""
+            ordinal = data.get("ordinal", 0)
+            pid = f"{mid}:{ordinal}"
+            if pid not in self._part_open and pid not in self._part_closed:
+                return self._open_root_part(pid)
+            return []
+
+        if kind == "session.text.delta":
+            if not is_root:
                 return []
-            pid = props.get("partID")
-            field = props.get("field")
-            delta = props.get("delta")
-            # Strictly only stream assistant text parts (never reasoning deltas!).
-            if (field != "text" or not isinstance(delta, str) or not delta
-                    or not isinstance(pid, str) or pid in self._ignored_parts):
+            delta = data.get("delta")
+            if not isinstance(delta, str) or not delta:
                 return []
-            ptype = self._part_types.get(pid)
-            if ptype is None:
-                # Hold until message.part.updated declares the part type so
-                # reasoning deltas can never leak on out-of-order SSE frames.
-                self._pending_deltas.setdefault(pid, []).append(delta)
-                return []
-            if ptype != "text":
-                return []
+            mid = data.get("assistantMessageID") or ""
+            ordinal = data.get("ordinal", 0)
+            pid = f"{mid}:{ordinal}"
             out: list[dict] = []
             if pid not in self._part_open and pid not in self._part_closed:
-                if self._part_open:
-                    out.extend(self._close_open_root_parts())
-                self._part_open.add(pid)
-                self._part_text.setdefault(pid, "")
-                out += [
-                    self._stream({"type": "message_start",
-                                  "message": {"id": pid, "role": "assistant",
-                                              "model": self.model, "content": []}}),
-                    self._stream({"type": "content_block_start", "index": 0,
-                                  "content_block": {"type": "text", "text": ""}}),
-                ]
+                out.extend(self._open_root_part(pid))
             self._part_text[pid] = self._part_text.get(pid, "") + delta
             out.append(self._stream({"type": "content_block_delta", "index": 0,
                                      "delta": {"type": "text_delta", "text": delta}}))
             return out
 
-        if kind == "message.part.updated":
-            part = props.get("part") if isinstance(props.get("part"), dict) else {}
-            sid = part.get("sessionID") or props.get("sessionID")
-            if not self._belongs_to_tree(sid):
-                return []
-            self._saw_turn_activity = True
-            self._stale_idle_kind = None
-            mid = part.get("messageID")
-            if mid and self._msg_roles.get(mid) == "user":
-                return []
-            pid = part.get("id")
-            ptype = part.get("type")
-            if isinstance(pid, str) and isinstance(ptype, str):
-                self._part_types[pid] = ptype
-                if ptype != "text":
-                    self._pending_deltas.pop(pid, None)
-            parent = self._parent_for(sid)
-
-            if ptype == "text":
-                if part.get("synthetic") is True or part.get("ignored") is True:
-                    if isinstance(pid, str):
-                        self._ignored_parts.add(pid)
-                        self._pending_deltas.pop(pid, None)
-                    return []
-                raw_text = part.get("text") if isinstance(part.get("text"), str) else ""
-                buffered = "".join(self._pending_deltas.pop(pid, ())) if isinstance(pid, str) else ""
-                text = raw_text if len(raw_text) >= len(buffered) else buffered
-                timing = part.get("time") if isinstance(part.get("time"), dict) else {}
-                ended = timing.get("end") is not None
-                if parent is None:
-                    out = []
-                    if text and isinstance(pid, str) and pid not in self._part_open and pid not in self._part_closed:
-                        if self._part_open:
-                            out.extend(self._close_open_root_parts())
-                        self._part_open.add(pid)
-                        self._part_text[pid] = ""
-                        out += [
-                            self._stream({"type": "message_start",
-                                          "message": {"id": pid, "role": "assistant",
-                                                      "model": self.model, "content": []}}),
-                            self._stream({"type": "content_block_start", "index": 0,
-                                          "content_block": {"type": "text", "text": ""}}),
-                        ]
-                    if isinstance(pid, str) and text and len(text) > len(self._part_text.get(pid, "")):
-                        prev = self._part_text.get(pid, "")
-                        if text.startswith(prev):
-                            extra = text[len(prev):]
-                            self._part_text[pid] = text
-                            if extra and pid in self._part_open:
-                                out.append(self._stream({"type": "content_block_delta", "index": 0,
-                                                         "delta": {"type": "text_delta", "text": extra}}))
-                        else:
-                            self._part_text[pid] = text
-                    if ended and text:
-                        self._last_text = text
-                    # Hold closing until step-finish (which carries this step's
-                    # exact token usage) or the next tool call / turn finish.
-                    return out
-                # Child subagent text: never streamed to root, only logged nested.
-                if ended and text and isinstance(pid, str) and pid not in self._part_closed:
-                    self._part_closed.add(pid)
-                    return [self._base("assistant", parent_tool_use_id=parent,
-                                       message={"id": pid, "role": "assistant",
-                                                "model": self.model,
-                                                "content": [{"type": "text", "text": text}]})]
-                return []
-
-            if ptype == "tool":
-                tool_name = part.get("tool") or "tool"
-                call_id = part.get("callID") or pid or f"oc-tool-{len(self._tool_started)}"
-                state = part.get("state") if isinstance(part.get("state"), dict) else {}
-                status = state.get("status")
-                tool_input = state.get("input") if isinstance(state.get("input"), dict) else {}
-                meta = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
-                display_name = "Agent" if tool_name == "task" else tool_name
-                if parent is None and tool_name == "task":
-                    self._last_task_call = call_id
-                    child_sid = meta.get("sessionId") or meta.get("sessionID")
-                    if isinstance(child_sid, str) and child_sid:
-                        self._child_calls[child_sid] = call_id
-                        if self.root_session_id:
-                            self._child_parents[child_sid] = self.root_session_id
+        if kind == "session.text.ended":
+            mid = data.get("assistantMessageID") or ""
+            ordinal = data.get("ordinal", 0)
+            pid = f"{mid}:{ordinal}"
+            text = data.get("text") if isinstance(data.get("text"), str) else ""
+            if is_root:
                 out = []
-                if parent is None and self._part_open:
-                    out.extend(self._close_open_root_parts())
-                if call_id not in self._tool_started and status in ("running", "completed", "error"):
-                    self._tool_started.add(call_id)
-                    out.append(self._base(
-                        "assistant", parent_tool_use_id=parent,
-                        message={"id": call_id, "role": "assistant", "model": self.model,
-                                 "content": [{"type": "tool_use", "id": call_id,
-                                              "name": display_name, "input": tool_input}]}))
-                if call_id not in self._tool_done and status in ("completed", "error"):
-                    self._tool_done.add(call_id)
-                    content = state.get("output") if status == "completed" else (state.get("error") or state.get("output") or "")
-                    if not isinstance(content, str):
-                        content = json.dumps(content)
-                    out.append(self._base(
-                        "user", parent_tool_use_id=parent,
-                        message={"role": "user", "content": [{
-                            "type": "tool_result", "tool_use_id": call_id,
-                            "content": content,
-                            **({"is_error": True} if status == "error" else {}),
-                        }]}))
+                if text and pid not in self._part_open and pid not in self._part_closed:
+                    out.extend(self._open_root_part(pid))
+                prev = self._part_text.get(pid, "")
+                if text and len(text) > len(prev):
+                    if text.startswith(prev):
+                        extra = text[len(prev):]
+                        self._part_text[pid] = text
+                        if extra and pid in self._part_open:
+                            out.append(self._stream({"type": "content_block_delta", "index": 0,
+                                                     "delta": {"type": "text_delta", "text": extra}}))
+                    else:
+                        self._part_text[pid] = text
+                if text:
+                    self._last_text = text
+                # Hold closing until session.step.ended (which carries this
+                # step's token usage) or the next tool call / turn finish.
                 return out
+            # Child subagent text: never streamed to root, only logged nested.
+            if text and pid not in self._part_closed:
+                self._part_closed.add(pid)
+                return [self._base("assistant", parent_tool_use_id=parent,
+                                   message={"id": pid, "role": "assistant",
+                                            "model": self.model,
+                                            "content": [{"type": "text", "text": text}]})]
+            return []
 
-            if ptype == "step-finish":
-                if isinstance(pid, str) and pid in self._seen_step_finishes:
-                    return []
-                if isinstance(pid, str):
-                    self._seen_step_finishes.add(pid)
-                step_usage = _usage_from_tokens(part.get("tokens"))
+        if kind == "session.tool.input.started":
+            call_id = data.get("id")
+            name = data.get("name")
+            if isinstance(call_id, str) and isinstance(name, str) and name:
+                self._tool_names[call_id] = name
+                if is_root and name in ("subagent", "task"):
+                    self._last_task_call = call_id
+            return []
+
+        if kind == "session.tool.called":
+            call_id = data.get("id") or f"oc-tool-{len(self._tool_started)}"
+            tool_name = self._tool_names.get(call_id) or "tool"
+            tool_input = data.get("input") if isinstance(data.get("input"), dict) else {}
+            display_name = "Agent" if tool_name in ("subagent", "task") else tool_name
+            if is_root and tool_name in ("subagent", "task"):
+                self._last_task_call = call_id
+            out = []
+            if is_root and self._part_open:
+                out.extend(self._close_open_root_parts())
+            if call_id not in self._tool_started:
+                self._tool_started.add(call_id)
+                out.append(self._base(
+                    "assistant", parent_tool_use_id=parent,
+                    message={"id": call_id, "role": "assistant", "model": self.model,
+                             "content": [{"type": "tool_use", "id": call_id,
+                                          "name": display_name, "input": tool_input}]}))
+            return out
+
+        if kind == "session.tool.progress":
+            call_id = data.get("id")
+            meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            if is_root and isinstance(call_id, str):
+                child_sid = meta.get("sessionID") or meta.get("sessionId")
+                if isinstance(child_sid, str) and child_sid:
+                    self._child_calls[child_sid] = call_id
+                    if self.root_session_id:
+                        self._child_parents[child_sid] = self.root_session_id
+            return []
+
+        if kind in ("session.tool.success", "session.tool.failed"):
+            call_id = data.get("id") or f"oc-tool-{len(self._tool_done)}"
+            tool_name = self._tool_names.get(call_id) or "tool"
+            display_name = "Agent" if tool_name in ("subagent", "task") else tool_name
+            meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+            if is_root and isinstance(call_id, str):
+                child_sid = meta.get("sessionID") or meta.get("sessionId")
+                if isinstance(child_sid, str) and child_sid:
+                    self._child_calls[child_sid] = call_id
+                    if self.root_session_id:
+                        self._child_parents[child_sid] = self.root_session_id
+            out = []
+            if is_root and self._part_open:
+                out.extend(self._close_open_root_parts())
+            if call_id not in self._tool_started:
+                self._tool_started.add(call_id)
+                out.append(self._base(
+                    "assistant", parent_tool_use_id=parent,
+                    message={"id": call_id, "role": "assistant", "model": self.model,
+                             "content": [{"type": "tool_use", "id": call_id,
+                                          "name": display_name, "input": {}}]}))
+            if call_id not in self._tool_done:
+                self._tool_done.add(call_id)
+                is_err = (kind == "session.tool.failed")
+                if is_err:
+                    _, err_msg = error_details(data.get("error"))
+                    content = err_msg or format_tool_content(data.get("content"))
+                else:
+                    content = format_tool_content(data.get("content"))
+                out.append(self._base(
+                    "user", parent_tool_use_id=parent,
+                    message={"role": "user", "content": [{
+                        "type": "tool_result", "tool_use_id": call_id,
+                        "content": content,
+                        **({"is_error": True} if is_err else {}),
+                    }]}))
+            return out
+
+        if kind in ("session.step.ended", "session.step.failed"):
+            mid = data.get("assistantMessageID")
+            if not (isinstance(mid, str) and mid in self._seen_step_finishes):
+                if isinstance(mid, str):
+                    self._seen_step_finishes.add(mid)
+                step_usage = _usage_from_tokens(data.get("tokens"))
                 _add_usage(self._usage_total, step_usage)
-                if parent is None and step_usage:
+                if is_root and step_usage:
                     self._last_step_usage = step_usage
                     self._num_steps += 1
-                step_cost = part.get("cost")
+                step_cost = data.get("cost")
                 if isinstance(step_cost, (int, float)) and not isinstance(step_cost, bool):
                     self._cost_total += float(step_cost)
-                # Flush any open root text part at step-finish so multi-step turns
-                # emit clean message boundaries before the next tool step.
-                if parent is None and self._part_open:
-                    return self._close_open_root_parts()
-                return []
-
+            if kind == "session.step.failed" and is_root:
+                err_type, err_msg = error_details(data.get("error"))
+                if "abort" in err_type.lower() or "interrupt" in err_type.lower():
+                    self._aborted = True
+                elif err_msg:
+                    self._error = err_msg
+            if is_root and self._part_open:
+                return self._close_open_root_parts()
             return []
 
-        if kind == "session.error":
-            sid = props.get("sessionID")
-            if sid and sid != self.root_session_id:
-                return []
-            self._saw_turn_activity = True
-            self._stale_idle_kind = None
-            err = props.get("error") if isinstance(props.get("error"), dict) else {}
-            name = str(err.get("name") or "")
-            data = err.get("data") if isinstance(err.get("data"), dict) else {}
-            msg = data.get("message") or err.get("message") or name or "OpenCode turn failed"
-            if "Abort" in name:
-                self._aborted = True
-            else:
-                self._error = str(msg)
-            return []
-
-        if kind == "session.idle":
-            sid = props.get("sessionID")
-            if sid == self.root_session_id:
-                if self._stale_idle_kind == "session.idle" and not self._saw_turn_activity:
-                    self._stale_idle_kind = None
-                    return []
-                self._stale_idle_kind = "session.status"
+        if kind == "session.execution.succeeded":
+            if is_root:
                 return self.finish()
             return []
 
-        if kind == "session.status":
-            sid = props.get("sessionID")
-            status = props.get("status") if isinstance(props.get("status"), dict) else {}
-            if sid == self.root_session_id:
-                if status.get("type") == "idle":
-                    if self._stale_idle_kind == "session.status" and not self._saw_turn_activity:
-                        self._stale_idle_kind = None
-                        return []
-                    self._stale_idle_kind = "session.idle"
-                    return self.finish()
-                self._saw_turn_activity = True
-                self._stale_idle_kind = None
+        if kind == "session.execution.failed":
+            if is_root:
+                err_type, err_msg = error_details(data.get("error"))
+                if "abort" in err_type.lower() or "interrupt" in err_type.lower():
+                    return self.finish(interrupted=True)
+                return self.finish(error=err_msg or "OpenCode turn failed")
+            return []
+
+        if kind == "session.execution.interrupted":
+            if is_root:
+                return self.finish(interrupted=True)
             return []
 
         return []
@@ -1810,17 +2290,33 @@ _TERMINAL_RETRY_WORDS = (
     "usage exceeded", "subscribe", "entitlement", "insufficient_quota",
     "credit balance", "billing", "invalid api key", "incorrect api key",
     "unauthorized", "authentication", "forbidden", "401", "403",
+    "go-access",
 )
 
 
-def is_terminal_retry(status: dict | None) -> str | None:
-    """When OpenCode enters ``session.status`` ``type == 'retry'`` on a
-    non-transient account/quota error (or after repeated failed retries),
-    return its message so Loam aborts instead of spinning in backoff."""
-    if not isinstance(status, dict) or status.get("type") != "retry":
+def is_terminal_retry(payload: dict | None) -> str | None:
+    """When OpenCode schedules a retry (2.x ``session.retry.scheduled`` data
+    or 1.x ``session.status`` ``type == 'retry'``) on a non-transient
+    account/quota/entitlement error (or after repeated failed retries), return
+    its message so Loam interrupts instead of spinning in backoff."""
+    if not isinstance(payload, dict):
         return None
-    msg = str(status.get("message") or "").strip()
-    attempt = status.get("attempt")
+    attempt = payload.get("attempt")
+    if isinstance(payload.get("error"), dict):
+        err = payload["error"]
+        err_type, msg = error_details(err)
+        status = err.get("status")
+        flat = f"{err_type} {msg}".lower()
+        if err_type == "provider.go-access" or status in (401, 403):
+            return msg or "Provider quota or authentication error"
+        if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+            return msg or "Provider quota or authentication error"
+        if isinstance(attempt, int) and attempt >= 4:
+            return msg or f"OpenCode failed after {attempt} retries"
+        return None
+    if payload.get("type") != "retry":
+        return None
+    msg = str(payload.get("message") or "").strip()
     flat = msg.lower()
     if any(w in flat for w in _TERMINAL_RETRY_WORDS):
         return msg or "Provider quota or authentication error"

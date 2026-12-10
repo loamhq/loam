@@ -581,26 +581,34 @@ def provision_antigravity(names: list[str], dry: bool = False) -> None:
 
 
 def opencode_config(name: str, workspace: Path) -> str:
-    """Render ``.opencode/opencode.json`` from the same MCP declarations as
-    ``.mcp.json`` and point OpenCode at the persona's rendered instructions
-    file (never ``AGENTS.md``, which Codex and Antigravity read)."""
+    """Render native OpenCode 2.x ``.opencode/opencode.json`` from the same MCP
+    declarations as ``.mcp.json`` and point OpenCode at the persona's rendered
+    instructions file (never ``AGENTS.md``, which Codex and Antigravity read)."""
     import loam_opencode  # noqa: PLC0415
     servers = mcp_config(name, workspace)["mcpServers"]
     mcp_out: dict = {}
     for server, spec in servers.items():
         if spec.get("type") == "http":
+            timeout_ms = int(spec.get("timeout") or 30000)
             entry: dict = {
                 "type": "remote",
                 "url": spec["url"],
                 "oauth": False,
-                "timeout": int(spec.get("timeout") or 30000),
+                "codemode": False,
+                "protocol": "legacy",
+                "timeout": {"startup": timeout_ms, "catalog": timeout_ms},
             }
+            if isinstance(spec.get("headers"), dict) and spec["headers"]:
+                entry["headers"] = {str(k): str(v) for k, v in spec["headers"].items()}
         else:
             cmd = [spec["command"], *(spec.get("args") or [])]
+            timeout_ms = int(spec.get("timeout") or 30000)
             entry = {
                 "type": "local",
                 "command": cmd,
-                "timeout": int(spec.get("timeout") or 120000),
+                "codemode": False,
+                "protocol": "legacy",
+                "timeout": {"startup": timeout_ms, "catalog": timeout_ms},
             }
             env = dict(spec.get("env") or {})
             if server in CODEX_ENV_VARS:
@@ -614,21 +622,26 @@ def opencode_config(name: str, workspace: Path) -> str:
         mcp_out[server] = entry
     doc = {
         "$schema": "https://opencode.ai/config.json",
-        "autoupdate": False,
+        "update": "disable",
+        "automations": False,
+        "share": "disabled",
+        "snapshots": False,
         "default_agent": loam_opencode.PERSONA_AGENT,
-        "agent": {
+        "agents": {
             loam_opencode.PERSONA_AGENT: {
                 "description": (
                     "Loam persona running with Loam's loaded instructions "
                     "and tools."
                 ),
                 "mode": "primary",
-                "prompt": loam_opencode.PERSONA_PROMPT,
+                "system": loam_opencode.PERSONA_PROMPT,
             },
         },
         "instructions": [str(loam_opencode.instructions_path(name))],
-        "mcp": mcp_out,
-        "permission": "allow",
+        "mcp": {
+            "servers": mcp_out,
+        },
+        "permissions": loam_opencode.persona_permissions_v2(),
     }
     return json.dumps(doc, indent=2) + "\n"
 

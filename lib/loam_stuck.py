@@ -47,17 +47,30 @@ def codex_busy(event: dict) -> str | None:
 
 def opencode_busy(event: dict) -> str | None:
     """What OpenCode's last SSE event says is running, or None."""
-    if event.get("type") != "message.part.updated":
+    kind = event.get("type")
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    if kind == "session.tool.called":
+        inp = data.get("input") if isinstance(data.get("input"), dict) else {}
+        return str(inp.get("command") or data.get("name") or data.get("id") or "a tool")
+    if kind == "session.tool.progress":
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        return str(meta.get("command") or meta.get("shellID") or data.get("id") or "a tool")
+    if kind == "shell.created":
+        info = data.get("info") if isinstance(data.get("info"), dict) else {}
+        if info.get("status") == "running":
+            return str(info.get("command") or "a command")
         return None
-    props = event.get("properties") if isinstance(event.get("properties"), dict) else {}
-    part = props.get("part") if isinstance(props.get("part"), dict) else {}
-    if part.get("type") != "tool":
-        return None
-    state = part.get("state") if isinstance(part.get("state"), dict) else {}
-    if state.get("status") not in ("pending", "running"):
-        return None
-    inp = state.get("input") if isinstance(state.get("input"), dict) else {}
-    return str(inp.get("command") or part.get("tool") or "a tool")
+    if kind == "message.part.updated":
+        props = event.get("properties") if isinstance(event.get("properties"), dict) else {}
+        part = props.get("part") if isinstance(props.get("part"), dict) else {}
+        if part.get("type") != "tool":
+            return None
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        if state.get("status") not in ("pending", "running"):
+            return None
+        inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+        return str(inp.get("command") or part.get("tool") or "a tool")
+    return None
 
 
 def read_stops(job_dir: Path) -> list[dict]:

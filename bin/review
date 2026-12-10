@@ -47,7 +47,7 @@ the build was *"only hard-code the areas where it's necessary"*:
                    mcp/files_server.py for listing and search. Codex runs
                    without a shell in a read-only sandbox. Its file server
                    also handles text reads and writes to memory and outbox.
-                   OpenCode runs an ephemeral ``opencode serve --pure`` with
+                   OpenCode runs an ephemeral ``opencode serve`` with
                    every built-in tool disabled, permission defaulting to deny,
                    only the reviewer's MCP servers allowed, and
                    mcp/files_server.py handling text reads and writes strictly

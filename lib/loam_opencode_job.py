@@ -1,8 +1,8 @@
-"""An engineer job or nightly reviewer run on OpenCode.
+"""An engineer job or nightly reviewer run on OpenCode 2.x.
 
-Runs ``opencode serve --hostname 127.0.0.1 --port <port> --pure`` as one
-ephemeral process per run, wrapped in the launcher's mount-namespace wall for
-engineer jobs (``lib/loam_worktree.walled``). Everything is passed through
+Runs ``opencode serve --hostname 127.0.0.1 --port <port>`` as one ephemeral
+process per run, wrapped in the launcher's mount-namespace wall for engineer
+jobs (``lib/loam_worktree.walled``). Everything is passed through
 ``OPENCODE_CONFIG_CONTENT`` with ``OPENCODE_DISABLE_PROJECT_CONFIG=1``, so
 neither an engineer's git worktree nor the reviewer's tree is ever dirtied.
 
@@ -13,27 +13,27 @@ Why ``opencode serve`` (matching ``lib/loam_opencode_wake.py`` and
   the job/run directory so the launcher's heartbeat tracks live activity and
   stall detection works identically to Codex and Antigravity.
 - **No hanging prompts:** replies immediately to ``permission.asked``
-  (``"once"`` for engineer jobs, ``"reject"`` for the reviewer) and rejects
-  ``question.asked`` so a headless run never blocks waiting for a human.
-- **Clean continuation across worktrees:** ``POST /session/<parent>/fork``
+  (``"once"`` for engineer jobs, ``"reject"`` for the reviewer) and cancels
+  ``form.created`` so a headless run never blocks waiting for a human.
+- **Clean continuation across worktrees:** ``POST /api/session/<parent>/fork``
   preserves the parent session verbatim (even after the parent's landed
   worktree directory has been removed), and when the continuation runs in a
-  new worktree path, ``POST /experimental/control-plane/move-session`` moves
-  the forked session to the new working directory before sending the prompt.
-- **Reviewer confinement:** disables every built-in tool (both known IDs and
-  anything ``GET /experimental/tool/ids`` reports at runtime), sets
-  ``permission: {"*": "deny", "<mcp>_*": "allow"}`` globally and on the
+  new worktree path, stable ``POST /api/session/<id>/move`` moves the forked
+  session to the new working directory before sending the prompt.
+- **Reviewer confinement:** uses native 2.x ordered ``permissions``
+  (``*`` -> ``deny``, ``<mcp>_*`` -> ``allow``) globally and on the
   ``loam-reviewer`` agent, rejects any ``permission.asked`` event, and serves
   reads/listings/greps and scoped Markdown writes strictly through
   ``mcp/files_server.py`` (excluding ``15_CONVERSATIONS/``).
 - **Whole-group cancellation:** checks the job's ``cancelled`` marker while
-  streaming, sends best-effort ``POST /session/<id>/abort``, and terminates
-  the server's entire process group (and owned descendants under a platform
-  ``sudo unshare`` wall).
-- **Honest token & cost reporting:** sums unique ``step-finish`` token counts
-  (keeping reasoning tokens separate beside combined ``output_tokens``) and
-  distinguishes OpenCode-reported dollar cost from Fireworks catalog estimates
-  and subscription/unpriced runs where OpenCode states no dollar cost.
+  streaming, sends best-effort ``POST /api/session/<id>/interrupt``, and
+  terminates the server's entire process group (and owned descendants under a
+  platform ``sudo unshare`` wall).
+- **Honest token & cost reporting:** sums unique ``session.step.ended`` /
+  ``session.step.failed`` token counts (keeping reasoning tokens separate
+  beside combined ``output_tokens``) and distinguishes OpenCode-reported dollar
+  cost from Fireworks catalog estimates and subscription/unpriced runs where
+  OpenCode states no dollar cost.
 """
 
 from __future__ import annotations
@@ -45,7 +45,6 @@ import queue
 import re
 import secrets
 import signal
-import sqlite3
 import subprocess
 import threading
 import time
@@ -60,8 +59,8 @@ import loam_stuck
 
 PROVIDER_LINE = (
     "You are a project engineer running on OpenCode (`opencode serve`), "
-    "headless: OpenCode's own tools (bash, read, write, edit, apply_patch, "
-    "glob, grep, task, ...). Claude Code's Read, Edit, Grep, Agent, "
+    "headless: OpenCode's own tools (shell, read, write, edit, apply_patch, "
+    "glob, grep, subagent, ...). Claude Code's Read, Edit, Grep, Agent, "
     "ToolSearch and Skill tools are not here under those names; the files "
     "below are the instructions the Claude Code engineer reads, unchanged, "
     "and they bind you the same way. Nobody can answer an approval or a "
@@ -69,8 +68,8 @@ PROVIDER_LINE = (
 
 PLATFORM_LINE = (
     "You are the platform engineer running on OpenCode (`opencode serve`), "
-    "headless: OpenCode's own tools (bash, read, write, edit, apply_patch, "
-    "glob, grep, task, ...), with this box's sudo, behind the job's wall. "
+    "headless: OpenCode's own tools (shell, read, write, edit, apply_patch, "
+    "glob, grep, subagent, ...), with this box's sudo, behind the job's wall. "
     "Claude Code's Read, Edit, Grep, Agent, ToolSearch and Skill tools are "
     "not here under those names; the files below are the instructions the "
     "Claude Code engineer reads, unchanged, and they bind you the same way, "
@@ -82,24 +81,11 @@ STREAM = "opencode.jsonl"
 INSTRUCTIONS = "instructions.md"
 HARNESS = codex_job.HARNESS
 SHIM_DIR = Path(__file__).resolve().parent.parent / "bin" / "engineer-path"
-# Exceed engineer-bash's 600 s foreground handoff so OpenCode returns the
-# detached command-* handle rather than killing long commands at 120 s.
-BASH_DEFAULT_TIMEOUT_MS = "660000"
 
 REQUEST_TIMEOUT_S = 90.0
 STARTUP_TIMEOUT_S = 45.0
 SSE_OPEN_TIMEOUT_S = 15.0
 POLL_S = 1.0
-
-# Known OpenCode built-in tools (including OpenCode 1.19.6 /experimental/tool/ids
-# and historical/optional aliases). When disable_builtin_tools=True, run() also
-# disables any additional non-MCP ID returned live by /experimental/tool/ids.
-BUILTIN_TOOLS = (
-    "invalid", "question", "bash", "read", "glob", "grep", "list",
-    "edit", "write", "patch", "multiedit", "apply_patch", "task",
-    "webfetch", "websearch", "codesearch", "todowrite", "todoread",
-    "skill", "lsp", "batch", "plan_enter", "plan_exit",
-)
 
 AUTH_STATUS_CODES = frozenset({401, 403})
 QUOTA_STATUS_CODES = frozenset({402, 429})
@@ -116,6 +102,8 @@ _AUTH_RE = re.compile(
     r"|entitlement"
     r"|no active .*subscription"
     r"|providerautherror"
+    r"|provider\.go-access"
+    r"|go-access"
     r"|autherror",
     re.IGNORECASE,
 )
@@ -151,70 +139,55 @@ def instructions(workdir: Path, platform: bool = False) -> str:
 
 def sanitize_mcp_prefix(name: str) -> str:
     """Match OpenCode's MCP server name sanitizer (``[^a-zA-Z0-9_-]`` -> ``_``)."""
-    return re.sub(r"[^A-Za-z0-9_-]", "_", name)
+    return opencode.sanitize_mcp_prefix(name)
 
 
 def mcp_config(mcp_servers: dict[str, dict] | None) -> dict[str, dict]:
-    """Translate Loam's MCP server specs into OpenCode's ``mcp`` config block."""
-    out: dict[str, dict] = {}
-    for name, spec in sorted((mcp_servers or {}).items()):
-        if not isinstance(spec, dict):
-            continue
-        if spec.get("type") == "http":
-            entry: dict = {
-                "type": "remote",
-                "url": spec["url"],
-                "oauth": False,
-                "timeout": int(spec.get("timeout") or 30000),
-            }
-            if isinstance(spec.get("headers"), dict) and spec["headers"]:
-                entry["headers"] = dict(spec["headers"])
-        else:
-            cmd = [spec["command"], *(spec.get("args") or [])]
-            entry = {
-                "type": "local",
-                "command": cmd,
-                "timeout": int(spec.get("timeout") or 120000),
-            }
-            if isinstance(spec.get("env"), dict) and spec["env"]:
-                entry["environment"] = dict(spec["env"])
-        out[name] = entry
-    return out
+    """Translate Loam's MCP server specs into OpenCode 2.x ``mcp.servers``."""
+    return opencode.mcp_servers_v2(
+        dict(sorted((mcp_servers or {}).items())),
+        timeout_ms=30000,
+    )
 
 
 def engineer_overlay(instructions_file: Path,
                      mcp_servers: dict[str, dict] | None = None) -> dict:
-    """``OPENCODE_CONFIG_CONTENT`` overlay for an engineer job."""
+    """Native OpenCode 2.x ``OPENCODE_CONFIG_CONTENT`` overlay for an engineer job."""
     cfg: dict = {
         "instructions": [str(instructions_file)],
-        "permission": "allow",
+        "permissions": opencode.persona_permissions_v2(deny_question=True),
     }
     mcp = mcp_config(mcp_servers)
     if mcp:
-        cfg["mcp"] = mcp
+        cfg["mcp"] = {"servers": mcp}
     return cfg
 
 
 def reviewer_overlay(instructions_file: Path,
                      mcp_servers: dict[str, dict] | None = None,
                      agent_name: str = "loam-reviewer") -> dict:
-    """``OPENCODE_CONFIG_CONTENT`` overlay for the restricted reviewer."""
+    """Native OpenCode 2.x ``OPENCODE_CONFIG_CONTENT`` overlay for the restricted
+    reviewer: denies every built-in tool and allows only its scoped MCP tools."""
     mcp = mcp_config(mcp_servers)
-    perms: dict[str, str] = {"*": "deny"}
+    perms: list[dict] = [{"action": "*", "resource": "*", "effect": "deny"}]
     for name in sorted(mcp):
-        perms[f"{sanitize_mcp_prefix(name)}_*"] = "allow"
+        perms.append({
+            "action": f"{sanitize_mcp_prefix(name)}_*",
+            "resource": "*",
+            "effect": "allow",
+        })
     return {
         "instructions": [str(instructions_file)],
-        "mcp": mcp,
-        "permission": dict(perms),
-        "agent": {
+        "mcp": {"servers": mcp},
+        "permissions": list(perms),
+        "agents": {
             agent_name: {
                 "description": (
                     "Loam's nightly reviewer. Reads one persona's workspace "
                     "and writes one note and its own memory via MCP only."
                 ),
                 "mode": "primary",
-                "permission": dict(perms),
+                "permissions": list(perms),
             }
         },
     }
@@ -260,10 +233,10 @@ def classify_error(message: str | None, *, kind: str | None = None,
     joined = " ".join(part for part in (kind, message) if part).strip()
     is_auth = (status_code in AUTH_STATUS_CODES) or bool(joined and _AUTH_RE.search(joined))
     is_quota = (status_code in QUOTA_STATUS_CODES) or bool(joined and _QUOTA_RE.search(joined))
-    # OpenCode Go returns 403 EntitlementError with "subscribe" text when a key
-    # has no active Go subscription — treat as auth/entitlement rather than a
-    # tier-retryable quota hit.
-    if is_auth and status_code in AUTH_STATUS_CODES:
+    # OpenCode Go returns 403 / provider.go-access with "subscribe" text when a
+    # key has no active Go subscription — treat as auth/entitlement rather than
+    # a tier-retryable quota hit.
+    if is_auth and (status_code in AUTH_STATUS_CODES or (kind or "").lower() == "provider.go-access"):
         if not (joined and re.search(r"usage exceeded|usage limit|credit balance|out of credits", joined, re.I)):
             is_quota = False
     return (is_auth or is_quota), is_quota, is_auth
@@ -305,8 +278,7 @@ def login_refusal(model: str | None = None) -> str | None:
 
 
 def serve_argv(port: int) -> list[str]:
-    return [opencode.OPENCODE, "serve", "--hostname", "127.0.0.1",
-            "--port", str(port), "--pure"]
+    return opencode.serve_argv(port)
 
 
 def env(base: dict | None = None, *, extra_config: dict | None = None,
@@ -315,12 +287,11 @@ def env(base: dict | None = None, *, extra_config: dict | None = None,
     """``loam_opencode.env`` less the Claude login, with project config disabled
     so nothing in a git checkout overrides the lane. When ``command_scratch`` is
     given (an engineer job, never the reviewer), installs the ``engineer-bash``
-    handoff shim and extends OpenCode's default bash timeout past 10 minutes."""
+    handoff shim for 10-minute foreground commands."""
     out = opencode.env(base, extra_config=extra_config,
                        server_password=server_password)
     out.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     out["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
-    out["OPENCODE_ENABLE_QUESTION_TOOL"] = "0"
     if command_scratch is not None:
         shim = str(SHIM_DIR)
         for key in ("PATH", "LOAM_WALL_PATH"):
@@ -342,50 +313,39 @@ def env(base: dict | None = None, *, extra_config: dict | None = None,
         out["LOAM_COMMAND_SCRATCH"] = str(command_scratch)
         out["LOAM_COMMAND_PATH_SHIM"] = shim
         out["LOAM_COMMAND_STREAM"] = "1"
-        out["OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS"] = BASH_DEFAULT_TIMEOUT_MS
     return out
 
 
 def session_db() -> Path:
-    return opencode.DATA_HOME / "opencode" / "opencode.db"
+    return opencode.session_db()
 
 
 def session_exists(session_id: str | None) -> bool:
-    """Whether ``session_id`` exists in OpenCode's local SQLite store.
+    """Whether ``session_id`` exists in OpenCode's local SQLite store (2.x
+    ``session_v2`` or pre-migration 1.x ``session``).
 
     Does not require matching ``directory``: a finished job's worktree is
     removed after landing, and a continuation forks the session and moves the
-    fork into its own new worktree via ``/experimental/control-plane/move-session``.
+    fork into its own new worktree via stable ``POST /api/session/<id>/move``.
     """
     if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id:
         return False
-    db = session_db()
-    if not db.is_file():
-        return False
-    con = None
-    try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
-        row = con.execute("SELECT 1 FROM session WHERE id = ?", (session_id,)).fetchone()
-        return row is not None
-    except (OSError, sqlite3.Error):
-        return False
-    finally:
-        if con is not None:
-            con.close()
+    return opencode.session_exists_in_db(session_id)
 
 
 def _error_details(payload: object) -> tuple[str, str | None, int | None]:
-    """Extract ``(message, error_name, status_code)`` from an HTTP/SSE error."""
+    """Extract ``(message, error_type, status_code)`` from an HTTP/SSE error."""
     if isinstance(payload, dict):
         err = payload.get("error")
         if isinstance(err, dict):
-            name = str(err.get("name") or "") or None
-            data = err.get("data") if isinstance(err.get("data"), dict) else {}
-            status = data.get("statusCode")
+            err_type, msg = opencode.error_details(err)
+            status = err.get("status")
             if not isinstance(status, int) or isinstance(status, bool):
-                status = err.get("statusCode") if isinstance(err.get("statusCode"), int) else None
-            msg = str(data.get("message") or err.get("message") or name or "").strip()
-            return msg, name, status
+                data = err.get("data") if isinstance(err.get("data"), dict) else {}
+                status = data.get("statusCode")
+                if not isinstance(status, int) or isinstance(status, bool):
+                    status = err.get("statusCode") if isinstance(err.get("statusCode"), int) else None
+            return msg, (err_type or None), status
         msg = str(payload.get("message") or err or "").strip()
         return msg, None, None
     if isinstance(payload, str):
@@ -393,19 +353,25 @@ def _error_details(payload: object) -> tuple[str, str | None, int | None]:
     return "", None, None
 
 
-def terminal_retry(status: dict | None) -> str | None:
-    """True-ish reason string when OpenCode's retry status should abort immediately."""
-    base = opencode.is_terminal_retry(status)
+def terminal_retry(payload: dict | None) -> str | None:
+    """True-ish reason string when OpenCode's retry event should abort immediately."""
+    base = opencode.is_terminal_retry(payload)
     if base:
         return base
-    if not isinstance(status, dict) or status.get("type") != "retry":
+    if not isinstance(payload, dict):
         return None
-    msg = str(status.get("message") or "").strip()
-    attempt = status.get("attempt")
-    refused, quota, auth = classify_error(msg)
+    attempt = payload.get("attempt")
+    if isinstance(payload.get("error"), dict):
+        msg, kind, status = _error_details({"error": payload["error"]})
+    elif payload.get("type") == "retry":
+        msg, kind, status = str(payload.get("message") or "").strip(), None, None
+    else:
+        return None
+    _, quota, auth = classify_error(msg, kind=kind, status_code=status)
     if auth:
         return msg or "Provider authentication error"
     if quota and (re.search(r"\b402\b|payment required|insufficient\s+(?:credits?|balance|funds)|out of credits?", msg, re.I)
+                  or status == 402
                   or (isinstance(attempt, int) and attempt >= 2)):
         return msg or "Provider quota or credit exhausted"
     return None
@@ -473,7 +439,7 @@ def end(proc: subprocess.Popen, grace: float = 10.0) -> None:
 
 
 class Run:
-    """What an OpenCode job/review SSE stream reported for this single run."""
+    """What an OpenCode 2.x job/review SSE stream reported for this single run."""
 
     def __init__(self, resumed: str | None = None, model: str | None = None,
                  effort: str | None = None):
@@ -511,12 +477,23 @@ class Run:
         self.saw_busy = False
         self.refused_tools: list[dict] = []
         self._child_parents: dict[str, str] = {}
-        self._msg_roles: dict[str, str] = {}
-        self._part_types: dict[str, str] = {}
+        self._running_jobs: dict[str, str | None] = {}  # jobID -> childSessionID
         self._part_text: dict[str, str] = {}
+        self._tool_names: dict[str, str] = {}
         self._seen_tools: set[str] = set()
         self._seen_steps: set[str] = set()
         self._seen_text_parts: set[str] = set()
+
+    @property
+    def has_running_jobs(self) -> bool:
+        return bool(self._running_jobs)
+
+    @property
+    def running_child_sessions(self) -> list[str]:
+        return [
+            csid for csid in self._running_jobs.values()
+            if isinstance(csid, str) and csid
+        ]
 
     def belongs(self, sid: str | None) -> bool:
         if not sid or not self.session_id:
@@ -539,152 +516,157 @@ class Run:
             self.error_status = status_code
 
     def read_event(self, obj: dict) -> str | None:
-        """Consume one OpenCode SSE event dict.
+        """Consume one OpenCode 2.x SSE event dict.
 
-        Returns ``"idle"`` when the root session has finished, ``"retry_abort"``
-        when a terminal retry should be aborted immediately, else ``None``.
+        Returns ``"idle"`` when the root session has finished an execution,
+        ``"retry_abort"`` when a terminal retry should be interrupted
+        immediately, else ``None``.
         """
         if not isinstance(obj, dict):
             return None
         kind = obj.get("type")
-        props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
 
-        if kind in ("session.created", "session.updated"):
-            info = props.get("info") if isinstance(props.get("info"), dict) else {}
-            sid = info.get("id") or props.get("sessionID")
-            parent_id = info.get("parentID")
+        if kind == "session.created":
+            sid = data.get("sessionID")
+            parent_id = data.get("parentID")
             if isinstance(sid, str) and isinstance(parent_id, str) and parent_id:
                 if sid not in self._child_parents and self.belongs(parent_id):
                     self.subagents += 1
                 self._child_parents[sid] = parent_id
             return None
 
-        if kind == "message.updated":
-            info = props.get("info") if isinstance(props.get("info"), dict) else {}
-            sid = info.get("sessionID") or props.get("sessionID")
-            if not self.belongs(sid):
-                return None
-            mid = info.get("id")
-            role = info.get("role")
-            if isinstance(mid, str) and isinstance(role, str):
-                self._msg_roles[mid] = role
-            if sid == self.session_id and role == "assistant":
-                prov_id = info.get("providerID")
-                mod_id = info.get("modelID")
-                if isinstance(prov_id, str) and isinstance(mod_id, str) and prov_id and mod_id:
-                    self.model = f"{prov_id}/{mod_id}"
-                if isinstance(info.get("error"), dict):
-                    msg, name, status = _error_details({"error": info["error"]})
-                    if name and "Abort" in name and (self.cancelled or self.capped):
-                        return None
-                    if msg or name:
-                        self.set_error(msg or name or "OpenCode turn failed",
-                                       kind=name, status_code=status)
+        if kind == "experimental.job.updated":
+            info = data.get("info") if isinstance(data.get("info"), dict) else {}
+            jid = info.get("id")
+            owner_sid = info.get("sessionID")
+            status = info.get("status")
+            if info.get("kind") == "subagent":
+                child_sid = info.get("childSessionID")
+                if isinstance(child_sid, str) and isinstance(owner_sid, str) and owner_sid:
+                    if child_sid not in self._child_parents and self.belongs(owner_sid):
+                        self.subagents += 1
+                    self._child_parents[child_sid] = owner_sid
+            if isinstance(jid, str) and self.belongs(owner_sid):
+                if status == "running":
+                    self._running_jobs[jid] = info.get("childSessionID")
+                elif status in ("completed", "error", "cancelled"):
+                    self._running_jobs.pop(jid, None)
             return None
 
-        if kind == "message.part.delta":
-            sid = props.get("sessionID")
-            if sid != self.session_id:
-                return None
-            mid = props.get("messageID")
-            if mid and self._msg_roles.get(mid) == "user":
-                return None
-            pid = props.get("partID")
-            if (props.get("field") == "text" and isinstance(pid, str)
-                    and self._part_types.get(pid) == "text"
-                    and isinstance(props.get("delta"), str)):
-                self._part_text[pid] = self._part_text.get(pid, "") + props["delta"]
+        sid = data.get("sessionID")
+        if not self.belongs(sid):
+            return None
+        is_root = (sid == self.session_id)
+
+        if kind == "session.execution.started":
+            if is_root:
+                self.saw_busy = True
             return None
 
-        if kind == "message.part.updated":
-            part = props.get("part") if isinstance(props.get("part"), dict) else {}
-            sid = part.get("sessionID") or props.get("sessionID")
-            if not self.belongs(sid):
-                return None
-            mid = part.get("messageID")
-            if mid and self._msg_roles.get(mid) == "user":
-                return None
-            pid = part.get("id")
-            ptype = part.get("type")
-            if isinstance(pid, str) and isinstance(ptype, str):
-                self._part_types[pid] = ptype
+        if kind == "session.step.started":
+            if is_root:
+                self.saw_busy = True
+                mobj = data.get("model")
+                if isinstance(mobj, dict):
+                    prov_id = mobj.get("providerID")
+                    mod_id = mobj.get("id")
+                    if isinstance(prov_id, str) and isinstance(mod_id, str) and prov_id and mod_id:
+                        self.model = f"{prov_id}/{mod_id}"
+            return None
 
-            if ptype == "text" and sid == self.session_id:
-                txt = part.get("text")
+        if kind == "session.text.delta":
+            if is_root and isinstance(data.get("delta"), str):
+                pid = f"{data.get('assistantMessageID') or ''}:{data.get('ordinal', 0)}"
+                self._part_text[pid] = self._part_text.get(pid, "") + data["delta"]
+            return None
+
+        if kind == "session.text.ended":
+            if is_root:
+                txt = data.get("text")
                 if isinstance(txt, str) and txt.strip():
-                    if isinstance(pid, str):
-                        self._part_text[pid] = txt
-                        if pid not in self._seen_text_parts:
-                            self._seen_text_parts.add(pid)
-                            self.responses += 1
+                    pid = f"{data.get('assistantMessageID') or ''}:{data.get('ordinal', 0)}"
+                    self._part_text[pid] = txt
+                    if pid not in self._seen_text_parts:
+                        self._seen_text_parts.add(pid)
+                        self.responses += 1
                     self.reply = txt
-            elif ptype == "tool":
-                state = part.get("state") if isinstance(part.get("state"), dict) else {}
-                call_id = part.get("callID") or pid
-                status = state.get("status")
-                if status in ("completed", "error") and call_id not in self._seen_tools:
-                    if isinstance(call_id, str):
-                        self._seen_tools.add(call_id)
-                    self.tool_calls += 1
-                    if status == "error":
-                        self.refused_tools.append({
-                            "tool": part.get("tool") or "tool",
-                            "error": str(state.get("error") or state.get("output") or "")[:300],
-                        })
-            elif ptype == "step-finish":
-                if isinstance(pid, str) and pid in self._seen_steps:
-                    return None
-                if isinstance(pid, str):
-                    self._seen_steps.add(pid)
+            return None
+
+        if kind == "session.tool.input.started":
+            call_id = data.get("id")
+            name = data.get("name")
+            if isinstance(call_id, str) and isinstance(name, str) and name:
+                self._tool_names[call_id] = name
+            return None
+
+        if kind in ("session.tool.success", "session.tool.failed"):
+            call_id = data.get("id")
+            if call_id not in self._seen_tools:
+                if isinstance(call_id, str):
+                    self._seen_tools.add(call_id)
+                self.tool_calls += 1
+                if kind == "session.tool.failed":
+                    msg, _, _ = _error_details({"error": data.get("error")})
+                    if not msg:
+                        msg = opencode.format_tool_content(data.get("content"))
+                    self.refused_tools.append({
+                        "tool": self._tool_names.get(call_id or "", "tool"),
+                        "error": str(msg)[:300],
+                    })
+            return None
+
+        if kind in ("session.step.ended", "session.step.failed"):
+            mid = data.get("assistantMessageID")
+            if not (isinstance(mid, str) and mid in self._seen_steps):
+                if isinstance(mid, str):
+                    self._seen_steps.add(mid)
                 self.steps += 1
-                tokens = part.get("tokens")
+                tokens = data.get("tokens")
                 if isinstance(tokens, dict):
                     step_usage = opencode._usage_from_tokens(tokens)  # noqa: SLF001
                     opencode._add_usage(self.usage, step_usage)  # noqa: SLF001
                     reasoning = tokens.get("reasoning")
                     if isinstance(reasoning, (int, float)) and not isinstance(reasoning, bool) and reasoning > 0:
                         self.usage["reasoning_tokens"] += int(reasoning)
-                step_cost = part.get("cost")
+                step_cost = data.get("cost")
                 if isinstance(step_cost, (int, float)) and not isinstance(step_cost, bool) and step_cost > 0:
                     self._cost_reported += float(step_cost)
                     self._saw_reported_cost = True
+            if kind == "session.step.failed" and is_root and isinstance(data.get("error"), dict):
+                msg, err_type, status = _error_details({"error": data["error"]})
+                if err_type and ("abort" in err_type.lower() or "interrupt" in err_type.lower()) and (self.cancelled or self.capped):
+                    return None
+                if msg or err_type:
+                    self.set_error(msg or err_type or "OpenCode turn failed",
+                                   kind=err_type, status_code=status)
             return None
 
-        if kind == "session.error":
-            sid = props.get("sessionID")
-            if sid and sid != self.session_id:
-                return None
-            msg, name, status = _error_details({"error": props.get("error")})
-            if name and "Abort" in name and (self.cancelled or self.capped):
-                return None
-            self.set_error(msg or name or "OpenCode turn failed",
-                           kind=name, status_code=status)
+        if kind == "session.retry.scheduled" and is_root:
+            reason = terminal_retry(data)
+            if reason:
+                _, err_type, status = _error_details({"error": data.get("error")})
+                self.set_error(reason, kind=err_type, status_code=status)
+                return "retry_abort"
             return None
 
-        if kind == "session.status":
-            sid = props.get("sessionID")
-            if sid != self.session_id:
-                return None
-            status_obj = props.get("status") if isinstance(props.get("status"), dict) else {}
-            st = status_obj.get("type")
-            if st == "busy":
-                self.saw_busy = True
-            elif st == "retry":
-                reason = terminal_retry(status_obj)
-                if reason:
-                    self.set_error(reason)
-                    return "retry_abort"
-            elif st == "idle" and (self.saw_busy or self.reply or self.failed or self._seen_steps):
-                self.seen_idle = True
-                return "idle"
-            return None
+        if kind == "session.execution.succeeded" and is_root:
+            self.seen_idle = True
+            return "idle"
 
-        if kind == "session.idle":
-            sid = props.get("sessionID")
-            if sid == self.session_id:
-                self.seen_idle = True
-                return "idle"
-            return None
+        if kind == "session.execution.failed" and is_root:
+            msg, err_type, status = _error_details({"error": data.get("error")})
+            if not (err_type and ("abort" in err_type.lower() or "interrupt" in err_type.lower()) and (self.cancelled or self.capped)):
+                self.set_error(msg or err_type or "OpenCode turn failed",
+                               kind=err_type, status_code=status)
+            self.seen_idle = True
+            return "idle"
+
+        if kind == "session.execution.interrupted" and is_root:
+            if not (self.cancelled or self.capped) and not self.failed:
+                self.set_error("OpenCode turn interrupted", kind="interrupted")
+            self.seen_idle = True
+            return "idle"
 
         return None
 
@@ -728,24 +710,26 @@ class Run:
 
     @property
     def round_trips(self) -> int:
-        """API round trips: unique ``step-finish`` events when emitted, else
-        tool calls plus prompt turns."""
+        """API round trips: unique ``session.step.ended`` events when emitted,
+        else tool calls plus prompt turns."""
         return self.steps if self.steps else (self.tool_calls + self.turns)
 
 
 def _http_json(port: int, auth: str, directory: str, method: str, path: str,
                body: dict | None = None,
                timeout: float = REQUEST_TIMEOUT_S) -> tuple[int, object]:
-    sep = "&" if "?" in path else "?"
-    full = f"{path}{sep}directory={urllib.parse.quote(directory, safe='')}"
-    headers = {"Authorization": auth, "Accept": "application/json"}
+    headers = {
+        "Authorization": auth,
+        "Accept": "application/json",
+        "x-opencode-directory": opencode.directory_header(directory),
+    }
     encoded = None
     if body is not None:
         encoded = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        conn.request(method, full, body=encoded, headers=headers)
+        conn.request(method, path, body=encoded, headers=headers)
         resp = conn.getresponse()
         raw = resp.read().decode("utf-8", errors="replace")
         status = resp.status
@@ -778,10 +762,10 @@ def _start_sse(port: int, auth: str, directory: str, inbox: queue.Queue,
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30.0)
             conn_holder.append(conn)
-            path = "/event?directory=" + urllib.parse.quote(directory, safe="")
-            conn.request("GET", path, headers={
+            conn.request("GET", "/api/event", headers={
                 "Authorization": auth,
                 "Accept": "text/event-stream",
+                "x-opencode-directory": opencode.directory_header(directory),
             })
             resp = conn.getresponse()
             if resp.status != 200:
@@ -823,22 +807,33 @@ def _start_sse(port: int, auth: str, directory: str, inbox: queue.Queue,
     return ready
 
 
-def _disabled_tools_map(port: int, auth: str, directory: str,
-                        mcp_servers: dict[str, dict] | None) -> dict[str, bool]:
-    """Disable all known built-in tools plus any non-MCP tool ID advertised by
-    the running OpenCode server."""
-    disabled = {name: False for name in BUILTIN_TOOLS}
-    prefixes = tuple(f"{sanitize_mcp_prefix(name)}_" for name in (mcp_servers or {}))
+def _has_pending_work(port: int, auth: str, directory: str, sid: str,
+                      state: Run) -> bool:
+    if state.has_running_jobs:
+        return True
     try:
-        status, payload = _http_json(port, auth, directory, "GET",
-                                     "/experimental/tool/ids", timeout=10.0)
-        if status == 200 and isinstance(payload, list):
-            for tid in payload:
-                if isinstance(tid, str) and tid and not (prefixes and tid.startswith(prefixes)):
-                    disabled[tid] = False
+        st, payload = _http_json(
+            port, auth, directory, "GET",
+            f"/api/experimental/job?sessionID={urllib.parse.quote(sid, safe='')}"
+            "&descendants=true&status=running",
+            timeout=5.0,
+        )
+        if st == 200:
+            jobs = opencode.unwrap_data(payload)
+            if isinstance(jobs, list) and jobs:
+                return True
     except OSError:
         pass
-    return disabled
+    try:
+        st, payload = _http_json(
+            port, auth, directory, "GET", f"/api/session/{sid}/inbox", timeout=5.0)
+        if st == 200:
+            inbox = opencode.unwrap_data(payload)
+            if isinstance(inbox, list) and inbox:
+                return True
+    except OSError:
+        pass
+    return False
 
 
 def run(*,
@@ -868,7 +863,7 @@ def run(*,
         record_spend: bool = True,
         base_env: dict | None = None,
         ) -> tuple[int, Run, bool]:
-    """Run one OpenCode job or reviewer session: ``(returncode, Run, timed_out)``.
+    """Run one OpenCode 2.x job or reviewer session: ``(returncode, Run, timed_out)``.
 
     Streams every SSE event line by line into ``job_dir / STREAM`` (when
     ``record_stream`` is true) so the launcher's heartbeat reflects live
@@ -907,9 +902,11 @@ def run(*,
             pass
         return 1, state, False
     state.model = f"{split[0]}/{split[1]}"
+    mref = opencode.model_ref(state.model, variant=chosen_effort)
 
+    target_agent = agent or ("loam-reviewer" if disable_builtin_tools else None)
     overlay = (dict(extra_config) if extra_config is not None
-               else reviewer_overlay(instructions_file, mcp_servers, agent or "loam-reviewer")
+               else reviewer_overlay(instructions_file, mcp_servers, target_agent or "loam-reviewer")
                if disable_builtin_tools
                else engineer_overlay(instructions_file, mcp_servers))
     port = opencode.pick_port()
@@ -931,13 +928,24 @@ def run(*,
     def is_cancelled() -> bool:
         return bool(cancel_marker is not None and cancel_marker.is_file())
 
+    def req_sync(method: str, path: str, body: dict | None = None,
+                 timeout: float = REQUEST_TIMEOUT_S) -> tuple[int, object]:
+        return _http_json(port, auth, directory, method, path, body=body, timeout=timeout)
+
     def abort_session() -> None:
-        if sid and proc is not None and proc.poll() is None:
-            try:
-                _http_json(port, auth, directory, "POST",
-                           f"/session/{sid}/abort", timeout=3.0)
-            except OSError:
-                pass
+        if proc is not None and proc.poll() is None:
+            for csid in state.running_child_sessions:
+                try:
+                    _http_json(port, auth, directory, "POST",
+                               f"/api/session/{csid}/interrupt", timeout=2.0)
+                except OSError:
+                    pass
+            if sid:
+                try:
+                    _http_json(port, auth, directory, "POST",
+                               f"/api/session/{sid}/interrupt", timeout=3.0)
+                except OSError:
+                    pass
 
     with open(stderr, "w", encoding="utf-8") as err, \
             open(stream_path, "a", encoding="utf-8") as out:
@@ -953,7 +961,7 @@ def run(*,
                 state.finalize()
                 return 1, state, False
 
-            # Wait for /global/health
+            # Wait for /api/info and asynchronous location boot (agent + MCP).
             startup_end = time.monotonic() + STARTUP_TIMEOUT_S
             if deadline is not None:
                 startup_end = min(startup_end, deadline)
@@ -967,7 +975,7 @@ def run(*,
                     break
                 try:
                     st, _ = _http_json(port, auth, directory, "GET",
-                                       "/global/health", timeout=2.0)
+                                       "/api/info", timeout=2.0)
                     if st == 200:
                         healthy = True
                         break
@@ -979,16 +987,27 @@ def run(*,
                     timed_out = True
                 elif not state.failed:
                     state.set_error(
-                        f"opencode serve did not answer /global/health within "
+                        f"opencode serve did not answer /api/info within "
                         f"{STARTUP_TIMEOUT_S:.0f}s")
                 state.finalize()
                 return (proc.returncode if proc.poll() is not None else 1), state, timed_out
 
-            # Create or fork (+ move if worktree directory changed) session.
+            opencode.wait_location_ready_sync(
+                req_sync,
+                expected_agent=target_agent,
+                wait_mcp=bool(mcp_servers),
+                timeout=15.0,
+            )
+
+            # Create or fork (+ stable /move if worktree directory changed) session.
             try:
                 if resume_from:
                     st, payload = _http_json(port, auth, directory, "GET",
-                                             f"/session/{resume_from}", timeout=15.0)
+                                             f"/api/session/{resume_from}", timeout=15.0)
+                    if st == 404:
+                        opencode.wait_v1_migration_sync(req_sync, timeout=30.0)
+                        st, payload = _http_json(port, auth, directory, "GET",
+                                                 f"/api/session/{resume_from}", timeout=15.0)
                     if st != 200:
                         msg, name, code = _error_details(payload)
                         state.set_error(
@@ -997,11 +1016,12 @@ def run(*,
                             kind=name, status_code=code or st)
                         state.finalize()
                         return 1, state, False
-                    st, forked = _http_json(port, auth, directory, "POST",
-                                            f"/session/{resume_from}/fork",
-                                            body={}, timeout=30.0)
+                    st, forked_raw = _http_json(port, auth, directory, "POST",
+                                                f"/api/session/{resume_from}/fork",
+                                                body={}, timeout=30.0)
+                    forked = opencode.unwrap_data(forked_raw)
                     if st >= 400 or not isinstance(forked, dict) or not forked.get("id"):
-                        msg, name, code = _error_details(forked)
+                        msg, name, code = _error_details(forked_raw)
                         state.set_error(
                             f"could not fork session {resume_from}: "
                             f"{msg or f'HTTP {st}'}",
@@ -1009,14 +1029,14 @@ def run(*,
                         state.finalize()
                         return 1, state, False
                     sid = str(forked["id"])
-                    fork_dir = forked.get("directory")
+                    loc = forked.get("location")
+                    fork_dir = (loc.get("directory") if isinstance(loc, dict)
+                                else forked.get("directory"))
                     if not _same_dir(fork_dir if isinstance(fork_dir, str) else None, directory):
                         st_m, moved = _http_json(
                             port, auth, directory, "POST",
-                            "/experimental/control-plane/move-session",
-                            body={"sessionID": sid,
-                                  "destination": {"directory": directory},
-                                  "moveChanges": False},
+                            f"/api/session/{sid}/move",
+                            body={"directory": directory},
                             timeout=30.0,
                         )
                         if st_m not in (200, 204):
@@ -1027,13 +1047,24 @@ def run(*,
                                 kind=name, status_code=code or st_m)
                             state.finalize()
                             return 1, state, False
+                    if target_agent:
+                        _http_json(port, auth, directory, "POST",
+                                   f"/api/session/{sid}/agent",
+                                   body={"agent": target_agent}, timeout=15.0)
                 else:
-                    st, created = _http_json(port, auth, directory, "POST",
-                                             "/session", body={}, timeout=30.0)
+                    create_body: dict = {"location": {"directory": directory}}
+                    if target_agent:
+                        create_body["agent"] = target_agent
+                    if mref:
+                        create_body["model"] = mref
+                    st, created_raw = _http_json(port, auth, directory, "POST",
+                                                 "/api/session", body=create_body,
+                                                 timeout=30.0)
+                    created = opencode.unwrap_data(created_raw)
                     if st >= 400 or not isinstance(created, dict) or not created.get("id"):
-                        msg, name, code = _error_details(created)
+                        msg, name, code = _error_details(created_raw)
                         state.set_error(
-                            f"opencode POST /session failed: {msg or f'HTTP {st}'}",
+                            f"opencode POST /api/session failed: {msg or f'HTTP {st}'}",
                             kind=name, status_code=code or st)
                         state.finalize()
                         return 1, state, False
@@ -1047,31 +1078,31 @@ def run(*,
             if on_thread:
                 on_thread(sid)
 
-            # Open SSE before submitting prompt_async so zero events are missed.
+            # Open SSE before submitting prompt so zero events are missed.
             inbox: queue.Queue = queue.Queue()
             sse_ready = _start_sse(port, auth, directory, inbox, sse_stop, sse_conns)
             if not sse_ready.wait(timeout=SSE_OPEN_TIMEOUT_S):
-                state.set_error("opencode serve did not open /event stream")
+                state.set_error("opencode serve did not open /api/event stream")
                 state.finalize()
                 return 1, state, False
 
-            body: dict = {
-                "parts": [{"type": "text", "text": prompt}],
-                "model": {"providerID": split[0], "modelID": split[1]},
-            }
-            if chosen_effort:
-                body["variant"] = chosen_effort
-            if agent:
-                body["agent"] = agent
-            if disable_builtin_tools:
-                body["tools"] = _disabled_tools_map(port, auth, directory, mcp_servers)
-
             try:
+                if mref:
+                    st_mod, mod_payload = _http_json(
+                        port, auth, directory, "POST",
+                        f"/api/session/{sid}/model",
+                        body={"model": mref}, timeout=REQUEST_TIMEOUT_S)
+                    if st_mod >= 400:
+                        msg, name, code = _error_details(mod_payload)
+                        state.set_error(msg or f"HTTP {st_mod}", kind=name, status_code=code or st_mod)
+                        state.finalize()
+                        return 1, state, False
                 st, payload = _http_json(port, auth, directory, "POST",
-                                         f"/session/{sid}/prompt_async",
-                                         body=body, timeout=REQUEST_TIMEOUT_S)
+                                         f"/api/session/{sid}/prompt",
+                                         body={"text": prompt, "delivery": "steer"},
+                                         timeout=REQUEST_TIMEOUT_S)
             except OSError as exc:
-                state.set_error(f"opencode prompt_async failed: {exc}")
+                state.set_error(f"opencode prompt failed: {exc}")
                 state.finalize()
                 return 1, state, False
             if st >= 400:
@@ -1117,32 +1148,35 @@ def run(*,
                     stuck.line(raw_line)
 
                 ev_kind = obj.get("type")
-                props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+                data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
                 if ev_kind == "permission.asked":
-                    req_id = props.get("id")
-                    ev_sid = props.get("sessionID")
+                    req_id = data.get("id")
+                    ev_sid = data.get("sessionID")
+                    target_sid = ev_sid if isinstance(ev_sid, str) and ev_sid else sid
                     if isinstance(req_id, str) and (not ev_sid or state.belongs(ev_sid)):
-                        reply = "once" if allow_approvals else "reject"
+                        decision = "once" if allow_approvals else "reject"
                         if not allow_approvals:
                             state.refused_tools.append({
-                                "tool": str(props.get("permission") or "permission"),
+                                "tool": str(data.get("action") or data.get("permission") or "permission"),
                                 "error": "permission rejected by launcher",
                             })
                         try:
                             _http_json(port, auth, directory, "POST",
-                                       f"/permission/{req_id}/reply",
-                                       body={"reply": reply}, timeout=10.0)
+                                       f"/api/session/{target_sid}/permission/{req_id}/reply",
+                                       body={"decision": decision}, timeout=10.0)
                         except OSError:
                             pass
                     continue
-                if ev_kind == "question.asked":
-                    req_id = props.get("id")
-                    ev_sid = props.get("sessionID")
-                    if isinstance(req_id, str) and (not ev_sid or state.belongs(ev_sid)):
+                if ev_kind == "form.created":
+                    form = data.get("form") if isinstance(data.get("form"), dict) else data
+                    form_id = form.get("id")
+                    ev_sid = form.get("sessionID")
+                    target_sid = ev_sid if isinstance(ev_sid, str) and ev_sid else sid
+                    if isinstance(form_id, str) and (not ev_sid or state.belongs(ev_sid)):
                         try:
-                            _http_json(port, auth, directory, "POST",
-                                       f"/question/{req_id}/reject",
-                                       body={}, timeout=10.0)
+                            _http_json(port, auth, directory, "DELETE",
+                                       f"/api/session/{target_sid}/form/{form_id}",
+                                       timeout=10.0)
                         except OSError:
                             pass
                     continue
@@ -1152,6 +1186,10 @@ def run(*,
                     abort_session()
                     break
                 if signal_out == "idle":
+                    if (not state.failed and not state.cancelled and not state.capped
+                            and _has_pending_work(port, auth, directory, sid, state)):
+                        state.seen_idle = False
+                        continue
                     break
                 if cap and state.round_trips >= cap and not state.capped:
                     state.capped = True
@@ -1163,7 +1201,7 @@ def run(*,
             if ephemeral and sid and proc is not None and proc.poll() is None:
                 try:
                     _http_json(port, auth, directory, "DELETE",
-                               f"/session/{sid}", timeout=5.0)
+                               f"/api/session/{sid}", timeout=5.0)
                 except OSError:
                     pass
             sse_stop.set()

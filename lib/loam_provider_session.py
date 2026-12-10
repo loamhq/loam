@@ -3279,14 +3279,15 @@ def _free_local_port() -> int:
 
 
 class OpenCodeSession(Session):
-    """One resident ``opencode serve`` process per active session, speaking HTTP
-    + SSE on localhost with Basic auth. Resumes ``self.thread_id`` (OpenCode's
-    SQLite-backed ``ses_...`` ID) across idle unload and broker restarts.
+    """One resident OpenCode 2.x ``opencode serve`` process per active session,
+    speaking HTTP + SSE on localhost with Basic auth. Resumes ``self.thread_id``
+    (OpenCode's SQLite-backed ``ses_...`` ID, including migrated 1.x sessions)
+    across idle unload and broker restarts.
     """
 
     STARTUP_TIMEOUT_S = 30.0
     REQUEST_TIMEOUT_S = 90.0
-    STEERS = False
+    STEERS = True
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -3308,9 +3309,11 @@ class OpenCodeSession(Session):
     def _http_sync(self, method: str, path: str, body: dict | None = None,
                    timeout: float | None = None) -> tuple[int, object]:
         assert self._port is not None
-        sep = "&" if "?" in path else "?"
-        full = f"{path}{sep}directory={urllib.parse.quote(str(self.workspace), safe='')}"
-        headers = {"Authorization": self._auth_header, "Accept": "application/json"}
+        headers = {
+            "Authorization": self._auth_header,
+            "Accept": "application/json",
+            "x-opencode-directory": opencode.directory_header(self.workspace),
+        }
         encoded = None
         if body is not None:
             encoded = json.dumps(body).encode("utf-8")
@@ -3318,7 +3321,7 @@ class OpenCodeSession(Session):
         conn = http.client.HTTPConnection(
             "127.0.0.1", self._port, timeout=timeout or self.REQUEST_TIMEOUT_S)
         try:
-            conn.request(method, full, body=encoded, headers=headers)
+            conn.request(method, path, body=encoded, headers=headers)
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", errors="replace")
             status = resp.status
@@ -3344,16 +3347,13 @@ class OpenCodeSession(Session):
         if status >= 400:
             msg = ""
             if isinstance(payload, dict):
-                err = payload.get("error")
-                if isinstance(err, dict):
-                    data = err.get("data") if isinstance(err.get("data"), dict) else {}
-                    msg = str(data.get("message") or err.get("message") or err.get("name") or "")
-                else:
-                    msg = str(payload.get("message") or err or "")
+                _, msg = opencode.error_details(payload.get("error"))
+                if not msg:
+                    msg = str(payload.get("message") or payload.get("error") or "")
             elif isinstance(payload, str):
                 msg = payload.strip()[:300]
             raise BrokerError(502, f"opencode {method} {path}: {msg or f'HTTP {status}'}")
-        return payload
+        return opencode.unwrap_data(payload)
 
     def _sse_reader_thread(self, loop: asyncio.AbstractEventLoop,
                            q: asyncio.Queue, stop: threading.Event,
@@ -3363,10 +3363,10 @@ class OpenCodeSession(Session):
             assert self._port is not None
             conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=30.0)
             self._sse_conn = conn
-            path = "/event?directory=" + urllib.parse.quote(str(self.workspace), safe="")
-            conn.request("GET", path, headers={
+            conn.request("GET", "/api/event", headers={
                 "Authorization": self._auth_header,
                 "Accept": "text/event-stream",
+                "x-opencode-directory": opencode.directory_header(self.workspace),
             })
             resp = conn.getresponse()
             if resp.status != 200:
@@ -3443,22 +3443,15 @@ class OpenCodeSession(Session):
         self._process_cost = None
         self._port = _free_local_port()
         password = secrets.token_urlsafe(24)
-        token = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
-        self._auth_header = f"Basic {token}"
+        self._auth_header = opencode.basic_auth_header(password)
 
-        env = opencode.env(extra_config={"permission": "allow"})
+        env = opencode.env(server_password=password)
         env["CLAUDE_PROJECT_DIR"] = str(self.workspace)
         env.pop("LOAM_WAKE", None)
         self._apply_thread_env(env)
         env[loam_transcript.SURFACE_ENV_VAR] = loam_transcript.SURFACE_LOAM_UI
-        env["OPENCODE_SERVER_PASSWORD"] = password
 
-        argv = first_to_go([
-            opencode.OPENCODE, "serve",
-            "--hostname", "127.0.0.1",
-            "--port", str(self._port),
-            "--pure",
-        ])
+        argv = first_to_go(opencode.serve_argv(self._port))
         self.proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=str(self.workspace),
@@ -3477,7 +3470,7 @@ class OpenCodeSession(Session):
                     raise BrokerError(
                         502, f"opencode serve exited {self.proc.returncode} during startup")
                 try:
-                    st, _ = await self._http("GET", "/global/health", timeout=2.0)
+                    st, _ = await self._http("GET", "/api/info", timeout=2.0)
                     if st == 200:
                         ready = True
                         break
@@ -3486,8 +3479,20 @@ class OpenCodeSession(Session):
                 await asyncio.sleep(0.1)
             if not ready:
                 raise BrokerError(
-                    504, f"opencode serve did not answer /global/health in "
+                    504, f"opencode serve did not answer /api/info in "
                          f"{self.STARTUP_TIMEOUT_S:.0f}s")
+
+            # OpenCode 2.x boots location config, custom agents, and MCP
+            # servers asynchronously after /api/info answers. Wait for the
+            # persona agent and MCP startup before opening or resuming a
+            # session so the first turn never falls back to the built-in prompt.
+            await asyncio.to_thread(
+                opencode.wait_location_ready_sync,
+                self._http_sync,
+                expected_agent=opencode.PERSONA_AGENT,
+                wait_mcp=True,
+                timeout=15.0,
+            )
 
             loop = asyncio.get_running_loop()
             self._sse_queue = asyncio.Queue()
@@ -3503,15 +3508,36 @@ class OpenCodeSession(Session):
                 async with asyncio.timeout(10):
                     await self._sse_ready.wait()
             except TimeoutError:
-                raise BrokerError(504, "opencode serve did not open /event stream") from None
+                raise BrokerError(504, "opencode serve did not open /api/event stream") from None
+
+            mref = opencode.model_ref(self.model or opencode.default_model())
+            create_body: dict = {
+                "location": {"directory": str(self.workspace)},
+                "agent": opencode.PERSONA_AGENT,
+            }
+            if mref:
+                create_body["model"] = mref
 
             if self.thread_id:
-                st, _ = await self._http("GET", f"/session/{self.thread_id}", timeout=10.0)
-                if st != 200:
-                    created = await self._request("POST", "/session", body={})
+                st, _ = await self._http("GET", f"/api/session/{self.thread_id}", timeout=10.0)
+                if st == 404:
+                    # First boot after upgrading 1.x -> 2.x migrates V1 rows
+                    # asynchronously in the background. Wait and re-check once.
+                    await asyncio.to_thread(
+                        opencode.wait_v1_migration_sync, self._http_sync, timeout=30.0)
+                    st, _ = await self._http("GET", f"/api/session/{self.thread_id}", timeout=10.0)
+                if st == 200:
+                    try:
+                        await self._http(
+                            "POST", f"/api/session/{self.thread_id}/agent",
+                            body={"agent": opencode.PERSONA_AGENT}, timeout=10.0)
+                    except OSError:
+                        pass
+                else:
+                    created = await self._request("POST", "/api/session", body=create_body)
                     self.thread_id = created.get("id") if isinstance(created, dict) else None
             else:
-                created = await self._request("POST", "/session", body={})
+                created = await self._request("POST", "/api/session", body=create_body)
                 self.thread_id = created.get("id") if isinstance(created, dict) else None
             if not self.thread_id:
                 raise BrokerError(502, "opencode did not return a session ID")
@@ -3535,38 +3561,123 @@ class OpenCodeSession(Session):
         self.stdout_task = asyncio.create_task(self._pump_sse())
         self.save()
 
+    async def _build_prompt_payload(
+        self, text: str, attachments: list[dict],
+    ) -> tuple[str, list[dict]]:
+        lines = [self._timed(text)] if text or self.tell_time else []
+        files: list[dict] = []
+        if attachments:
+            lines.append("Attached to this message (files on disk):")
+            for item in attachments:
+                lines.append(f"- {item['path']} ({item['type']}, "
+                             f"{human_size(item['size'])})")
+                if (item["type"] in cfg.INLINE_IMAGE_TYPES
+                        and item["size"] <= cfg.INLINE_IMAGE_MAX_BYTES):
+                    try:
+                        raw = await asyncio.to_thread(Path(item["path"]).read_bytes)
+                        b64 = base64.b64encode(raw).decode("ascii")
+                        files.append({
+                            "uri": f"data:{item['type']};base64,{b64}",
+                            "name": item.get("name") or Path(item["path"]).name,
+                        })
+                    except OSError:
+                        pass
+        return "\n".join(lines), files
+
     async def steer(self, text: str,
                     attachments: list[dict] | None = None, *,
                     dispatch_id: str | None = None) -> int | None:
-        return None
+        """Deliver a steering message mid-turn via OpenCode 2.x's session inbox
+        (``delivery: "steer", resume: false``). If the turn finished before the
+        message could be consumed, remove the queued inbox item and return
+        ``None`` so the caller starts a clean follow-up turn instead."""
+        if (not self._turn_active or not self.thread_id
+                or self.proc is None or self.state != "running"
+                or self._stop_requested):
+            return None
+        attachments = attachments or []
+        prompt_text, files = await self._build_prompt_payload(text, attachments)
+        body: dict = {
+            "text": prompt_text,
+            "delivery": "steer",
+            "resume": False,
+        }
+        if files:
+            body["files"] = files
+        try:
+            enqueued = await self._request(
+                "POST", f"/api/session/{self.thread_id}/prompt", body=body)
+        except BrokerError as exc:
+            print(f"opencode: {self.id[:8]}: steer refused ({exc.message}); "
+                  f"a turn of its own follows", file=sys.stderr, flush=True)
+            return None
+        inbox_id = enqueued.get("id") if isinstance(enqueued, dict) else None
+        # Verify the execution did not already finish right before our POST.
+        still_active = self._turn_active
+        if still_active:
+            try:
+                st_act, act_raw = await self._http("GET", "/api/session/active", timeout=5.0)
+                if st_act == 200:
+                    active = opencode.unwrap_data(act_raw)
+                    if isinstance(active, dict) and self.thread_id not in active:
+                        still_active = False
+            except OSError:
+                pass
+        if not still_active:
+            if inbox_id:
+                try:
+                    st_del, _ = await self._http(
+                        "DELETE", f"/api/session/{self.thread_id}/inbox/{inbox_id}",
+                        timeout=5.0)
+                    if st_del == 404:
+                        # Already consumed by the finishing turn!
+                        still_active = True
+                except OSError:
+                    pass
+            if not still_active:
+                return None
+
+        event = {"type": "broker.user_message", "session_id": self.id,
+                 "text": text, "steered": True}
+        if dispatch_id:
+            event["dispatch_id"] = dispatch_id
+        if attachments:
+            event["attachments"] = attachments
+        await self.emit(event)
+        self.last_activity = time.time()
+        return event["seq"]
 
     async def _handle_sse(self, obj: dict) -> None:
         kind = obj.get("type")
-        props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
 
         if kind == "permission.asked":
-            oc_id = props.get("id")
-            sid = props.get("sessionID")
-            if isinstance(oc_id, str) and (not sid or self._oc._belongs_to_tree(sid)):
-                if loam_permissions.allow_opencode_request(props, self.workspace):
-                    await self._request("POST", f"/permission/{oc_id}/reply",
-                                        body={"reply": "once"})
+            oc_id = data.get("id")
+            sid = data.get("sessionID")
+            target_sid = sid if isinstance(sid, str) and sid else self.thread_id
+            if isinstance(oc_id, str) and target_sid and (not sid or self._oc._belongs_to_tree(sid)):
+                if loam_permissions.allow_opencode_request(data, self.workspace):
+                    await self._request(
+                        "POST", f"/api/session/{target_sid}/permission/{oc_id}/reply",
+                        body={"decision": "once"})
                     self.last_activity = time.time()
                     return
                 request_id = f"opencode-perm-{oc_id}"
-                perm = props.get("permission") or "permission"
-                patterns = props.get("patterns") if isinstance(props.get("patterns"), list) else []
-                payload = {"permission": perm, "patterns": patterns,
-                           "metadata": props.get("metadata") or {}}
+                action = data.get("action") or data.get("permission") or "permission"
+                resources = data.get("resources") if isinstance(data.get("resources"), list) else []
+                payload = {"action": action, "resources": resources,
+                           "permission": action, "patterns": resources,
+                           "metadata": data.get("metadata") or {}}
                 req = {"opencode_kind": "permission", "opencode_id": oc_id,
-                       "tool_name": perm, "input": payload, "raised_at": time.time()}
+                       "opencode_session_id": target_sid,
+                       "tool_name": action, "input": payload, "raised_at": time.time()}
                 self.pending[request_id] = req
                 self.last_activity = time.time()
                 await self._raise_request(req, _request_event({
                     "type": "broker.permission_request", "session_id": self.id,
-                    "request_id": request_id, "tool_name": perm, "display_name": None,
+                    "request_id": request_id, "tool_name": action, "display_name": None,
                     "input": payload,
-                    "description": ", ".join(str(p) for p in patterns[:3]) or perm,
+                    "description": data.get("message") or ", ".join(str(r) for r in resources[:3]) or action,
                     "decision_reason": None, "decision_reason_type": None,
                     "permission_suggestions": None, "tool_use_id": None,
                     "provider": "opencode",
@@ -3574,14 +3685,18 @@ class OpenCodeSession(Session):
                 self.save()
             return
 
-        if kind == "question.asked":
-            oc_id = props.get("id")
-            sid = props.get("sessionID")
-            asked = questions_fmt.from_opencode(props)
-            if isinstance(oc_id, str) and asked and (not sid or self._oc._belongs_to_tree(sid)):
+        if kind == "form.created":
+            form = data.get("form") if isinstance(data.get("form"), dict) else data
+            oc_id = form.get("id")
+            sid = form.get("sessionID")
+            target_sid = sid if isinstance(sid, str) and sid else self.thread_id
+            asked = questions_fmt.from_opencode(form)
+            if isinstance(oc_id, str) and asked and target_sid and (not sid or self._oc._belongs_to_tree(sid)):
                 request_id = f"opencode-q-{oc_id}"
-                payload = {"questions": props.get("questions")}
+                payload = {"form": form}
                 req = {"opencode_kind": "question", "opencode_id": oc_id,
+                       "opencode_session_id": target_sid,
+                       "opencode_form": form,
                        "tool_name": "question", "input": payload,
                        "questions": asked, "raised_at": time.time()}
                 self.pending[request_id] = req
@@ -3589,7 +3704,7 @@ class OpenCodeSession(Session):
                 await self._raise_request(req, _request_event({
                     "type": "broker.permission_request", "session_id": self.id,
                     "request_id": request_id, "tool_name": "question", "display_name": None,
-                    "input": payload, "description": None,
+                    "input": payload, "description": form.get("title"),
                     "decision_reason": None, "decision_reason_type": None,
                     "permission_suggestions": None, "tool_use_id": None,
                     "provider": "opencode",
@@ -3597,8 +3712,8 @@ class OpenCodeSession(Session):
                 self.save()
             return
 
-        if kind in ("permission.replied", "question.replied", "question.rejected"):
-            oc_id = props.get("requestID") or props.get("id")
+        if kind in ("permission.replied", "form.replied", "form.cancelled"):
+            oc_id = data.get("requestID") or data.get("id")
             for req_id, req in list(self.pending.items()):
                 if req.get("opencode_id") == oc_id:
                     self.pending.pop(req_id, None)
@@ -3607,11 +3722,11 @@ class OpenCodeSession(Session):
                     self.save()
             return
 
-        if kind == "session.status" and props.get("sessionID") == self.thread_id:
-            terminal = opencode.is_terminal_retry(props.get("status"))
+        if kind == "session.retry.scheduled" and data.get("sessionID") == self.thread_id:
+            terminal = opencode.is_terminal_retry(data)
             if terminal and self._turn_active and not self._oc.done:
                 try:
-                    await self._http("POST", f"/session/{self.thread_id}/abort", timeout=5.0)
+                    await self._http("POST", f"/api/session/{self.thread_id}/interrupt", timeout=5.0)
                 except OSError:
                     pass
                 for event in self._oc.finish(error=terminal):
@@ -3643,6 +3758,7 @@ class OpenCodeSession(Session):
         allow = behavior == "allow"
         kind = req.get("opencode_kind")
         oc_id = req.get("opencode_id")
+        target_sid = req.get("opencode_session_id") or self.thread_id
         asked = _questions_of(req)
         checked = None
         if kind == "question" and asked is not None:
@@ -3652,18 +3768,23 @@ class OpenCodeSession(Session):
                 except questions_fmt.AnswerError as exc:
                     raise BrokerError(400, str(exc)) from None
                 self.pending.pop(request_id, None)
-                await self._request("POST", f"/question/{oc_id}/reply",
-                                    body=questions_fmt.to_opencode(asked, checked))
+                await self._request(
+                    "POST", f"/api/session/{target_sid}/form/{oc_id}/reply",
+                    body=questions_fmt.to_opencode(
+                        asked, checked, form=req.get("opencode_form")))
             else:
                 self.pending.pop(request_id, None)
-                await self._request("POST", f"/question/{oc_id}/reject", body={})
+                await self._request(
+                    "DELETE", f"/api/session/{target_sid}/form/{oc_id}")
         else:
             self.pending.pop(request_id, None)
-            reply = "always" if (allow and updated_permissions) else ("once" if allow else "reject")
-            body: dict = {"reply": reply}
+            decision = "always" if (allow and updated_permissions) else ("once" if allow else "reject")
+            body: dict = {"decision": decision}
             if not allow and message:
                 body["message"] = message
-            await self._request("POST", f"/permission/{oc_id}/reply", body=body)
+            await self._request(
+                "POST", f"/api/session/{target_sid}/permission/{oc_id}/reply",
+                body=body)
         self.last_activity = time.time()
         await self.emit(_resolved_event(
             self.id, request_id, resolved_as or behavior, req, message, checked))
@@ -3687,28 +3808,7 @@ class OpenCodeSession(Session):
             event["attachments"] = attachments
         try:
             await self.emit(event)
-
-            lines = [self._timed(text)] if text or self.tell_time else []
-            file_parts: list[dict] = []
-            if attachments:
-                lines.append("Attached to this message (files on disk):")
-                for item in attachments:
-                    lines.append(f"- {item['path']} ({item['type']}, "
-                                 f"{human_size(item['size'])})")
-                    if (item["type"] in cfg.INLINE_IMAGE_TYPES
-                            and item["size"] <= cfg.INLINE_IMAGE_MAX_BYTES):
-                        try:
-                            raw = await asyncio.to_thread(Path(item["path"]).read_bytes)
-                            b64 = base64.b64encode(raw).decode("ascii")
-                            file_parts.append({
-                                "type": "file",
-                                "mime": item["type"],
-                                "filename": item.get("name") or Path(item["path"]).name,
-                                "url": f"data:{item['type']};base64,{b64}",
-                            })
-                        except OSError:
-                            pass
-
+            prompt_text, files = await self._build_prompt_payload(text, attachments)
             self.last_activity = time.time()
             if self.title is None:
                 self.title = first_words(
@@ -3729,19 +3829,25 @@ class OpenCodeSession(Session):
             return event["seq"]
 
         chosen_model = f"{split[0]}/{split[1]}"
-        for ev in self._oc.reset_turn(model=chosen_model):
-            await Session._handle(self, ev)
-
-        body: dict = {
-            "parts": [{"type": "text", "text": "\n".join(lines)}, *file_parts],
-            "model": {"providerID": split[0], "modelID": split[1]},
-        }
+        variant = None
         if self.effort:
             supported = opencode.efforts_for(chosen_model)
             if not supported or self.effort in supported:
-                body["variant"] = self.effort
+                variant = self.effort
+        for ev in self._oc.reset_turn(model=chosen_model):
+            await Session._handle(self, ev)
+
+        mref = opencode.model_ref(chosen_model, variant=variant)
+        body: dict = {"text": prompt_text, "delivery": "steer"}
+        if files:
+            body["files"] = files
         try:
-            await self._request("POST", f"/session/{self.thread_id}/prompt_async", body=body)
+            if mref:
+                await self._request(
+                    "POST", f"/api/session/{self.thread_id}/model",
+                    body={"model": mref})
+            await self._request(
+                "POST", f"/api/session/{self.thread_id}/prompt", body=body)
         except BrokerError as exc:
             for ev in self._oc.finish(error=exc.message):
                 await Session._handle(self, ev)
@@ -3767,14 +3873,22 @@ class OpenCodeSession(Session):
         self._stop_reason = reason
         self._stopping_event = asyncio.Event()
         try:
-            if self.state == "running" and self._turn_active and self.thread_id:
-                try:
-                    await self._http("POST", f"/session/{self.thread_id}/abort", timeout=5.0)
-                    deadline = time.monotonic() + 5.0
-                    while self._turn_active and time.monotonic() < deadline:
-                        await asyncio.sleep(0.1)
-                except OSError:
-                    pass
+            if self.state == "running" and self.thread_id:
+                for child_sid in self._oc.background_child_sessions:
+                    try:
+                        await self._http(
+                            "POST", f"/api/session/{child_sid}/interrupt", timeout=3.0)
+                    except OSError:
+                        pass
+                if self._turn_active:
+                    try:
+                        await self._http(
+                            "POST", f"/api/session/{self.thread_id}/interrupt", timeout=5.0)
+                        deadline = time.monotonic() + 5.0
+                        while self._turn_active and time.monotonic() < deadline:
+                            await asyncio.sleep(0.1)
+                    except OSError:
+                        pass
             if self._sse_stop is not None:
                 self._sse_stop.set()
             if self._sse_conn is not None:

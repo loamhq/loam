@@ -46,20 +46,28 @@ def command(session, prompt, scratch):
     if session.provider == "opencode":
         split = opencode.split_model(model)
         oc_choice = ["--model", f"{split[0]}/{split[1]}"] if split else []
-        # OpenCode `run` subscribes to the event bus of `--dir` (or $PWD/cwd),
-        # while `--session <id> --fork` executes inside the source session's
-        # directory. Point `--dir` at the session workspace so the event bus
-        # matches the forked Instance and `session.status: idle` is delivered;
-        # disable project config so the summary does not boot the workspace's
-        # MCP servers, while keeping the persona's rendered instructions.
+        # Run standalone in the session workspace (no --dir in 2.x; cwd sets
+        # the location and PWD is popped). Disable project config and deny
+        # tools + MCP so the summary never boots workspace MCP servers, while
+        # keeping the persona's rendered instructions and archiving the fork.
         ws = getattr(session, "workspace", None)
         target = Path(ws) if (session.thread_id and ws and Path(ws).is_dir()) else scratch
-        argv = [opencode.OPENCODE, "run", "--pure", "--format", "json",
-                "--dir", str(target), *oc_choice]
+        argv = [opencode.OPENCODE, "run", "--standalone", "--format", "json",
+                "--archived", *oc_choice]
         if session.thread_id:
             argv.extend(["--session", session.thread_id, "--fork"])
         argv.append(prompt)
-        extra = {"permission": "deny"}
+        extra = {
+            "default_agent": opencode.PERSONA_AGENT,
+            "agents": {
+                opencode.PERSONA_AGENT: {
+                    "mode": "primary",
+                    "system": opencode.PERSONA_PROMPT,
+                },
+            },
+            "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+            "policies": [{"action": "mcp.use", "resource": "*", "effect": "deny"}],
+        }
         agent = getattr(session, "agent", None)
         if isinstance(agent, str) and agent and opencode.has_instructions(agent):
             extra["instructions"] = [str(opencode.instructions_path(agent))]

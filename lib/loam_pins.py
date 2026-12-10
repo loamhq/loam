@@ -82,18 +82,18 @@ PINS = {
         },
     },
     "opencode": {
-        "version": "1.19.6",
-        # From https://github.com/anomalyco/opencode/releases/tag/v1.19.6
+        "version": "2.5.1",
+        # From https://github.com/anomalyco/opencode/releases/tag/v2.5.1 (SHA256SUMS)
         "builds": {
             "linux-x64": {
                 "url": "https://github.com/anomalyco/opencode/releases/download/"
-                       "v1.19.6/opencode-linux-x64.tar.gz",
-                "sha256": "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057",
+                       "v2.5.1/opencode-linux-x64.tar.gz",
+                "sha256": "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def",
             },
             "linux-arm64": {
                 "url": "https://github.com/anomalyco/opencode/releases/download/"
-                       "v1.19.6/opencode-linux-arm64.tar.gz",
-                "sha256": "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac",
+                       "v2.5.1/opencode-linux-arm64.tar.gz",
+                "sha256": "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372",
             },
         },
     },

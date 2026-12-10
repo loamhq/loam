@@ -548,67 +548,64 @@ async def test_opencode() -> None:
 
     async def feed(sess, eng, tid, sse):
         sess.push_many(tr.reset_turn("fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro"))
-        # Out-of-order reasoning delta BEFORE part.updated must stay buffered then dropped!
-        r_early = tr.feed({"type": "message.part.delta", "properties": {
-            "sessionID": "ses_root", "messageID": "m1", "partID": "p_reason",
-            "field": "text", "delta": "SECRET_THOUGHT"}})
-        check("[opencode] unknown-type delta held before part.updated", r_early, [])
-        r_decl = tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_reason", "sessionID": "ses_root", "messageID": "m1",
-                     "type": "reasoning", "text": "SECRET_THOUGHT"}}})
-        check("[opencode] reasoning part discards buffered delta", r_decl, [])
-        # Synthetic and ignored text parts are never spoken.
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_syn", "sessionID": "ses_root", "messageID": "m1",
-                     "type": "text", "synthetic": True, "text": "SECRET_THOUGHT"}}}))
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_ign", "sessionID": "ses_root", "messageID": "m1",
-                     "type": "text", "ignored": True, "text": "SECRET_THOUGHT"}}}))
-        # Out-of-order REAL text delta BEFORE part.updated flushes once type="text" confirmed!
-        t_early = tr.feed({"type": "message.part.delta", "properties": {
-            "sessionID": "ses_root", "messageID": "m1", "partID": "p_t1",
-            "field": "text", "delta": LONG_NOTE_1[:50]}})
-        check("[opencode] text delta buffered until type confirmed", t_early, [])
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_t1", "sessionID": "ses_root", "messageID": "m1",
-                     "type": "text", "text": ""}}}))
-        sess.push_many(tr.feed({"type": "message.part.delta", "properties": {
-            "sessionID": "ses_root", "messageID": "m1", "partID": "p_t1",
-            "field": "text", "delta": LONG_NOTE_1[50:]}}))
+        # Reasoning events are completely isolated from session.text.* in OpenCode 2.x.
+        r_start = tr.feed({"type": "session.reasoning.started", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0}})
+        r_delta = tr.feed({"type": "session.reasoning.delta", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0,
+            "delta": "SECRET_THOUGHT"}})
+        r_end = tr.feed({"type": "session.reasoning.ended", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0,
+            "text": "SECRET_THOUGHT"}})
+        check("[opencode] reasoning events never emit root deltas or text",
+              r_start + r_delta + r_end, [])
+        # Synthetic events are never spoken.
+        sess.push_many(tr.feed({"type": "session.synthetic", "data": {
+            "sessionID": "ses_root", "text": "SECRET_THOUGHT"}}))
+        # First intermediary text streams via session.text.started + delta!
+        sess.push_many(tr.feed({"type": "session.text.started", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0}}))
+        sess.push_many(tr.feed({"type": "session.text.delta", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0,
+            "delta": LONG_NOTE_1[:50]}}))
+        sess.push_many(tr.feed({"type": "session.text.delta", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0,
+            "delta": LONG_NOTE_1[50:]}}))
         evs = await drain_queue(sse)
-        check("[opencode] buffered + live text deltas deliver full >160-char note",
+        check("[opencode] live text deltas deliver full >160-char note",
               [e["draft"] for e in evs if e.get("type") == "message.delta"][-1], LONG_NOTE_1)
-        # Tool call flushes p_t1 and emits tool_use.
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_tool1", "sessionID": "ses_root", "messageID": "m1",
-                     "type": "tool", "callID": "call1", "tool": "read",
-                     "state": {"status": "running", "input": {"filePath": "/w/a.md"}}}}}))
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_tool1", "sessionID": "ses_root", "messageID": "m1",
-                     "type": "tool", "callID": "call1", "tool": "read",
-                     "state": {"status": "completed", "input": {"filePath": "/w/a.md"}, "output": "ok"}}}}))
+        # Tool call flushes m1:0 and emits tool_use.
+        sess.push_many(tr.feed({"type": "session.tool.input.started", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "id": "call1", "name": "read"}}))
+        sess.push_many(tr.feed({"type": "session.tool.called", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "id": "call1",
+            "input": {"filePath": "/w/a.md"}, "executed": False}}))
+        sess.push_many(tr.feed({"type": "session.tool.success", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m1", "id": "call1",
+            "content": [{"type": "text", "text": "ok"}], "metadata": {}, "executed": True}}))
         await drain_queue(sse)
-        # Second intermediary text part sent via message.part.updated + step-finish.
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_t2", "sessionID": "ses_root", "messageID": "m2",
-                     "type": "text", "text": LONG_NOTE_2, "time": {"start": 1, "end": 2}}}}))
+        # Second intermediary text part sent via session.text.ended + session.step.ended.
+        sess.push_many(tr.feed({"type": "session.text.ended", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m2", "ordinal": 0,
+            "text": LONG_NOTE_2}}))
         evs2 = await drain_queue(sse)
-        check("[opencode] part.updated text streams live mid-turn",
+        check("[opencode] session.text.ended streams live mid-turn",
               [e["draft"] for e in evs2 if e.get("type") == "message.delta"][-1], LONG_NOTE_2)
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_sf1", "sessionID": "ses_root", "messageID": "m2",
-                     "type": "step-finish", "cost": 0.0,
-                     "tokens": {"input": 100, "output": 40, "cache": {"read": 0, "write": 0}}}}}))
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_tool2", "sessionID": "ses_root", "messageID": "m2",
-                     "type": "tool", "callID": "call2", "tool": "bash",
-                     "state": {"status": "running", "input": {"command": "ls"}}}}}))
+        sess.push_many(tr.feed({"type": "session.step.ended", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m2", "finish": "tool-calls",
+            "cost": 0.0,
+            "tokens": {"input": 100, "output": 40, "reasoning": 0, "cache": {"read": 0, "write": 0}}}}))
+        sess.push_many(tr.feed({"type": "session.tool.input.started", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m2", "id": "call2", "name": "shell"}}))
+        sess.push_many(tr.feed({"type": "session.tool.called", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m2", "id": "call2",
+            "input": {"command": "ls"}, "executed": False}}))
         await drain_queue(sse)
-        # Final answer + session.idle.
-        sess.push_many(tr.feed({"type": "message.part.updated", "properties": {
-            "part": {"id": "p_t3", "sessionID": "ses_root", "messageID": "m3",
-                     "type": "text", "text": FINAL_TEXT, "time": {"start": 3, "end": 4}}}}))
-        sess.push_many(tr.feed({"type": "session.idle", "properties": {"sessionID": "ses_root"}}))
+        # Final answer + session.execution.succeeded.
+        sess.push_many(tr.feed({"type": "session.text.ended", "data": {
+            "sessionID": "ses_root", "assistantMessageID": "m3", "ordinal": 0,
+            "text": FINAL_TEXT}}))
+        sess.push_many(tr.feed({"type": "session.execution.succeeded", "data": {"sessionID": "ses_root"}}))
 
     await run_provider_e2e("opencode", "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro", feed)
 

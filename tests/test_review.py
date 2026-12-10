@@ -450,10 +450,10 @@ def on_opencode(rv, tmp: Path, check) -> None:
               and files_env["LOAM_FILES_EXCLUDE"] == str(rv.VAULT / "15_CONVERSATIONS"),
               "OpenCode reviewer receives scoped files (memory/outbox, excluding 15_CONVERSATIONS) and history MCP")
         overlay = rv.opencode_job.reviewer_overlay(kwargs["instructions_file"], servers, kwargs["agent"])
-        check(overlay["permission"]["*"] == "deny"
-              and overlay["permission"]["files_*"] == "allow"
-              and overlay["permission"]["history_*"] == "allow"
-              and overlay["agent"]["loam-reviewer"]["permission"] == overlay["permission"],
+        check(overlay["permissions"][0] == {"action": "*", "resource": "*", "effect": "deny"}
+              and {"action": "files_*", "resource": "*", "effect": "allow"} in overlay["permissions"]
+              and {"action": "history_*", "resource": "*", "effect": "allow"} in overlay["permissions"]
+              and overlay["agents"]["loam-reviewer"]["permissions"] == overlay["permissions"],
               "OpenCode reviewer overlay denies all tools by default and allows only MCP prefixes")
         outbox = kwargs["job_dir"] / "outbox" / "alpha"
         outbox.mkdir(parents=True, exist_ok=True)
@@ -462,10 +462,10 @@ def on_opencode(rv, tmp: Path, check) -> None:
         result = rv.opencode_job.Run(model=kwargs["model"])
         result.session_id = "ses_review_fixture"
         result.turns = 1
-        result.read_event({"type": "message.part.updated", "properties": {
-            "part": {"id": "p1", "sessionID": "ses_review_fixture", "type": "step-finish",
-                     "tokens": {"input": 120, "output": 30, "reasoning": 5, "cache": {"read": 40}},
-                     "cost": 0.0012}}})
+        result.read_event({"type": "session.step.ended", "data": {
+            "sessionID": "ses_review_fixture", "assistantMessageID": "m1", "finish": "stop",
+            "tokens": {"input": 120, "output": 30, "reasoning": 5, "cache": {"read": 40, "write": 0}},
+            "cost": 0.0012}})
         result.seen_idle = True
         result.finalize()
         return 0, result, False

@@ -51,7 +51,7 @@ for d in (HOME, VAULT, WORKSPACES, PLUGINS, STATE / "broker", BIN_DIR):
 
 # Fake opencode binary so shutil.which / os.access sees it as installed.
 FAKE_OC = BIN_DIR / "opencode"
-FAKE_OC.write_text("#!/bin/sh\necho '1.19.6'\n", encoding="utf-8")
+FAKE_OC.write_text("#!/bin/sh\necho 'opencode v2.5.1'\n", encoding="utf-8")
 FAKE_OC.chmod(0o755)
 
 CFG_TOML = TMP / "loam.toml"
@@ -338,69 +338,102 @@ check("foreign provider API keys stripped from OpenCode env",
 check("connected Fireworks and OpenCode Go keys injected",
       (clean_env.get("FIREWORKS_API_KEY"), clean_env.get("OPENCODE_API_KEY")),
       ("fw_good_key_1234", "oc_go_good_5678"))
-check("auto-update, raw CLAUDE.md, .claude/skills, and default plugins disabled",
+check("auto-update, raw CLAUDE.md, .claude/skills, and filewatcher disabled",
       (clean_env.get("OPENCODE_DISABLE_AUTOUPDATE"),
        clean_env.get("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"),
        clean_env.get("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"),
-       clean_env.get("OPENCODE_DISABLE_DEFAULT_PLUGINS")),
+       clean_env.get("OPENCODE_DISABLE_FILEWATCHER")),
       ("1", "1", "1", "1"))
 inline_cfg = json.loads(clean_env["OPENCODE_CONFIG_CONTENT"])
-check("OPENCODE_CONFIG_CONTENT enables only connected backends",
-      sorted(inline_cfg["enabled_providers"]), ["fireworks-ai", "opencode-go"])
+allowed_provs = sorted(
+    r["resource"] for r in inline_cfg["policies"]
+    if r.get("action") == "provider.use" and r.get("effect") == "allow"
+)
+check("OPENCODE_CONFIG_CONTENT enables only connected backends via policies",
+      (allowed_provs,
+       inline_cfg.get("automations"),
+       inline_cfg.get("update"),
+       {"action": "plugin.use", "resource": "*", "effect": "deny"} in inline_cfg["policies"],
+       {"action": "tool.use", "resource": "generate_image:*", "effect": "deny"} in inline_cfg["policies"]),
+      (["fireworks-ai", "opencode-go"], False, "disable", True, True))
 
 
-# -- 4. Translator: streaming, reasoning filter, subagent isolation, spend ----
+# -- 4. Translator: V2 streaming, reasoning filter, subagents, bg tasks, spend -
 
 tr = oc.Translator("loam-sess-1", "ses_root")
 evs = tr.reset_turn(model="fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro")
 check("reset_turn emits system/init for opencode",
       (evs[0]["type"], evs[0]["subtype"], evs[0]["provider"]), ("system", "init", "opencode"))
 
-# Reasoning part deltas MUST NOT leak into stream_event or assistant reply!
-assert tr.feed({"type": "message.updated", "properties": {"info": {"id": "m1", "sessionID": "ses_root", "role": "assistant"}}}) == []
-assert tr.feed({"type": "message.part.updated", "properties": {"part": {"id": "p_reason", "sessionID": "ses_root", "messageID": "m1", "type": "reasoning", "text": ""}}}) == []
-reason_out = tr.feed({"type": "message.part.delta", "properties": {"sessionID": "ses_root", "messageID": "m1", "partID": "p_reason", "field": "text", "delta": "SECRET_CHAIN_OF_THOUGHT"}})
+# Reasoning events are completely separate from session.text.* and ignored!
+assert tr.feed({"type": "session.reasoning.started", "data": {"sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0}}) == []
+reason_out = tr.feed({"type": "session.reasoning.delta", "data": {"sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0, "delta": "SECRET_CHAIN_OF_THOUGHT"}})
 check("reasoning deltas strictly filtered out", reason_out, [])
 
 # Tool call spawning a child subagent session: subagent text MUST NOT leak to root!
-task_out = tr.feed({"type": "message.part.updated", "properties": {"part": {
-    "id": "p_task", "sessionID": "ses_root", "messageID": "m1", "type": "tool",
-    "tool": "task", "callID": "call_sub_1",
-    "state": {"status": "running", "input": {"prompt": "check"}, "metadata": {"sessionId": "ses_child"}},
-}}})
-check("task tool mapped to Agent tool_use",
+assert tr.feed({"type": "session.tool.input.started", "data": {"sessionID": "ses_root", "assistantMessageID": "m1", "id": "call_sub_1", "name": "subagent"}}) == []
+task_out = tr.feed({"type": "session.tool.called", "data": {
+    "sessionID": "ses_root", "assistantMessageID": "m1", "id": "call_sub_1",
+    "input": {"prompt": "check"}, "executed": False,
+}})
+check("subagent tool mapped to Agent tool_use",
       task_out[0]["message"]["content"][0]["name"], "Agent")
-tr.feed({"type": "session.created", "properties": {"info": {"id": "ses_child", "parentID": "ses_root"}}})
-tr.feed({"type": "message.updated", "properties": {"info": {"id": "m_sub", "sessionID": "ses_child", "role": "assistant"}}})
-tr.feed({"type": "message.part.updated", "properties": {"part": {"id": "p_sub_txt", "sessionID": "ses_child", "messageID": "m_sub", "type": "text", "text": ""}}})
-sub_delta = tr.feed({"type": "message.part.delta", "properties": {"sessionID": "ses_child", "messageID": "m_sub", "partID": "p_sub_txt", "field": "text", "delta": "SUBAGENT_PRIVATE"}})
+tr.feed({"type": "session.tool.progress", "data": {
+    "sessionID": "ses_root", "assistantMessageID": "m1", "id": "call_sub_1",
+    "metadata": {"sessionID": "ses_child"},
+}})
+tr.feed({"type": "session.created", "data": {"sessionID": "ses_child", "parentID": "ses_root"}})
+bg_start = tr.feed({"type": "experimental.job.updated", "data": {"info": {
+    "kind": "subagent", "id": "job_sub_1", "sessionID": "ses_root",
+    "childSessionID": "ses_child", "status": "running", "description": "Check repo",
+}}})
+check("running subagent job emits background_tasks_changed",
+      (bg_start[0]["type"], bg_start[0]["subtype"], bg_start[0]["tasks"][0]["task_id"]),
+      ("system", "background_tasks_changed", "job_sub_1"))
+sub_delta = tr.feed({"type": "session.text.delta", "data": {"sessionID": "ses_child", "assistantMessageID": "m_sub", "ordinal": 0, "delta": "SUBAGENT_PRIVATE"}})
 check("subagent deltas never streamed to root", sub_delta, [])
-sub_done = tr.feed({"type": "message.part.updated", "properties": {"part": {"id": "p_sub_txt", "sessionID": "ses_child", "messageID": "m_sub", "type": "text", "text": "SUBAGENT_PRIVATE", "time": {"start": 1, "end": 2}}}})
+sub_done = tr.feed({"type": "session.text.ended", "data": {"sessionID": "ses_child", "assistantMessageID": "m_sub", "ordinal": 0, "text": "SUBAGENT_PRIVATE"}})
 check("subagent final text nested under parent_tool_use_id",
       sub_done[0]["parent_tool_use_id"], "call_sub_1")
 
-# Root assistant text streams token-by-token and closes on step-finish with accurate token usage!
-tr.feed({"type": "message.part.updated", "properties": {"part": {"id": "p_txt", "sessionID": "ses_root", "messageID": "m1", "type": "text", "text": ""}}})
-d1 = tr.feed({"type": "message.part.delta", "properties": {"sessionID": "ses_root", "messageID": "m1", "partID": "p_txt", "field": "text", "delta": "Hello "}})
-d2 = tr.feed({"type": "message.part.delta", "properties": {"sessionID": "ses_root", "messageID": "m1", "partID": "p_txt", "field": "text", "delta": "world!"}})
+# Root assistant text streams token-by-token and closes on session.step.ended with accurate usage!
+tr.feed({"type": "session.text.started", "data": {"sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0}})
+d1 = tr.feed({"type": "session.text.delta", "data": {"sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0, "delta": "Hello "}})
+d2 = tr.feed({"type": "session.text.delta", "data": {"sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0, "delta": "world!"}})
 check("root text streams content_block_delta",
       (d1[-1]["event"]["delta"]["text"], d2[0]["event"]["delta"]["text"]), ("Hello ", "world!"))
-tr.feed({"type": "message.part.updated", "properties": {"part": {"id": "p_txt", "sessionID": "ses_root", "messageID": "m1", "type": "text", "text": "Hello world!", "time": {"start": 1, "end": 2}}}})
-step_evs = tr.feed({"type": "message.part.updated", "properties": {"part": {
-    "id": "p_step", "sessionID": "ses_root", "messageID": "m1", "type": "step-finish",
-    "cost": 0, "tokens": {"input": 1000, "output": 500, "cache": {"read": 2000, "write": 0}},
-}}})
+tr.feed({"type": "session.text.ended", "data": {"sessionID": "ses_root", "assistantMessageID": "m1", "ordinal": 0, "text": "Hello world!"}})
+step_evs = tr.feed({"type": "session.step.ended", "data": {
+    "sessionID": "ses_root", "assistantMessageID": "m1", "finish": "stop",
+    "cost": 0, "tokens": {"input": 1000, "output": 500, "reasoning": 0, "cache": {"read": 2000, "write": 0}},
+}})
 asst = next(e for e in step_evs if e["type"] == "assistant")
-check("step-finish closes root text with accurate step usage",
+check("session.step.ended closes root text with accurate step usage",
       (asst["parent_tool_use_id"], asst["message"]["content"][0]["text"],
        asst["message"]["usage"]["input_tokens"], asst["message"]["usage"]["cache_read_input_tokens"]),
       (None, "Hello world!", 1000, 2000))
-fin = tr.feed({"type": "session.status", "properties": {"sessionID": "ses_root", "status": {"type": "idle"}}})
+fin = tr.feed({"type": "session.execution.succeeded", "data": {"sessionID": "ses_root"}})
 res = fin[-1]
-check("session.status idle finishes turn with estimated Fireworks USD cost and contextWindow",
+check("session.execution.succeeded finishes turn with estimated Fireworks USD cost and contextWindow",
       (res["type"], res["subtype"], res["result"], res["total_cost_usd"] > 0,
        res["modelUsage"]["fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro"]["contextWindow"]),
       ("result", "success", "Hello world!", True, 262144))
+
+# Background subagent completion clears background_tasks, notifies, and root auto-opens follow-up turn!
+bg_end = tr.feed({"type": "experimental.job.updated", "data": {"info": {
+    "kind": "subagent", "id": "job_sub_1", "sessionID": "ses_root",
+    "childSessionID": "ses_child", "status": "completed", "description": "Check repo",
+}}})
+check("completed subagent emits empty background_tasks_changed + task_notification",
+      ([e["subtype"] for e in bg_end], bg_end[0]["tasks"], bg_end[1]["task_id"]),
+      (["background_tasks_changed", "task_notification"], [], "job_sub_1"))
+wake_init = tr.feed({"type": "session.execution.started", "data": {"sessionID": "ses_root"}})
+check("parent follow-up execution auto-opens a fresh turn",
+      (wake_init[0]["type"], wake_init[0]["subtype"], tr.done), ("system", "init", False))
+tr.feed({"type": "session.text.ended", "data": {"sessionID": "ses_root", "assistantMessageID": "m2", "ordinal": 0, "text": "Subagent done."}})
+wake_fin = tr.feed({"type": "session.execution.succeeded", "data": {"sessionID": "ses_root"}})
+check("follow-up turn finishes cleanly with result",
+      (wake_fin[-1]["type"], wake_fin[-1]["result"], tr.done), ("result", "Subagent done.", True))
 
 # Honest Fireworks spend ledger (no invented quota bar when Go is disconnected).
 oc.record_spend("fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro", res["total_cost_usd"], res["usage"], session_id="s1")
@@ -430,14 +463,43 @@ finally:
     pdef.available = orig_avail
 
 
-# -- 6. OpenCode question card translation ------------------------------------
+# -- 6. OpenCode 2.x form card translation ------------------------------------
 
-asked = qfmt.from_opencode({"questions": [
-    {"header": "Scope", "question": "Which branch?", "options": [{"label": "main"}, {"label": "dev"}], "multiple": False, "custom": True}
-]})
-check("from_opencode parses QuestionRequest", asked[0]["question"], "Which branch?")
-checked = qfmt.check(asked, {"0": ["dev"]})
-check("to_opencode formats ordered answers array", qfmt.to_opencode(asked, checked), {"answers": [["dev"]]})
+v2_form = {
+    "id": "frm_1",
+    "sessionID": "ses_root",
+    "title": "Pick scope",
+    "fields": [
+        {
+            "key": "branch",
+            "type": "string",
+            "title": "Which branch?",
+            "options": [
+                {"value": "main", "label": "Main branch"},
+                {"value": "dev", "label": "Dev branch"},
+            ],
+            "required": True,
+        },
+        {
+            "key": "tags",
+            "type": "multiselect",
+            "title": "Tags",
+            "options": [
+                {"value": "a", "label": "Alpha"},
+                {"value": "b", "label": "Beta"},
+            ],
+            "required": False,
+        },
+    ],
+}
+asked = qfmt.from_opencode(v2_form)
+check("from_opencode parses V2 Form.Info fields",
+      (asked[0]["id"], asked[0]["question"], asked[1]["multi"]),
+      ("branch", "Which branch?", True))
+checked = qfmt.check(asked, {"branch": ["Dev branch"], "tags": ["Alpha", "Beta"]})
+check("to_opencode formats V2 Form.Reply answer object using option values",
+      qfmt.to_opencode(asked, checked, form=v2_form),
+      {"answer": {"branch": "dev", "tags": ["a", "b"]}})
 
 
 # -- 7. Broker backend routes (PUT/DELETE /v1/providers/opencode/backends/opencode-go) --
@@ -551,19 +613,25 @@ check(".opencode/opencode.json points at rendered instructions (never AGENTS.md)
        and oc.instructions_path("iris").is_file()
        and "You are Iris." in oc.instructions_path("iris").read_text(encoding="utf-8")),
       True)
-check(".opencode/opencode.json sets custom neutral persona agent prompt",
+check(".opencode/opencode.json sets V2 neutral persona agent, automations off, direct MCPs, and denied built-in media/browser",
       (oc_cfg.get("default_agent") == oc.PERSONA_AGENT
-       and oc_cfg.get("agent", {}).get(oc.PERSONA_AGENT, {}).get("mode") == "primary"
-       and oc_cfg.get("agent", {}).get(oc.PERSONA_AGENT, {}).get("prompt") == oc.PERSONA_PROMPT),
+       and oc_cfg.get("automations") is False
+       and oc_cfg.get("update") == "disable"
+       and oc_cfg.get("agents", {}).get(oc.PERSONA_AGENT, {}).get("mode") == "primary"
+       and oc_cfg.get("agents", {}).get(oc.PERSONA_AGENT, {}).get("system") == oc.PERSONA_PROMPT
+       and isinstance(oc_cfg.get("mcp", {}).get("servers"), dict)
+       and all(s.get("codemode") is False and s.get("protocol") == "legacy"
+               for s in oc_cfg["mcp"]["servers"].values())
+       and {"action": "generate_image", "resource": "*", "effect": "deny"} in oc_cfg.get("permissions", [])),
       True)
 
 oc_pin = pins.OpenCode()
 check("loam_pins.OpenCode pin & version_of work cleanly",
       (oc_pin.name, oc_pin.pin, oc_pin.version_of(FAKE_OC)),
-      ("opencode", "1.19.6", "1.19.6"))
+      ("opencode", "2.5.1", "2.5.1"))
 
 
-# -- 9. Wake adapter against mock HTTP+SSE OpenCode server --------------------
+# -- 9. Wake adapter against mock V2 HTTP+SSE OpenCode server -----------------
 
 class MockOpenCodeWakeServer:
     def __init__(self, events_to_send):
@@ -574,13 +642,15 @@ class MockOpenCodeWakeServer:
 
     def request(self, method, path, body=None, timeout=90.0):
         self.requests.append((method, path, body))
-        if method == "POST" and path == "/session":
+        if method == "POST" and path == "/api/session":
             return {"id": "ses_wake_1"}
         return {}
 
     def http(self, method, path, body=None, timeout=10.0):
         self.requests.append((method, path, body))
-        return 200, {}
+        if path.startswith("/api/experimental/job") or path.endswith("/inbox"):
+            return 200, {"data": []}
+        return 200, {"data": {}}
 
     def next_event(self, timeout=2.0):
         if self._idx < len(self.events):
@@ -591,39 +661,40 @@ class MockOpenCodeWakeServer:
 
 
 wake_events = [
-    {"type": "session.status", "properties": {"sessionID": "ses_wake_1", "status": {"type": "busy"}}},
-    {"type": "permission.asked", "properties": {"id": "per_1", "sessionID": "ses_wake_1", "permission": "bash"}},
-    {"type": "question.asked", "properties": {"id": "que_1", "sessionID": "ses_wake_1", "questions": []}},
-    {"type": "session.created", "properties": {"info": {"id": "ses_sub_1", "parentID": "ses_wake_1"}}},
-    {"type": "message.updated", "properties": {"info": {"id": "m_sub", "sessionID": "ses_sub_1", "role": "assistant"}}},
-    {"type": "message.part.updated", "properties": {"part": {"id": "p_sub", "sessionID": "ses_sub_1", "messageID": "m_sub", "type": "text", "text": "SUBAGENT_SHOULD_NOT_BE_REPLY"}}},
-    {"type": "message.updated", "properties": {"info": {"id": "m_root", "sessionID": "ses_wake_1", "role": "assistant", "providerID": "opencode-go", "modelID": "glm-5.3"}}},
-    {"type": "message.part.updated", "properties": {"part": {"id": "p_root", "sessionID": "ses_wake_1", "messageID": "m_root", "type": "text", "text": "Wake done cleanly."}}},
-    {"type": "message.part.updated", "properties": {"part": {"id": "p_step", "sessionID": "ses_wake_1", "messageID": "m_root", "type": "step-finish", "cost": 0, "tokens": {"input": 400, "output": 50, "cache": {"read": 100, "write": 0}}}}},
-    {"type": "session.status", "properties": {"sessionID": "ses_wake_1", "status": {"type": "idle"}}},
+    {"type": "session.execution.started", "data": {"sessionID": "ses_wake_1"}},
+    {"type": "permission.asked", "data": {"id": "per_1", "sessionID": "ses_wake_1", "action": "shell", "resources": ["ls"]}},
+    {"type": "form.created", "data": {"form": {"id": "frm_1", "sessionID": "ses_wake_1", "fields": []}}},
+    {"type": "session.created", "data": {"sessionID": "ses_sub_1", "parentID": "ses_wake_1"}},
+    {"type": "session.text.ended", "data": {"sessionID": "ses_sub_1", "assistantMessageID": "m_sub", "ordinal": 0, "text": "SUBAGENT_SHOULD_NOT_BE_REPLY"}},
+    {"type": "session.step.started", "data": {"sessionID": "ses_wake_1", "assistantMessageID": "m_root", "model": {"providerID": "opencode-go", "id": "glm-5.3"}}},
+    {"type": "session.text.ended", "data": {"sessionID": "ses_wake_1", "assistantMessageID": "m_root", "ordinal": 0, "text": "Wake done cleanly."}},
+    {"type": "session.step.ended", "data": {"sessionID": "ses_wake_1", "assistantMessageID": "m_root", "finish": "stop", "cost": 0, "tokens": {"input": 400, "output": 50, "reasoning": 0, "cache": {"read": 100, "write": 0}}}},
+    {"type": "session.execution.succeeded", "data": {"sessionID": "ses_wake_1"}},
 ]
 mock_srv = MockOpenCodeWakeServer(wake_events)
 out = oc_wake.drive(mock_srv, "ses_wake_1", "Reflect.", model="opencode-go/glm-5.3")
 check("wake drive succeeds with root reply (subagent text excluded)",
       (out.ok, out.reply, out.subagents, out.model),
       (True, "Wake done cleanly.", 1, "opencode-go/glm-5.3"))
-check("wake drive auto-approves permission and rejects question unattended",
-      (any(p == "/permission/per_1/reply" and b == {"reply": "once"} for _, p, b in mock_srv.requests),
-       any(p == "/question/que_1/reject" for _, p, _ in mock_srv.requests)),
+check("wake drive auto-approves permission and cancels form unattended",
+      (any(p == "/api/session/ses_wake_1/permission/per_1/reply" and b == {"decision": "once"} for _, p, b in mock_srv.requests),
+       any(m == "DELETE" and p == "/api/session/ses_wake_1/form/frm_1" for m, p, _ in mock_srv.requests)),
       (True, True))
 
-# Non-transient retry (e.g., quota / usage exceeded) aborts immediately instead of spinning.
+# Non-transient retry (e.g., provider.go-access / quota) interrupts immediately instead of spinning.
 retry_events = [
-    {"type": "session.status", "properties": {"sessionID": "ses_retry_1", "status": {"type": "busy"}}},
-    {"type": "session.status", "properties": {"sessionID": "ses_retry_1", "status": {
-        "type": "retry", "attempt": 1, "message": "Free usage exceeded, subscribe to Go"}}},
+    {"type": "session.execution.started", "data": {"sessionID": "ses_retry_1"}},
+    {"type": "session.retry.scheduled", "data": {
+        "sessionID": "ses_retry_1", "assistantMessageID": "m_r1", "attempt": 1, "at": 1000,
+        "error": {"type": "provider.go-access", "message": "OpenCode Go subscription required", "status": 403},
+    }},
 ]
 retry_srv = MockOpenCodeWakeServer(retry_events)
-retry_out = oc_wake.drive(retry_srv, "ses_retry_1", "Hi", model="opencode/deepseek-v4.1-flash-free")
-check("wake drive aborts immediately on non-transient quota/auth retry",
-      (retry_out.ok, "Free usage exceeded" in (retry_out.error or ""),
+retry_out = oc_wake.drive(retry_srv, "ses_retry_1", "Hi", model="opencode-go/glm-5.3")
+check("wake drive interrupts immediately on provider.go-access / non-transient retry",
+      (retry_out.ok, "subscription required" in (retry_out.error or "").lower(),
        oc_wake.account_refusal(retry_out) is not None,
-       any(p == "/session/ses_retry_1/abort" for _, p, _ in retry_srv.requests)),
+       any(p == "/api/session/ses_retry_1/interrupt" for _, p, _ in retry_srv.requests)),
       (False, True, True, True))
 
 srv.shutdown()

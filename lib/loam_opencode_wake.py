@@ -58,17 +58,8 @@ ACCOUNT_WORDS = (
     "authentication", "not logged in", "log in", "login",
     "entitlement", "subscription", "subscribe", "usage exceeded",
     "insufficient_quota", "quota", "usage limit", "rate limit",
-    "billing", "credit balance",
+    "billing", "credit balance", "go-access",
 )
-
-# Built-in tools to disable during the tool-less identity preflight.
-_PROBE_DISABLED_TOOLS = {
-    "bash": False, "read": False, "edit": False, "write": False,
-    "glob": False, "grep": False, "list": False, "task": False,
-    "webfetch": False, "websearch": False, "skill": False,
-    "todowrite": False, "todoread": False, "question": False,
-    "lsp": False, "patch": False, "multiedit": False,
-}
 
 
 class OpenCodeWakeError(Exception):
@@ -109,31 +100,6 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _disabled_mcp_overlay(workspace: Path) -> dict[str, dict]:
-    """Disable every MCP server declared in ``.opencode/opencode.json`` so the
-    identity probe never spawns MCP subprocesses."""
-    cfg_path = workspace / opencode.CONFIG_FILE
-    try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    mcp = data.get("mcp")
-    if not isinstance(mcp, dict):
-        return {}
-    out: dict[str, dict] = {}
-    for name in mcp:
-        if name in ("timeout", "servers"):
-            continue
-        if isinstance(name, str) and name:
-            out[name] = {"enabled": False}
-    servers = mcp.get("servers")
-    if isinstance(servers, dict):
-        for name in servers:
-            if isinstance(name, str) and name:
-                out[name] = {"enabled": False}
-    return out
-
-
 @dataclass
 class Outcome:
     """What one run on OpenCode came to."""
@@ -156,26 +122,25 @@ class Outcome:
 
 
 class OpenCodeServer:
-    """One ``opencode serve`` in the persona's workspace, with HTTP JSON calls
-    and a background SSE reader putting events onto ``self.inbox``."""
+    """One OpenCode 2.x ``opencode serve`` in the persona's workspace, with
+    HTTP JSON calls and a background SSE reader putting events onto
+    ``self.inbox``."""
 
     def __init__(self, workspace: Path, env: dict, *,
                  port: int | None = None, password: str | None = None,
                  argv: list[str] | None = None,
-                 temp_files: list[Path] | None = None):
+                 temp_files: list[Path] | None = None,
+                 expected_agent: str | None = opencode.PERSONA_AGENT,
+                 wait_mcp: bool = True):
         self.workspace = workspace
         self.port = port or _free_port()
         self.password = password or secrets.token_urlsafe(24)
         self._temp_files = list(temp_files or [])
-        token = base64.b64encode(f"opencode:{self.password}".encode("utf-8")).decode("ascii")
-        self._auth = f"Basic {token}"
-        run_env = {**env, "OPENCODE_SERVER_PASSWORD": self.password}
-        cmd = argv or [
-            opencode.OPENCODE, "serve",
-            "--hostname", "127.0.0.1",
-            "--port", str(self.port),
-            "--pure",
-        ]
+        self._expected_agent = expected_agent
+        self._wait_mcp = wait_mcp
+        self._auth = opencode.basic_auth_header(self.password)
+        run_env = {**env, "OPENCODE_PASSWORD": self.password}
+        cmd = argv or opencode.serve_argv(self.port)
         try:
             self.proc = subprocess.Popen(
                 cmd,
@@ -224,21 +189,27 @@ class OpenCodeServer:
                     + (f": {detail}" if detail else "")
                 )
             try:
-                status, _ = self.http("GET", "/global/health", timeout=2.0)
+                status, _ = self.http("GET", "/api/info", timeout=2.0)
                 if status == 200:
+                    opencode.wait_location_ready_sync(
+                        self.http,
+                        expected_agent=self._expected_agent,
+                        wait_mcp=self._wait_mcp,
+                        timeout=15.0,
+                    )
                     return
             except OSError:
                 pass
             time.sleep(0.1)
         raise OpenCodeWakeError(
-            f"opencode serve did not answer /global/health within {STARTUP_TIMEOUT_S:.0f}s"
+            f"opencode serve did not answer /api/info within {STARTUP_TIMEOUT_S:.0f}s"
         )
 
     def _start_sse(self) -> None:
         self._sse_thread = threading.Thread(target=self._read_sse, daemon=True)
         self._sse_thread.start()
         if not self._sse_ready.wait(timeout=10.0):
-            raise OpenCodeWakeError("opencode serve did not open /event stream")
+            raise OpenCodeWakeError("opencode serve did not open /api/event stream")
 
     def _read_sse(self) -> None:
         conn = None
@@ -248,9 +219,9 @@ class OpenCodeServer:
             headers = {
                 "Authorization": self._auth,
                 "Accept": "text/event-stream",
+                "x-opencode-directory": opencode.directory_header(self.workspace),
             }
-            path = "/event?directory=" + urllib.parse.quote(str(self.workspace), safe="")
-            conn.request("GET", path, headers=headers)
+            conn.request("GET", "/api/event", headers=headers)
             resp = conn.getresponse()
             if resp.status != 200:
                 self.inbox.put(None)
@@ -290,16 +261,18 @@ class OpenCodeServer:
 
     def http(self, method: str, path: str, body: dict | None = None,
              timeout: float = REQUEST_TIMEOUT_S) -> tuple[int, object]:
-        sep = "&" if "?" in path else "?"
-        full = f"{path}{sep}directory={urllib.parse.quote(str(self.workspace), safe='')}"
-        headers = {"Authorization": self._auth, "Accept": "application/json"}
+        headers = {
+            "Authorization": self._auth,
+            "Accept": "application/json",
+            "x-opencode-directory": opencode.directory_header(self.workspace),
+        }
         encoded = None
         if body is not None:
             encoded = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         try:
-            conn.request(method, full, body=encoded, headers=headers)
+            conn.request(method, path, body=encoded, headers=headers)
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", errors="replace")
             status = resp.status
@@ -324,7 +297,7 @@ class OpenCodeServer:
                 f"opencode {method} {path}: {msg}",
                 refused=(status in (401, 403) or _account_words(msg)),
             )
-        return payload
+        return opencode.unwrap_data(payload)
 
     def next_event(self, timeout: float = POLL_S):
         """Next SSE event dict, ``None`` when stream ended, or ``False`` on poll timeout."""
@@ -363,11 +336,10 @@ class OpenCodeServer:
 
 def _error_text(payload: object) -> str:
     if isinstance(payload, dict):
-        err = payload.get("error")
-        if isinstance(err, dict):
-            data = err.get("data") if isinstance(err.get("data"), dict) else {}
-            return str(data.get("message") or err.get("message") or err.get("name") or "")
-        return str(payload.get("message") or err or "")
+        _, msg = opencode.error_details(payload.get("error"))
+        if msg:
+            return msg
+        return str(payload.get("message") or payload.get("error") or "")
     if isinstance(payload, str):
         return payload.strip()[:400]
     return ""
@@ -376,8 +348,8 @@ def _error_text(payload: object) -> str:
 def open_server(workspace: Path, *, supplement: str | None = None,
                 probe: bool = False, env: dict | None = None,
                 session_file: Path | None = None) -> OpenCodeServer:
-    """Launch an ``opencode serve`` in ``workspace`` with refreshed instructions
-    and skills."""
+    """Launch an OpenCode 2.x ``opencode serve`` in ``workspace`` with
+    refreshed instructions and skills."""
     try:
         name = json.loads((workspace / "agent.json").read_text(encoding="utf-8"))["name"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -399,48 +371,77 @@ def open_server(workspace: Path, *, supplement: str | None = None,
         temp_files.append(tmp_path)
         extra_cfg["instructions"] = [str(tmp_path)]
     if probe:
-        disabled_mcp = _disabled_mcp_overlay(workspace)
-        if disabled_mcp:
-            extra_cfg["mcp"] = disabled_mcp
-        extra_cfg["permission"] = "deny"
+        extra_cfg["permissions"] = [{"action": "*", "resource": "*", "effect": "deny"}]
+        extra_cfg["policies"] = [{"action": "mcp.use", "resource": "*", "effect": "deny"}]
     else:
-        extra_cfg["permission"] = "allow"
+        extra_cfg["permissions"] = opencode.persona_permissions_v2(deny_question=True)
 
     run_env = env_for_lane(env, extra_config=extra_cfg)
     if session_file is not None:
         run_env[lw.SESSION_FILE_ENV] = str(session_file)
+    expected_agent = (
+        opencode.PERSONA_AGENT if (workspace / opencode.CONFIG_FILE).is_file() else None
+    )
     try:
-        return OpenCodeServer(workspace, run_env, temp_files=temp_files)
+        return OpenCodeServer(
+            workspace, run_env, temp_files=temp_files,
+            expected_agent=expected_agent, wait_mcp=not probe,
+        )
     except Exception:
         for p in temp_files:
             p.unlink(missing_ok=True)
         raise
 
 
+def _has_pending_work(server: OpenCodeServer, session_id: str,
+                      running_jobs: set[str]) -> bool:
+    if running_jobs:
+        return True
+    try:
+        st, payload = server.http(
+            "GET",
+            f"/api/experimental/job?sessionID={urllib.parse.quote(session_id, safe='')}"
+            "&descendants=true&status=running",
+            timeout=5.0,
+        )
+        if st == 200:
+            jobs = opencode.unwrap_data(payload)
+            if isinstance(jobs, list) and jobs:
+                return True
+    except OSError:
+        pass
+    try:
+        st, payload = server.http("GET", f"/api/session/{session_id}/inbox", timeout=5.0)
+        if st == 200:
+            inbox = opencode.unwrap_data(payload)
+            if isinstance(inbox, list) and inbox:
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def drive(server: OpenCodeServer, session_id: str, prompt: str, *,
           model: str | None = None, effort: str | None = None,
           outcome: Outcome | None = None, deadline: float | None = None,
           allow_approvals: bool = True, disable_tools: bool = False) -> Outcome:
-    """Send ``prompt`` to ``session_id`` and pump SSE events until the root
-    session goes idle (or errors/times out)."""
+    """Send ``prompt`` to ``session_id`` and pump V2 SSE events until the root
+    execution (and any background subagent follow-ups) complete or fail."""
+    del disable_tools  # V2 enforces tool-less probes via permissions/policies on open_server
     out = outcome or Outcome(thread_id=session_id, model=model)
     started_at = time.monotonic()
 
-    body: dict = {"parts": [{"type": "text", "text": prompt}]}
-    split = opencode.split_model(model)
-    if split:
-        body["model"] = {"providerID": split[0], "modelID": split[1]}
-        out.model = f"{split[0]}/{split[1]}"
-    if effort:
-        body["variant"] = effort
-    if disable_tools:
-        body["tools"] = dict(_PROBE_DISABLED_TOOLS)
+    mref = opencode.model_ref(model, variant=effort)
+    if mref is not None:
+        out.model = f"{mref['providerID']}/{mref['id']}"
+        server.request("POST", f"/api/session/{session_id}/model", body={"model": mref})
 
-    server.request("POST", f"/session/{session_id}/prompt_async", body=body)
+    server.request("POST", f"/api/session/{session_id}/prompt",
+                   body={"text": prompt, "delivery": "steer"})
     out.turns += 1
 
     child_parents: dict[str, str] = {}
-    msg_roles: dict[str, str] = {}
+    running_jobs: set[str] = set()
     seen_tools: set[str] = set()
     seen_steps: set[str] = set()
     usage_total: dict[str, int] = {
@@ -449,8 +450,6 @@ def drive(server: OpenCodeServer, session_id: str, prompt: str, *,
     }
     cost_total = 0.0
     part_text: dict[str, str] = {}
-    part_types: dict[str, str] = {}
-    saw_busy = False
 
     def belongs(sid: str | None) -> bool:
         cur = sid
@@ -465,7 +464,7 @@ def drive(server: OpenCodeServer, session_id: str, prompt: str, *,
     while True:
         if deadline is not None and time.monotonic() > deadline:
             try:
-                server.http("POST", f"/session/{session_id}/abort", timeout=5.0)
+                server.http("POST", f"/api/session/{session_id}/interrupt", timeout=5.0)
             except OSError:
                 pass
             raise subprocess.TimeoutExpired(
@@ -482,163 +481,160 @@ def drive(server: OpenCodeServer, session_id: str, prompt: str, *,
             break
 
         kind = obj.get("type")
-        props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
 
-        if kind in ("session.created", "session.updated"):
-            info = props.get("info") if isinstance(props.get("info"), dict) else {}
-            sid = info.get("id") or props.get("sessionID")
-            parent_id = info.get("parentID")
+        if kind == "session.created":
+            sid = data.get("sessionID")
+            parent_id = data.get("parentID")
             if isinstance(sid, str) and isinstance(parent_id, str) and parent_id:
                 if sid not in child_parents and belongs(parent_id):
                     out.subagents += 1
                 child_parents[sid] = parent_id
             continue
 
+        if kind == "experimental.job.updated":
+            info = data.get("info") if isinstance(data.get("info"), dict) else {}
+            jid = info.get("id")
+            owner_sid = info.get("sessionID")
+            status = info.get("status")
+            if info.get("kind") == "subagent":
+                child_sid = info.get("childSessionID")
+                if isinstance(child_sid, str) and isinstance(owner_sid, str) and owner_sid:
+                    if child_sid not in child_parents and belongs(owner_sid):
+                        out.subagents += 1
+                    child_parents[child_sid] = owner_sid
+            if isinstance(jid, str) and belongs(owner_sid):
+                if status == "running":
+                    running_jobs.add(jid)
+                elif status in ("completed", "error", "cancelled"):
+                    running_jobs.discard(jid)
+            continue
+
         if kind == "permission.asked":
-            req_id = props.get("id")
-            sid = props.get("sessionID")
+            req_id = data.get("id")
+            sid = data.get("sessionID")
+            target_sid = sid if isinstance(sid, str) and sid else session_id
             if isinstance(req_id, str) and (not sid or belongs(sid)):
-                reply = "once" if allow_approvals else "reject"
+                decision = "once" if allow_approvals else "reject"
                 try:
-                    server.http("POST", f"/permission/{req_id}/reply",
-                                body={"reply": reply}, timeout=10.0)
+                    server.http(
+                        "POST", f"/api/session/{target_sid}/permission/{req_id}/reply",
+                        body={"decision": decision}, timeout=10.0,
+                    )
                 except OSError:
                     pass
             continue
 
-        if kind == "question.asked":
-            req_id = props.get("id")
-            sid = props.get("sessionID")
-            if isinstance(req_id, str) and (not sid or belongs(sid)):
+        if kind == "form.created":
+            form = data.get("form") if isinstance(data.get("form"), dict) else data
+            form_id = form.get("id")
+            sid = form.get("sessionID")
+            target_sid = sid if isinstance(sid, str) and sid else session_id
+            if isinstance(form_id, str) and (not sid or belongs(sid)):
                 try:
-                    server.http("POST", f"/question/{req_id}/reject",
-                                body={}, timeout=10.0)
+                    server.http(
+                        "DELETE", f"/api/session/{target_sid}/form/{form_id}",
+                        timeout=10.0,
+                    )
                 except OSError:
                     pass
             continue
 
-        if kind == "message.updated":
-            info = props.get("info") if isinstance(props.get("info"), dict) else {}
-            sid = info.get("sessionID") or props.get("sessionID")
-            if not belongs(sid):
-                continue
-            mid = info.get("id")
-            role = info.get("role")
-            if isinstance(mid, str) and isinstance(role, str):
-                msg_roles[mid] = role
-            if sid == session_id and role == "assistant":
-                prov_id = info.get("providerID")
-                mod_id = info.get("modelID")
-                if isinstance(prov_id, str) and isinstance(mod_id, str) and prov_id and mod_id:
-                    out.model = f"{prov_id}/{mod_id}"
-                err = info.get("error")
-                if isinstance(err, dict):
-                    name = str(err.get("name") or "")
-                    data = err.get("data") if isinstance(err.get("data"), dict) else {}
-                    msg = data.get("message") or err.get("message") or name
-                    if name:
-                        out.error_kind = name
-                    if msg:
-                        out.error = str(msg)
+        sid = data.get("sessionID")
+        if not belongs(sid):
             continue
 
-        if kind == "message.part.delta":
-            sid = props.get("sessionID")
-            if sid != session_id:
-                continue
-            mid = props.get("messageID")
-            if mid and msg_roles.get(mid) == "user":
-                continue
-            pid = props.get("partID")
-            if (props.get("field") == "text" and isinstance(pid, str)
-                    and part_types.get(pid) == "text"
-                    and isinstance(props.get("delta"), str)):
-                part_text[pid] = part_text.get(pid, "") + props["delta"]
+        if kind == "session.step.started":
+            if sid == session_id:
+                mobj = data.get("model")
+                if isinstance(mobj, dict):
+                    prov_id = mobj.get("providerID")
+                    mod_id = mobj.get("id")
+                    if isinstance(prov_id, str) and isinstance(mod_id, str) and prov_id and mod_id:
+                        out.model = f"{prov_id}/{mod_id}"
             continue
 
-        if kind == "message.part.updated":
-            part = props.get("part") if isinstance(props.get("part"), dict) else {}
-            sid = part.get("sessionID") or props.get("sessionID")
-            if not belongs(sid):
-                continue
-            mid = part.get("messageID")
-            if mid and msg_roles.get(mid) == "user":
-                continue
-            pid = part.get("id")
-            ptype = part.get("type")
-            if isinstance(pid, str) and isinstance(ptype, str):
-                part_types[pid] = ptype
-            out.events.append((sid, f"part:{ptype}"))
+        if kind == "session.text.delta":
+            if sid == session_id and isinstance(data.get("delta"), str):
+                pid = f"{data.get('assistantMessageID') or ''}:{data.get('ordinal', 0)}"
+                part_text[pid] = part_text.get(pid, "") + data["delta"]
+            continue
 
-            if ptype == "text" and sid == session_id:
-                txt = part.get("text")
+        if kind == "session.text.ended":
+            out.events.append((sid, "part:text"))
+            if sid == session_id:
+                txt = data.get("text")
                 if isinstance(txt, str) and txt.strip():
-                    if isinstance(pid, str):
-                        part_text[pid] = txt
+                    pid = f"{data.get('assistantMessageID') or ''}:{data.get('ordinal', 0)}"
+                    part_text[pid] = txt
                     out.reply = txt
-            elif ptype == "tool":
-                state = part.get("state") if isinstance(part.get("state"), dict) else {}
-                call_id = part.get("callID") or pid
-                if state.get("status") in ("completed", "error") and call_id not in seen_tools:
-                    if isinstance(call_id, str):
-                        seen_tools.add(call_id)
-                    out.tool_calls += 1
-            elif ptype == "step-finish":
-                if isinstance(pid, str) and pid in seen_steps:
-                    continue
-                if isinstance(pid, str):
-                    seen_steps.add(pid)
-                step_usage = opencode._usage_from_tokens(part.get("tokens"))
+            continue
+
+        if kind in ("session.tool.success", "session.tool.failed"):
+            out.events.append((sid, "part:tool"))
+            call_id = data.get("id")
+            if call_id not in seen_tools:
+                if isinstance(call_id, str):
+                    seen_tools.add(call_id)
+                out.tool_calls += 1
+            continue
+
+        if kind in ("session.step.ended", "session.step.failed"):
+            out.events.append((sid, "part:step-finish"))
+            mid = data.get("assistantMessageID")
+            if not (isinstance(mid, str) and mid in seen_steps):
+                if isinstance(mid, str):
+                    seen_steps.add(mid)
+                step_usage = opencode._usage_from_tokens(data.get("tokens"))
                 opencode._add_usage(usage_total, step_usage)
-                step_cost = part.get("cost")
+                step_cost = data.get("cost")
                 if isinstance(step_cost, (int, float)) and not isinstance(step_cost, bool):
                     cost_total += float(step_cost)
+            if kind == "session.step.failed" and sid == session_id:
+                err_type, err_msg = opencode.error_details(data.get("error"))
+                if err_type:
+                    out.error_kind = err_type
+                if err_msg:
+                    out.error = err_msg
             continue
 
-        if kind == "session.error":
-            sid = props.get("sessionID")
-            if sid and sid != session_id:
-                continue
-            err = props.get("error") if isinstance(props.get("error"), dict) else {}
-            name = str(err.get("name") or "")
-            data = err.get("data") if isinstance(err.get("data"), dict) else {}
-            msg = data.get("message") or err.get("message") or name or "OpenCode turn failed"
-            if name:
-                out.error_kind = name
-            out.error = str(msg)
-            out.events.append((sid, "session.error"))
-            continue
-
-        if kind == "session.status":
-            sid = props.get("sessionID")
-            if sid != session_id:
-                continue
-            status_obj = props.get("status") if isinstance(props.get("status"), dict) else {}
-            st = status_obj.get("type")
-            out.events.append((sid, f"session.status:{st}"))
-            if st == "busy":
-                saw_busy = True
-            elif st == "retry":
-                terminal = opencode.is_terminal_retry(status_obj)
-                if terminal:
-                    out.error = terminal
-                    out.ok = False
-                    try:
-                        server.http("POST", f"/session/{session_id}/abort", timeout=5.0)
-                    except OSError:
-                        pass
-                    break
-            elif st == "idle" and (saw_busy or out.reply or out.error or seen_steps):
-                out.ok = out.error is None
+        if kind == "session.retry.scheduled" and sid == session_id:
+            out.events.append((sid, "session.retry.scheduled"))
+            terminal = opencode.is_terminal_retry(data)
+            if terminal:
+                err_type, _ = opencode.error_details(data.get("error"))
+                if err_type:
+                    out.error_kind = err_type
+                out.error = terminal
+                out.ok = False
+                try:
+                    server.http("POST", f"/api/session/{session_id}/interrupt", timeout=5.0)
+                except OSError:
+                    pass
                 break
             continue
 
-        if kind == "session.idle":
-            sid = props.get("sessionID")
-            if sid == session_id:
-                out.events.append((sid, "session.idle"))
-                out.ok = out.error is None
-                break
+        if kind == "session.execution.succeeded" and sid == session_id:
+            out.events.append((sid, "session.execution.succeeded"))
+            if _has_pending_work(server, session_id, running_jobs):
+                continue
+            out.ok = out.error is None
+            break
+
+        if kind == "session.execution.failed" and sid == session_id:
+            out.events.append((sid, "session.execution.failed"))
+            err_type, err_msg = opencode.error_details(data.get("error"))
+            if err_type:
+                out.error_kind = err_type
+            out.error = err_msg or out.error or "OpenCode turn failed"
+            out.ok = False
+            break
+
+        if kind == "session.execution.interrupted" and sid == session_id:
+            out.events.append((sid, "session.execution.interrupted"))
+            out.error = out.error or "OpenCode turn interrupted"
+            out.ok = False
+            break
 
     if not out.reply and part_text:
         last_val = [v for v in part_text.values() if v.strip()]
@@ -666,6 +662,17 @@ def claude_usage(usage: dict) -> dict:
             if isinstance(v, int) and not isinstance(v, bool) and v}
 
 
+def _create_session_body(workspace: Path, model: str | None = None,
+                         effort: str | None = None) -> dict:
+    body: dict = {"location": {"directory": str(workspace)}}
+    if (workspace / opencode.CONFIG_FILE).is_file():
+        body["agent"] = opencode.PERSONA_AGENT
+    mref = opencode.model_ref(model, variant=effort)
+    if mref is not None:
+        body["model"] = mref
+    return body
+
+
 def ask(workspace: Path, model: str | None, prompt: str,
         env: dict | None = None, timeout: float = PROBE_TIMEOUT_S) -> str:
     """One question to a fresh, tool-less session carrying only the persona's
@@ -673,7 +680,8 @@ def ask(workspace: Path, model: str | None, prompt: str,
     server = open_server(workspace, supplement=None, probe=True, env=env)
     sid = None
     try:
-        created = server.request("POST", "/session", body={})
+        created = server.request(
+            "POST", "/api/session", body=_create_session_body(workspace, model))
         sid = created.get("id") if isinstance(created, dict) else None
         if not sid:
             return "opencode did not return a session ID"
@@ -687,7 +695,7 @@ def ask(workspace: Path, model: str | None, prompt: str,
     finally:
         if sid:
             try:
-                server.http("DELETE", f"/session/{sid}", timeout=5.0)
+                server.http("DELETE", f"/api/session/{sid}", timeout=5.0)
             except OSError:
                 pass
         server.close()
@@ -702,16 +710,26 @@ def ask(workspace: Path, model: str | None, prompt: str,
 
 
 def session_exists(session_id: str | None, workspace: Path | None = None) -> tuple[bool, str]:
-    """Whether ``session_id`` exists in OpenCode's local SQLite store for ``workspace``."""
+    """Whether ``session_id`` exists in OpenCode's local SQLite store for
+    ``workspace`` (checks 2.x ``session_v2`` first, then 1.x ``session``)."""
     if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id:
         return False, "its OpenCode session id is invalid"
-    db = opencode.DATA_HOME / "opencode" / "opencode.db"
+    db = opencode.session_db()
     if not db.is_file():
         return False, "its OpenCode session database is gone"
     con = None
+    row = None
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
-        row = con.execute("SELECT directory FROM session WHERE id = ?", (session_id,)).fetchone()
+        for table in ("session_v2", "session"):
+            try:
+                row = con.execute(
+                    f"SELECT directory FROM {table} WHERE id = ?", (session_id,),
+                ).fetchone()
+                if row is not None:
+                    break
+            except sqlite3.OperationalError:
+                continue
     except (OSError, sqlite3.Error):
         return False, "its OpenCode session database could not be read"
     finally:
@@ -733,7 +751,7 @@ def run(workspace: Path, lane_label: str, lane_path: Path | None,
         lane_text: str | None, prompt: str, *,
         model: str | None, effort: str | None, timeout: float | None = None,
         env: dict | None = None, resume_id: str | None = None) -> Outcome:
-    """Run a wake, cron, or delivery turn on OpenCode (fresh or resumed)."""
+    """Run a wake, cron, or delivery turn on OpenCode 2.x (fresh or resumed)."""
     deadline = time.monotonic() + timeout if timeout else None
     supplement = wake_supplement(lane_label, lane_path, lane_text)
     fd, tmp_name = tempfile.mkstemp(prefix="loam-oc-session-")
@@ -746,15 +764,28 @@ def run(workspace: Path, lane_label: str, lane_path: Path | None,
     try:
         if resume_id:
             try:
-                status, payload = server.http("GET", f"/session/{resume_id}", timeout=10.0)
+                status, payload = server.http("GET", f"/api/session/{resume_id}", timeout=10.0)
+                if status == 404:
+                    opencode.wait_v1_migration_sync(server.http, timeout=30.0)
+                    status, payload = server.http("GET", f"/api/session/{resume_id}", timeout=10.0)
             except OSError as exc:
                 raise OpenCodeResumeError(f"could not look up session {resume_id}: {exc}") from exc
             if status != 200:
                 msg = _error_text(payload) or f"HTTP {status}"
                 raise OpenCodeResumeError(f"session {resume_id} not available ({msg})")
+            if (workspace / opencode.CONFIG_FILE).is_file():
+                try:
+                    server.http(
+                        "POST", f"/api/session/{resume_id}/agent",
+                        body={"agent": opencode.PERSONA_AGENT}, timeout=10.0,
+                    )
+                except OSError:
+                    pass
             sid = resume_id
         else:
-            created = server.request("POST", "/session", body={})
+            created = server.request(
+                "POST", "/api/session",
+                body=_create_session_body(workspace, model, effort))
             sid = created.get("id") if isinstance(created, dict) else None
             if not sid:
                 raise OpenCodeWakeError("opencode did not return a session ID")

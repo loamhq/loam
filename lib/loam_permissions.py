@@ -1055,14 +1055,16 @@ def allow_codex_request(method: str, params: dict, workspace: Path | str) -> boo
 
 
 def allow_opencode_request(props: dict, workspace: Path | str) -> bool:
-    """Return True iff an OpenCode ``permission.asked`` SSE event targets
-    changes or deletions strictly inside ``workspace``."""
+    """Return True iff an OpenCode ``permission.asked`` SSE event (V2 ``action``/
+    ``resources`` or V1 ``permission``/``patterns``) targets changes or
+    deletions strictly inside ``workspace``."""
     if not isinstance(props, dict):
         return False
-    perm = str(props.get("permission") or "").strip().lower()
+    perm = str(props.get("action") or props.get("permission") or "").strip().lower()
     if not perm or perm in ("question", "external_directory", "doom_loop"):
         return False
-    patterns = props.get("patterns") if isinstance(props.get("patterns"), list) else []
+    raw_res = props.get("resources") if isinstance(props.get("resources"), list) else props.get("patterns")
+    patterns = raw_res if isinstance(raw_res, list) else []
     meta = props.get("metadata") if isinstance(props.get("metadata"), dict) else {}
     cwd = meta.get("cwd") if isinstance(meta.get("cwd"), str) else str(workspace)
 
@@ -1076,14 +1078,13 @@ def allow_opencode_request(props: dict, workspace: Path | str) -> bool:
             return False
         return all(is_strictly_inside_workspace(p, workspace, cwd=cwd) for p in paths)
 
-    if perm == "bash":
+    if perm in ("shell", "bash"):
         command = meta.get("command")
-        if not isinstance(command, str) or not command.strip():
-            # OpenCode sometimes carries the command string(s) in `patterns`.
-            if len(patterns) == 1 and isinstance(patterns[0], str):
-                command = patterns[0]
-            else:
-                return False
-        return allow_bash_command(command, workspace, cwd=cwd)
+        if isinstance(command, str) and command.strip():
+            return allow_bash_command(command, workspace, cwd=cwd)
+        cmds = [p for p in patterns if isinstance(p, str) and p.strip()]
+        if not cmds:
+            return False
+        return all(allow_bash_command(cmd, workspace, cwd=cwd) for cmd in cmds)
 
     return False

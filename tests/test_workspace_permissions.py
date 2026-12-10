@@ -476,9 +476,10 @@ def main() -> None:
                   and codex_sess.pending["codex-105"]["event"]["kind"] == "question",
                   True)
 
-            # -- 6. Interactive OpenCodeSession._handle_sse ------------------
+            # -- 6. Interactive OpenCodeSession._handle_sse (V2) -------------
             oc_sess = ps.OpenCodeSession("iris")
             oc_sess.state = "running"
+            oc_sess.thread_id = "ses-1"
             oc_sess._oc.root_session_id = "ses-1"
             oc_calls: list[tuple[str, str, dict | None]] = []
 
@@ -488,56 +489,58 @@ def main() -> None:
 
             oc_sess._request = fake_oc_request  # type: ignore[method-assign]
 
-            # 6a. Workspace bash rm -rf -> auto-replied once, 0 cards.
+            # 6a. Workspace shell rm -rf -> auto-replied once, 0 cards.
             await oc_sess._handle_sse({
                 "type": "permission.asked",
-                "properties": {
-                    "id": "p-ws-1", "sessionID": "ses-1", "permission": "bash",
-                    "patterns": [f"rm -rf {render_dir}"],
+                "data": {
+                    "id": "p-ws-1", "sessionID": "ses-1", "action": "shell",
+                    "resources": [f"rm -rf {render_dir}"],
                     "metadata": {"command": f"rm -rf {render_dir}", "cwd": str(ws)},
                 },
             })
-            check("OpenCodeSession: workspace bash rm -rf auto-replied once with 0 cards",
+            check("OpenCodeSession: workspace shell rm -rf auto-replied once with 0 cards",
                   oc_sess.pending == {}
-                  and oc_calls == [("POST", "/permission/p-ws-1/reply", {"reply": "once"})],
+                  and oc_calls == [("POST", "/api/session/ses-1/permission/p-ws-1/reply", {"decision": "once"})],
                   True)
 
             # 6b. Workspace edit -> auto-replied once, 0 cards.
             await oc_sess._handle_sse({
                 "type": "permission.asked",
-                "properties": {
-                    "id": "p-ws-2", "sessionID": "ses-1", "permission": "edit",
-                    "patterns": [str(ws / "scratch" / "a.txt")],
+                "data": {
+                    "id": "p-ws-2", "sessionID": "ses-1", "action": "edit",
+                    "resources": [str(ws / "scratch" / "a.txt")],
                     "metadata": {},
                 },
             })
             check("OpenCodeSession: workspace edit auto-replied once with 0 cards",
                   oc_sess.pending == {}
-                  and oc_calls[-1] == ("POST", "/permission/p-ws-2/reply", {"reply": "once"}),
+                  and oc_calls[-1] == ("POST", "/api/session/ses-1/permission/p-ws-2/reply", {"decision": "once"}),
                   True)
 
             # 6c. Outside-workspace / external_directory -> still raises approval card.
             await oc_sess._handle_sse({
                 "type": "permission.asked",
-                "properties": {
-                    "id": "p-out-1", "sessionID": "ses-1", "permission": "external_directory",
-                    "patterns": [str(vault / "99_SYSTEM" / "qa")],
+                "data": {
+                    "id": "p-out-1", "sessionID": "ses-1", "action": "external_directory",
+                    "resources": [str(vault / "99_SYSTEM" / "qa")],
                     "metadata": {},
                 },
             })
             check("OpenCodeSession: external_directory still raises approval card",
                   "opencode-perm-p-out-1" in oc_sess.pending, True)
 
-            # 6d. question.asked -> still raises question card.
+            # 6d. form.created -> still raises question card.
             await oc_sess._handle_sse({
-                "type": "question.asked",
-                "properties": {
-                    "id": "q-1", "sessionID": "ses-1",
-                    "questions": [{"header": "H", "question": "Pick?",
-                                   "options": [{"label": "A"}]}],
+                "type": "form.created",
+                "data": {
+                    "form": {
+                        "id": "q-1", "sessionID": "ses-1", "title": "H",
+                        "fields": [{"key": "choice", "type": "string", "title": "Pick?",
+                                    "options": [{"value": "a", "label": "A"}], "required": True}],
+                    },
                 },
             })
-            check("OpenCodeSession: question.asked still raises question card",
+            check("OpenCodeSession: form.created still raises question card",
                   "opencode-q-q-1" in oc_sess.pending
                   and oc_sess.pending["opencode-q-q-1"]["event"]["kind"] == "question",
                   True)

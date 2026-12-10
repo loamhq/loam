@@ -114,10 +114,10 @@ with tempfile.TemporaryDirectory(prefix="loam-reply-shape-") as td:
     check("OpenCode persona config sets default_agent to loam-persona",
           oc_cfg.get("default_agent") == opencode.PERSONA_AGENT)
     check("OpenCode persona agent carries neutral base prompt",
-          oc_cfg.get("agent", {}).get(opencode.PERSONA_AGENT, {}).get("prompt") == opencode.PERSONA_PROMPT)
+          oc_cfg.get("agents", {}).get(opencode.PERSONA_AGENT, {}).get("system") == opencode.PERSONA_PROMPT)
     eng_cfg = oc_job.engineer_overlay(Path(td) / "eng.md")
-    check("OpenCode engineer overlay keeps built-in coding prompt (no default_agent/agent override)",
-          "default_agent" not in eng_cfg and "agent" not in eng_cfg)
+    check("OpenCode engineer overlay keeps built-in coding prompt (no default_agent/agents override)",
+          "default_agent" not in eng_cfg and "agents" not in eng_cfg and "agent" not in eng_cfg)
 
 # 3 & 4. Skills updated.
 vis_skill = (AGENTS / "docs" / "library" / "skills" / "loam-inline-visuals" / "SKILL.md").read_text(encoding="utf-8")

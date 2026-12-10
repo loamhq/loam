@@ -63,11 +63,14 @@ the Loam release: Antigravity (Gemini) loads rendered `trigger: always_on` rule
 parts under `.agents/rules/loam-persona-*.md` (split below its 24 KB per-file
 rule cap and refreshed before every turn, including resumed conversations) and
 reads `.agents/skills/` with the shared skill shelves passed via `--add-dir`;
-OpenCode loads rendered instructions and MCP servers through
-`.opencode/opencode.json` and shared plus personal skills through
-`.agents/skills/`. Persona runs on OpenCode use a custom neutral persona agent
-prompt in `.opencode/opencode.json` (replacing OpenCode's built-in coding
-prompt), while engineer jobs keep OpenCode's coding prompt.
+OpenCode loads rendered instructions and directly callable MCP servers through
+`.opencode/opencode.json` (with built-in automations and built-in media/browser
+tools turned off) and shared plus personal skills through `.agents/skills/`.
+Persona runs on OpenCode use a custom neutral persona agent prompt in
+`.opencode/opencode.json` (replacing OpenCode's built-in coding prompt),
+support mid-turn steering when the owner sends a follow-up while a turn is
+running, and migrate existing sessions automatically on upgrade; engineer jobs
+keep OpenCode's coding prompt.
 
 **Threads.** The owner talks with agents in threads. Loam writes each
 thread's record into the vault as it happens (never edit one). A message
@@ -168,9 +171,9 @@ is never shown as spoken messages. A ChatGPT agent's helpers stay part of the op
 they appear as `Agent` steps with their sub-steps nested beneath them, and
 the reply waits until every helper has finished rather than landing early
 and waking empty follow-up turns. Background work that genuinely outlives a
-turn (such as Claude background tasks or long-running ChatGPT root calls)
-still shows in the thread header, and a quiet notification turn with no
-words posts nothing and shows nothing.
+turn (such as Claude background tasks, OpenCode background subagents, or
+long-running ChatGPT root calls) still shows in the thread header, and a quiet
+notification turn with no words posts nothing and shows nothing.
 
 Each member keeps its own view of a thread. Reply turns are for the reply.
 After 30 quiet minutes, or sooner when a resident session is due to leave
@@ -436,8 +439,8 @@ or stop it through the returned handle. Antigravity, Claude Code and OpenCode
 detach a still-running foreground command after about ten minutes through
 `engineer-bash` and keep its full output in job scratch (Antigravity also
 streams output under a background task ID during those ten minutes, then hands
-back the detached handle so waiting never stalls; OpenCode raises its bash tool
-timeout past that ten-minute handoff). Codex uses resumable
+back the detached handle so waiting never stalls; OpenCode 2.x also moves
+long-running shell commands to background instead of killing them). Codex uses resumable
 `unified_exec` sessions that return a terminal handle within seconds, with its
 blocking clock-sleep tool turned off; a Codex engineer can tee a verbose build
 into scratch to keep its full log. No timer kills an engineer’s command. A
