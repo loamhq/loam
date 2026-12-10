@@ -4087,3 +4087,28 @@ listener for immediate notification in an open page.
 
 
 
+
+## 2026-12-11 — Soniox in Dictation and Read aloud (tracked Market copies)
+
+- **A Market plugin customised without installing the original:** `git archive
+  <tag>` of its repository into `<plugins>/_copies/<id>/`, then
+  `loam plugin track <id> <id> --link https://github.com/<owner>/<repo>/tree/<tag>`.
+  Keep the id; set `forked_from: <id>@<version>` and a `+local.N` version.
+- **A provider Loam does not know** (here `soniox`) is declared in the
+  plugin's `keys:` with `name` and `fields`; API keys then shows it, saved
+  as given with no check. A plugin that wants a check does it itself (both
+  copies answer `POST /x/<id>/check`).
+- **Soniox, 2026-12-11:** STT async `api.soniox.com/v1/files` →
+  `/v1/transcriptions` (`stt-async-v6`, `language_hints`,
+  `enable_language_identification`, `context.terms`) → poll → `/transcript`
+  (`tokens[].text/.language`); TTS REST is `https://tts-rt.soniox.com/tts`
+  (not api.soniox.com, which 404s), `tts-rt-v2`, `language` per request,
+  `pcm_s16le`@24000. Persian is `fa` both ways.
+- **Read aloud's duration guard is an English pace check** (150 wpm ±35%);
+  a provider speaking Persian must run without it (`paceGuard: false`).
+  ffmpeg's loudnorm+lame asserts on pure-silence PCM: fake audio in tests
+  must be a tone.
+- **`bin/settings … --by` must name a persona**, not `engineer`.
+- **Live-app screenshots:** Playwright 1.65.1 in job scratch with
+  `/opt/loam/chromium/chromium_headless_shell-1255/…/chrome-headless-shell`;
+  pin `data-theme` in an init script only after `documentElement` exists.
