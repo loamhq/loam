@@ -844,6 +844,87 @@ test('spoken length expands identifiers, acronyms, numbers and dimensions withou
   assert.equal(spokenWords('12.05 007 25%'), 4 + 3 + 3)
   assert.equal(spokenWords('1,234'), 6)
   assert.equal(spokenWords(''), 0)
+  assert.equal(spokenWords('... — !!!'), 0)
+})
+
+test('spoken length accounts for multisyllabic lists and punctuation pauses without skewing normal prose', () => {
+  const denseList = [
+    'Licensed health practices: dentists, optometrists, veterinarians, chiropractors, physical therapy, hearing clinics, independent pharmacies.',
+    'Licensed professional firms: accountants, small law firms, independent insurance agencies, financial advisers, architects, surveyors.',
+    'Trades: HVAC, plumbing, electrical, roofing, remodelers, pest control, pool service.',
+    'Workshops: automotive repair, collision centers, machine shops, dental laboratories, print shops, woodworking.',
+    'Care services: preschools, funeral homes, boarding kennels, summer camps.',
+    'Instructional studios: gymnastics academies, martial arts, music schools, climbing gyms.',
+    'Hospitality: restaurants, bakeries, breweries, orchards, boutique inns, outfitters.',
+    'Appointment crafts: barbershops, tattoo studios, photographers, florists.',
+  ].join(' ')
+  const rawWords = denseList.match(/\S+/g).length
+  const est = spokenWords(denseList)
+  assert.equal(Number.isInteger(est), true)
+  assert.ok(est > rawWords * 1.25, `expected dense multisyllabic list (${rawWords} words) to expand significantly, got ${est}`)
+  // Faithful unhurried reading (~61–67s at 147 wpm) passes, while skips and runaway audio still fail.
+  assert.equal(durationCheck(est, 61, 147).accepted, true)
+  assert.equal(durationCheck(est, 66.8, 147).accepted, true)
+  assert.equal(durationCheck(est, 28, 147).accepted, false, 'half-speed truncation must be rejected')
+  assert.equal(durationCheck(est, 95, 147).accepted, false, 'runaway audio must be rejected')
+  // Faster voices (~180–186 wpm) on the same dense list stay comfortably above 0.65.
+  assert.equal(durationCheck(est, 50, 150).accepted, true)
+  assert.ok(durationCheck(est, 50, 150).ratio > 0.75)
+
+  // Punctuation pauses add spoken time without falsely penalizing filenames, decimals, or times.
+  const bare = 'red blue green yellow orange purple black white gray brown'
+  const punctuated = 'Red, blue, green, yellow, orange, purple, black, white, gray, brown.'
+  const multiStop = 'Red. Blue? Green! Yellow: orange — purple; black, white.\n\nGray, brown.'
+  assert.ok(spokenWords(punctuated) > spokenWords(bare), 'commas should add pause weight')
+  assert.ok(spokenWords(multiStop) > spokenWords(punctuated), 'stops, colons, dashes, and paragraph breaks should add pause weight')
+  assert.equal(spokenWords('See app.js at 12:30 for 3.14.'), spokenWords('See app js at 12 30 for 3.14.'))
+
+  // Normal English prose stays closely calibrated so fast voices (~180–186 wpm) keep headroom above 0.65.
+  const prose = 'Two notes about the page.\n\nNo numbers yet. We will check how many shops are owner-run once you make a first cut. The marks are from memory and flag places where chains are buying up independents; we have not checked them today.\n\nI kept that group on the list even though you felt no pull toward it before. Strike it whole if that still holds.'
+  const proseWords = prose.match(/\S+/g).length
+  const proseEst = spokenWords(prose)
+  assert.ok(Math.abs(proseEst - proseWords) / proseWords <= 0.1, `expected normal prose (${proseWords} words) near 1:1, got ${proseEst}`)
+  // Fast voice at 186 wpm on normal prose stays well above 0.65.
+  const fastNormal = durationCheck(proseEst, proseWords * 60 / 186, 150)
+  assert.equal(fastNormal.accepted, true)
+  assert.ok(fastNormal.ratio > 0.72, `expected fast-voice ratio > 0.72, got ${fastNormal.ratio}`)
+  // Real truncation (0.48×) is rejected.
+  assert.equal(durationCheck(proseEst, proseEst * 60 / 150 * 0.48, 150).accepted, false)
+})
+
+test('spoken length handles non-ASCII scripts, combining marks, and short 1–4 word replies cleanly', () => {
+  for (const sample of [
+    'こんにちは世界。次の文です。',
+    '中文测试，包括标点符号。',
+    '안녕하세요 반갑습니다',
+    'Hello世界',
+    'Привет, как дела сегодня?',
+    'مرحبا بالعالم',
+    'Γεια σου κόσμε',
+    'नमस्ते दुनिया',
+    'café résumé naïve',
+    'cafe\u0301 re\u0301sume\u0301',
+  ]) {
+    const n = spokenWords(sample)
+    assert.equal(Number.isInteger(n), true, `expected integer for ${sample}`)
+    assert.ok(n >= 1, `expected positive spokenWords for ${sample}, got ${n}`)
+  }
+  assert.equal(spokenWords('cafe\u0301 re\u0301sume\u0301'), spokenWords('café résumé'))
+  assert.ok(spokenWords('こんにちは世界。次の文です。') >= 8, 'CJK sentences should not collapse to 1–2 words')
+  assert.ok(spokenWords('Hello世界') >= 2, 'mixed Latin+CJK should count both scripts')
+
+  // Short 1–4 word replies pass with short-utterance padding and still reject rambling.
+  for (const [text, goodS, badS] of [
+    ['Yes.', 0.64, 3.5],
+    ['Got it.', 0.95, 4.0],
+    ['No problem.', 1.1, 4.0],
+    ['Sounds good to me.', 1.3, 4.5],
+  ]) {
+    const n = spokenWords(text)
+    assert.ok(n >= 1 && n <= 4, `expected 1–4 spoken words for ${text}, got ${n}`)
+    assert.equal(durationCheck(n, goodS, 150).accepted, true, `${text} at ${goodS}s should pass`)
+    assert.equal(durationCheck(n, badS, 150).accepted, false, `${text} at ${badS}s should fail`)
+  }
 })
 
 test('code-heavy Full regression: faithful spelled-out identifiers and dimensions prepare without retry', async (t) => {
@@ -859,7 +940,8 @@ test('code-heavy Full regression: faithful spelled-out identifiers and dimension
   assert.equal(app.gemini.seen.filter((c) => c.kind === 'tts').length, 1)
   const check = app.lines.find((l) => l.event === 'speech').chunk_checks[0]
   assert.equal(check.attempt, 1)
-  assert.equal(check.spoken_words, pronunciation.split(/\s+/).length)
+  assert.equal(check.spoken_words, spokenWords(documentSpeakable(text)))
+  assert.ok(check.spoken_words >= pronunciation.split(/\s+/).length)
   assert.equal(check.pace_wpm, 147)
   assert.ok(check.accepted)
   assert.equal((await app.speech.peek(input)).body.status, 'ready')
@@ -1002,8 +1084,10 @@ test('concurrent synthesis still fails as a whole when one chunk remains over-lo
 })
 
 test('a configured voice pace is used during synthesis and cache reads', async (t) => {
-  const app = await rig(t, { env: { SPEECH_PACES: 'Iapetus=100' }, gemini: { tts: () => voiced(6000) } })
-  const input = reply({ text: 'One two three four five six seven eight nine ten.' })
+  const text = 'One two three four five six seven eight nine ten.'
+  const ms = spokenWords(text) * 60 / 100 * 1000
+  const app = await rig(t, { env: { SPEECH_PACES: 'Iapetus=100' }, gemini: { tts: () => voiced(ms) } })
+  const input = reply({ text })
   const { id } = await (await ask(app, input)).json()
   assert.equal((await settled(app, id)).body.status, 'ready')
   const check = app.lines.find((l) => l.event === 'speech').chunk_checks[0]
@@ -1012,7 +1096,7 @@ test('a configured voice pace is used during synthesis and cache reads', async (
   assert.equal((await app.speech.peek(input)).body.status, 'ready')
   const after = createSpeech(readConfig({ GEMINI_API_KEY: KEY, SPEECH_DIR: app.dir, SPEECH_PACES: 'Iapetus=150' }), { encoder: fakeEncoder() })
   t.after(() => after.stop())
-  assert.equal(await after.audio(id), null, 'the current pace rejects the old six-second take')
+  assert.equal(await after.audio(id), null, 'the current pace rejects the old slower take')
   assert.deepEqual(await fsp.readdir(app.dir), [])
 })
 
