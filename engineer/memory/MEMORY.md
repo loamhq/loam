@@ -4112,3 +4112,23 @@ listener for immediate notification in an open page.
 - **Live-app screenshots:** Playwright 1.65.1 in job scratch with
   `/opt/loam/chromium/chromium_headless_shell-1255/…/chrome-headless-shell`;
   pin `data-theme` in an init script only after `documentElement` exists.
+## 2026-12-11 — where token use and limits are on a box (Token use plugin)
+
+- **Limits are already persisted by the broker**, one file per provider:
+  `state/broker/provider-usage.json` (Claude), `codex-usage.json`,
+  `antigravity/usage.json`, `opencode/usage.json`, all in the Claude row's
+  shape (`utilization` a fraction, `resets_at`). `GET /api/providers` from a
+  page triggers a fresh read (at most once a minute per provider).
+- **Tokens: count from each CLI's own files, not Loam's results.** A Claude
+  transcript (`~/.claude/projects/<mangled start folder>/*.jsonl`, plus
+  `<session>/subagents/*.jsonl`) repeats one reply's `usage` on every content
+  block: count once per `message.id`+`requestId`. A line's `cwd` follows each
+  `cd`, so who ran it is the project folder (every non-alphanumeric made `-`).
+  Codex rollouts (`state/broker/codex/sessions/**/rollout-*.jsonl`) carry a
+  running `total_token_usage`; count its growth. A Codex chat's `result.usage`
+  in the broker record is the last request only, not the turn. Antigravity and
+  OpenCode keep nothing local, so Loam's `result` events and the
+  `wake-*`/`engineer`/`reviewer` logs are their only token record.
+- **A plugin's header control is squeezed by `.iconbtn`'s fixed width**: an
+  SVG inside shrank to 0 px. Give it `flex: none` and widen the button with a
+  more specific selector.
