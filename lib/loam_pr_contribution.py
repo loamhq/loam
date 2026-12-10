@@ -26,13 +26,14 @@ Design notes:
   the owner's fork, while refusing cross-repo ``POST /repos/<repo>/pulls``
   with ``403 Resource not accessible by integration``. When an org installation
   or a one-time Device Flow user-to-server grant for the upstream contribution
-  app (``feedback.pr_app_client_id`` / ``DEFAULT_PR_APP_CLIENT_ID``, no client
-  secret on any install) is present, ``POST /pulls`` (and review reply comments
-  on ``--update N``) runs as the owner's own GitHub user account and records
-  the PR immediately (``state="sent"``). When no grant exists yet (or a grant
-  expired / was revoked) and ``feedback.pr_app_client_id`` is configured, Loam
-  saves the signed-off pushed branch (``state="pushed"``) and starts a one-time
-  GitHub Device Flow grant on the card, completing automatically once approved.
+  app (``DEFAULT_PR_APP_CLIENT_ID`` for ``loamhq/loam``, or
+  ``feedback.pr_app_client_id``, no client secret on any install) is present,
+  ``POST /pulls`` (and review reply comments on ``--update N``) runs as the
+  owner's own GitHub user account and records the PR immediately
+  (``state="sent"``). When no grant exists yet (or a grant expired / was
+  revoked) and a client ID is active, Loam saves the signed-off pushed branch
+  (``state="pushed"``) and starts a one-time GitHub Device Flow grant on the
+  card, completing automatically once approved.
   When unconfigured, offline, disabled, cancelled or refused (``403``/``404``),
   Loam falls back cleanly to GitHub's prefilled compare URL and discovers and
   follows the PR automatically once opened (unauthenticated).
@@ -66,12 +67,12 @@ FORK_READY_TRIES = 10
 FORK_READY_WAIT_S = 2.0
 DIFF_MAX_BYTES = 512 * 1024  # generous safety cap for storing full diff in preview JSON
 
-# Public client ID of the dedicated minimal public GitHub App installed on
-# `loamhq/loam` (`pull_requests: write` + `metadata: read`, Device Flow enabled,
-# no client secret on any install). Left empty until that app is registered on
-# `loamhq` (override per install with `feedback.pr_app_client_id` in loam.toml;
-# set `feedback.pr_app_client_id = ""` to disable Device Flow explicitly).
-DEFAULT_PR_APP_CLIENT_ID = ""
+# Public client ID of the dedicated minimal public GitHub App (`loam-contributions`,
+# owned by `loamhq`, installed on `loamhq/loam` with `pull_requests: write` +
+# `metadata: read`, Device Flow enabled, no client secret on any install).
+# Override per install with `feedback.pr_app_client_id` in loam.toml; set
+# `feedback.pr_app_client_id = ""` to disable Device Flow explicitly.
+DEFAULT_PR_APP_CLIENT_ID = "Iv23li6d7dszJaz5k6hw"
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{6,80}$")
 
 # Re-exported from `loam_pr_terms` (single source of truth with `.github/workflows/checks.yml`).

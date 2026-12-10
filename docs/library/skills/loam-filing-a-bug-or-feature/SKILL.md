@@ -273,34 +273,38 @@ loam report pr \
     forking a public repository and pushing to the owner's fork (via their
     personal app user token), while refusing cross-repo `POST /pulls` and
     comment calls from that personal app with HTTP 403
-    (`Resource not accessible by integration`). When a covering org app
-    installation or a one-time GitHub Device Flow user-to-server grant
-    (`feedback.pr_app_client_id`, holding no client secret on the install; user
-    token stored in `<state>/github/integration.json` mode `0600` and
-    auto-refreshed without a secret) is active for the owner's account,
+    (`Resource not accessible by integration`). By default for `loamhq/loam`,
+    Loam ships with the public `loam-contributions` GitHub App client ID
+    (`DEFAULT_PR_APP_CLIENT_ID`, holding no client secret on any install;
+    overridable via `feedback.pr_app_client_id` or turned off with `""`; custom
+    `feedback.repo` forks stay compare-only unless they set their own). When a
+    covering org app installation or the owner's saved one-time GitHub Device
+    Flow user grant (stored in `<state>/github/integration.json` mode `0600`
+    and auto-refreshed without a secret) is active for the owner's account,
     **Send** opens the pull request straight under the owner's own GitHub login
     and the card goes straight to **Sent to Loam's makers** (**See it on
     GitHub**).
-    - **First time (or after expiry/revocation):** when the upstream
-      contribution app client ID is configured and no valid grant is saved yet,
-      **Send** saves the signed-off pushed branch on the owner's fork first and
-      shows **Allow once on GitHub** (or **Allow again on GitHub**) right on
-      the card — an 8-character code with **Copy code** and **Open GitHub to
-      allow** (`github.com/login/device`), stating plainly that it allows only
-      opening pull requests to Loam in their name and nothing else. The card
-      polls automatically (verifying the approved account matches the card's
+    - **First time (or after expiry/revocation):** on a stock install with no
+      saved grant yet (and no covering org app), **Send** saves the signed-off
+      pushed branch on the owner's fork first and shows **Allow once on GitHub**
+      (or **Allow again on GitHub**) right on the card — an 8-character code
+      with **Copy code** and **Open GitHub to allow**
+      (`github.com/login/device`), stating plainly that it allows only opening
+      pull requests to Loam in their name and nothing else. The card polls
+      automatically (verifying the approved account matches the card's
       connected GitHub login) and transitions by itself to **Sent to Loam's
       makers** once approved; later sends go straight through with no extra
       step.
-    - **Compare-page fallback (always kept):** if direct opening is
-      unconfigured, disabled, cancelled, offline, or returns HTTP 403/404, the
-      signed-off branch is already pushed and the card shows **One more step on
-      GitHub** with **Finish on GitHub** (a prefilled compare link; also linked
-      quietly during the grant step as **Open on GitHub instead**). When the
-      owner returns to Loam after pressing the button there, the card discovers
-      the pull request by itself (with **Already pressed it? Check now** and
-      `loam report track ID PR_URL` also available) and follows it
-      automatically without signing in.
+    - **Compare-page fallback (always kept):** if Device Flow is disabled
+      (`feedback.pr_app_client_id = ""`), the install targets a custom
+      `feedback.repo` without its own app, or the owner cancels, is offline, or
+      GitHub returns HTTP 403/404, the signed-off branch is already pushed and
+      the card shows **One more step on GitHub** with **Finish on GitHub** (a
+      prefilled compare link; also linked quietly during the grant step as
+      **Open on GitHub instead**). When the owner returns to Loam after
+      pressing the button there, the card discovers the pull request by itself
+      (with **Already pressed it? Check now** and `loam report track ID PR_URL`
+      also available) and follows it automatically without signing in.
 - **Follow-up and revisions:** nightly `loam report check` watches open pull
   requests unauthenticated for maintainer comments, change requests, merges and
   closes.

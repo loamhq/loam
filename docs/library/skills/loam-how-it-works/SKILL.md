@@ -578,19 +578,22 @@ exact `Signed-off-by:` and `Contributor-agreement: CLA-1.0` lines, `CLA 1.0`,
 agent never agrees for a person; fast-forward updates use `Updates #N` through
 a fresh card). Forking and pushing use the owner's personal GitHub App; opening
 the pull request (and posting optional `--reply` comments on `Updates #N`) runs
-under the owner's own GitHub account (never a bot's) via a covering org app or
-a one-time GitHub Device Flow user-to-server grant
-(`feedback.pr_app_client_id`, holding no client secret on the install, tokens
-stored in `<state>/github/integration.json` mode `0600` and auto-refreshed).
+under the owner's own GitHub account (never a bot's) via a covering org app or,
+on by default for `loamhq/loam` with no configuration needed, a one-time GitHub
+Device Flow user-to-server grant to Loam's public `loam-contributions` app
+(`DEFAULT_PR_APP_CLIENT_ID`, holding no client secret on the install, tokens
+stored in `<state>/github/integration.json` mode `0600` and auto-refreshed;
+set `feedback.pr_app_client_id = ""` to disable, and custom `feedback.repo`
+forks stay compare-only unless they configure their own).
 The first time (or if that permission expires or is revoked), the card saves
 the pushed branch and shows **Allow once on GitHub** (a short code for
 `github.com/login/device`), then opens the pull request automatically and turns
 into **Sent to Loam's makers** (**See it on GitHub**); subsequent sends skip
-the code step. Whenever direct opening is unavailable (unconfigured, cancelled,
-offline, or HTTP 403/404), the signed-off branch stays on the owner's fork and
-the card falls back to **One more step on GitHub** (**Finish on GitHub**),
-discovering the opened pull request automatically when the owner returns to
-Loam. Without GitHub connected, the card
+the code step. Whenever direct opening is disabled, cancelled, offline, or
+refused by GitHub (HTTP 403/404), the signed-off branch stays on the owner's
+fork and the card falls back to **One more step on GitHub** (**Finish on
+GitHub**), discovering the opened pull request automatically when the owner
+returns to Loam. Without GitHub connected, the card
 offers **Connect GitHub** and `loam report bug --patch` via the relay still
 works (`loam-filing-a-bug-or-feature`).
 

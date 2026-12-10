@@ -4047,9 +4047,13 @@ listener for immediate notification in an open page.
   `client_secret`, and returns HTTP `400` (`device_flow_disabled`) from
   `POST /login/device/code` when Device Flow is off. Non-member cross-fork
   `POST /pulls` via a GitHub App user access token remains to be proven with a
-  non-org-member GitHub account once the dedicated public app is registered
-  (set `feedback.pr_app_client_id` in `loam.toml` to test, then populate
-  `DEFAULT_PR_APP_CLIENT_ID`). `lib/loam_github_app.py` stores server-side
+  non-org-member GitHub account. On 2026-12-09 the dedicated public
+  `loam-contributions` app (`id: 6145165`, `pull_requests: write` +
+  `metadata: read`, Device Flow enabled, no client secret) was registered under
+  `loamhq` and wired into `DEFAULT_PR_APP_CLIENT_ID` (`Iv23li6d7dszJaz5k6hw`),
+  turning one-time Device Flow on by default for stock `loamhq/loam` installs
+  while keeping `feedback.pr_app_client_id = ""` and custom `feedback.repo`
+  forks compare-only. `lib/loam_github_app.py` stores server-side
   `device_flows` (`device_code` never leaves the host; `next_poll_at` paces
   multi-tab polling) and `user_grants[<client_id>]` in `integration.json`
   (`0600`), verifies `GET /user` login matches the connected owner (rejecting
