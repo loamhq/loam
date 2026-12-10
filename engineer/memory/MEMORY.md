@@ -4087,3 +4087,26 @@ listener for immediate notification in an open page.
 
 
 
+
+## 2026-12-11 — reading a running engineer job from outside it
+
+- **Who is running, landing or queued** is `bin/engineer-job --status --json`
+  (~0.5 s; what `mcp__engineer__status` answers). Read it rather than
+  inferring from job folders: `landing` and `queued` markers outlive their
+  process, and the launcher checks the pid.
+- **A job's transcript** is found by `runtime` + `session-id` in its folder:
+  Claude Code's at `~/.claude/projects/*/<session>.jsonl` (helpers under
+  `<session>/subagents/agent-*.jsonl` with a `.meta.json` naming the task);
+  a Codex job's live record is `codex.jsonl` in the job folder (`codex exec
+  --json` events), and its rollout is under `<state>/broker/codex/sessions/`,
+  not `~/.codex` (`loam_codex.CODEX_HOME`).
+- **Claude Code writes one assistant message as several lines**, one per
+  content block, each carrying the same `usage`: count usage once per
+  `message.id`. Its dollar figure (`cost-state.totalCostUSD`) appears only
+  when the session ends. A resumed session's transcript holds the earlier
+  job's lines too: filter by the job's start time.
+- **Playwright clicks inside a framed plugin app miss** under the app's CSS
+  `zoom` (0.9): it reports "<parent> intercepts pointer events" though
+  `elementFromPoint` finds the button. Use `locator.dispatchEvent('click')`.
+  On loopback (`127.0.0.1:8081`, no login) route `/x/*` to the plugin
+  gateway (`127.0.0.1:8933`) as Caddy would.
