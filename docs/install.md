@@ -673,3 +673,15 @@ certificate per host, HTTP-01 / TLS-ALPN-01), and nothing in it depends on
 which domain it is.
 
 On an older installation, Loam can omit retired factory capability instructions when assembling a provider’s context. Its runtime-owned copy still reads the current shared reach file on startup. Agents and owners keep editing the original file.
+
+### Ubuntu 24.04: user namespaces for the landing's sealed test view
+
+Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns = 1`: a
+program without an AppArmor profile that allows `userns` can create the
+namespace but is stripped of capabilities inside it, so `unshare -Urm` fails
+with `write failed /proc/self/uid_map: Operation not permitted`. The tested
+landing (`platform_argv`) and the project wall run exactly that, so on such a
+host install `systemd/loam-unshare.apparmor` as
+`/etc/apparmor.d/loam-unshare` and load it with
+`sudo apparmor_parser -r /etc/apparmor.d/loam-unshare` (it persists across
+reboots). It names only `/usr/bin/unshare`; the system-wide restriction stays on.

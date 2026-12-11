@@ -1,0 +1,12 @@
+# Loam: the landing's sealed test view (lib/loam_worktree.py platform_argv)
+# and the project wall run `unshare -Urm...`. Ubuntu 24.04 restricts
+# unprivileged user namespaces to programs with a profile that allows them;
+# this one names only /usr/bin/unshare and leaves it otherwise unconfined.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile loam-unshare /usr/bin/unshare flags=(unconfined) {
+  userns,
+
+  include if exists <local/loam-unshare>
+}

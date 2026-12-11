@@ -4182,3 +4182,15 @@ listener for immediate notification in an open page.
 - **`$TMPDIR` was empty in an engineer job's shell** on 2026-12-11 although
   the job prompt says it is the scratch folder; `cd $TMPDIR` then lands in the
   home folder. Use the scratch path literally.
+
+- **Landings failing with `unshare: write failed /proc/self/uid_map: Operation
+  not permitted` (found 2026-12-12).** Ubuntu 24.04 has
+  `kernel.apparmor_restrict_unprivileged_userns=1`; unconfined `unshare` is
+  transitioned into `unprivileged_userns`, which denies `sys_admin`, so the map
+  write fails (kernel log: `DENIED operation="capable" profile="unprivileged_userns"`).
+  The sealed test view (`platform_argv`) needs it. Landings that "worked" earlier
+  had skipped tests (memory-only changes) or predate the first unshare audit
+  record. Fix: `/etc/apparmor.d/loam-unshare` (copy in
+  `systemd/loam-unshare.apparmor`), a `/usr/bin/unshare` profile with `userns,`;
+  load with `apparmor_parser -r`. Not wired into install.sh; docs/install.md says
+  how. Check: `unshare -Urm id` as the loam user.
