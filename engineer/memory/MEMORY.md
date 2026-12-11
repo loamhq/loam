@@ -4154,3 +4154,31 @@ listener for immediate notification in an open page.
   `elementFromPoint` finds the button. Use `locator.dispatchEvent('click')`.
   On loopback (`127.0.0.1:8081`, no login) route `/x/*` to the plugin
   gateway (`127.0.0.1:8933`) as Caddy would.
+## 2026-12-11 — one glance at everything going on (Engineer watch's "Going on")
+
+- **Loam's own API already says what is going on**; a page plugin can read it
+  with `loam.data.request('GET', path)` (any `/api` path, the owner's login):
+  `/sessions/live` (each live session's `state` working/asking/background/
+  idle, `thread_id`, `thread_title`; `turns` with `queued`; `box` memory and
+  load), `/schedules` (`running_since`, `next_fire`, `last_fire`, `problem`),
+  `/activity` (finished fires, runs and jobs, plus `jobs.slots/landing/queue`,
+  the launcher's own list with `thread_title`). `/sessions/live`'s
+  `box.units.engineer_jobs` counted 0 while three jobs ran: count jobs from
+  the launcher, not from it.
+- **A job refused before it starts** (`result.json` with `stage: refused`,
+  no `outcome`, no `finished`) says why only in `receipt_text`.
+- **Links in a plugin sheet route through Loam** when they are plain
+  `<a href>`: `/threads/<id>` opens a thread, `/x/<plugin>/#…` opens the app
+  in the main pane, `/files/vault/…` a file. Close the sheet in the link's own
+  click handler and let the event bubble to the root router.
+- **Base tokens `--success/--warning/--danger` are grey** in the default
+  theme; a state colour that must read at a glance needs the plugin's own
+  values, set for `:root` and `:root[data-theme="dark"]`. Inline `style=` is
+  refused by the page's CSP: classes only.
+- **Screenshots of a framed plugin app**: routing `/x/*` with
+  `route.continue({url})` to the gateway leaves the frame blank (its
+  `frame-ancestors 'self'` then sees the gateway's origin); fetch it with
+  `ctx.request.get` and `route.fulfill({response})` instead.
+- **`$TMPDIR` was empty in an engineer job's shell** on 2026-12-11 although
+  the job prompt says it is the scratch folder; `cd $TMPDIR` then lands in the
+  home folder. Use the scratch path literally.
