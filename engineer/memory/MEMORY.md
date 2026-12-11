@@ -4182,3 +4182,34 @@ listener for immediate notification in an open page.
 - **`$TMPDIR` was empty in an engineer job's shell** on 2026-12-11 although
   the job prompt says it is the scratch folder; `cd $TMPDIR` then lands in the
   home folder. Use the scratch path literally.
+
+## 2026-12-12 — Foodprint: an app plugin with tools, a standing thread and cards
+
+- **A plugin's `page/` folder is page code** (the app imports `page/main.js`);
+  an app's own standalone page under `/x/<id>/` belongs in another folder
+  (`web/`), or the row warns "it has page/ but no page/main.js".
+- **One plugin's own key, without sharing it**: `bin/settings do keys.own
+  --target <provider>/<plugin> --value-stdin --by <persona>` (the value piped
+  from where it already is, never printed). Saving it as the provider's
+  *shared* key instead would hand it to every plugin that declared the
+  provider, and some switch behaviour on it (Read aloud's copy prefers Soniox
+  for speech whenever a Soniox key resolves).
+- **A plugin's pending card is drawn in its thread only while pending.**
+  Resolving it through `$LOAM_PLUGIN_CARDS_URL/<id>/resolve` with
+  `post_receipt: true, wake: false, resume: false` leaves one owner `✓ …`
+  line in the thread and wakes nobody; the card's HTML is gone from the
+  thread after that. A plugin route that resolved the card itself answers
+  `{resolved: true, card}` so the card frame folds without a second call.
+- **An inline card's `loam.send('/x/<plugin>/…')` is fetched by the page
+  itself** (same origin, the owner's login); `loam.done(summary)` afterwards
+  folds the card with no thread message and no agent turn.
+- **Gemini 3.1 Flash-Lite with a structured schema sometimes answers the
+  frame and drops the list** (kind and a flag, empty array) on long Persian
+  messages: put the array first in the schema, make it required, and retry
+  once on a stronger model when it comes back empty.
+- **Headless clicks into a thread's card frame are intercepted** by the
+  thread's stream overlay; find the button in `page.frames()` and
+  `el.evaluate(e => e.click())`.
+- **`pkill -f <pattern>` also matches the shell running it** (its command
+  line contains the pattern) and kills your own Bash call; stop a scratch
+  server by the PID you saved when starting it.
