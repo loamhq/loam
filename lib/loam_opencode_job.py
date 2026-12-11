@@ -241,6 +241,9 @@ def _backend_guidance(model: str | None, *, quota: bool = False) -> str:
                     "switch model/provider in Settings › Connections › OpenCode.")
         return ("Check or replace your Fireworks AI key in "
                 "Settings › Connections › API keys.")
+    if model and model.startswith(("hooshcode/", "hooshcode-gpt/")):
+        return ("Check the Hooshcode token (an unofficial reseller) in "
+                "Settings › Connections › API keys, or pick another model.")
     if model and model.startswith("opencode-go/"):
         if quota:
             return ("Wait for your OpenCode Go limit to reset or check your "

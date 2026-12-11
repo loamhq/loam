@@ -105,7 +105,41 @@ BACKENDS: tuple[dict, ...] = (
         "where": "https://opencode.ai/console",
         "description": "OpenCode’s $10/month plan for open coding models.",
     },
+    # Hooshcode (claude.flearning.ir) is a third-party reseller, NOT Anthropic or
+    # OpenAI. Its models are only ever offered under their own "Hooshcode"
+    # name, never chosen automatically, and never counted as Claude/ChatGPT.
+    {
+        "id": "hooshcode",
+        "opencode_id": "hooshcode",
+        "name": "Hooshcode open models",
+        "short_name": "Hooshcode",
+        "kind": "shared-key",
+        "unofficial": True,
+        "wire": "anthropic",
+        "key_provider": "hooshcode-open",
+        "key_field": "HOOSHCODE_OPEN_TOKEN",
+        "key_label": "Hooshcode open-models token",
+        "where": "https://claude.flearning.ir",
+        "description": "Unofficial third-party reseller (not Anthropic): GLM models over its Anthropic-compatible API.",
+    },
+    {
+        "id": "hooshcode-gpt",
+        "opencode_id": "hooshcode-gpt",
+        "name": "Hooshcode GPT models",
+        "short_name": "Hooshcode",
+        "kind": "shared-key",
+        "unofficial": True,
+        "wire": "responses",
+        "key_provider": "hooshcode-codex",
+        "key_field": "HOOSHCODE_CODEX_TOKEN",
+        "key_label": "Hooshcode Codex/GPT token",
+        "where": "https://claude.flearning.ir",
+        "description": "Unofficial third-party reseller (not OpenAI): GPT models over its Responses API.",
+    },
 )
+
+# Provider-source label for every Hooshcode model in a picker group.
+HOOSHCODE_SOURCE = "Hooshcode (unofficial)"
 
 BACKENDS_BY_ID = {b["id"]: b for b in BACKENDS}
 
@@ -161,6 +195,15 @@ def _fireworks_mgmt_base() -> str:
 def _go_base() -> str:
     return (os.environ.get("LOAM_OPENCODE_GO_URL")
             or "https://opencode.ai/inference/go/v1").rstrip("/")
+
+
+def _hooshcode_base() -> str:
+    return (os.environ.get("LOAM_HOOSHCODE_URL")
+            or "https://claude.flearning.ir").rstrip("/")
+
+
+def _hooshcode_codex_client_version() -> str:
+    return os.environ.get("LOAM_HOOSHCODE_CODEX_VERSION") or "0.170.0"
 
 
 def _allow_free() -> bool:
@@ -233,6 +276,18 @@ def _fireworks_key_refused() -> str | None:
     rec = checks.get("fireworks")
     if isinstance(rec, dict) and rec.get("ok") is False:
         return rec.get("why") or "The shared Fireworks API key failed its last check."
+    return None
+
+
+def hooshcode_key(spec: dict) -> tuple[str | None, str | None]:
+    """The saved Hooshcode token for one of its backends (custom API key)."""
+    return keys.shared_secret(spec["key_provider"], spec["key_field"])
+
+
+def _key_refused(provider: str) -> str | None:
+    rec = keys._checks().get(provider)
+    if isinstance(rec, dict) and rec.get("ok") is False:
+        return rec.get("why") or "The saved key failed its last check."
     return None
 
 
@@ -497,6 +552,75 @@ def _fetch_go_models() -> tuple[list[dict], str | None]:
     return models, None
 
 
+def _hooshcode_name(raw_id: str, display: str | None = None) -> str:
+    label = display or re.sub(r"^(glm|gpt)", lambda m: m.group(1).upper(), raw_id, flags=re.I)
+    return f"Hooshcode · {label}"
+
+
+def _fetch_hooshcode_models(spec: dict, api_key: str) -> tuple[list[dict], str | None]:
+    """Live models from Hooshcode: ``GET /v1/models`` (Anthropic wire) or the
+    Codex catalog (Responses wire). Every entry is labelled unofficial."""
+    if spec["wire"] == "anthropic":
+        code, body, down = _http_json(
+            f"{_hooshcode_base()}/v1/models",
+            {"x-api-key": api_key, "anthropic-version": "2023-06-01"}, "Hooshcode")
+        rows = body.get("data") if isinstance(body.get("data"), list) else []
+        field = "id"
+    else:
+        code, body, down = _http_json(
+            f"{_hooshcode_base()}/backend-api/codex/models"
+            f"?client_version={_hooshcode_codex_client_version()}",
+            {"Authorization": f"Bearer {api_key}",
+             "x-openai-actor-authorization": "enabled"}, "Hooshcode")
+        rows = body.get("models") if isinstance(body.get("models"), list) else []
+        field = "slug"
+    if code is None:
+        return [], down
+    if code in (401, 403):
+        return [], "Hooshcode refused the saved token."
+    if code >= 300:
+        return [], f"Hooshcode answered {code} when listing models."
+    models: list[dict] = []
+    seen: set[str] = set()
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get(field)
+        if not isinstance(raw_id, str) or not raw_id.strip() or raw_id in seen:
+            continue
+        raw_id = raw_id.strip()
+        if spec["wire"] == "responses":
+            # Listed chat models only: no image models, no hidden internals.
+            if item.get("visibility") != "list" or "image" in raw_id:
+                continue
+        seen.add(raw_id)
+        efforts: list[str] = []
+        ctx = None
+        if spec["wire"] == "responses":
+            lv = item.get("supported_reasoning_levels")
+            if isinstance(lv, list):
+                efforts = [str(x.get("effort")) for x in lv
+                           if isinstance(x, dict) and x.get("effort")]
+            c = item.get("context_window")
+            ctx = int(c) if isinstance(c, int) and c > 0 else None
+        models.append({
+            "id": f"{spec['opencode_id']}/{raw_id}",
+            "raw_id": raw_id,
+            "name": _hooshcode_name(raw_id, item.get("display_name")
+                                    if isinstance(item.get("display_name"), str) else None),
+            "backend": spec["id"],
+            "opencode_provider": spec["opencode_id"],
+            "source": HOOSHCODE_SOURCE,
+            "unofficial": True,
+            "efforts": efforts,
+            "context_window": ctx,
+            "open_weights": False,
+            "in_catalog": False,
+        })
+    models.sort(key=lambda m: m["name"].lower())
+    return models, None
+
+
 def _fetch_free_models() -> list[dict]:
     """Proof-only free models from OpenCode's built-in ``opencode`` provider
     (only active when ``LOAM_OPENCODE_ALLOW_FREE=1``)."""
@@ -596,6 +720,7 @@ def _model_sort_key(m: dict) -> tuple:
 def choose_default_model(models: list[dict]) -> str | None:
     """Choose a sensible default dynamically from whatever live models the
     connected backend(s) offer. Never returns an ID not present in ``models``."""
+    models = [m for m in models if not m.get("unofficial")]
     if not models:
         return None
     # Prefer open-weight models that do not require opt-in privacy/region settings.
@@ -709,6 +834,9 @@ def _login_key() -> tuple:
         _sig(keys.keys_dir() / "checks.json"),
         _sig(keys._secrets_env()),
         _sig(GO_AUTH_FILE),
+        tuple(_sig(keys.keys_dir() / f"{b['key_provider']}.env")
+              for b in BACKENDS if b.get("unofficial")),
+        os.environ.get("LOAM_HOOSHCODE_URL", ""),
         _allow_free(),
         os.environ.get("LOAM_FIREWORKS_URL", ""),
         os.environ.get("LOAM_OPENCODE_GO_URL", ""),
@@ -830,6 +958,48 @@ def _probe() -> dict:
         "models_count": len(go_models),
     })
 
+    # 3. Hooshcode (unofficial reseller; its own saved tokens, never automatic)
+    unofficial_ids: set[str] = set()
+    for spec in BACKENDS:
+        if not spec.get("unofficial"):
+            continue
+        key, source = hooshcode_key(spec)
+        h_models: list[dict] = []
+        h_connected = False
+        h_reason: str | None = None
+        if not cli_ok:
+            h_reason = "opencode is not installed on the box"
+        elif not key:
+            h_reason = f"Add a {spec['key_label']} in API keys to use these Hooshcode models."
+        elif _key_refused(spec["key_provider"]):
+            h_reason = _key_refused(spec["key_provider"])
+        else:
+            fetched, err = _fetch_hooshcode_models(spec, key)
+            if err:
+                cached = [m for m in read_models() if m.get("backend") == spec["id"]]
+                if "Could not reach" in err and cached:
+                    h_models, h_connected = cached, True
+                else:
+                    h_reason = err
+            else:
+                h_models, h_connected = fetched, True
+        if h_connected:
+            connected_names.append("Hooshcode")
+            connected_oc_ids.append(spec["opencode_id"])
+            unofficial_ids.add(spec["opencode_id"])
+            all_models.extend(h_models)
+        backends.append({
+            "id": spec["id"], "opencode_id": spec["opencode_id"],
+            "name": spec["name"], "short_name": spec["short_name"],
+            "kind": spec["kind"], "unofficial": True,
+            "key_provider": spec["key_provider"], "key_field": spec["key_field"],
+            "key_label": spec["key_label"], "where": spec["where"],
+            "description": spec["description"],
+            "connected": h_connected, "reason": h_reason, "source": source,
+            "shown": _mask(key) if key else None,
+            "models_count": len(h_models),
+        })
+
     # Proof-only free tier when explicitly enabled via LOAM_OPENCODE_ALLOW_FREE=1.
     if cli_ok and _allow_free() and not connected_oc_ids:
         free_models = _fetch_free_models()
@@ -839,7 +1009,11 @@ def _probe() -> dict:
             all_models.extend(free_models)
 
     connected = bool(cli_ok and connected_oc_ids)
-    default_id = choose_default_model(all_models) if connected else None
+    # Automatic routing and the default model only ever consider the official
+    # OpenCode backends: Hooshcode is used when it is picked, never otherwise.
+    auto_connected = bool(cli_ok and set(connected_oc_ids) - unofficial_ids)
+    default_id = (choose_default_model([m for m in all_models if not m.get("unofficial")])
+                  if auto_connected else None)
     for m in all_models:
         m["default"] = (m["id"] == default_id)
     if connected:
@@ -864,6 +1038,7 @@ def _probe() -> dict:
     return {
         "source": source,
         "connected": connected,
+        "auto_connected": auto_connected,
         "reason": reason,
         "account": account,
         "plan": plan,
@@ -1192,6 +1367,35 @@ def reader() -> usage_store.Reader:
 
 # -- runtime environment & config overlay -------------------------------------
 
+def _hooshcode_provider_config(spec: dict, state: dict) -> dict:
+    """A custom OpenCode provider for one Hooshcode backend. The token is read
+    from the child's environment, never written into the config."""
+    models: dict = {}
+    for m in state.get("models") or []:
+        if m.get("opencode_provider") != spec["opencode_id"]:
+            continue
+        entry: dict = {"name": m["name"], "tool_call": True,
+                       "limit": {"context": m.get("context_window") or 128000,
+                                 "output": 32768}}
+        if m.get("efforts"):
+            entry["reasoning"] = True
+        models[m["raw_id"]] = entry
+    if spec["wire"] == "anthropic":
+        return {
+            "npm": "@ai-sdk/anthropic", "name": HOOSHCODE_SOURCE,
+            "options": {"baseURL": f"{_hooshcode_base()}/v1",
+                        "apiKey": "{env:" + spec["key_field"] + "}"},
+            "models": models,
+        }
+    return {
+        "npm": "@ai-sdk/openai", "name": HOOSHCODE_SOURCE,
+        "options": {"baseURL": f"{_hooshcode_base()}/backend-api/codex",
+                    "apiKey": "{env:" + spec["key_field"] + "}",
+                    "headers": {"x-openai-actor-authorization": "enabled"}},
+        "models": models,
+    }
+
+
 def _runtime_config_overlay(extra_config: dict | None = None) -> dict:
     """Build ``OPENCODE_CONFIG_CONTENT`` for a launched ``opencode`` process:
     restrict active providers strictly to connected Loam backends and register
@@ -1232,6 +1436,10 @@ def _runtime_config_overlay(extra_config: dict | None = None) -> dict:
     if go_override:
         providers_cfg["opencode-go"] = {"options": {"baseURL": _go_base()}}
 
+    for spec in BACKENDS:
+        if spec.get("unofficial") and spec["opencode_id"] in enabled:
+            providers_cfg[spec["opencode_id"]] = _hooshcode_provider_config(spec, state)
+
     if providers_cfg:
         overlay["provider"] = providers_cfg
 
@@ -1261,6 +1469,11 @@ def env(base: dict | None = None, *, extra_config: dict | None = None,
     gkey = go_key()
     if gkey:
         out["OPENCODE_API_KEY"] = gkey
+    for spec in BACKENDS:
+        if spec.get("unofficial"):
+            hkey, _ = hooshcode_key(spec)
+            if hkey and not _key_refused(spec["key_provider"]):
+                out[spec["key_field"]] = hkey
 
     for d in (DATA_HOME, CONFIG_HOME, STATE_HOME, CACHE_HOME):
         d.mkdir(parents=True, exist_ok=True)

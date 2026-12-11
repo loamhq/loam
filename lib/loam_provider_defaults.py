@@ -25,7 +25,9 @@ def available(provider: str, login: dict | None = None) -> tuple[bool, str | Non
     if not shutil.which(binary):
         return False, "the CLI is not installed"
     state = read() if login is None else login
-    return state["connected"], state["reason"]
+    # OpenCode counts for automatic routing only through its official sources;
+    # an unofficial one (Hooshcode) is used when picked, never chosen for you.
+    return state.get("auto_connected", state["connected"]), state["reason"]
 
 
 def automatic(eligible: tuple[str, ...] = ORDER) -> str | None:

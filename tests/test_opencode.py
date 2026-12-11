@@ -255,7 +255,7 @@ check("OpenCode disconnected when neither Fireworks nor Go is configured",
 check("...even though CLI is installed, no free models sneak into connected state",
       st_none["models"], [])
 check("...and both backends are reported cleanly",
-      [b["id"] for b in st_none["backends"]], ["fireworks", "opencode-go"])
+      [b["id"] for b in st_none["backends"]], ["fireworks", "opencode-go", "hooshcode", "hooshcode-gpt"])
 
 # Proof-only LOAM_OPENCODE_ALLOW_FREE=1 works without recursion even with no models.json cache.
 saved_cache = (oc.CACHE_HOME / "opencode" / "models.json").read_text(encoding="utf-8")

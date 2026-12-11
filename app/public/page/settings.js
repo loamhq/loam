@@ -756,6 +756,7 @@ function backendCards(providerId, backends) {
     h('h3', { class: 'kicker', text: 'Model sources' }),
     ...backends.map(b => {
       const shared = b.kind === 'shared-key'
+      const keyName = b.key_label || 'Fireworks API key'
       const editing = !shared && (!b.connected || backendState.editing === b.id)
       const busy = Boolean(backendState.busy)
       const isTarget = backendState.target === b.id
@@ -770,15 +771,15 @@ function backendCards(providerId, backends) {
           h('div', { class: 'backend-who' },
             h('div', { class: 'backend-name', text: b.name }),
             b.description ? h('div', { class: 'note', text: b.description }) : null),
-          h('span', { class: `keys-badge backend-badge${b.connected ? '' : ' none'}`, text: badgeText })),
+          h('span', { class: `keys-badge backend-badge${b.connected ? '' : ' none'}`, text: b.unofficial ? `${badgeText} · unofficial` : badgeText })),
         shared ? [
           b.connected
-            ? h('p', { class: 'note backend-meta', text: meta ? `Uses your shared Fireworks API key · ${meta}` : 'Uses your shared Fireworks API key.' })
-            : h('p', { class: `note${b.shown ? ' warn' : ''}`, text: b.reason || 'Add a Fireworks API key in API keys to enable Fireworks models.' }),
+            ? h('p', { class: 'note backend-meta', text: meta ? `Uses your saved ${keyName} · ${meta}` : `Uses your saved ${keyName}.` })
+            : h('p', { class: `note${b.shown ? ' warn' : ''}`, text: b.reason || `Add a ${keyName} in API keys to enable these models.` }),
           h('div', { class: 'keys-actions' },
             h('button', {
               class: `pillbtn ${b.connected ? 'secondary' : 'primary'}`, type: 'button',
-              text: b.connected || b.shown ? 'Manage Fireworks key' : 'Add Fireworks API key',
+              text: b.connected || b.shown ? `Manage ${b.unofficial ? 'Hooshcode' : 'Fireworks'} key` : `Add ${b.unofficial ? 'Hooshcode' : 'Fireworks'} key`,
               onclick: () => goSettings('api-key', b.key_provider || 'fireworks'),
             })),
         ] : [
