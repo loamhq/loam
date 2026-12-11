@@ -1,6 +1,8 @@
 # Images
 
-The README's screenshots, taken from the app's design preview
-(`/?threads=fixture`, sample agents and threads, nothing from a real
-install) with `app/tools/fake-broker.js` behind it, in a headless Chromium
-at 1440×900 (light) and 390×844 (dark), device scale 2.
+The README's pictures:
+
+- `hero-light.png` / `hero-dark.png` — desktop and phone stills composed together, taken from the design preview (`/?threads=fixture`, the "A little room for the week" sample thread, nothing from a real install) in headless Chromium.
+- `yours-light.png` / `yours-dark.png` — a drawn diagram (yours: the agent's files; rented: the model) in Loam's fonts and Latte colours.
+
+The HTML sources for both pictures are kept outside the repo.
