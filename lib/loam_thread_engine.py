@@ -91,9 +91,14 @@ def reply_images(text: str, extra: dict) -> tuple[str, dict]:
     return text, extra
 
 
-def session_context(session) -> dict | None:
-    """The session's last stated ``{used, window}``: its last turn record
-    whose ``context.used`` is a number. None when it has stated none."""
+def session_context(session, override: dict | None = None) -> dict | None:
+    """The session's last stated ``{used, window}``: an explicit turn-end reading
+    if supplied, else a live ``RemoteSession`` result reading not yet reflected
+    in ``turns``, else the last turn record whose ``context.used`` is a number.
+    None when none has been stated."""
+    for candidate in (override, getattr(session, "_last_context", None)):
+        if isinstance(candidate, dict) and isinstance(candidate.get("used"), int):
+            return {"used": candidate["used"], "window": candidate.get("window")}
     for record in reversed(getattr(session, "turns", None) or []):
         context = record.get("context") if isinstance(record, dict) else None
         if isinstance(context, dict) and isinstance(context.get("used"), int):
@@ -798,6 +803,7 @@ class Reply:
         # through their translators). The concrete id, never the alias.
         self.model: str | None = None
         self.effort: str | None = None
+        self.context: dict | None = None
 
     @classmethod
     def of(cls, events: list[dict]) -> "Reply":
@@ -833,6 +839,10 @@ class Reply:
             eff = event.get("effort")
             if isinstance(eff, str) and eff.strip():
                 self.effort = eff.strip()
+        if event.get("type") == "result" and event.get("parent_tool_use_id") is None:
+            ctx = event.get("context")
+            if isinstance(ctx, dict) and isinstance(ctx.get("used"), int):
+                self.context = {"used": ctx["used"], "window": ctx.get("window")}
 
     def add_delta(self, chunk: str) -> None:
         """Append a live text delta to the open text block, separating
@@ -2772,6 +2782,7 @@ class ThreadEngine:
         synthetic_text: str | None = None
         has_real_output = False
         result_error: dict | None = None
+        last_context: dict | None = None
         self.turns[turn.key]["turn_open"] = True
 
         def emit_draft() -> None:
@@ -3049,6 +3060,9 @@ class ThreadEngine:
                     steps.log(f"{turn.thread_id} {turn.persona}: an empty result "
                               f"(num_turns 0) is not the end of the turn")
                 elif kind == "result" and top:
+                    ctx = event.get("context")
+                    if isinstance(ctx, dict) and isinstance(ctx.get("used"), int):
+                        last_context = {"used": ctx["used"], "window": ctx.get("window")}
                     heard = False
                     empty_until = None
                     turn_open = False
@@ -3192,10 +3206,11 @@ class ThreadEngine:
             why_unseen = failure["kind"] if failure is not None else ended
             steps.log(f"{turn.thread_id} {turn.persona}: turn ended ({why_unseen}) "
                       f"before any reply; its messages stay new to the next turn")
-        due = self.summary_due(turn, session) if ended in ("result", "handed") else None
+        turn_ctx = session_context(session, last_context)
+        due = self.summary_due(turn, session, context=turn_ctx) if ended in ("result", "handed") else None
         threads.remember_session(turn.thread_id, turn.persona, session.id,
                                  engine, seen, seq=turn.cursor, summary_due=due,
-                                 context=session_context(session),
+                                 context=turn_ctx,
                                  watch=ended == "result" and getattr(self.broker, "remote", False))
         if ended == "handed":
             # Its words were posted at its `result`; what it waits on is the
@@ -3781,7 +3796,7 @@ class ThreadEngine:
         steps.log(f"{turn.thread_id} {turn.persona}: {len(reply.did)} step(s) and no "
                   f"words ({why}); kept in the full record only")
 
-    def summary_due(self, turn, session):
+    def summary_due(self, turn, session, context: dict | None = None):
         # Once the threshold is known the next message can replace this session.
         now = time.time()
         due = now + threads.PAUSE_S
@@ -3795,7 +3810,7 @@ class ThreadEngine:
         handoff_floor = max(cfg.THREAD_IDLE_S, cfg.DEFAULT_THREAD_IDLE_S)
         if session.provider != "antigravity" and isinstance(last, (int, float)):
             due = min(due, last + handoff_floor)
-        if over_threshold(session_context(session)):
+        if over_threshold(session_context(session, context)):
             due = now
         self.handoffs.arm(turn.key, due)
         return due
@@ -3887,9 +3902,10 @@ class ThreadEngine:
         # that landed while it ran is (2026-11-10). `seq` moves on.
         read = turn.read_through or (threads.session_for(*turn.key) or {}).get("through") \
             or msg["id"]
+        ctx = session_context(session, getattr(reply, "context", None))
         threads.remember_session(turn.thread_id, turn.persona, session.id,
                                  engine, read, seq=seq if seq is not None else getattr(session, "seq", None),
-                                 context=session_context(session), summary_due=self.summary_due(turn, session))
+                                 context=ctx, summary_due=self.summary_due(turn, session, context=ctx))
         self._clear_stale_mark_for_post(turn.thread_id, turn.persona, msg)
         self.publish(turn.thread_id, {"type": "message.done", "message": msg})
         if raw_title is not None and turn.auto_title:

@@ -4139,3 +4139,16 @@ listener for immediate notification in an open page.
   round-trips `[keys.providers.*]` `fields = [{...}]` cleanly, and `cmd_test()` sets
   `LOAM_TEST_INSTALL_CONFIG=1` for its `--live` parity runs.
 
+## 2026-12-11 — split broker/host `result` arrives before `broker.session`
+
+- **`RemoteSession.turns` lags a turn behind `result`:** `Session._handle` emits `result`
+  (carrying `event["context"]`) before calling `save()` and `broadcast_snapshot()`
+  (`broker.session`). `ThreadEngine.run_turn` exits its watch loop on `result`, so reading
+  only `session.turns` at turn end saw the *previous* turn's token count — persisting stale
+  context in `sessions.json` and missing `over_threshold()` for the immediate rotation
+  handoff. `RemoteSession.event` now records live top-level `result["context"]` in
+  `_last_context` (cleared by `update_record` once `broker.session` catches up), and
+  `Reply`/`run_turn` pass `result["context"]` directly into `session_context()`,
+  `summary_due()`, and `remember_session()`.
+
+
