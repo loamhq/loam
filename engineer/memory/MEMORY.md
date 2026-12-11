@@ -4182,3 +4182,24 @@ listener for immediate notification in an open page.
 - **`$TMPDIR` was empty in an engineer job's shell** on 2026-12-11 although
   the job prompt says it is the scratch folder; `cd $TMPDIR` then lands in the
   home folder. Use the scratch path literally.
+
+## 2026-12-12 — Hooshcode, an unofficial reseller as an OpenCode source
+
+- **Third-party Anthropic/OpenAI-compatible resellers fit OpenCode's custom
+  providers**, not the official CLIs: `lib/loam_opencode.py` `BACKENDS` entries
+  with `unofficial: True` render to `provider.<id>` in the runtime overlay
+  (`@ai-sdk/anthropic` + `baseURL …/v1` for GLM; `@ai-sdk/openai` + `baseURL
+  …/backend-api/codex` + `x-openai-actor-authorization` header for GPT). Both
+  ran a shell tool and an MCP tool in a persona workspace. The token goes in as
+  `{env:FIELD}`, never into the config.
+- **"Never chosen automatically" is `auto_connected`**: `connected` still
+  counts them (so they can be picked); `loam_provider_defaults.available`
+  and `choose_default_model` read only official sources.
+- **Codex's catalog needs `?client_version=`** or answers an empty list; only
+  `visibility: list` entries are real chat models (image models are hidden).
+- **`tests/run-all` fails six files in the job sandbox on a clean `main` too**
+  (`unshare … uid_map`: offline, local_changes, signing, sealed,
+  engineer_walled, pr_contribution), so `engineer-job --land` refuses there.
+- Headless Chromium cannot draw an open native `<select>`; capture a picker by
+  rendering its own optgroups/options into the page, and say so.
+- `pkill -f` on a pattern that is in your own command line kills the job shell.
