@@ -48,7 +48,17 @@ Settings › Connections › API keys — standard `fw_...` or Fire Pass `fpk_..
 keys — and also shareable with plugins that declare `fireworks`) or an
 **OpenCode Go** API key (entered on Welcome or the OpenCode page), or both at
 once, reading its live models from the connected source(s) and showing thinking
-levels only for models that support them. An explicit choice in
+levels only for models that support them. **Hooshcode** (claude.flearning.ir)
+is a third, *unofficial* OpenCode source: a third-party reseller, not Anthropic
+or OpenAI. Save its tokens as custom API keys `hooshcode-open` (field
+`HOOSHCODE_OPEN_TOKEN`, GLM models over its Anthropic-compatible API) and
+`hooshcode-codex` (field `HOOSHCODE_CODEX_TOKEN`, GPT models over its Responses
+API, Codex catalog with `client_version`); each connects its own model source on
+the OpenCode page. Its models read “Hooshcode · GLM-5.4” and sit in a
+“Hooshcode (unofficial)” group in every picker, are listed live, and run only
+when picked: they never become the default model, never make OpenCode the
+automatic choice, and never touch the Claude or ChatGPT sign-ins (Hooshcode's
+Claude-model token needs its own wrapper and is not used). An explicit choice in
 Settings › Agents or a thread's Providers & models (or Thread details) stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
 Each thread member can also override its **Thinking** level beside Provider and Model whenever the active model supports thinking levels (hidden only when a model offers none, such as non-reasoning OpenCode models); Gemini/Antigravity models whose CLI IDs encode a level suffix (such as `gemini-4-neon-high`) are parsed into a single base model plus a separate **Thinking** level across threads, composer pills, reply details, and Settings › Agents, resolving back to the concrete variant ID when running. Switching to an incompatible provider or model clears or adapts the thinking level automatically. The composer pill shows the effective model and thinking level together when one is set, and each reply records the thinking level it ran with so clicking a reply's timestamp shows it alongside the turn's details.
