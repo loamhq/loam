@@ -4244,3 +4244,9 @@ listener for immediate notification in an open page.
 - **`pkill -f <pattern>` also matches the shell running it** (its command
   line contains the pattern) and kills your own Bash call; stop a scratch
   server by the PID you saved when starting it.
+
+## Telegram plugin: forwarding unread replies (2026-12-12)
+- Loam keeps one read mark per thread (highest seen message id in `threads.json`), not per message. `GET /v1/threads` gives `unread` (a count); `GET /v1/threads/<id>?seen=0` gives `first_unseen_message_id` and does not mark the thread read. Unread messages = those from that id on that are not the owner's. A plugin can therefore ask "which are unread" without a runtime change.
+- The app's thread route is `/threads/<id>`; the install's domain is only in `/etc/loam/loam.toml` `[edge].domain` (plugin env does not carry it).
+- `systemctl --user` journal times are local (+0330 here), not UTC; a `--since` in UTC missed the log line.
+- The telegram plugin's process test raced: the MCP tool runs calls in one batch concurrently, so remind + list in one batch can list first. Calls that depend on each other go in separate `tool()` batches.
