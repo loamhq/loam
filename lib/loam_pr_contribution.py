@@ -2881,7 +2881,11 @@ def _tracked_pr_rows_active() -> list[dict]:
 def _simulate_replay(repo: Path, target_ref: str, keep: list[str]) -> list[str]:
     """Simulate replaying ``keep`` onto ``target_ref`` without touching the
     working tree. Returns conflicting file paths (empty when clean)."""
-    cur_tree = _git(repo, "rev-parse", f"{target_ref}^{{tree}}").stdout.strip()
+    # merge-tree before git 2.45 takes commits, not trees: carry the running
+    # result as a throwaway commit (an object only; no ref, no working tree).
+    cur = _git(repo, "rev-parse", f"{target_ref}^{{commit}}").stdout.strip()
+    ident = {**os.environ, "GIT_AUTHOR_NAME": "loam", "GIT_AUTHOR_EMAIL": "loam@localhost",
+             "GIT_COMMITTER_NAME": "loam", "GIT_COMMITTER_EMAIL": "loam@localhost"}
     for sha in keep:
         parent_res = _git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^", check=False)
         if parent_res.returncode != 0:
@@ -2889,10 +2893,11 @@ def _simulate_replay(repo: Path, target_ref: str, keep: list[str]) -> list[str]:
         parent_sha = parent_res.stdout.strip()
         mt = _git(
             repo, "merge-tree", "--write-tree", "--name-only", "--no-messages",
-            f"--merge-base={parent_sha}", cur_tree, sha, check=False,
+            f"--merge-base={parent_sha}", cur, sha, check=False,
         )
         if mt.returncode == 0:
-            cur_tree = (mt.stdout.splitlines() or [cur_tree])[0].strip()
+            tree = (mt.stdout.splitlines() or [""])[0].strip()
+            cur = _git(repo, "commit-tree", tree, "-p", cur, input_text="replay\n", env=ident).stdout.strip()
         elif mt.returncode == 1:
             return [ln for ln in mt.stdout.splitlines()[1:] if ln.strip()] or ["(conflict)"]
         else:
@@ -3049,7 +3054,7 @@ def apply_dissolve(repo: Path, target_ref: str, plan: dict) -> tuple[str, int, i
         parent_tree = _git(repo, "rev-parse", f"{parent}^{{tree}}").stdout.strip()
         mt = _git(
             repo, "merge-tree", "--write-tree", "--no-messages",
-            f"--merge-base={parent_sha}", parent_tree, sha, check=False,
+            f"--merge-base={parent_sha}", parent, sha, check=False,
         )
         if mt.returncode != 0:
             raise ContributionError(f"conflict while replaying local commit {sha[:10]}", code="conflict")

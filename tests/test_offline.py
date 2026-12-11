@@ -119,7 +119,17 @@ def test_config_guard() -> None:
         )
         assert r3.returncode != 0, (r3.returncode, r3.stdout, r3.stderr)
         assert "still reaches live install path(s):" in r3.stderr, r3.stderr
-        for leaked in ("paths.vault=", "paths.workspaces=", "paths.logs=", "paths.user_unit_dir="):
+        # A scratch config's workspaces default (<home>/ai-labs) only reaches the
+        # live install when the install keeps its workspaces there.
+        names = ["paths.vault=", "paths.logs=", "paths.user_unit_dir="]
+        import tomllib
+        try:
+            live_ws = tomllib.loads(Path("/etc/loam/loam.toml").read_text()).get("paths", {}).get("workspaces")
+        except OSError:
+            live_ws = None
+        if not live_ws or Path(live_ws) == Path.home() / "ai-labs":
+            names.append("paths.workspaces=")
+        for leaked in names:
             assert leaked in r3.stderr, (leaked, r3.stderr)
 
         # 4. Complete scratch LOAM_CONFIG (setting paths.home under temp) succeeds cleanly.

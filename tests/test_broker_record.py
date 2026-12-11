@@ -456,7 +456,7 @@ async def main() -> None:
           failed_snap.get("hint"), cfg.CODEX_DEVICE_CODE_HINT)
     check("opencode is disconnected until a backend is connected",
           (rows["opencode"]["connected"], [b["id"] for b in rows["opencode"]["backends"]]),
-          (False, ["fireworks", "opencode-go"]))
+          (False, ["fireworks", "opencode-go", "hooshcode", "hooshcode-gpt"]))
     check("...and carries no usage reading until one has been seen",
           rows["opencode"]["usage"], None)
     check("no reading seen yet is null, not a zeroed page",

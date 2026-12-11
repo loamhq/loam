@@ -151,7 +151,7 @@ def test_provider_row(server) -> None:
           True)
     check("opencode row carries login and backends",
           ("login" in rows["opencode"], [b["id"] for b in rows["opencode"]["backends"]]),
-          (True, ["fireworks", "opencode-go"]))
+          (True, ["fireworks", "opencode-go", "hooshcode", "hooshcode-gpt"]))
 
 
 # -- 2. reading what the CLI drew ------------------------------------------

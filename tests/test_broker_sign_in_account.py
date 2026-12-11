@@ -128,7 +128,7 @@ def test_rows(tmp: Path, server) -> None:
            "antigravity": "Sign in with Google"})
     check("opencode connects via backends rather than OAuth sign_in",
           (r["opencode"]["sign_in"], [b["id"] for b in r["opencode"]["backends"]]),
-          (None, ["fireworks", "opencode-go"]))
+          (None, ["fireworks", "opencode-go", "hooshcode", "hooshcode-gpt"]))
     check("claude-code: signed in as, on the row's login",
           (r["claude-code"]["connected"], r["claude-code"]["login"]["account"]),
           (True, "claude@example.com"))
