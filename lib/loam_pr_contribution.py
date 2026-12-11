@@ -2884,8 +2884,6 @@ def _simulate_replay(repo: Path, target_ref: str, keep: list[str]) -> list[str]:
     # merge-tree before git 2.45 takes commits, not trees: carry the running
     # result as a throwaway commit (an object only; no ref, no working tree).
     cur = _git(repo, "rev-parse", f"{target_ref}^{{commit}}").stdout.strip()
-    ident = {**os.environ, "GIT_AUTHOR_NAME": "loam", "GIT_AUTHOR_EMAIL": "loam@localhost",
-             "GIT_COMMITTER_NAME": "loam", "GIT_COMMITTER_EMAIL": "loam@localhost"}
     for sha in keep:
         parent_res = _git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^", check=False)
         if parent_res.returncode != 0:
@@ -2897,6 +2895,9 @@ def _simulate_replay(repo: Path, target_ref: str, keep: list[str]) -> list[str]:
         )
         if mt.returncode == 0:
             tree = (mt.stdout.splitlines() or [""])[0].strip()
+            an, ae, _ = _source_author(repo, sha)
+            ident = {**os.environ, "GIT_AUTHOR_NAME": an, "GIT_AUTHOR_EMAIL": ae,
+                     "GIT_COMMITTER_NAME": an, "GIT_COMMITTER_EMAIL": ae}
             cur = _git(repo, "commit-tree", tree, "-p", cur, input_text="replay\n", env=ident).stdout.strip()
         elif mt.returncode == 1:
             return [ln for ln in mt.stdout.splitlines()[1:] if ln.strip()] or ["(conflict)"]

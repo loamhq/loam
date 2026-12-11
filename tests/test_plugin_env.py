@@ -496,6 +496,8 @@ def main() -> int:
     st.broker_up = lambda: True
     st.app_health = lambda name: "running healthy"
     st.dep.unclaimed = lambda: False
+    # A root-only edge.json on the host is not this test's to read (the wall has no sudo).
+    st.dep.EDGE_STATE = Path(tempfile.mkdtemp()) / "edge.json"
     st.login_health = lambda: "running healthy"
     st.container_health = lambda name: "running"
     st.provider_pin_problems = lambda: []
