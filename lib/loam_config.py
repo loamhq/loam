@@ -454,7 +454,7 @@ def as_dict() -> dict:
         "bin.claude": str(CLAUDE_BIN), "bin.codex": str(CODEX_BIN),
         "bin.agy": str(AGY_BIN), "bin.opencode": str(OPENCODE_BIN),
         "bin.uv": str(UV_BIN),
-        "bin.claude_alt": str(CLAU_ALT_BIN) if CLAUDE_ALT_BIN else "",
+        "bin.claude_alt": str(CLAUDE_ALT_BIN) if CLAUDE_ALT_BIN else "",
         "owner.id": OWNER_ID, "owner.name": OWNER_NAME,
         "owner.link": OWNER_LINK, "timezone": TIMEZONE,
         "timezone_token": ZONE_TOKEN, "timezone_word": ZONE_WORD,

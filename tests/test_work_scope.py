@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
 import loam_claude_alt as claude_alt  # noqa: E402
+import loam_config  # noqa: E402
 import loam_opencode as opencode  # noqa: E402
 import loam_profile  # noqa: E402
 import loam_provider_defaults as providers  # noqa: E402
@@ -151,6 +152,9 @@ def part_scope():
 
 
 def part_refusal(work_tid, other_tid):
+    with patch.object(loam_config, "CLAUDE_ALT_BIN", Path(ALT["launcher"])):
+        check("C config export includes the configured second Claude launcher",
+              loam_config.as_dict()["bin.claude_alt"], ALT["launcher"])
     work = ws.verified_work(threads.read(work_tid)[0])
     other = ws.verified_work(threads.read(other_tid)[0])
     check("C a work-only pick runs in a work thread",

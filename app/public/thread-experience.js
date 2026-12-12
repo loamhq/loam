@@ -2,10 +2,13 @@
 import { formatTime, formatDate, formatDateTime, calendarDay } from './time.js'
 import { awaitingPhrase } from './awaiting.js'
 import { threadTurns, messageSegments } from './thread-record.js'
-import { modelLabel, providerDisplayName, effortsOf, defaultsOf, listedModelName, parseModelEffort } from './providers.js'
+import { modelLabel, providerDisplayName, effortsOf, defaultsOf, listedModelName, parseModelEffort, isWorkPick, workModelName, WORK_SOURCE_NAME } from './providers.js'
 
 export function replyLabels(message, providers = []) {
   const provider = providers.find((p) => p.id === message.engine)
+  if (isWorkPick(providers, message.engine, message.model)) {
+    return { provider: WORK_SOURCE_NAME, model: workModelName(provider, message.model) }
+  }
   return { provider: providerDisplayName(message.engine, providers),
     model: modelLabel(provider, message.model).fullName }
 }
@@ -14,19 +17,32 @@ export function replyLabels(message, providers = []) {
 export function replyChip(message, providers = []) {
   if (message.preset === true) return { provider: null, model: null, fullModel: null }
   const labels = replyLabels(message, providers)
+  if (labels.provider === WORK_SOURCE_NAME) return { ...labels, fullModel: labels.model }
   // Hide the provider’s synthetic error model from the model chip.
   const named = /^<.*>$/.test(message.model ?? '') ? null : message.model
   const model = modelLabel(providers.find((p) => p.id === message.engine), named)
   return { ...labels, model: model.name, fullModel: model.fullName }
 }
 
+export function inheritedWorkModel(member) {
+  return !member.model && !member.engine_override && member.work_model?.model ? member.work_model : null
+}
+
+export function threadModelTarget(member) {
+  const work = inheritedWorkModel(member)
+  const engine = work?.available ? work.provider : member.engine
+  return { engine, model: work?.available ? work.model : member.model ?? member.default_model ?? null,
+    defaultEffort: engine === member.engine ? member.default_effort : null }
+}
+
 // Aliases remain saved choices. The composer reads today's target; history
 // belongs to each reply. Only older brokers need the latest-reply fallback.
 export function composerModel(member, messages, providers = []) {
-  const provider = providers.find((p) => p.id === member.engine)
-  const targetModel = member.model ?? member.default_model ?? null
-  const label = modelLabel(provider, targetModel).name ?? 'Agent’s default'
-  const alias = member.engine === 'claude-code' && /^[a-z]+(?:\[1m\])?$/i.test(targetModel ?? '')
+  const { engine, model: targetModel, defaultEffort } = threadModelTarget(member)
+  const provider = providers.find((p) => p.id === engine)
+  const label = isWorkPick(providers, engine, targetModel) ? workModelName(provider, targetModel)
+    : modelLabel(provider, targetModel).name ?? 'Agent’s default'
+  const alias = engine === 'claude-code' && /^[a-z]+(?:\[1m\])?$/i.test(targetModel ?? '')
   const entry = provider?.models?.find((model) => model?.id === targetModel)
   let baseName, baseTitle
   if (alias && entry && Object.hasOwn(entry, 'resolves_to')) {
@@ -35,7 +51,7 @@ export function composerModel(member, messages, providers = []) {
     baseTitle = `Agent's choice: ${label}${resolved ? ` (now ${resolved})` : ''}`
   } else {
     const latest = messages.findLast((m) => m.author === member.persona && !m.streaming && m.kind !== 'system' && replyHasContent(m))
-    const used = alias && latest?.engine === member.engine && typeof latest.model === 'string' && latest.model.startsWith(`claude-${targetModel}-`) ? latest.model : null
+    const used = alias && latest?.engine === engine && typeof latest.model === 'string' && latest.model.startsWith(`claude-${targetModel}-`) ? latest.model : null
     baseName = used ? modelLabel(provider, used).name : label
     baseTitle = alias ? `Agent's choice: ${label}${used ? ` (latest reply used ${used})` : ''}` : null
   }
@@ -52,7 +68,7 @@ export function composerModel(member, messages, providers = []) {
   const fits = (lvl) => Boolean(lvl) && (offered.some((e) => e.id === lvl) || (variantLevel && lvl === variantLevel))
   const effort = nonReasoning ? null
     : (explicitEffort && (fits(explicitEffort) || offered.length > 0)) ? explicitEffort
-    : fits(member.default_effort) ? member.default_effort
+    : fits(defaultEffort) ? defaultEffort
     : variantLevel ? variantLevel
     : fits(defaultsOf(provider).effort) ? defaultsOf(provider).effort
     : null

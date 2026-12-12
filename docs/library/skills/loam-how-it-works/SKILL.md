@@ -64,7 +64,11 @@ work alone). In a thread's Providers & models (and Thread details) its models
 are one source, **Houshcode**, listed beside the providers whatever
 they run on: each says “Runs on OpenCode” or “Runs on Claude Code · this chat
 only”, and choosing one saves that runtime and that model id, so a pick, its
-id and its transcripts are what they always were. A work-only model runs only
+id and its transcripts are what they always were. The composer shows Houshcode's
+mark for a saved or inherited Houshcode choice. Open the Model menu to switch
+between its models. A thread-specific Thinking choice on an inherited work
+model saves that model on the thread. Choose the agent's default to clear the
+thread override, or choose a direct provider to use its own models. A work-only model runs only
 in a thread that is **Work**. **Token use** can also show Houshcode's own
 account-wide allowance per pool (Claude, GPT, open models: used of limit in
 Houshcode's units, when it starts over, how fresh): the Token use plugin reads
@@ -72,7 +76,11 @@ the account dashboard's read-only usage call with a saved dashboard session
 (plugin key `houshcode-account`, valid about 7 days; an expired one shows the last
 reading, dated, and says to sign in again). That figure is the whole account;
 Loam's own count of Houshcode models sits beside it in raw tokens and is never
-added to it. It is a separate card and never moves the chat-head gauge. The owner does not have to mark threads: before
+added to it. The Token use button in a verified work thread shows Houshcode's
+fullest current pool when an account reading is available. The personal header
+and rail gauges still use the direct provider limits. Details lists local GPT,
+open-model and Claude usage under Houshcode when the record identifies its source.
+Loam can also mark threads automatically. Before
 a turn chooses its model, his new messages are judged once, by a small
 official Haiku call (never a work-only model; the thread's title and his new
 messages only, cut short), and the thread gets *Work · auto* or *Personal ·

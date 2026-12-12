@@ -21,8 +21,8 @@ cc.models.push(
   { id: 'hooshcode/sonnet', name: 'Sonnet (Houshcode)', source: SOURCE, per_chat: true, work_only: true, agent_ok: false })
 app.f.providers.push({ id: 'opencode', name: 'OpenCode', connected: true, efforts: [], models: [
   { id: 'fireworks-ai/kimi-k3', name: 'Kimi K3', source: 'Fireworks AI' },
-  { id: 'hooshcode/glm-5.3', name: 'Houshcode · GLM-5.3', source: SOURCE, work_only: true, agent_ok: true },
-  { id: 'hooshcode-gpt/gpt-6.2-sol', name: 'Houshcode · GPT-6.2-Sol', source: SOURCE, work_only: true, agent_ok: true },
+  { id: 'hooshcode/glm-5.3', name: 'Houshcode · GLM-5.3', source: SOURCE, work_only: true, agent_ok: true, efforts: [] },
+  { id: 'hooshcode-gpt/gpt-6.3-astra', name: 'Houshcode · GPT-6.3-Astra', source: SOURCE, work_only: true, agent_ok: true, efforts: ['low', 'high'] },
 ] })
 app.f.workModels.sprout = { provider: 'opencode', model: 'hooshcode/glm-5.3', available: true, reason: null }
 const profile = app.profiles.get('sprout')
@@ -54,10 +54,50 @@ try {
     // 1. A thread marked work: the member's pick under the one source.
     const work = (await api('POST', '/threads', { persona: 'sprout', title: 'Quarterly report draft' })).id
     await api('PATCH', `/threads/${work}`, { scope: 'work' })
+    const member = async () => (await api('GET', `/threads/${work}`)).thread.members[0]
+    const waitForPick = async (engine, model, effort = null) => {
+      await page.waitForFunction(({ model, effort }) => {
+        const m = __w.threads.st.open.thread.members[0]
+        return !__w.threads.st.open.patching && m.model === model && m.effort === effort
+      }, { model, effort })
+      const saved = await member()
+      assert.equal(saved.engine_override, engine); assert.equal(saved.model, model); assert.equal(saved.effort, effort)
+    }
+    const showChat = async () => {
+      await page.evaluate((id) => __w.threads.open(id), work)
+      await page.waitForFunction((id) => __w.threads.st.open?.thread.id === id && !__w.threads.st.open.loading, work)
+      await page.evaluate(() => __w.threads.setView(null))
+    }
+    const composer = page.getByRole('button', { name: 'Providers & models', exact: true })
+    const sheet = page.getByRole('dialog', { name: 'Providers & models' })
+    const choose = (value) => page.locator(`.tt-configuration-options [data-value="${value}"]`)
+    await showChat()
+    const inheritedTip = await composer.getAttribute('title')
+    const inheritedMark = await composer.locator('[data-mark]').getAttribute('data-mark')
+    await composer.click()
+    await sheet.getByRole('button', { name: 'Model for Sprout' }).click()
+    await page.locator('.tt-configuration-options [role=option]').first().waitFor()
+    const inheritedOptions = await page.locator('.tt-configuration-options [role=option]').evaluateAll((n) => n.map((x) => x.getAttribute('data-value')))
+    console.log(`${width} ${theme} inherited model menu: ${inheritedOptions.join(', ')}; ${inheritedMark}; ${inheritedTip}`)
+    assert.ok(inheritedOptions.includes('hooshcode-gpt/gpt-6.3-astra'))
+    assert.equal(inheritedMark, 'houshcode'); assert.match(inheritedTip, /Houshcode · GLM-5\.3/)
+    await shot('composer-work-models')
+    await choose('hooshcode-gpt/gpt-6.3-astra').click()
+    await waitForPick('opencode', 'hooshcode-gpt/gpt-6.3-astra')
+    await sheet.getByRole('button', { name: 'Thinking for Sprout' }).click()
+    await choose('high').click()
+    await waitForPick('opencode', 'hooshcode-gpt/gpt-6.3-astra', 'high')
+    await sheet.getByRole('button', { name: 'Done', exact: true }).click()
+    const explicitTip = await composer.getAttribute('title')
+    assert.equal((explicitTip.match(/Houshcode/g) ?? []).length, 1)
+    assert.match(explicitTip, /GPT-6\.3-Astra · Thinking: high/)
+    assert.equal(await composer.locator('[data-mark]').getAttribute('data-mark'), 'houshcode')
+    await shot('composer-work-saved')
+
     await details(work)
     await into('.tt-scope')
     assert.equal(await page.locator('.tt-scope-chip.on').innerText(), 'Work')
-    assert.match(await control('Model for Sprout').innerText(), /Agent’s work model · GLM-5\.3/)
+    assert.match(await control('Model for Sprout').innerText(), /GPT-6\.3-Astra/)
     await shot('work-thread-details')
     await control('Provider for Sprout').click()
     const sourceRow = page.locator(`.tt-configuration-options [data-value="hooshcode"]`)
@@ -66,13 +106,37 @@ try {
     await sourceRow.click()
     await page.locator('.tt-configuration-options [data-value="hooshcode/opus"]').waitFor()
     assert.deepEqual(await page.locator('.tt-configuration-options [role=option]').evaluateAll((n) => n.map((x) => x.getAttribute('data-value'))),
-      ['', 'hooshcode/opus', 'hooshcode/sonnet', 'hooshcode/glm-5.3', 'hooshcode-gpt/gpt-6.2-sol'])
+      ['', 'hooshcode/opus', 'hooshcode/sonnet', 'hooshcode/glm-5.3', 'hooshcode-gpt/gpt-6.3-astra'])
     await shot('work-source-models')
-    await page.locator('.tt-configuration-options [data-value="hooshcode-gpt/gpt-6.2-sol"]').click()
-    await page.waitForFunction(() => __w.threads.st.open.thread.members[0].model === 'hooshcode-gpt/gpt-6.2-sol')
-    assert.equal(await page.evaluate(() => __w.threads.st.open.thread.members[0].engine), 'opencode')
+    await choose('hooshcode/opus').click()
+    await waitForPick('claude-code', 'hooshcode/opus')
     await into('.tt-scope')
     await shot('work-picked')
+    await control('Model for Sprout').click()
+    await choose('').click()
+    await waitForPick(null, null)
+    await control('Model for Sprout').click()
+    await choose('hooshcode/glm-5.3').click()
+    await waitForPick('opencode', 'hooshcode/glm-5.3')
+    await control('Provider for Sprout').click()
+    await choose('opencode').click()
+    await waitForPick('opencode', null)
+    await control('Model for Sprout').click()
+    await choose('fireworks-ai/kimi-k3').waitFor()
+    assert.equal(await choose('hooshcode/glm-5.3').count(), 0)
+    await page.keyboard.press('Escape')
+
+    const inherited = app.f.workModels.sprout
+    app.f.workModels.sprout = { ...inherited, model: 'hooshcode-gpt/gpt-6.3-astra' }
+    try {
+      await api('PATCH', `/threads/${work}`, { engine: { sprout: null }, scope: 'work' })
+      await showChat()
+      await composer.click()
+      await sheet.getByRole('button', { name: 'Thinking for Sprout' }).click()
+      await choose('low').click()
+      await waitForPick('opencode', 'hooshcode-gpt/gpt-6.3-astra', 'low')
+      await sheet.getByRole('button', { name: 'Done', exact: true }).click()
+    } finally { app.f.workModels.sprout = inherited }
 
     // 2. A thread with messages that is not marked: a saved pick is kept and
     //    says why it will not run; the source cannot be chosen; marking it

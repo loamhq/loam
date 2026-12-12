@@ -250,6 +250,12 @@ export const WORK_SOURCE = 'hooshcode'
 export const WORK_SOURCE_NAME = 'Houshcode'
 const RUNS_ON = { opencode: 'Runs on OpenCode', 'claude-code': 'Runs on Claude Code · this chat only' }
 
+export function workModelName(provider, id) {
+  const listed = listedModelName(provider, id)
+  const name = listed && listed !== id ? listed : id.split('/').at(-1)
+  return name.replace(/^Ho[ou]shcode · /i, '').replace(/ \(Ho[ou]shcode\)$/i, '')
+}
+
 export function workModelsOf(providers = []) {
   const out = []
   for (const row of Array.isArray(providers) ? providers : []) {
@@ -257,7 +263,7 @@ export function workModelsOf(providers = []) {
     for (const m of choicesOf(row.models)) {
       if (!m.work_only) continue
       out.push({ ...m, runtime: row.id, via: RUNS_ON[row.id],
-        name: String(m.name).replace(/^Ho[ou]shcode · /, '').replace(/ \(Ho[ou]shcode\)$/, '') })
+        name: workModelName(row, m.id) })
     }
   }
   return out

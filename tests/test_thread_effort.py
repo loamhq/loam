@@ -81,6 +81,8 @@ OC_MODELS = [
      "default": True, "efforts": ["low", "medium", "high"]},
     {"id": "fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash", "name": "DeepSeek V4.1 Flash",
      "default": False, "efforts": []},
+    {"id": "hooshcode-gpt/gpt-6.3-astra", "name": "GPT-6.3-Astra", "efforts": ["low", "high"]},
+    {"id": "hooshcode/glm-5.3", "name": "GLM-5.3", "efforts": []},
 ]
 
 broker_mod.codex.read_models = lambda: list(CODEX_MODELS)
@@ -156,9 +158,10 @@ class FakeSession:
     async def send_message(self, prompt, attachments=None):
         self.launches.append({"model": self.model, "effort": self.effort})
         self.seq += 1
+        default_model = broker_mod.opencode.default_model() if self.provider == "opencode" else "claude-opus-5-5"
         events = [
             {"type": "assistant", "seq": self.seq, "parent_tool_use_id": None,
-             "message": {"model": self.model or "claude-opus-5-5",
+             "message": {"model": self.model or default_model,
                          "content": [{"type": "text", "text": f"reply at {self.effort}"}]}},
             {"type": "result", "seq": self.seq + 1, "parent_tool_use_id": None,
              "usage": {"input_tokens": 100, "output_tokens": 20},
@@ -414,6 +417,41 @@ async def main():
     check("OpenCode effort works on reasoning model, clears and refuses on non-reasoning model",
           (code_oc1, nova1["effort"], code_oc2, nova2["effort"], code_oc3),
           (200, "high", 200, None, 400))
+
+    # Follow the picker's PATCH bodies through the real broker into a fake session.
+    gpt, glm = OC_MODELS[-2]["id"], OC_MODELS[-1]["id"]
+    card = TMP / "ai-labs" / "ada" / "agent.json"
+    card.write_text(json.dumps({"name": "Ada", "provider": "claude-code", "model": "opus", "work_model": gpt}))
+    _, work = await call("POST", "/v1/threads", {"persona": "ada", "title": "Work choices"})
+    path = f"/v1/threads/{work['id']}"
+    await call("PATCH", path, {"scope": "work"})
+
+    async def work_turn():
+        status, _ = await call("POST", f"{path}/messages", {"text": "A fixture turn"})
+        assert status == 200
+        await settle(work["id"])
+        _, row = await call("GET", path)
+        reply = [m for m in row["messages"] if m["author"] == "ada"][-1]
+        return reply.get("engine"), reply.get("model"), reply.get("effort")
+
+    check("a work thread inherits the agent's Houshcode choice at dispatch",
+          await work_turn(), ("opencode", gpt, None))
+    code, _ = await call("PATCH", path, {"engine": {"ada": "opencode"}, "model": {"ada": gpt}, "effort": {"ada": "high"}})
+    threads._CACHE.clear()
+    _, row = await call("GET", path)
+    picked = row["thread"]["members"][0]
+    check("an inherited work model's thinking override saves the runtime and dispatches high",
+          (code, picked["engine_override"], picked["model"], picked["effort"], await work_turn()),
+          (200, "opencode", gpt, "high", ("opencode", gpt, "high")))
+    await call("PATCH", path, {"engine": {"ada": "opencode"}, "model": {"ada": glm}, "effort": {"ada": None}})
+    check("switching to Houshcode GLM dispatches without GPT thinking",
+          await work_turn(), ("opencode", glm, None))
+    await call("PATCH", path, {"engine": {"ada": "opencode"}, "model": {"ada": None}, "effort": {"ada": None}})
+    check("switching back to direct OpenCode dispatches its regular model",
+          await work_turn(), ("opencode", OC_MODELS[0]["id"], None))
+    await call("PATCH", path, {"engine": {"ada": None}, "model": {"ada": None}, "effort": {"ada": None}})
+    check("clearing the thread choices returns to the inherited work model",
+          await work_turn(), ("opencode", gpt, None))
 
     passed = sum(results)
     print(f"\n{passed}/{len(results)} passed")

@@ -1031,7 +1031,7 @@ async def part_broker():
 # -- E. A chat's fifth turn ---------------------------------------------------------
 async def part_end_to_end():
     os.chdir(TMP)  # keep the Unix socket path short
-    sock_dir = TMP / "private"
+    sock_dir = Path("private")
     sock_dir.mkdir(mode=0o700, exist_ok=True)
     sock_path = sock_dir / "host.sock"
 

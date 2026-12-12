@@ -120,22 +120,34 @@ export function createThreadFixture({ modern = true } = {}) {
       for (const field of ['icon', 'pinned', 'archived']) if (Object.hasOwn(body, field)) r.thread[field] = body[field]
       // Work or personal (lib/loam_work_scope.py): the record keeps the mark; `work` is whether work-only models may run.
       if (Object.hasOwn(body, 'scope')) { r.thread.scope = body.scope; r.thread.scope_by = body.scope ? 'owner' : null; r.thread.work = body.scope === 'work' }
-      for (const [persona, engine] of Object.entries(body.engine ?? body.engines ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) { member.engine = engine; member.model = null; member.effort = null } }
+      for (const [persona, engine] of Object.entries(body.engine ?? body.engines ?? {})) {
+        const member = r.thread.members.find((m) => m.persona === persona)
+        if (!member) continue
+        if ((member.engine_override ?? null) !== engine) { member.model = null; member.effort = null }
+        member.engine_override = engine; member.engine = engine ?? 'claude-code'
+      }
       for (const [persona, model] of Object.entries(body.model ?? {})) {
         const member = r.thread.members.find((m) => m.persona === persona)
         if (member) {
           member.model = model
+          if (model) member.engine_override = member.engine
           const prov = providers.find((p) => p.id === member.engine)
           if (member.effort && !effortFits(prov, model ?? member.default_model ?? null, member.effort)) member.effort = null
         }
       }
-      for (const [persona, effort] of Object.entries(body.effort ?? body.efforts ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) member.effort = effort }
+      for (const [persona, effort] of Object.entries(body.effort ?? body.efforts ?? {})) {
+        const member = r.thread.members.find((m) => m.persona === persona)
+        if (!member) continue
+        member.effort = effort
+        if (effort) member.engine_override = member.engine
+      }
       if (body.title) r.thread.title = body.title
       for (const persona of body.add ?? []) if (!r.thread.members.some((m) => m.persona === persona)) { r.thread.members.push({ persona, engine: 'claude-code', ...(modern ? { model: null, effort: null, last_spoke_at: null, busy: false } : {}) }); emit(id, { type: 'member.joined', persona, engine: 'claude-code' }) }
       if (body.remove) r.thread.members = r.thread.members.filter((m) => !body.remove.includes(m.persona))
       // As the runtime says of each member (lib/loam_work_scope.py): why its
       // own work-only pick will not run here, and its agent's work model in a work thread.
       for (const m of r.thread.members) {
+        if (modern) m.engine_override ??= null
         m.refused = !r.thread.work && /^hooshcode(-[a-z]+)?\//.test(m.model ?? '') ? `This thread is not marked as work, so '${m.model}' is not used: Houshcode models are for work only. Mark the thread as work in its details, or pick another model for this member.` : null
         m.work_model = r.thread.work ? (workModels[m.persona] ?? null) : null
       }

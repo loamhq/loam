@@ -7,7 +7,7 @@ import { formatDateTime, formatCalendarDate } from './time.js'
 import { menuSurface } from './menu-surface.js'
 import { threadSelection } from './thread-selection.js'
 import { threadIcons, threadGlyph, threadLocked, threadCanUnpin, threadPersona, threadSubtitle, threadActivity, threadIconState, listeningPulse, listeningRecipients, paintMention, LISTENING_INSET, listeningInset } from './thread-identity.js'
-import { threadWaiting, replyChip, replyTimestamp, composerModel, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, providerLimitNotice, formatSystemLine } from './thread-experience.js'
+import { threadWaiting, replyChip, replyTimestamp, composerModel, inheritedWorkModel, threadModelTarget, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, providerLimitNotice, formatSystemLine } from './thread-experience.js'
 import { createReplySteps, memberTakingTurn } from './thread-steps.js'
 import { authorMarkers } from './thread-authors.js'
 import { canReply, quoteLine, replyQuotes, replyGesture } from './thread-replies.js'
@@ -29,7 +29,7 @@ import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
 import { agentLook, createAgents, when, providerGlyph } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName, PROVIDER_CHOICE_NOTE, WORK_SOURCE, WORK_SOURCE_NAME, workSourceOf, isWorkPick } from './providers.js'
+import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName, PROVIDER_CHOICE_NOTE, WORK_SOURCE, WORK_SOURCE_NAME, workSourceOf, workModelName, isWorkPick } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
@@ -2267,15 +2267,17 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           run = null
           out.push(message(m), noteActions(m))
         } else {
-          const labels = replyChip(m, fixtureProviders ?? providers())
-          const tooltip = [labels.provider, modelTooltip((fixtureProviders ?? providers()).find((p) => p.id === m.engine), m.model)].filter(Boolean).join(' · ')
+          const providers = providerCatalog()
+          const labels = replyChip(m, providers)
+          const work = labels.provider === WORK_SOURCE_NAME
+          const tooltip = [labels.provider, work ? labels.fullModel : modelTooltip(providers.find((p) => p.id === m.engine), m.model)].filter(Boolean).join(' · ')
           const identity = JSON.stringify([m.author, m.engine, m.model, m.kind === 'bulletin', m.viewKey])
           if (run?.identity !== identity) {
             const node = h('section', { class: 'tt-author-run', key: `author:${m.viewKey ?? m.id}`, 'data-author': m.author, 'aria-label': name(m.author), style: { '--tt-author-tone': look(m.author).color } },
               h('span', { class: 'tt-author-anchor', 'aria-hidden': 'true' }),
               h('div', { class: 'tt-speaker' }, h('div', { class: 'tt-author-pill' }, avatar(m.author, 24), h('span', { class: 'tt-author-name', text: name(m.author) }),
                 labels.provider || labels.model ? h('span', { class: 'tt-author-meta', tabindex: '0', role: 'img', title: tooltip, 'aria-label': tooltip },
-                  labels.provider ? h('span', { class: 'tt-author-provider' }, providerMark(m.engine, 12, providerGlyph(m.engine))) : null,
+                  labels.provider ? h('span', { class: 'tt-author-provider' }, providerMark(work ? WORK_SOURCE : m.engine, 12, providerGlyph(m.engine))) : null,
                   labels.model ? h('span', { class: 'tt-author-model', text: labels.model }) : null) : null,
                 m.kind === 'bulletin' ? h('span', { class: 'tag', text: 'woke' }) : null)))
             run = { identity, node }; out.push(node)
@@ -2366,44 +2368,41 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     nodes.forEach(visit); return nodes
   }
   const providerCatalog = () => fixtureProviders ?? providers()
+  const providerOf = (engine) => providerCatalog().find((p) => p.id === engine)
   const engineOverride = (member) => member && Object.hasOwn(member, 'engine_override') ? member.engine_override : member?.engine
   // A work-only pick (lib/loam_work_scope.py) is shown under its own source,
   // whichever runtime it runs on; `o.sourcePick` holds the source chosen in
   // the menu until one of its models is.
-  const onWorkSource = (member) => st.open?.sourcePick?.[member.persona] === WORK_SOURCE
-    || (member.model && isWorkPick(providerCatalog(), member.engine, member.model))
-  const workDefault = (member) => (!member.model && !member.engine_override && member.work_model?.model) ? member.work_model : null
-  const workName = (id) => workSourceOf(providerCatalog()).models.find((m) => m.id === id)?.name ?? id
-  const providerName = (member) => onWorkSource(member) || workDefault(member)?.available ? WORK_SOURCE_NAME : providerDisplayName(member.engine, providerCatalog()) ?? 'Connect a provider'
+  const savedWorkPick = (member) => isWorkPick(providerCatalog(), member.engine, member.model)
+  const usesWorkSource = (member) => savedWorkPick(member) || Boolean(inheritedWorkModel(member)?.available)
+  const onWorkSource = (member) => st.open?.sourcePick === member.persona || usesWorkSource(member)
   const agentDefaultName = (member) => {
-    const work = workDefault(member)
+    const work = inheritedWorkModel(member)
     if (!work) return 'Agent’s default'
-    return work.available ? `Agent’s work model · ${workName(work.model)}` : 'Agent’s default (work model unavailable)'
+    return work.available ? `Agent’s work model · ${workModelName(providerOf(work.provider), work.model)}` : 'Agent’s default (work model unavailable)'
   }
-  const modelName = (member) => (member.model && onWorkSource(member) ? workName(member.model) : modelLabel(providerCatalog().find((p) => p.id === member.engine), member.model).name) ?? agentDefaultName(member)
+  const modelName = (member) => (savedWorkPick(member) ? workModelName(providerOf(member.engine), member.model) : modelLabel(providerOf(member.engine), member.model).name) ?? agentDefaultName(member)
   const modelTitle = (member) => {
-    const prov = providerCatalog().find((p) => p.id === member.engine)
-    if (!member.model) return 'Agent’s default'
+    const prov = providerOf(member.engine)
+    if (!member.model || savedWorkPick(member)) return modelName(member)
     if (prov?.id === 'antigravity' && isVariantModel(prov, member.model)) {
       const resolved = resolveVariantModel(prov, member.model, member.effort) || member.model
       return `${stripEffortTag(listedModelName(prov, resolved)) || modelLabel(prov, resolved).name || resolved} · ${resolved}`
     }
     return modelTooltip(prov, member.model) || 'Agent’s default'
   }
-  const effectiveModel = (member) => {
-    const prov = providerCatalog().find((p) => p.id === member.engine)
-    return member.model ?? member.default_model ?? defaultsOf(prov).model ?? null
-  }
   const memberEfforts = (member) => {
-    const prov = providerCatalog().find((p) => p.id === member.engine)
-    return effortsOf(prov, effectiveModel(member))
+    const { engine, model } = threadModelTarget(member)
+    const prov = providerOf(engine)
+    return effortsOf(prov, model ?? defaultsOf(prov).model)
   }
   const memberDefaultEffort = (member) => {
-    const prov = providerCatalog().find((p) => p.id === member.engine)
-    const effModel = effectiveModel(member)
+    const { engine, model, defaultEffort } = threadModelTarget(member)
+    const prov = providerOf(engine)
+    const effModel = model ?? defaultsOf(prov).model
     const offered = memberEfforts(member)
     const fits = (lvl) => Boolean(lvl) && offered.some((e) => e.id === lvl)
-    if (fits(member.default_effort)) return member.default_effort
+    if (fits(defaultEffort)) return defaultEffort
     if (prov?.id === 'antigravity' && effModel) {
       const parsed = parseModelEffort(effModel, listedModelName(prov, effModel))
       if (parsed.encoded && parsed.level && (fits(parsed.level) || !offered.length)) return parsed.level
@@ -2421,21 +2420,21 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   const effortTitle = (member) => member.effort || defaultEffortLabel(member)
   const showThinking = (member) => {
-    if (!member?.engine) return false
+    if (!threadModelTarget(member).engine) return false
     if (!Object.hasOwn(member, 'effort') && !member.effort) return false
     return memberEfforts(member).length > 0 || Boolean(member.effort)
   }
   function openConfiguration() {
     const o = st.open
     o.configuration = { returnLabel: 'Providers & models' }
-    o.choice = null
+    o.choice = null; o.sourcePick = null
     o.focusConfiguration = true; st.mention = null; redraw()
   }
   function closeConfiguration() {
     const o = st.open
     if (!o) return
     o.configurationReturn = o.configuration?.returnLabel
-    o.configuration = null; o.choice = null; redraw()
+    o.configuration = null; o.choice = null; o.sourcePick = null; redraw()
   }
   function configurationControl(member, field) {
     const o = st.open
@@ -2443,11 +2442,12 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const label = `${kind} for ${name(member.persona)}`
     const active = o.choice === `${field}:${member.persona}`
     const supported = field === 'engine' || Object.hasOwn(member, field)
-    const pillLabel = field === 'engine' ? providerName(member) : field === 'model' ? modelName(member) : effortName(member)
+    const workLead = onWorkSource(member)
+    const pillLabel = field === 'engine' ? (workLead ? WORK_SOURCE_NAME : providerDisplayName(member.engine, providerCatalog()) ?? 'Connect a provider')
+      : field === 'model' ? modelName(member) : effortName(member)
     const pillTitle = field === 'model' ? `${label} · ${modelTitle(member)}` : field === 'effort' ? `${label} · ${effortTitle(member)}` : label
-    const workLead = onWorkSource(member) || workDefault(member)?.available
     return modelPill({ label: pillLabel, lead: field === 'engine' ? providerMark(workLead ? WORK_SOURCE : member.engine, 14, workLead ? 'H' : null) : null,
-      title: pillTitle, on: active, disabled: o.patching || !supported || (field !== 'engine' && !member.engine),
+      title: pillTitle, on: active, disabled: o.patching || !supported || (field !== 'engine' && !member.engine && !workLead),
       onclick: () => {
         o.choice = active ? null : `${field}:${member.persona}`; redraw()
       }, props: { id: elementId(`tt-${field}-${member.persona}`), class: `modelbtn tt-${field}-select${active ? ' on' : ''}`, 'aria-label': label,
@@ -2461,7 +2461,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const label = `${kind} for ${name(member.persona)}`
     if (o.choice !== `${field}:${member.persona}`) return null
     const catalog = providerCatalog()
-    const prov = catalog.find((p) => p.id === member.engine)
+    const prov = providerOf(member.engine)
     let options
     if (field === 'engine') {
       options = catalog.map((p) => {
@@ -2469,7 +2469,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         const sub = [p.reason, note].filter(Boolean).join(' · ') || undefined
         return { ...p, name: p.name ?? p.id, reason: sub, disabled: p.connected !== true }
       })
-      if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: agentDefaultName(member) })
+      if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: agentDefaultName({ ...member, model: null, engine_override: null }) })
       if (member.engine && !options.some((p) => p.id === member.engine)) options.push({ id: member.engine, name: member.engine, reason: 'Unavailable', disabled: true })
       // One source for the work-only models, whatever they run on: for
       // threads marked work only, and saying so where it is not.
@@ -2482,7 +2482,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     } else if (field === 'model' && onWorkSource(member)) {
       const work = workSourceOf(catalog)
       options = [
-        { id: '', name: agentDefaultName(member), clearsSource: true },
+        { id: '', name: agentDefaultName({ ...member, model: null, engine_override: null }), clearsSource: true },
         ...work.models.map((m) => ({ ...m, reason: m.via, disabled: !o.thread.work })),
       ]
       if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: member.model, reason: 'Saved model · not listed now', disabled: true })
@@ -2519,10 +2519,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           if (field === 'engine' && option.workSource) {
             // A source, not a runtime: its model menu opens, and nothing is
             // saved until one of its models is chosen.
-            o.sourcePick = { ...(o.sourcePick || {}), [member.persona]: WORK_SOURCE }
+            o.sourcePick = member.persona
             o.choice = `model:${member.persona}`; redraw(); return
           }
-          if (o.sourcePick?.[member.persona]) o.sourcePick = { ...o.sourcePick, [member.persona]: null }
+          if (o.sourcePick === member.persona) o.sourcePick = null
           if (field === 'model' && option.runtime) {
             // A work-only model saves the runtime it runs on and its own id.
             if (option.id !== member.model || option.runtime !== member.engine) {
@@ -2534,8 +2534,11 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
             if (st.open === o) { o.configurationFocus = label; redraw() }
             return
           }
-          if (field === 'model' && option.clearsSource && member.engine_override) {
-            o.configurationSaved = await patch({ engine: { [member.persona]: null } })
+          if ((field === 'model' && option.clearsSource && (member.model || engineOverride(member))) || (field === 'engine' && savedWorkPick(member))) {
+            // A direct provider may be the same runtime as the work model.
+            // In that case changing the provider alone leaves the model saved.
+            o.configurationSaved = await patch({ engine: { [member.persona]: field === 'engine' ? option.id || null : null },
+              model: { [member.persona]: null }, effort: { [member.persona]: null } })
             if (st.open === o) { o.configurationFocus = label; redraw() }
             return
           }
@@ -2552,6 +2555,12 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
               nextValue = resolveVariantModel(prov, value, targetLevel)
             }
             const body = { [field]: { [member.persona]: nextValue } }
+            const work = inheritedWorkModel(member)
+            if (field === 'effort' && value && work?.available) {
+              // Thinking belongs to the chosen runtime and model in the broker.
+              body.engine = { [member.persona]: work.provider }
+              body.model = { [member.persona]: work.model }
+            }
             if (field === 'model' && member.effort) {
               const nextModel = nextValue ?? member.default_model ?? defaultsOf(prov).model ?? null
               if (!effortFits(prov, nextModel, member.effort)) body.effort = { [member.persona]: null }
@@ -2562,7 +2571,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           if (st.open === o) { o.configurationFocus = label; redraw() }
         }, props: { class: `setrow${(option.id ?? '') === (selected ?? '') ? ' on' : ''}`, role: 'option',
           'aria-selected': String((option.id ?? '') === (selected ?? '')), 'aria-disabled': String(Boolean(option.disabled)), tabindex: '-1', 'data-value': option.id ?? '', disabled: option.disabled,
-          title: field === 'model' ? (option.isVariant ? option.name : modelTooltip(prov, option.id)) : option.name } }))),
+          title: field === 'model' && !option.isVariant && !option.runtime ? modelTooltip(prov, option.id) : option.name } }))),
       { title: label, close, heading: false, anchored: true, initialFocus: 'selected', width: 320,
         anchor: `[id=${JSON.stringify(elementId(`tt-${field}-${member.persona}`))}]` })
   }
@@ -2570,8 +2579,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   // passed over: said beside the pickers, before a turn is refused.
   function workNote(member) {
     if (member.refused) return h('p', { class: 'tt-configuration-note tt-work-note', role: 'status', text: member.refused })
-    const work = workDefault(member)
-    if (work && !work.available) return h('p', { class: 'tt-configuration-note tt-work-note', role: 'status', text: `Work model ${workName(work.model)} is not used: ${work.reason}. Replies come from the agent’s default.` })
+    const work = inheritedWorkModel(member)
+    if (work && !work.available) return h('p', { class: 'tt-configuration-note tt-work-note', role: 'status', text: `Work model ${workModelName(providerOf(work.provider), work.model)} is not used: ${work.reason}. Replies come from the agent’s default.` })
     return null
   }
   // Whose work this thread is (lib/loam_work_scope.py). Only the owner says,
@@ -2673,7 +2682,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     } else o.focusChat = true
     st.manage = view === 'details'
     o.extensionView = view && view !== 'details' ? view : null
-    o.choice = null
+    o.choice = null; o.sourcePick = null
     redraw()
   }
   function chooseView(view, options) {
@@ -2798,19 +2807,21 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         scopeChip(),
         round('Thread actions', icon.dots(20), () => { const next = !o.headerMenu; clearMenus(); o.headerMenu = next; redraw() }, { class: 'iconbtn ghost', 'aria-expanded': String(Boolean(o.headerMenu)) }),
         sidePanel ? side().controls().at(-1) : null] })
-    const chosenModel = defaultMember?.engine && composerModel(defaultMember, o.messages, providerCatalog())
-    const composerProv = defaultMember?.engine ? providerCatalog().find((p) => p.id === defaultMember.engine) : null
-    const composerRawModel = defaultMember?.model ?? defaultMember?.default_model ?? null
+    const { engine: composerEngine, model: composerRawModel } = defaultMember ? threadModelTarget(defaultMember) : {}
+    const composerWork = defaultMember && usesWorkSource(defaultMember)
+    const chosenModel = composerEngine && composerModel(defaultMember, o.messages, providerCatalog())
+    const composerProv = providerOf(composerEngine)
     const composerResolved = composerProv?.id === 'antigravity' && isVariantModel(composerProv, composerRawModel)
       ? (resolveVariantModel(composerProv, composerRawModel, chosenModel?.effort) || composerRawModel)
       : composerRawModel
-    const composerModelTip = defaultMember?.engine
-      ? (composerProv?.id === 'antigravity' && isVariantModel(composerProv, composerResolved)
+    const composerModelTip = composerWork ? workModelName(composerProv, composerResolved)
+      : composerEngine ? (composerProv?.id === 'antigravity' && isVariantModel(composerProv, composerResolved)
         ? `${stripEffortTag(listedModelName(composerProv, composerResolved)) || modelLabel(composerProv, composerResolved).name || composerResolved} · ${composerResolved}`
         : (modelTooltip(composerProv, composerResolved) || 'Agent’s default'))
       : ''
-    const composerTitle = defaultMember?.engine
-      ? chosenModel.title ?? `${name(defaultMember.persona)} · ${providerName(defaultMember)} · ${composerModelTip}${chosenModel.effort ? ` · Thinking: ${chosenModel.effort}` : ''} · Settings for this thread`
+    const composerSource = composerWork ? WORK_SOURCE_NAME : providerDisplayName(composerEngine, providerCatalog()) ?? 'Connect a provider'
+    const composerTitle = composerEngine
+      ? chosenModel.title ?? `${name(defaultMember.persona)} · ${composerSource} · ${composerModelTip}${chosenModel.effort ? ` · Thinking: ${chosenModel.effort}` : ''} · Settings for this thread`
       : 'Providers & models'
     compose.field().__paintMention = decorateMention
     for (const node of compose.field().querySelectorAll?.('.mention') ?? []) decorateMention(node, node.textContent)
@@ -2822,7 +2833,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       placeholder: (!o.messages.length && o.promptPlaceholder) || (o.thread.default ? `Message ${name(o.thread.default)}` : o.creating ? 'A little room for your thought…' : 'Write a thought, or @mention someone'),
       mentionPicker: st.mention ? h('div', { key: 'mentions', class: 'popover tt-mentions', role: 'listbox', 'aria-label': 'Mention an agent',
         'data-menu-inputs': '.draft, .tt-mention-button', onmenudismiss: () => { st.mention = null; redraw() } }, ...mentionChoices().map((a, i) => settingsRow({ title: a.name, sub: a.sub, lead: a.everyone ? icon.users(24) : avatar(a.id, 24), onclick: () => insertMention(a), props: { type: 'button', role: 'option', 'aria-selected': String(i === (st.mention.index ?? 0)), class: `setrow${i === (st.mention.index ?? 0) ? ' on' : ''}` } }))) : null,
-      modelControl: modelPill({ label: chosenModel?.name ?? 'Providers & models', lead: defaultMember?.engine ? providerMark(defaultMember.engine, 14) : icon.users(14),
+      modelControl: modelPill({ label: chosenModel?.name ?? 'Providers & models', lead: composerEngine ? providerMark(composerWork ? WORK_SOURCE : composerEngine, 14) : icon.users(14),
         title: composerTitle,
         disabled: Boolean(compose.dictating?.()) || o.loading || o.readFailed || o.creating || o.createFailed, onclick: () => openConfiguration(),
         props: { 'aria-label': 'Providers & models', 'aria-haspopup': 'dialog', 'aria-expanded': String(Boolean(o.configuration)) } }),
