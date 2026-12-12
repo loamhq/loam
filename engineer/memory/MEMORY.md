@@ -4367,3 +4367,12 @@ listener for immediate notification in an open page.
   (`page.route`), and chromium needs `--no-proxy-server` for localhost here.
 - `tests/run-all` fails with "AF_UNIX path too long" when `$TMPDIR` is the long
   job scratch path; run it with `TMPDIR` unset.
+## Telegram plugin: Iris through the owner's own account (2026-12-12, plugin 1.5.0)
+
+- **MTProto as the owner** (Telethon 1.46, `server/tg_mtproto.py` + `server/tg_account.py`), for chats the bot cannot see. Telethon lives in the plugin's own `.venv` (`requirements.txt`, pinned; `server.run: .venv/bin/python server/main.py`); Loam's `loam_plugin_env` rebuilds it from that file if it breaks. Telethon is imported only when a client is made, so the tests still run with `python3` (one Telethon test is skipped there; run `.venv/bin/python -m unittest discover -s tests` for all).
+- **The UK proxy works for MTProto**: `http://198.18.73.5:3128` (HTTP CONNECT, 443 only). Unauthenticated `help.getConfig` through it in ~2.6 s; `help.getNearestDc` says country GB. A dead proxy fails the connect; Telethon never falls back to direct when `proxy=` is set. Telethon 1.46's kwarg is `retry_delay` (not `retry_delays`); `client.disconnect()` returns None when not connected, so wrap it before `run_coroutine_threadsafe`.
+- **Telegram voids a login code seen inside a Telegram message.** The code must reach the agent through Loam, or spaced out. The tool takes digits only.
+- Credentials: `<private>/telegram/userbot.env` (`TG_API_ID`, `TG_API_HASH`, `TG_PHONE`); session `<private>/telegram/account.session` (SQLite, 0600). Never print them.
+- Telegram's wording on the risk is on `core.telegram.org/api/obtaining_api_id` ("Using the api_id"), not on `/api/terms`; `/api/terms` 1.4 has the read-receipts / acting-without-consent clause.
+- The 2000-character `agent.prompt` limit bit again: the restart was refused (`plugin-servers: telegram is broken`), and the old server kept running until the prompt was cut down.
+- Not verified live (the owner logs in himself; nothing posted as him): the real event shapes for forum topics and channel comments (`reply_to_top_id`, `forum_topic`, `fwd_from.channel_post`), whether deleting with `revoke` works in every chat kind, and editing an own message into HTML with blockquotes.
