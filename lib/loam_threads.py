@@ -193,6 +193,9 @@ def render_front(meta: dict) -> str:
         lines.append("pinned: true")
     if meta.get("archived"):
         lines.append("archived: true")
+    # Whose work this thread is (lib/loam_work_scope.py), only when the owner said.
+    if meta.get("scope") in ("work", "personal"):
+        lines.append(f"scope: {meta['scope']}")
     # Preserve the imported session ID and original transcript location on imported
     # threads.
     if meta.get("imported_from"):
@@ -1011,6 +1014,7 @@ def read(thread_id: str) -> tuple[dict, list[dict], Path]:
     meta["efforts"] = meta.get("efforts") if isinstance(meta.get("efforts"), dict) else {}
     meta["icon"] = meta.get("icon") or None
     meta["archived"] = meta.get("archived") is True
+    meta["scope"] = meta.get("scope") if meta.get("scope") in ("work", "personal") else None
     meta["imported_from"] = meta.get("imported_from") or None
     meta["source"] = meta.get("source") or None
     meta["branched_from"] = meta.get("branched_from") or None
@@ -1566,6 +1570,7 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
            efforts: dict | None = None,
            icon=_UNSET, pinned: bool | None = None,
            archived: bool | None = None,
+           scope=_UNSET, scope_confirmed: bool = False,
            title_source: str = "manual") -> dict:
     """Change the frontmatter. Clearing the default leaves untagged messages unanswered. A
     null member model or effort restores its own default. Standing threads enforce their declared locks.
@@ -1657,6 +1662,13 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
             meta["pinned"] = bool(pinned)
         if archived is not None:
             meta["archived"] = bool(archived)
+        if scope is not _UNSET:
+            import loam_work_scope as work_scope  # noqa: PLC0415
+            _, msgs, _ = read(thread_id)
+            why = work_scope.mark_refusal(meta, msgs, scope, confirmed=scope_confirmed)
+            if why:
+                raise ThreadError(409 if scope in work_scope.SCOPES else 400, why)
+            meta["scope"] = scope
         if title is not None:
             if _apply_title_locked(thread_id, meta, path, title, title_source):
                 return meta
@@ -2153,10 +2165,14 @@ def summary(thread_id: str, running=None) -> dict:
     draft = load_state("threads.json").get(thread_id, {})
     spec = standing_spec(meta["id"])
     locks = standing_locks(meta["id"])
+    import loam_work_scope as work_scope  # noqa: PLC0415
+    work = work_scope.verified_work(meta)
     members = []
     for p in meta["members"]:
         engine_override = meta["engines"].get(p)
         choice = persona_defaults(p, engine_override)
+        model = (meta.get("models") or {}).get(p)
+        engine = choice["provider"]
         members.append({
             "persona": p,
             "engine": choice["provider"],
@@ -2168,6 +2184,11 @@ def summary(thread_id: str, running=None) -> dict:
             "last_spoke_at": spoke.get(p),
             "running": p in live,
             "busy": p in live,
+            # In a work thread: the agent's work model and whether it runs
+            # now (lib/loam_work_scope.py); elsewhere null.
+            "work_model": work_scope.work_choice(provider_card(p)) if work else None,
+            # Why the member's own pick will not run here, said before a turn.
+            "refused": work_scope.refusal(engine, model, work=work),
         })
     return {
         "id": meta["id"], "title": meta["title"], "default": meta["default"],
@@ -2179,6 +2200,10 @@ def summary(thread_id: str, running=None) -> dict:
         "unread": unread(thread_id, msgs),
         "pinned": (spec.get("pinned") == "always" if spec else False) or bool(meta.get("pinned")),
         "archived": bool(meta.get("archived")) and "archive" not in locks,
+        # Whose work this is: "work", "personal" or null (not said), and
+        # whether work-only models may run here (a branch also needs its source).
+        "scope": meta.get("scope"),
+        "work": work,
         "locked": locks,
         "pin_first": bool(spec.get("pin_first")) if spec else False,
         "created": meta.get("created"),

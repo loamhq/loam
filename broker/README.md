@@ -4762,7 +4762,9 @@ First-party plugins get nothing more than this.
 ### `bin/settings` / `mcp__engineer__settings`
 
 `agent.display`, `agent.provider`, `agent.model`,
-`agent.effort` (target the agent); `engineer.provider`, `engineer.model`,
+`agent.effort`, `agent.work_model` (target the agent; the work model is used
+only in threads marked work, lib/loam_work_scope.py, and `thread.scope` is the
+owner's alone); `engineer.provider`, `engineer.model`,
 `engineer.effort`, `engineer.deploy_on_land`, `engineer.tiers.quick`,
 `engineer.tiers.standard`, `engineer.tiers.hard` (target a project or
 `default`; a tier reads back `{"model", "from"}`); `reviewer.schedule`, `reviewer.provider`, `reviewer.model`,

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import loam_config as lc
 import loam_claude_alt as claude_alt
+import loam_work_scope as work_scope
 import loam_provider_defaults as providers
 
 from loam_broker import PROVIDERS, PROVIDER_NAMES
@@ -24,7 +25,9 @@ from loam_broker import PROVIDERS, PROVIDER_NAMES
 BASE_KEYS = ("name", "display", "emoji", "workspace", "vault")
 DEFAULT_KEYS = ("provider", "model", "effort")
 CODEX_VERBOSITY_LEVELS = ("low", "medium", "high")
-SETTABLE = ("display", *DEFAULT_KEYS)
+# `work_model` (2026-12-12): the model the agent runs on in a thread marked
+# work when the thread sets none for it (lib/loam_work_scope.py).
+SETTABLE = ("display", *DEFAULT_KEYS, "work_model")
 # Kept over a provision besides the settable ones: Codex's optional
 # `verbosity` override (rendered into `.codex/config.toml` as
 # `model_verbosity`, ignored by other providers), an uploaded face, its
@@ -381,6 +384,13 @@ def _apply_defaults(config: dict, patch: dict, check) -> dict:
                     new.pop(k, None)
             new[field] = check(provider, field, patch[field])
             new["provider"] = provider
+            if field == "model" and work_scope.work_only(provider, new[field]):
+                # A default runs everywhere: wakes, scheduled runs, personal
+                # threads. A work-only model is for work threads alone.
+                raise ProfileError(
+                    f"{new[field]} is a work-only model ({work_scope.SOURCE}), so it "
+                    f"cannot be an agent's default. Set it as the agent's work model "
+                    f"(`work_model`) to use it in threads marked work.")
             if field == "model" and provider == "opencode" and "effort" not in patch and new.get("effort"):
                 import loam_opencode  # noqa: PLC0415
                 if new["effort"] not in loam_opencode.efforts_for(new["model"]):
@@ -389,6 +399,23 @@ def _apply_defaults(config: dict, patch: dict, check) -> dict:
                 import loam_antigravity as agy  # noqa: PLC0415
                 if agy.carries_level(new["model"]) or not providers.effort_fits(provider, new["model"], new["effort"]):
                     new.pop("effort", None)
+    if "work_model" in patch:
+        value = patch["work_model"]
+        if value is None:
+            new.pop("work_model", None)
+        elif not isinstance(value, str) or not value.strip():
+            raise ProfileError("`work_model` is a work-only model's id or null")
+        else:
+            value = value.strip()
+            if not work_scope.work_only("opencode", value):
+                raise ProfileError(
+                    f"{value!r} is not a work-only model an agent can run on: a work "
+                    f"model is one of {work_scope.SOURCE}'s OpenCode models. Its "
+                    f"Claude models are a chat's own pick only.")
+            ok, why = work_scope.listed("opencode", value)
+            if not ok:
+                raise ProfileError(f"{value!r} cannot be the work model now: {why}", 409)
+            new["work_model"] = value
     return new
 
 
@@ -495,6 +522,10 @@ def defaults(agent: str, config: dict, wake_model: str = "fable",
     stored = providers.agent_choice(config, effective["provider"])
     return {
         "provider": provider, "model": stored["model"], "effort": stored["effort"],
+        # In threads marked work (lib/loam_work_scope.py): the work model as
+        # set, and whether its source lists it now.
+        "work_model": config.get("work_model") if isinstance(config.get("work_model"), str) else None,
+        "work": work_scope.work_choice(config),
         "effective": effective,
         "threads": effective,
         "wakes": lane,

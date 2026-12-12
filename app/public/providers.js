@@ -136,6 +136,10 @@ export function choicesOf(entries) {
       // Offered in a chat's own model menu and nowhere else (a second source
       // for Claude Code's models): a profile's default picker leaves it out.
       if (entry.per_chat === true) item.per_chat = true
+      // Work-only (lib/loam_work_scope.py): listed under its source's own
+      // group, never its runtime's; `agent_ok` when an agent may run on it.
+      if (entry.work_only === true) item.work_only = true
+      if (entry.agent_ok === true) item.agent_ok = true
       if (entry.default === true) item.default = true
       out.push(item)
     }
@@ -232,12 +236,55 @@ export function modelsOf(provider) {
   return provider?.connected ? choicesOf(provider.models) : []
 }
 
+// ------------------------------------------- work-only models, one source
+//
+// A work-only source's models (lib/loam_work_scope.py: today every
+// unofficial one, Hooshcode) run on two runtimes: its open and GPT models
+// through OpenCode, its Claude models through a second Claude Code login.
+// The pickers show them as one source of their own, `WORK_SOURCE`, beside
+// the providers, each model saying which runtime it runs on; choosing one
+// saves that runtime and that model, exactly as before, so a saved pick, its
+// model id and its transcripts are what they were. Its runtimes' own lists
+// leave them out.
+export const WORK_SOURCE = 'hooshcode'
+export const WORK_SOURCE_NAME = 'Hooshcode (unofficial)'
+const RUNS_ON = { opencode: 'Runs on OpenCode', 'claude-code': 'Runs on Claude Code · this chat only' }
+
+export function workModelsOf(providers = []) {
+  const out = []
+  for (const row of Array.isArray(providers) ? providers : []) {
+    if (!row?.connected || !RUNS_ON[row.id]) continue
+    for (const m of choicesOf(row.models)) {
+      if (!m.work_only) continue
+      out.push({ ...m, runtime: row.id, via: RUNS_ON[row.id],
+        name: String(m.name).replace(/^Hooshcode · /, '').replace(/ \(Hooshcode\)$/, '') })
+    }
+  }
+  return out
+}
+
+export function workSourceOf(providers = []) {
+  const models = workModelsOf(providers)
+  return { id: WORK_SOURCE, name: WORK_SOURCE_NAME, connected: models.length > 0, models,
+    reason: models.length ? null : 'No Hooshcode model is listed right now' }
+}
+
+// Whether `model` on `engine` is a work-only pick, by the catalog or, for a
+// stale id the catalog no longer lists, by how it is written.
+export function isWorkPick(providers, engine, model) {
+  if (typeof model !== 'string' || !model.includes('/')) return false
+  const row = (providers || []).find((p) => p?.id === engine)
+  const entry = choicesOf(row?.models).find((m) => m.id === model)
+  if (entry) return Boolean(entry.work_only)
+  return (engine === 'opencode' || engine === 'claude-code') && /^hooshcode(-[a-z]+)?\//.test(model)
+}
+
 // Model choices for UI pickers. On Antigravity (Gemini), level-suffixed
 // variants (e.g. `gemini-4-neon-{low,medium,high,xhigh}`) are deduplicated into
 // one base model entry each so Model and Thinking are chosen separately.
 export function modelChoicesOf(provider) {
   if (!provider?.connected) return []
-  if (provider.id !== 'antigravity') return modelsOf(provider)
+  if (provider.id !== 'antigravity') return modelsOf(provider).filter((m) => !m.work_only)
   const catalog = antigravityGroups(provider)
   if (!catalog) return []
   return catalog.groups.map((group) => {

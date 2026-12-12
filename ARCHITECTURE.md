@@ -116,6 +116,10 @@ stream inside `lib/loam_provider_session.py` (`Session` for Claude Code,
   the `bin.claude_alt` launcher: what it serves, which model ids are its own,
   per-chat picks of them, and the transcripts it keeps apart from the official
   CLI's.
+- `lib/loam_work_scope.py` — work-only model sources (every unofficial one) and
+  the work scope that lets them run: a thread's owner-only `scope`, the agent's
+  `work_model` routing in work threads, and the refusals at the turn, the
+  Claude Code start, each OpenCode turn, the private summary and engineer jobs.
 
 ### 4. Agents, profiles, memory, settings and vault files
 Entry points: `bin/settings`, `bin/loam-tell`, `bin/sweep-commons`,

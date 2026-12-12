@@ -54,15 +54,33 @@ or OpenAI. Save its tokens as custom API keys `hooshcode-open` (field
 `HOOSHCODE_OPEN_TOKEN`, GLM models over its Anthropic-compatible API) and
 `hooshcode-codex` (field `HOOSHCODE_CODEX_TOKEN`, GPT models over its Responses
 API, Codex catalog with `client_version`); each connects its own model source on
-the OpenCode page. Its models read “Hooshcode · GLM-5.4” and sit in a
-“Hooshcode (unofficial)” group in every picker, are listed live, and run only
-when picked: they never become the default model, never make OpenCode the
-automatic choice, and never touch the Claude or ChatGPT sign-ins. Claude Code's
-models can come from a second source as well, when the install sets
-`bin.claude_alt` to a launcher for one (docs/config.md): its models sit in that
-chat's model menu under the source's own “(unofficial)” group, are listed live,
-and are that chat's own pick alone — never a persona's default, an engineer's
-model or the reviewer's. An explicit choice in
+the OpenCode page. Claude Code's models can come from a second source as
+well, when the install sets `bin.claude_alt` to a launcher for one
+(docs/config.md). **Every unofficial source is work-only** (lib/loam_work_scope.py,
+2026-12-12: on this install Hooshcode's tokens are the owner's employer's, for
+work alone). In a thread's Providers & models (and Thread details) its models
+are one source, **Hooshcode (unofficial)**, listed beside the providers whatever
+they run on: each says “Runs on OpenCode” or “Runs on Claude Code · this chat
+only”, and choosing one saves that runtime and that model id, so a pick, its
+id and its transcripts are what they always were. A work-only model runs only
+in a thread the owner marked **Work** (Thread details › Work or personal; an
+agent cannot set it, and a thread with messages already in it asks once, since
+every earlier message becomes readable by it; a branch is work only while the
+thread it came from is). Elsewhere — a personal or unmarked thread, a chat
+with no thread, a wake, a scheduled run, the reviewer, an agent's default — it
+never runs: a saved pick stays on the record and the turn is refused in words
+before anything starts, and nothing is migrated. An agent's **In work threads**
+model (Settings › Agents › the agent › Settings, `agent.work_model`) is what a
+member the thread sets no model for runs on in a work thread; when its source
+stops listing it the agent's default runs and the pickers say why. Only
+Hooshcode's OpenCode models can be an agent's work model: its Claude models
+reach the gateway only through a launcher that rewrites the client's request
+metadata, so they stay a chat's own pick and nothing chooses them for you. An
+engineer job is work only when the thread in its brief is marked work by its own
+record; then it runs on the briefing agent's work model if that runs on the
+job's runtime, and otherwise a work-only tier or model is passed over for the
+runtime's own and the receipt says so. A work-only model's turn is not handed
+another lane's failed-run notice. An explicit choice in
 Settings › Agents or a thread's Providers & models (or Thread details) stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
 Each thread member can also override its **Thinking** level beside Provider and Model whenever the active model supports thinking levels (hidden only when a model offers none, such as non-reasoning OpenCode models); Gemini/Antigravity models whose CLI IDs encode a level suffix (such as `gemini-4-neon-high`) are parsed into a single base model plus a separate **Thinking** level across threads, composer pills, reply details, and Settings › Agents, resolving back to the concrete variant ID when running. Switching to an incompatible provider or model clears or adapts the thinking level automatically. The composer pill shows the effective model and thinking level together when one is set, and each reply records the thinking level it ran with so clicking a reply's timestamp shows it alongside the turn's details.

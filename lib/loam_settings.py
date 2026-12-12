@@ -166,6 +166,14 @@ ENTRIES: list[Entry] = [
           target="thread id", values="true or false",
           body=lambda v, m: {"pinned": v}, read=THREAD_READ,
           pick=lambda a, m: _thread(a).get("pinned")),
+    Entry("thread.scope", "setting", "Whether a thread is work or personal",
+          "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
+          target="thread id", reach=OWNER, values="work, personal or null",
+          body=lambda v, m: {"scope": v}, read=THREAD_READ,
+          pick=lambda a, m: _thread(a).get("scope"),
+          why="whose work a thread is decides whose tokens may read it (work-only "
+              "models run only in threads marked work), so only the person marks "
+              "it, in the thread's details"),
     Entry("thread.archived", "setting", "A thread archived out of the list",
           "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
           target="thread id", values="true or false",
@@ -364,7 +372,13 @@ ENTRIES: list[Entry] = [
            "low, medium, high, xhigh or max (Codex: its own levels; "
            "Antigravity: only beside a model id that does not end in its "
            "level), or null",
-           None, ("defaults", "effective", "effort")))],
+           None, ("defaults", "effective", "effort")),
+          # lib/loam_work_scope.py (2026-12-12): used only in threads the
+          # owner marked work, for a member the thread sets no model for.
+          ("work_model", "An agent's model in threads marked work",
+           "a work-only OpenCode model its source lists now (describe lists "
+           "them), or null for none: work threads then use the agent's default",
+           "work_models", ("defaults", "work_model")))],
 
     # -- Settings > Agents: making, archiving, restoring, the face ---------
     # (2026-11-14, first release L10; lib/loam_agents.py). Each is done in a
@@ -799,7 +813,7 @@ def entries() -> list[Entry]:
 PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/threads(?:\\/([^/]+)(?:\\/(messages|events|attachments|steps|answer|retry|dismiss-mark))?)?$/": [
         "thread.title", "thread.icon", "thread.default", "thread.members.add",
-        "thread.members.remove", "thread.engine", "thread.model",
+        "thread.members.remove", "thread.engine", "thread.model", "thread.scope",
         "thread.pinned", "thread.archived", "thread.seen",
         "thread.create", "thread.delete"],
     r"/^\/threads\/([a-zA-Z0-9_-]+)\/files\/([a-z0-9-]+)$/": "read or edit a contributed Markdown document",
@@ -942,7 +956,7 @@ PAGE_RELAY_AHEAD: dict[str, list[str] | str] = {
     # Settings > Agents (2026-11-13; broker/README.md, "Agent profiles,
     # engineers and the reviewer"). `/agents` itself is in PAGE_RELAY.
     "/^\\/agents\\/([^/]+)$/": ["agent.display", "agent.provider",
-                              "agent.model", "agent.effort"],
+                              "agent.model", "agent.effort", "agent.work_model"],
     # Making, archiving, restoring and the face (2026-11-14, first release L10).
     "rest === '/agents/new'": "New agent: opens a thread with the starter agent "
                               "(the person's own click; an agent drafts in its thread)",
@@ -1263,6 +1277,9 @@ def options(name: str, member_engine: str | None = None) -> list:
     if name == "models":
         return {r["id"]: [m.get("id") for m in r.get("models") or []]
                 for r in rows if r.get("connected")}
+    if name == "work_models":
+        return [m.get("id") for r in rows if r.get("connected")
+                for m in r.get("models") or [] if m.get("agent_ok")]
     return []
 
 

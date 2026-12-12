@@ -1509,6 +1509,40 @@ def take_slot(project: eng.Project, job_id: str, lane: str, p: dict[str, Path]):
 
 def job_choice(project: eng.Project, runtime: str, meta: dict,
                continue_job: str | None) -> dict:
+    """Resolve tier, model and effort, then the job's work scope
+    (``work_scoped``)."""
+    return work_scoped(runtime, meta, _job_choice(project, runtime, meta, continue_job))
+
+
+def work_scoped(runtime: str, meta: dict, choice: dict) -> dict:
+    """A job is work only when the thread its brief names is marked work by
+    its own record (lib/loam_work_scope.py): there it runs on the briefing
+    agent's work model when that runs on this job's runtime and its source
+    lists it now. Elsewhere a work-only model it would run on (a tier set to
+    one, a parent's) is not used: the runtime's own model runs, and the
+    receipt says so."""
+    import loam_threads  # noqa: PLC0415
+    import loam_work_scope as work_scope  # noqa: PLC0415
+    provider = eng.PROVIDER_OF.get(runtime)
+    work = work_scope.thread_is_work(meta.get("thread") or None)
+    out = {**choice, "work": work}
+    if work:
+        pick = work_scope.work_choice(loam_threads.provider_card(meta.get("briefed_by") or ""))
+        if pick["provider"] == provider and pick["available"]:
+            return {**out, "model": pick["model"], "effort": None, "from": "work",
+                    "was": choice.get("model")}
+        return out
+    if work_scope.work_only(provider, choice.get("model")):
+        model, effort = eng.builtin_choice(runtime)
+        if work_scope.work_only(provider, model):
+            model, effort = None, None
+        return {**out, "model": model, "effort": effort,
+                "work_refused": choice.get("model")}
+    return out
+
+
+def _job_choice(project: eng.Project, runtime: str, meta: dict,
+                continue_job: str | None) -> dict:
     """Resolve tier, model and effort. A continuation with no explicit tier inherits its
     parent's model and tier. A fresh job defaults to the standard tier."""
     if continue_job and not meta.get("tier"):
@@ -1526,11 +1560,18 @@ def model_text(choice: dict, continue_job: str | None = None) -> str:
         text = (f"`{choice['model']}`, kept from job `{continue_job}` "
                 f"(no tier named; it ran at "
                 f"{'tier `' + choice['tier'] + '`' if choice.get('tier') else 'no recorded tier'})")
+    elif choice.get("from") == "work":
+        text = (f"`{choice['model']}`, the briefing agent's work model (the brief's "
+                f"thread is marked work; the tier `{choice.get('tier')}` would have "
+                f"run `{choice.get('was') or 'the default'}`)")
     elif choice.get("from") == "tier":
         text = f"tier `{choice['tier']}` → `{choice['model']}` (the tier's setting)"
     else:
         text = (f"tier `{choice['tier']}` → `{choice['model'] or 'none'}` (no {choice['tier']} "
                 f"model set: the engineer's model)")
+    if choice.get("work_refused"):
+        text += (f"; **`{choice['work_refused']}` is work-only and this job's thread is "
+                 f"not marked work, so it ran on `{choice['model'] or 'the default'}`**")
     retry = choice.get("retry")
     if retry:
         text += (f"; **out of quota on `{retry['from_model']}`, retried once on "
@@ -1547,6 +1588,11 @@ def quota_fallback(project: eng.Project, runtime: str, choice: dict) -> tuple[di
     if below is None:
         return None, "the quick tier has no tier below it"
     down = eng.tier_choice(project, runtime, below)
+    import loam_work_scope as work_scope  # noqa: PLC0415
+    if not choice.get("work") and work_scope.work_only(eng.PROVIDER_OF.get(runtime),
+                                                      down["model"]):
+        return None, (f"the {below} tier runs on a work-only model "
+                      f"(`{down['model']}`) and this job is not from a work thread")
     if down["model"] == choice["model"]:
         return None, (f"the {below} tier runs on the same model "
                       f"(`{down['model']}`)")

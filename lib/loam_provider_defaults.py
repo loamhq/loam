@@ -102,7 +102,14 @@ def agent_choice(card: dict, provider: str | None) -> dict:
     # Before explicit Claude was stored, a model or effort with no provider
     # was checked against Claude's catalog. Only use it on that provider.
     model_provider = configured(card) or "claude-code"
-    return {"provider": provider,
-            **{k: (card[k] if provider == model_provider
-                   and isinstance(card.get(k), str) and card[k].strip() else None)
-               for k in ("model", "effort")}}
+    choice = {"provider": provider,
+              **{k: (card[k] if provider == model_provider
+                     and isinstance(card.get(k), str) and card[k].strip() else None)
+                 for k in ("model", "effort")}}
+    # A work-only model is never a default (lib/loam_work_scope.py): a card
+    # that holds one from before runs on its provider's own model in every
+    # lane, and the work model is where it belongs.
+    import loam_work_scope as work_scope  # noqa: PLC0415
+    if work_scope.work_only(provider, choice["model"]):
+        choice["model"] = None
+    return choice

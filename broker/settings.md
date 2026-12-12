@@ -78,6 +78,7 @@ own `thread.*` rows cover the same things.
 | `thread.model` | A member's model in a thread | PATCH /api/threads/{id} | persona | no |
 | `thread.pinned` | Pinned | PATCH /api/threads/{id} | persona | no |
 | `thread.archived` | Archived | PATCH /api/threads/{id} | persona | no |
+| `thread.scope` | Whether a thread is work or personal (work-only models run only in threads marked work; `lib/loam_work_scope.py`) | PATCH /api/threads/{id} | owner only | no |
 | `thread.seen` | Marked seen (opening it or Mark as seen in row menu) | GET/PATCH /api/threads/{id} | persona | no |
 | `threads.seen` | Mark every unread thread seen (Thread list actions › Mark all as seen) | POST /api/threads/seen | persona | no |
 | `thread.create` | Start a thread | POST /api/threads | persona | no |
@@ -111,6 +112,7 @@ own `thread.*` rows cover the same things.
 | `agent.provider` | An agent's default provider: new threads, members brought in; wakes and crons only on Claude Code | PATCH /api/agents/{agent} | persona, conversation only | no (was `persona.provider`, the owner's hands) |
 | `agent.model` | An agent's default model, on its provider | PATCH /api/agents/{agent} | persona, conversation only | no |
 | `agent.effort` | An agent's default thinking level, on its provider | PATCH /api/agents/{agent} | persona, conversation only | no |
+| `agent.work_model` | An agent's model in threads marked work, when the thread sets none (a work-only OpenCode model, or null) | PATCH /api/agents/{agent} | persona, conversation only | no |
 | `agent.face` | An agent's face, an uploaded image (PNG, JPEG, WebP, GIF; 2 MB) over the theme's drawn face (2026-11-14). The emoji face, `agent.emoji`, is retired (2026-11-16) | PUT /api/agents/{agent}/face | persona, conversation only | no |
 | `agent.draft` | Draft a new agent (name, soul, config, and `about`: the one plain line the draft card shows; a character, not a job: the library skill `loam-making-an-agent`) in a thread, to show the person (2026-11-14) | POST /api/agents/drafts | persona, conversation only | no |
 | `agent.revise` | Change a draft on the person's word; each change is a revision | PATCH /api/agents/drafts/{draft} | persona, conversation only | no |

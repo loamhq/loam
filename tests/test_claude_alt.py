@@ -1072,6 +1072,38 @@ async def chat(server, host, remote):
                                  {"persona": "ada", "title": "Second source"})
     assert status == 201, (status, created)
     tid = created["id"]
+    # Work-only models run only in a thread marked work (lib/loam_work_scope.py).
+    status, _ = await call(server, "PATCH", f"/v1/threads/{tid}", {"scope": "work"})
+    assert status == 200, status
+
+    # Another thread, not marked: the same pick is refused in words, and
+    # nothing starts.
+    status, other = await call(server, "POST", "/v1/threads",
+                               {"persona": "ada", "title": "Not work"})
+    oid = other["id"]
+    status, _ = await call(server, "PATCH", f"/v1/threads/{oid}",
+                           {"models": {"ada": "hooshcode/opus"}})
+    check("W a chat's own pick of the second source is saved on any thread", status, 200)
+    before = len(starts())
+    status, _ = await call(server, "POST", f"/v1/threads/{oid}/messages", {"text": "hello"})
+    await settle(server, oid)
+    said = [row["text"] for row in server.threads.marks_for(oid) if row["persona"] == "ada"]
+    check("W ...but on a thread not marked work its turn is refused in words",
+          bool(said and "is not marked as work" in said[0]), True)
+    check("W ...before any process starts", len(starts()), before)
+    status, answer = await call(server, "PATCH", f"/v1/threads/{oid}",
+                                {"scope": "work", "by": "ada"})
+    check("W an agent cannot mark a thread work", status, 403)
+    status, answer = await call(server, "PATCH", f"/v1/threads/{oid}", {"scope": "work"})
+    check("W the owner marking a thread with messages in it is asked to confirm",
+          (status, "Confirm" in str(answer)), (409, True))
+    status, answer = await call(server, "PATCH", f"/v1/threads/{oid}",
+                                {"scope": "work", "scope_confirm": True})
+    lines = [m["text"] for m in threads.read(oid)[1] if m.get("kind") == "system"]
+    check("W ...and once confirmed it is work, said in the thread",
+          (status, threads.read(oid)[0]["scope"], any("marked this thread as work" in t
+                                                     for t in lines)),
+          (200, "work", True))
     ada = slug(LABS / "ada")
     # The providers page reads the broker's own usage book, which a remote
     # registry does not carry: asked of a plain server, the same code path.
@@ -1289,7 +1321,20 @@ async def main() -> None:
     part_module()
     part_transcripts()
     part_label()
-    await part_session()
+    # These sessions answer for a thread marked work (lib/loam_work_scope.py:
+    # a work-only model runs nowhere else); tests/test_work_scope.py proves
+    # the refusal everywhere else.
+    with patch("loam_work_scope.thread_is_work", return_value=True):
+        await part_session()
+    launcher_says(READY)
+    try:
+        loam_private_summary.command(
+            running(broker_mod.Broker(), "ada", model="hooshcode/opus"), "prompt", TMP)
+        outside = None
+    except ValueError as exc:
+        outside = str(exc)
+    check("C outside a work thread, a private summary on the second source is not had",
+          bool(outside and "not marked as work" in outside), True)
     await part_broker()
     await part_end_to_end()
     failed = results.count(False)

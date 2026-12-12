@@ -8,6 +8,7 @@ import tempfile
 import loam_antigravity as agy
 import loam_broker as cfg
 import loam_claude_alt as claude_alt
+import loam_work_scope as work_scope
 import loam_codex as codex
 import loam_opencode as opencode
 from loam_provider_session import first_to_go
@@ -21,6 +22,13 @@ TIMEOUT_S = 180.0
 def command(session, prompt, scratch):
     """Fork durable provider history where supported. The foreground keeps its own cursor."""
     model = session.model or getattr(session, "_init_model", None)
+    # A thread's private handoff on a work-only model is had only while the
+    # thread is work (lib/loam_work_scope.py): it reads the whole exchange.
+    bound = getattr(session, "loam_thread_id", None)
+    effective = (model or opencode.default_model()) if session.provider == "opencode" else model
+    why = work_scope.session_refusal(session.provider, effective, bound)
+    if why:
+        raise ValueError(f"private {session.provider} turn is not had: {why}")
     if session.provider == "claude-code":
         # A chat on a second source (lib/loam_claude_alt.py) forks there: its
         # history is in that source's own config folder, which its launcher
