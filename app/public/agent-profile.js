@@ -5,7 +5,7 @@ import { emptyState } from './empty-state.js'
 import { settingsRow } from './chat-ui.js'
 import { agentLook } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, providerDisplayName, PROVIDER_CHOICE_NOTE } from './providers.js'
+import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, providerDisplayName, PROVIDER_CHOICE_NOTE, WORK_SOURCE_NAME, workModelsOf } from './providers.js'
 import { askAgentButton, errorActions } from './error-handoff.js'
 import { formatDate } from './time.js'
 
@@ -321,11 +321,28 @@ export function mountProfile(host, { controller = host.profiles, activity = host
     }
     const applies = kind === 'agent' ? 'The default for new threads, wakes and scheduled runs. Any thread can still choose its own.'
       : kind === 'engineer' ? 'Applies to the next job. Running jobs keep their settings.' : 'Applies to the next run.'
+    // In threads marked work (lib/loam_work_scope.py): the agent's work
+    // model, one an agent may run on (Hooshcode's OpenCode models; its
+    // Claude models are a chat's own pick only). Never a default elsewhere.
+    const workRow = () => {
+      const workModels = workModelsOf(host.state.providers).filter((m) => m.agent_ok)
+      const current = defaults.work_model ?? null
+      if (!current && !workModels.length) return null
+      const workChoices = [{ id: '', name: 'None · the default above' },
+        ...workModels.map((m) => ({ id: m.id, name: m.name, source: WORK_SOURCE_NAME }))]
+      if (current && !workModels.some((m) => m.id === current)) workChoices.push({ id: current, name: `${current} (not listed now)`, disabled: true })
+      const work = defaults.work || {}
+      const hint = current && work.available === false
+        ? `Not used now: ${work.reason}. Work threads use the default above until it is listed again.`
+        : `${WORK_SOURCE_NAME}, runs on OpenCode. Used only in threads you mark as work, for a member the thread sets no model for.`
+      return select('In work threads', current, workChoices, value => c.patch({ work_model: value }), { hint, hintId: 'agent-work-model-hint' })
+    }
     return group('Runs on', [
       select('Provider', configured, providerOptions, value => c.patch({ provider: value }),
         { hint: providerHint, hintId: providerHintId }),
       effective.provider ? select('Model', fallback ? null : ownBaseModel, choices, chooseModel, { disabled: fallback }) : null,
       showThinking ? select('Thinking', selectedEffort, levels, chooseEffort, { disabled: fallback }) : null,
+      kind === 'agent' ? workRow() : null,
       kind === 'engineer' && effective.provider ? ['quick', 'standard', 'hard'].flatMap(tier => {
         const setting = effective.tiers?.[tier], rawValue = setting?.from === 'tier' ? setting.model : null
         const fallbackModel = setting?.model || activeModel

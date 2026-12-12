@@ -29,7 +29,7 @@ import { copyText } from './clipboard.js'
 import { emptyState } from './empty-state.js'
 import { agentLook, createAgents, when, providerGlyph } from './sessions.js'
 import { recordFaceSlots } from './face-identity.js'
-import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName, PROVIDER_CHOICE_NOTE } from './providers.js'
+import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName, PROVIDER_CHOICE_NOTE, WORK_SOURCE, WORK_SOURCE_NAME, workSourceOf, isWorkPick } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
 import { readField, caretPoint, setMarkdown } from './compose.js'
@@ -2367,8 +2367,20 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   const providerCatalog = () => fixtureProviders ?? providers()
   const engineOverride = (member) => member && Object.hasOwn(member, 'engine_override') ? member.engine_override : member?.engine
-  const providerName = (member) => providerDisplayName(member.engine, providerCatalog()) ?? 'Connect a provider'
-  const modelName = (member) => modelLabel(providerCatalog().find((p) => p.id === member.engine), member.model).name ?? 'Agent’s default'
+  // A work-only pick (lib/loam_work_scope.py) is shown under its own source,
+  // whichever runtime it runs on; `o.sourcePick` holds the source chosen in
+  // the menu until one of its models is.
+  const onWorkSource = (member) => st.open?.sourcePick?.[member.persona] === WORK_SOURCE
+    || (member.model && isWorkPick(providerCatalog(), member.engine, member.model))
+  const workDefault = (member) => (!member.model && !member.engine_override && member.work_model?.model) ? member.work_model : null
+  const workName = (id) => workSourceOf(providerCatalog()).models.find((m) => m.id === id)?.name ?? id
+  const providerName = (member) => onWorkSource(member) || workDefault(member)?.available ? WORK_SOURCE_NAME : providerDisplayName(member.engine, providerCatalog()) ?? 'Connect a provider'
+  const agentDefaultName = (member) => {
+    const work = workDefault(member)
+    if (!work) return 'Agent’s default'
+    return work.available ? `Agent’s work model · ${workName(work.model)}` : 'Agent’s default (work model unavailable)'
+  }
+  const modelName = (member) => (member.model && onWorkSource(member) ? workName(member.model) : modelLabel(providerCatalog().find((p) => p.id === member.engine), member.model).name) ?? agentDefaultName(member)
   const modelTitle = (member) => {
     const prov = providerCatalog().find((p) => p.id === member.engine)
     if (!member.model) return 'Agent’s default'
@@ -2433,7 +2445,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const supported = field === 'engine' || Object.hasOwn(member, field)
     const pillLabel = field === 'engine' ? providerName(member) : field === 'model' ? modelName(member) : effortName(member)
     const pillTitle = field === 'model' ? `${label} · ${modelTitle(member)}` : field === 'effort' ? `${label} · ${effortTitle(member)}` : label
-    return modelPill({ label: pillLabel, lead: field === 'engine' ? providerMark(member.engine, 14) : null,
+    const workLead = onWorkSource(member) || workDefault(member)?.available
+    return modelPill({ label: pillLabel, lead: field === 'engine' ? providerMark(workLead ? WORK_SOURCE : member.engine, 14, workLead ? 'H' : null) : null,
       title: pillTitle, on: active, disabled: o.patching || !supported || (field !== 'engine' && !member.engine),
       onclick: () => {
         o.choice = active ? null : `${field}:${member.persona}`; redraw()
@@ -2456,8 +2469,23 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         const sub = [p.reason, note].filter(Boolean).join(' · ') || undefined
         return { ...p, name: p.name ?? p.id, reason: sub, disabled: p.connected !== true }
       })
-      if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: 'Agent’s default' })
+      if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: agentDefaultName(member) })
       if (member.engine && !options.some((p) => p.id === member.engine)) options.push({ id: member.engine, name: member.engine, reason: 'Unavailable', disabled: true })
+      // One source for the work-only models, whatever they run on: for
+      // threads marked work only, and saying so where it is not.
+      const work = workSourceOf(catalog)
+      if (work.models.length || onWorkSource(member)) {
+        options.push({ id: WORK_SOURCE, name: WORK_SOURCE_NAME, workSource: true,
+          reason: !o.thread.work ? 'Work threads only · mark this thread as work in its details' : work.reason ?? 'Work only · runs on OpenCode or Claude Code',
+          disabled: !o.thread.work || !work.connected })
+      }
+    } else if (field === 'model' && onWorkSource(member)) {
+      const work = workSourceOf(catalog)
+      options = [
+        { id: '', name: agentDefaultName(member), clearsSource: true },
+        ...work.models.map((m) => ({ ...m, reason: m.via, disabled: !o.thread.work })),
+      ]
+      if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: member.model, reason: 'Saved model · not listed now', disabled: true })
     } else if (field === 'model') {
       const listed = modelChoicesOf(prov)
       const multiSource = new Set(listed.map((m) => m.source).filter(Boolean)).size > 1
@@ -2480,13 +2508,37 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       ]
       if (member.effort && !options.some((e) => e.id === member.effort)) options.push({ id: member.effort, name: member.effort, reason: 'Saved level' })
     }
-    const selected = field === 'engine' ? engineOverride(member) : field === 'model' ? baseModelId(prov, member.model) : member[field]
+    const selected = field === 'engine' ? (onWorkSource(member) ? WORK_SOURCE : engineOverride(member)) : field === 'model' ? baseModelId(prov, member.model) : member[field]
     const close = () => { o.choice = null; o.configurationFocus = label; redraw() }
     return menuSurface(h('div', { class: 'tt-configuration-options', id: elementId(`tt-${field}-${member.persona}-options`), role: 'listbox' }, ...options.map((option) => settingsRow({ title: option.name, sub: option.reason,
-        lead: field === 'engine' ? providerMark(option.id, 18) : null,
+        lead: field === 'engine' ? providerMark(option.id, 18, option.workSource ? 'H' : null) : null,
         right: (option.id ?? '') === (selected ?? '') ? icon.check(16) : null,
         onclick: async () => {
           o.choice = null
+          if (option.disabled) { if (st.open === o) { o.configurationFocus = label; redraw() } return }
+          if (field === 'engine' && option.workSource) {
+            // A source, not a runtime: its model menu opens, and nothing is
+            // saved until one of its models is chosen.
+            o.sourcePick = { ...(o.sourcePick || {}), [member.persona]: WORK_SOURCE }
+            o.choice = `model:${member.persona}`; redraw(); return
+          }
+          if (o.sourcePick?.[member.persona]) o.sourcePick = { ...o.sourcePick, [member.persona]: null }
+          if (field === 'model' && option.runtime) {
+            // A work-only model saves the runtime it runs on and its own id.
+            if (option.id !== member.model || option.runtime !== member.engine) {
+              o.configurationSaved = false
+              const body = { engine: { [member.persona]: option.runtime }, model: { [member.persona]: option.id } }
+              if (member.effort) body.effort = { [member.persona]: null }
+              o.configurationSaved = await patch(body)
+            }
+            if (st.open === o) { o.configurationFocus = label; redraw() }
+            return
+          }
+          if (field === 'model' && option.clearsSource && member.engine_override) {
+            o.configurationSaved = await patch({ engine: { [member.persona]: null } })
+            if (st.open === o) { o.configurationFocus = label; redraw() }
+            return
+          }
           const value = option.id || null
           if (value !== selected) {
             o.configurationSaved = false
@@ -2514,6 +2566,39 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       { title: label, close, heading: false, anchored: true, initialFocus: 'selected', width: 320,
         anchor: `[id=${JSON.stringify(elementId(`tt-${field}-${member.persona}`))}]` })
   }
+  // Why a member's own pick will not run here, or why its work model is
+  // passed over: said beside the pickers, before a turn is refused.
+  function workNote(member) {
+    if (member.refused) return h('p', { class: 'tt-configuration-note tt-work-note', role: 'status', text: member.refused })
+    const work = workDefault(member)
+    if (work && !work.available) return h('p', { class: 'tt-configuration-note tt-work-note', role: 'status', text: `Work model ${workName(work.model)} is not used: ${work.reason}. Replies come from the agent’s default.` })
+    return null
+  }
+  // Whose work this thread is (lib/loam_work_scope.py). Only the owner says,
+  // here; a thread with messages in it asks once before it becomes work,
+  // since work-only models can then read every one of them.
+  function scopeSection(busy) {
+    const o = st.open, scope = o.thread.scope ?? null
+    const said = o.messages.filter((m) => m.kind !== 'system' && !m.streaming).length
+    const choose = async (value) => {
+      if (value === scope) return
+      if (value === 'work' && said && o.scopeConfirm !== true) { o.scopeConfirm = true; redraw(); return }
+      const body = { scope: value }
+      if (value === 'work' && said) body.scope_confirm = true
+      o.scopeConfirm = false
+      await patch(body)
+    }
+    const chip = (value, label) => button(label, () => choose(value), { class: `chip tt-scope-chip${scope === value ? ' on' : ''}`, 'aria-pressed': String(scope === value), disabled: busy })
+    const about = scope === 'work'
+      ? (o.thread.work ? 'Work-only models (Hooshcode) may answer here. A member with no model of its own uses its agent’s work model.' : 'Marked work, but branched from a thread that is not: work-only models are not used here.')
+      : 'Work-only models (Hooshcode) are not used here.'
+    return h('section', { class: 'tt-details-section tt-scope', id: elementId('tt-scope') }, h('h3', { text: 'Work or personal' }),
+      h('div', { class: 'tt-default-choices', role: 'group', 'aria-label': 'Work or personal' }, chip(null, 'Not set'), chip('personal', 'Personal'), chip('work', 'Work')),
+      o.scopeConfirm ? h('div', { class: 'tt-scope-confirm', role: 'alert' },
+        h('p', { text: `This thread already has ${said} message${said === 1 ? '' : 's'}. Marking it work lets work-only models read all of them. Only do this if the whole thread is work.` }),
+        h('div', { class: 'tt-scope-confirm-actions' }, button('Mark as work', () => choose('work'), { class: 'pillbtn', disabled: busy }), button('Cancel', () => { o.scopeConfirm = false; redraw() }, { class: 'quietlink' }))) : null,
+      h('p', { class: 'tt-nobody-note', text: about }))
+  }
   function configurationSheet() {
     const o = st.open
     if (!o?.configuration) return []
@@ -2534,6 +2619,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           h('div', { class: 'tt-configuration-who' }, avatar(member.persona, 32), h('strong', { text: name(member.persona) }), member.persona === o.thread.default ? h('span', { class: 'tag', text: 'Default' }) : null),
           h('div', { class: 'tt-configuration-controls' }, configurationControl(member, 'engine'), configurationControl(member, 'model'), showThinking(member) ? configurationControl(member, 'effort') : null),
           configurationOptions(member, 'engine'), configurationOptions(member, 'model'), showThinking(member) ? configurationOptions(member, 'effort') : null,
+          workNote(member),
           !Object.hasOwn(member, 'model') ? h('p', { class: 'tt-configuration-note', text: 'Model settings need a runtime update.' }) : null)),
           !o.thread.members.length ? h('p', { class: 'tt-configuration-note', text: 'Bring an agent into this thread to choose their provider and model.' }) : null,
           h('div', { class: 'tt-configuration-add' }, ...catalog().filter((a) => !o.thread.members.some((m) => m.persona === a.id)).map((a) => button([icon.plus(12), ` ${a.name}`], () => patch({ add: [a.id] }), { disabled: o.patching, 'aria-label': `Add ${a.name}` }))),
@@ -2606,11 +2692,13 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
             button([icon.users(20), 'Nobody'], () => patch({ default: null }), { class: `chip tt-default-chip${!o.thread.default ? ' on' : ''}`, 'aria-pressed': String(!o.thread.default), disabled: busy }),
             ...o.thread.members.filter(m => catalog().some(a => a.id === m.persona)).map((m) => button([avatar(m.persona, 24), name(m.persona)], () => patch({ default: m.persona }), { class: `chip tt-default-chip${o.thread.default === m.persona ? ' on' : ''}`, 'aria-label': name(m.persona), 'aria-pressed': String(o.thread.default === m.persona), disabled: busy }))),
           !o.thread.default ? h('p', { class: 'tt-nobody-note', text: 'Nobody replies unless you @mention someone.' }) : null),
+        scopeSection(busy),
         h('section', { class: 'tt-details-section', id: elementId('tt-members') }, h('h3', { text: 'Members' }), ...o.thread.members.map((m) => h('div', { class: 'tt-member', key: m.persona },
           settingsRow({ as: 'div', lead: h('span', { class: 'run-member-face' }, avatar(m.persona, 40), memberTakingTurn(o.thread, m, o, running?.forMember(o.thread.id, m.persona)) ? h('span', { class: 'dot run-live', title: 'Turn in progress', role: 'img', 'aria-label': 'Turn in progress' }) : null), title: name(m.persona), sub: h('span', { class: 'tt-member-state' }, memberTakingTurn(o.thread, m, o, running?.forMember(o.thread.id, m.persona)) ? 'Working' : backgroundCount(m) ? 'Waiting' : m.last_spoke_at || o.messages.some((line) => line.author === m.persona) ? 'Active in this thread' : 'Hasn’t spoken yet', backgroundBadge(m)),
             right: m.persona === o.thread.default ? h('span', { class: 'tag', text: 'Default' }) : round(`Remove ${name(m.persona)}`, icon.close(12), () => patch({ remove: [m.persona] }), { disabled: busy }) }),
           h('div', { class: 'tt-member-config' }, configurationControl(m, 'engine'), configurationControl(m, 'model'), showThinking(m) ? configurationControl(m, 'effort') : null, running?.forMember(o.thread.id, m.persona) ? button('End session', () => running.requestEnd(running.forMember(o.thread.id, m.persona)), { class: 'quietlink run-member-end' }) : null),
           configurationOptions(m, 'engine'), configurationOptions(m, 'model'), showThinking(m) ? configurationOptions(m, 'effort') : null,
+          workNote(m),
           !Object.hasOwn(m, 'model') ? h('p', { class: 'tt-configuration-note', text: 'Model settings need a runtime update.' }) : null)),
           h('h4', { class: 'kicker', text: 'Bring someone in' }), h('div', { class: 'tt-add-members' }, ...catalog().filter((a) => !o.thread.members.some((m) => m.persona === a.id)).map((a) => button([icon.plus(12), ` ${a.name}`], () => patch({ add: [a.id] }), { class: 'pillbtn', 'aria-label': `Add ${a.name}`, disabled: busy })))),
         h('section', { class: 'tt-details-section tt-details-actions', id: elementId('tt-manage') },
