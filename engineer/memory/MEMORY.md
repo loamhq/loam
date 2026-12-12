@@ -4250,3 +4250,19 @@ listener for immediate notification in an open page.
 - The app's thread route is `/threads/<id>`; the install's domain is only in `/etc/loam/loam.toml` `[edge].domain` (plugin env does not carry it).
 - `systemctl --user` journal times are local (+0330 here), not UTC; a `--since` in UTC missed the log line.
 - The telegram plugin's process test raced: the MCP tool runs calls in one batch concurrently, so remind + list in one batch can list first. Calls that depend on each other go in separate `tool()` batches.
+
+## Official Claude Code "OAuth session expired and could not be refreshed" (2026-12-12 investigation)
+
+- The official login is one file, `~/.claude/.credentials.json`; the engineer
+  wall (`unshare -m`) rebinds only repo/job paths, so jobs share that same file
+  (no stale copy). Jobs carry no `CLAUDE_CODE_OAUTH_TOKEN`; egress is via
+  `HTTP(S)_PROXY`. The alternate launcher (`claude_alt`) and Hooshcode keep
+  their own separate `.credentials.json` files in their own config dirs.
+- Access token lasts 8 h; the refresh token's recorded expiry is login + 28 d
+  (`refreshTokenExpiresAt`), so two failures within three days of install are
+  not age expiry. Nothing local was found that rewrites or races on the file;
+  `loam` only touches it via `claude auth login/logout` in the broker.
+- Not proven either way: server-side refresh-token revocation vs a transient
+  proxy/network failure on the refresh call. A fresh disconnect should be
+  checked against `refreshTokenExpiresAt`/`expiresAt` (never print tokens)
+  and the proxy's own log before assuming Loam is at fault.
