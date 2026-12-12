@@ -30,6 +30,7 @@ import loam_adopt as adoption
 import loam_antigravity as agy
 import loam_broker as cfg
 import loam_claude_alt as claude_alt
+import loam_work_scope as work_scope
 import loam_clock
 import loam_codex as codex
 import loam_loading
@@ -758,6 +759,11 @@ class Session:
             argv += ["--session-id", self.id]
         return argv
 
+    def _bound_thread(self) -> str | None:
+        """The Loam thread this session answers for, or None."""
+        return ((self.loam_thread_id or "").strip()
+                or loam_waiters.thread_of(self.id, self.agent) or None)
+
     def _apply_thread_env(self, env: dict[str, str]) -> None:
         """Set session, persona, and active Loam thread context identically
         across all four providers (Claude Code, Codex, Antigravity, OpenCode).
@@ -800,6 +806,12 @@ class Session:
         why = claude_alt.unserved(self.model)
         if why:
             raise BrokerError(400, why)
+        # A work-only model runs only for a thread marked work
+        # (lib/loam_work_scope.py): the last gate before a process starts.
+        why = await asyncio.to_thread(work_scope.session_refusal, "claude-code", self.model,
+                                      self._bound_thread())
+        if why:
+            raise BrokerError(403, why)
         alt = bool(self.model and claude_alt.listed(self.model))
         held = claude_alt.history_elsewhere(self.argv(resume), alt)
         if held:
@@ -3761,6 +3773,18 @@ class OpenCodeSession(Session):
             raise
 
         split = opencode.split_model(self.model)
+        # A work-only model runs only for a thread marked work
+        # (lib/loam_work_scope.py), checked per turn: this process takes a
+        # model with every prompt, so a start-time check would not hold.
+        refused = (await asyncio.to_thread(
+            work_scope.session_refusal, "opencode", f"{split[0]}/{split[1]}",
+            self._bound_thread()) if split else None)
+        if refused:
+            for ev in self._oc.reset_turn(model=self.model):
+                await Session._handle(self, ev)
+            for ev in self._oc.finish(error=refused):
+                await Session._handle(self, ev)
+            return event["seq"]
         if split is None:
             for ev in self._oc.reset_turn(model=self.model):
                 await Session._handle(self, ev)

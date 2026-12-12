@@ -64,6 +64,7 @@ import loam_results  # noqa: E402
 import loam_waiters  # noqa: E402
 import loam_memory  # noqa: E402
 import loam_thread_engine  # noqa: E402
+import loam_work_scope as work_scope  # noqa: E402
 import loam_thread_steps as thread_steps  # noqa: E402
 import loam_live  # noqa: E402
 import loam_storage  # noqa: E402
@@ -3982,6 +3983,11 @@ class Server:
                     raise BrokerError(400, f"`{key}` is true or false")
             by = author(payload)
             who = threads_rec.display(by) if by else f"{lc.OWNER_NAME}"
+            if "scope" in payload and by:
+                # Whose work a thread is decides whose tokens may read it
+                # (lib/loam_work_scope.py): the owner's word, never an agent's.
+                raise BrokerError(403, f"Only {lc.OWNER_NAME} marks a thread as work or "
+                                       f"personal, in the thread's details.")
             before = threads_rec.read(thread_id)[0]
             if "if_default" in payload and before["default"] != payload["if_default"]:
                 raise BrokerError(409, "The thread’s agent has changed.")
@@ -4030,6 +4036,9 @@ class Server:
                 changes["default"] = payload["default"] or None
             if "icon" in payload:
                 changes["icon"] = payload["icon"]
+            if "scope" in payload:
+                changes["scope"] = payload["scope"]
+                changes["scope_confirmed"] = payload.get("scope_confirm") is True
             has_meta_changes = (
                 bool(changes)
                 or any(payload.get(k) is not None for k in (
@@ -4063,6 +4072,17 @@ class Server:
                 print(f"threads: {thread_id} default {before['default']} -> "
                       f"{after['default']}{f' by {by}' if by else ''}",
                       file=sys.stderr, flush=True)
+            if after.get("scope") != before.get("scope"):
+                said = {"work": f"{who} marked this thread as work: work-only models "
+                                "may read it, and agents with a work model use it here",
+                        "personal": f"{who} marked this thread as personal: work-only "
+                                    "models are not used here"}.get(
+                    after.get("scope"), f"{who} cleared this thread's work or personal "
+                                        "mark: work-only models are not used here")
+                line = threads_rec.append(thread_id, "system", said, kind="system")
+                engine.publish(thread_id, {"type": "message.done", "message": line})
+                print(f"threads: {thread_id} scope {before.get('scope')} -> "
+                      f"{after.get('scope')}", file=sys.stderr, flush=True)
             for persona in payload.get("add") or []:
                 if persona not in before["members"]:
                     line = threads_rec.append(
@@ -5832,6 +5852,10 @@ class Server:
                     for model in alt:
                         model["resolves_to"] = cfg.resolves_to(
                             model["id"].partition("/")[2], table)
+                        # Work-only, and a chat's own pick only: never an
+                        # agent's work model (lib/loam_work_scope.py).
+                        model["work_only"] = True
+                        model["agent_ok"] = False
                         row["models"].append(model)
                 row["efforts"] = list(cfg.EFFORTS)
             # Include the connected account in sign-in state while it is available.
@@ -5904,6 +5928,11 @@ class Server:
                 "source": m.get("source"),
                 "efforts": list(m.get("efforts") or []),
                 "context_window": m.get("context_window"),
+                # Work-only (lib/loam_work_scope.py): the page lists it under
+                # its source's own group, for work threads only; OpenCode's
+                # are ones an agent can be given as its work model.
+                **({"unofficial": True, "work_only": True, "agent_ok": True}
+                   if work_scope.work_only("opencode", m["id"]) else {}),
             } for m in (state.get("models") or [])],
             "efforts": opencode.efforts_for() if connected else [],
         }

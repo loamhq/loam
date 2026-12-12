@@ -33,6 +33,7 @@ import loam_session_fence as fence
 import loam_thread_inputs as inputs
 import loam_threads as threads
 import loam_waiters
+import loam_work_scope as work_scope
 
 # How long a turn waits for room (memory, lib/loam_broker.py) before it gives up
 # with a system line, and how often it asks. Five minutes since 2026-11-09:
@@ -2635,7 +2636,10 @@ class ThreadEngine:
         # A scheduled run of this persona's that failed since it last heard
         # (2026-11-18): one line, once, at the top of its next turn on any
         # thread and any provider; cleared by that lane's next good run.
-        dark = lane_notice.take(turn.persona)
+        # Not into a work-only model's turn: it is news from another lane.
+        # It stays for the persona's next turn elsewhere.
+        dark = (None if work_scope.work_only(engine, model)
+                else lane_notice.take(turn.persona))
         if dark:
             prompt = dark + "\n\n" + prompt
             steps.log(f"{turn.thread_id} {turn.persona}: told of a failed "
@@ -2685,12 +2689,27 @@ class ThreadEngine:
             from loam_provider_defaults import SETUP, effort_fits  # noqa: PLC0415
             choice = await asyncio.to_thread(threads.persona_defaults, turn.persona,
                                              meta["engines"].get(turn.persona))
-            engine = choice["provider"]
+            # A thread marked work runs a member it sets nothing for on its
+            # agent's work model; nowhere else (lib/loam_work_scope.py).
+            routed, passed_over = work_scope.route(
+                meta, turn.persona, choice, threads.provider_card(turn.persona))
+            worked = routed["model"] != choice["model"] or routed["provider"] != choice["provider"]
+            engine = routed["provider"]
             if not engine:
                 self.mark(turn.thread_id, turn.persona, SETUP)
                 return None
-            model = turn.model or (meta.get("models") or {}).get(turn.persona) or choice["model"]
-            raw_effort = (meta.get("efforts") or {}).get(turn.persona) or choice["effort"]
+            model = turn.model or (meta.get("models") or {}).get(turn.persona) or routed["model"]
+            refused = work_scope.refusal(engine, model,
+                                         work=work_scope.verified_work(meta))
+            if refused:
+                # Said, never swapped: the owner picked this model, and a turn
+                # quietly run on another provider would be a second surprise.
+                self.mark(turn.thread_id, turn.persona, refused)
+                return None
+            if passed_over:
+                steps.log(f"{turn.thread_id} {turn.persona}: {passed_over}")
+            raw_effort = ((meta.get("efforts") or {}).get(turn.persona)
+                          or (routed["effort"] if worked else choice["effort"]))
             effort = raw_effort if effort_fits(engine, model, raw_effort) else None
             if engine == "antigravity" and model:
                 model, effort = agy.resolve_variant(model, effort)
