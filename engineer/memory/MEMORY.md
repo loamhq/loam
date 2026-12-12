@@ -4302,3 +4302,21 @@ listener for immediate notification in an open page.
 - **Bug seen with the real model, not the fake one**: Flash-Lite borrowed a time from the "Already logged" list in the prompt (3 of 5 runs of the owner's carrot-juice sequence; once it dropped the second juice as a "restatement"). Fix is three layers: no times in that list, a prompt rule, and code that keeps a model time only if the words contain a clock time or part of the day. Fake-model tests cannot catch this; replay with the real model several times.
 - **"that X was 250cc" was logged as a new meal by the parse call** in 2 of 3 runs, and v1 duplicated it 4 of 4. Words that start with a back-reference now go straight to the amend call (one cheaper call); if amend finds nothing to change it says so and logs nothing.
 - Headless screenshots: `/opt/loam/chromium/chromium_headless_shell-1255/.../chrome-headless-shell` with `playwright-core` from `~/pw`. `$TMPDIR` is not exported in the engineer shell; use the job scratch path.
+## 2026-12-12 — automatic work or personal detection
+
+- **Detection is per message for the label, one-way for history.** `lib/loam_scope_detect.py`
+  runs before `run_turn` picks a model (`detect_scope` in the engine): one `claude -p`
+  Haiku call (the titler's pinned id) on the owner's unjudged messages plus the title.
+  A thread is auto-work only while *every* owner message in it was judged work
+  (`scope_clean`); one personal/unsure/failed answer and it stays personal, so Basalam's
+  tokens never read an earlier personal message. A failed call judges nothing (retried at
+  the next turn). Frontmatter: `scope_by: auto`, `scope_checked`, `scope_clean`. A scope
+  with no `scope_by` is the owner's. Clearing the mark (null) hands the thread back.
+- **The titler needs no wake token here**: `wake.env` is absent on this install and
+  `claude -p` runs on the CLI's own login (about 7 s a call). `LOAM_OFFLINE` makes the
+  classifier answer nothing, so the sealed suite never calls a model.
+- **`.chip` is painted flat by `button-tiers.css`** (`:root :is(.chip,…)`): a visible
+  header pill needs its own class (`.tt-scope-head`), not `.chip`.
+- **Browser evidence**: `~/pw/node_modules/playwright-core` with
+  `/opt/loam/chromium/chromium_headless_shell-1255/*/chrome-headless-shell`;
+  `app/test/work-source-browser.mjs` (`WORK_SOURCE_EVIDENCE=<dir>`).

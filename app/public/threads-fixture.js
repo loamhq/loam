@@ -119,7 +119,7 @@ export function createThreadFixture({ modern = true } = {}) {
       if (Object.hasOwn(body, 'default')) r.thread.default = body.default
       for (const field of ['icon', 'pinned', 'archived']) if (Object.hasOwn(body, field)) r.thread[field] = body[field]
       // Work or personal (lib/loam_work_scope.py): the record keeps the mark; `work` is whether work-only models may run.
-      if (Object.hasOwn(body, 'scope')) { r.thread.scope = body.scope; r.thread.work = body.scope === 'work' }
+      if (Object.hasOwn(body, 'scope')) { r.thread.scope = body.scope; r.thread.scope_by = body.scope ? 'owner' : null; r.thread.work = body.scope === 'work' }
       for (const [persona, engine] of Object.entries(body.engine ?? body.engines ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) { member.engine = engine; member.model = null; member.effort = null } }
       for (const [persona, model] of Object.entries(body.model ?? {})) {
         const member = r.thread.members.find((m) => m.persona === persona)

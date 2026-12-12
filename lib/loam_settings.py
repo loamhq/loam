@@ -168,7 +168,7 @@ ENTRIES: list[Entry] = [
           pick=lambda a, m: _thread(a).get("pinned")),
     Entry("thread.scope", "setting", "Whether a thread is work or personal",
           "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
-          target="thread id", reach=OWNER, values="work, personal or null",
+          target="thread id", reach=OWNER, values="work, personal, or null for automatic",
           body=lambda v, m: {"scope": v}, read=THREAD_READ,
           pick=lambda a, m: _thread(a).get("scope"),
           why="whose work a thread is decides whose tokens may read it (work-only "

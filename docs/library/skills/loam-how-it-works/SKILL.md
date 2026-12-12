@@ -63,8 +63,18 @@ are one source, **Hooshcode (unofficial)**, listed beside the providers whatever
 they run on: each says “Runs on OpenCode” or “Runs on Claude Code · this chat
 only”, and choosing one saves that runtime and that model id, so a pick, its
 id and its transcripts are what they always were. A work-only model runs only
-in a thread the owner marked **Work** (Thread details › Work or personal; an
-agent cannot set it, and a thread with messages already in it asks once, since
+in a thread that is **Work**. The owner does not have to mark threads: before
+a turn chooses its model, his new messages are judged once, by a small
+official Haiku call (never a work-only model; the thread's title and his new
+messages only, cut short), and the thread gets *Work · auto* or *Personal ·
+auto*, shown as a chip in the thread header; one tap sets the other as his own
+word, which stops detection for that thread (Thread details › Work or
+personal › Automatic hands it back). Unsure, mixed or a failed call is
+personal. Detection is per message for the label but one-way for history: a
+thread is auto-work only while every one of his messages in it was judged work,
+so once a personal message is in, a later work message does not make it work
+(his tap does, with the usual confirmation) and Basalam's tokens never read
+the personal part. An agent cannot set it, and a thread with messages already in it asks once, since
 every earlier message becomes readable by it; a branch is work only while the
 thread it came from is). Elsewhere — a personal or unmarked thread, a chat
 with no thread, a wake, a scheduled run, the reviewer, an agent's default — it

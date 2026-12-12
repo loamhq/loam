@@ -2577,23 +2577,40 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   // Whose work this thread is (lib/loam_work_scope.py). Only the owner says,
   // here; a thread with messages in it asks once before it becomes work,
   // since work-only models can then read every one of them.
+  // One place for the owner's choice, used by the details and the header chip.
+  async function setScope(value) {
+    const o = st.open, scope = o.thread.scope ?? null
+    const said = o.messages.filter((m) => m.kind !== 'system' && !m.streaming).length
+    if (value === scope && o.thread.scope_by !== 'auto') return
+    if (value === 'work' && scope !== 'work' && said && o.scopeConfirm !== true) { o.scopeConfirm = true; redraw(); return }
+    const body = { scope: value }
+    if (value === 'work' && said) body.scope_confirm = true
+    o.scopeConfirm = false
+    await patch(body)
+  }
+  // The header's Work or Personal chip: what the thread is now and whether
+  // Loam guessed it; one tap sets the other as the owner's own word.
+  function scopeChip() {
+    const o = st.open
+    if (!o || o.creating || o.createFailed) return null
+    const scope = o.thread.scope === 'work' ? 'work' : 'personal'
+    const auto = o.thread.scope_by === 'auto' || !o.thread.scope
+    const other = scope === 'work' ? 'personal' : 'work'
+    const label = `${scope === 'work' ? 'Work' : 'Personal'}${auto ? ' · auto' : ''}`
+    const tip = `${scope === 'work' ? 'Work' : 'Personal'}${auto ? ', chosen automatically from what was said' : ', set by you'}. ${scope === 'work' ? 'Work-only models (Hooshcode) may answer here.' : 'Work-only models are not used here.'} Tap to mark it ${other}.`
+    return button(label, () => setScope(other), { class: `tt-scope-head ${scope}`, title: tip, 'aria-label': `${label}. Tap to mark this thread ${other}`, disabled: o.patching })
+  }
   function scopeSection(busy) {
     const o = st.open, scope = o.thread.scope ?? null
     const said = o.messages.filter((m) => m.kind !== 'system' && !m.streaming).length
-    const choose = async (value) => {
-      if (value === scope) return
-      if (value === 'work' && said && o.scopeConfirm !== true) { o.scopeConfirm = true; redraw(); return }
-      const body = { scope: value }
-      if (value === 'work' && said) body.scope_confirm = true
-      o.scopeConfirm = false
-      await patch(body)
-    }
-    const chip = (value, label) => button(label, () => choose(value), { class: `chip tt-scope-chip${scope === value ? ' on' : ''}`, 'aria-pressed': String(scope === value), disabled: busy })
-    const about = scope === 'work'
+    const choose = (value) => setScope(value)
+    const chip = (value, label) => button(label, () => choose(value), { class: `chip tt-scope-chip${scope === value && (value === null || o.thread.scope_by !== 'auto') ? ' on' : ''}`, 'aria-pressed': String(scope === value && (value === null || o.thread.scope_by !== 'auto')), disabled: busy })
+    const how = o.thread.scope_by === 'auto' ? 'Chosen automatically from what you say; ' : ''
+    const about = how + (scope === 'work'
       ? (o.thread.work ? 'Work-only models (Hooshcode) may answer here. A member with no model of its own uses its agent’s work model.' : 'Marked work, but branched from a thread that is not: work-only models are not used here.')
-      : 'Work-only models (Hooshcode) are not used here.'
+      : 'Work-only models (Hooshcode) are not used here.')
     return h('section', { class: 'tt-details-section tt-scope', id: elementId('tt-scope') }, h('h3', { text: 'Work or personal' }),
-      h('div', { class: 'tt-default-choices', role: 'group', 'aria-label': 'Work or personal' }, chip(null, 'Not set'), chip('personal', 'Personal'), chip('work', 'Work')),
+      h('div', { class: 'tt-default-choices', role: 'group', 'aria-label': 'Work or personal' }, chip(null, 'Automatic'), chip('personal', 'Personal'), chip('work', 'Work')),
       o.scopeConfirm ? h('div', { class: 'tt-scope-confirm', role: 'group', 'aria-label': 'Confirm marking this thread as work' },
         h('p', { text: `This thread already has ${said} message${said === 1 ? '' : 's'}. Marking it work lets work-only models read all of them. Only do this if the whole thread is work.` }),
         h('div', { class: 'tt-scope-confirm-actions' }, button('Mark as work', () => choose('work'), { class: 'pillbtn', disabled: busy }), button('Cancel', () => { o.scopeConfirm = false; redraw() }, { class: 'quietlink' }))) : null,
@@ -2778,6 +2795,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       titleProps: { class: `${st.wide ? 'chattitle' : 'headtitle'} tt-title` },
       props: { class: `${st.wide ? 'chat-head' : 'thread-head'} tt-head` },
       actions: [...(sidePanel ? side().controls().slice(0, 2) : [headerActionsSlot(o, controls), taskIndicator()]),
+        scopeChip(),
         round('Thread actions', icon.dots(20), () => { const next = !o.headerMenu; clearMenus(); o.headerMenu = next; redraw() }, { class: 'iconbtn ghost', 'aria-expanded': String(Boolean(o.headerMenu)) }),
         sidePanel ? side().controls().at(-1) : null] })
     const chosenModel = defaultMember?.engine && composerModel(defaultMember, o.messages, providerCatalog())
@@ -2854,6 +2872,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         !archiveLocked ? settingsRow({ title: o.thread.archived ? 'Unarchive thread' : 'Archive thread', lead: icon.folder(18), onclick: closeMenu(() => patch({ archived: !o.thread.archived })) }) : null,
         !deleteLocked ? settingsRow({ title: 'Delete thread', lead: icon.close(14), onclick: closeMenu(() => { o.confirmDelete = 'header'; o.focusDelete = true }) }) : null), { title: 'Thread actions', anchor: headerMenuAnchor, fallbackPlacement: 'center', close: closeHeaderMenu }) : null,
       renderPluginSurface('header'),
+      o.scopeConfirm ? menuSurface(h('div', { key: 'scope-confirm', class: 'popover tt-scope-confirm tt-header-confirm', role: 'dialog', 'aria-label': 'Confirm marking this thread as work' },
+        h('p', { text: `This thread already has ${o.messages.filter((m) => m.kind !== 'system' && !m.streaming).length} messages. Marking it work lets work-only models read all of them. Only do this if the whole thread is work.` }),
+        button('Cancel', () => { o.scopeConfirm = false; redraw() }),
+        button('Mark as work', () => setScope('work'), { class: 'pillbtn', disabled: o.patching })), { title: 'Mark as work?', anchor: '.tt-scope-head', close: () => { o.scopeConfirm = false; redraw() } }) : null,
       o.confirmDelete === 'header' ? menuSurface(h('div', { key: 'header-confirm', class: 'popover tt-delete-confirm tt-header-confirm', role: 'dialog', 'aria-label': 'Confirm delete', onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); o.confirmDelete = false; o.focusActions = true; redraw() } } },
         h('p', { text: 'Delete this thread and its conversation? This cannot be undone.' }),
         button('Keep thread', () => { o.confirmDelete = false; o.focusActions = true; redraw() }),

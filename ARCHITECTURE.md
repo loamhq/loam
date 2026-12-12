@@ -117,7 +117,9 @@ stream inside `lib/loam_provider_session.py` (`Session` for Claude Code,
   per-chat picks of them, and the transcripts it keeps apart from the official
   CLI's.
 - `lib/loam_work_scope.py` — work-only model sources (every unofficial one) and
-  the work scope that lets them run: a thread's owner-only `scope`, the agent's
+  the work scope that lets them run: a thread's `scope` (the owner's, or
+  guessed by `lib/loam_scope_detect.py`, one small official Haiku call on the
+  owner's new messages before the turn picks its model, `scope_by: auto`), the agent's
   `work_model` routing in work threads, and the refusals at the turn, the
   Claude Code start, each OpenCode turn, the private summary and engineer jobs.
 

@@ -47,9 +47,9 @@ test('a pick is known as work-only by the catalog, or by how a stale id is writt
   assert.equal(workSourceOf([{ id: 'opencode', connected: false, models: PROVIDERS[1].models }]).connected, false)
 })
 
-function setup({ scope = 'work', members, messages = [] } = {}) {
+function setup({ scope = 'work', scope_by = scope ? 'owner' : null, manage = true, members, messages = [] } = {}) {
   installDom(); globalThis.innerWidth = 390
-  const record = { id: 'one', title: 'A thread', default: 'sprout', scope, work: scope === 'work',
+  const record = { id: 'one', title: 'A thread', default: 'sprout', scope, scope_by, work: scope === 'work',
     members: members ?? [{ persona: 'sprout', engine: 'claude-code', engine_override: null, model: null, work_model: null }] }
   const calls = []
   const threads = createThreads({ redraw() {}, agents: () => [{ id: 'sprout', name: 'Sprout' }],
@@ -60,10 +60,10 @@ function setup({ scope = 'work', members, messages = [] } = {}) {
         const m = record.members.find((x) => x.persona === persona); m.engine = value; m.engine_override = value; m.model = null
       }
       for (const [persona, value] of Object.entries(body.model ?? {})) record.members.find((x) => x.persona === persona).model = value
-      if ('scope' in body) { record.scope = body.scope; record.work = body.scope === 'work' }
+      if ('scope' in body) { record.scope = body.scope; record.scope_by = body.scope ? 'owner' : null; record.work = body.scope === 'work' }
       return structuredClone(record)
     } })
-  threads.st.manage = true
+  threads.st.manage = manage
   threads.st.open = { thread: structuredClone(record), messages, typing: new Set(), permissions: new Map() }
   const view = () => threads.view(false)
   const control = (label) => all(view(), 'modelbtn').find((n) => n.getAttribute('aria-label') === label)
@@ -123,7 +123,7 @@ test("a work thread's member with no model of its own shows its agent's work mod
 test('Work or personal: an empty thread is marked at once; one with messages asks first', async () => {
   const empty = setup({ scope: null })
   const chip = (f, label) => all(f.view(), 'tt-scope-chip').find((n) => text(n) === label)
-  assert.equal(chip(empty, 'Not set').getAttribute('aria-pressed'), 'true')
+  assert.equal(chip(empty, 'Automatic').getAttribute('aria-pressed'), 'true')
   empty.click(chip(empty, 'Work')); await empty.threads.st.open.patchTail
   assert.deepEqual(empty.calls.map((c) => c.body), [{ scope: 'work' }])
   empty.threads.pause()
