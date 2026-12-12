@@ -49,21 +49,30 @@ keys — and also shareable with plugins that declare `fireworks`) or an
 **OpenCode Go** API key (entered on Welcome or the OpenCode page), or both at
 once, reading its live models from the connected source(s) and showing thinking
 levels only for models that support them. **Houshcode** (claude.flearning.ir)
-is a third, *unofficial* OpenCode source: a third-party reseller, not Anthropic
-or OpenAI. Save its tokens as custom API keys `hooshcode-open` (field
+is a third OpenCode source, always written **Houshcode** (the site's own
+spelling and three-disc mark, houshcode.com, 2026-12-12; the stored key ids and
+model ids keep their earlier `hooshcode…` spelling and are never renamed): a
+third-party reseller, not Anthropic or OpenAI. Save its tokens as custom API keys `hooshcode-open` (field
 `HOOSHCODE_OPEN_TOKEN`, GLM models over its Anthropic-compatible API) and
 `hooshcode-codex` (field `HOOSHCODE_CODEX_TOKEN`, GPT models over its Responses
 API, Codex catalog with `client_version`); each connects its own model source on
 the OpenCode page. Claude Code's models can come from a second source as
 well, when the install sets `bin.claude_alt` to a launcher for one
-(docs/config.md). **Every unofficial source is work-only** (lib/loam_work_scope.py,
+(docs/config.md). **Every source marked `unofficial` in the code is work-only** (the word is the code's flag, not a label shown to the owner) (lib/loam_work_scope.py,
 2026-12-12: on this install Houshcode's tokens are the owner's employer's, for
 work alone). In a thread's Providers & models (and Thread details) its models
 are one source, **Houshcode**, listed beside the providers whatever
 they run on: each says “Runs on OpenCode” or “Runs on Claude Code · this chat
 only”, and choosing one saves that runtime and that model id, so a pick, its
 id and its transcripts are what they always were. A work-only model runs only
-in a thread that is **Work**. The owner does not have to mark threads: before
+in a thread that is **Work**. **Token use** can also show Houshcode's own
+account-wide allowance per pool (Claude, GPT, open models: used of limit in
+Houshcode's units, when it starts over, how fresh): the Token use plugin reads
+the account dashboard's read-only usage call with a saved dashboard session
+(plugin key `houshcode-account`, valid about 7 days; an expired one shows the last
+reading, dated, and says to sign in again). That figure is the whole account;
+Loam's own count of Houshcode models sits beside it in raw tokens and is never
+added to it. It is a separate card and never moves the chat-head gauge. The owner does not have to mark threads: before
 a turn chooses its model, his new messages are judged once, by a small
 official Haiku call (never a work-only model; the thread's title and his new
 messages only, cut short), and the thread gets *Work · auto* or *Personal ·

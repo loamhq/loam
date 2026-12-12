@@ -429,6 +429,9 @@ def part_module():
     saved = (claude_alt.STATUS_TTL_S, claude_alt.PROBE_TIMEOUT_S)
     try:
         lc.CLAUDE_ALT_BIN = None
+        check("A a launcher still saying the earlier spelling is shown as Houshcode",
+              [claude_alt._source_name(s) for s in ("Hooshcode (unofficial)", "Houshcode", "HooshCode", "Other (x)", None)],
+              ["Houshcode", "Houshcode", "Houshcode", "Other (x)", None])
         check("A no launcher named: there is no second source", claude_alt.binary(), None)
         check("A ...and the status says so", claude_alt.status(), UNCONFIGURED)
         check("A ...it serves no id", claude_alt.listed("hooshcode/opus"), False)

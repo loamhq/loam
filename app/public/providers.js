@@ -257,7 +257,7 @@ export function workModelsOf(providers = []) {
     for (const m of choicesOf(row.models)) {
       if (!m.work_only) continue
       out.push({ ...m, runtime: row.id, via: RUNS_ON[row.id],
-        name: String(m.name).replace(/^Hou?shcode · /, '').replace(/ \(Hou?shcode\)$/, '') })
+        name: String(m.name).replace(/^Ho[ou]shcode · /, '').replace(/ \(Ho[ou]shcode\)$/, '') })
     }
   }
   return out

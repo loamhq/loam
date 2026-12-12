@@ -88,7 +88,7 @@ def _source_name(value) -> str | None:
     earlier spelling with the qualifier ("Hooshcode (unofficial)"); the
     owner, 2026-12-12, wants Houshcode, written so, and no qualifier."""
     name = _text(value, 80)
-    if name and re.match(r"(?i)hou?shcode\b", name):
+    if name and re.match(r"(?i)ho[ou]shcode\b", name):
         return "Houshcode"
     return name
 

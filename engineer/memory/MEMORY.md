@@ -4341,3 +4341,29 @@ listener for immediate notification in an open page.
 - Loam refuses a plugin whose `agent.prompt` text is over 2000 characters (`loam_plugins.read_folder` → `ManifestError`); check with `python3 -c "import sys; sys.path.insert(0,'lib'); import loam_plugins as lp; from pathlib import Path; print(lp.read_folder(Path('<plugin>'))['warnings'])"` before restarting. `loam_contributions.lane_prompt('persona','iris')` shows what Iris actually gets.
 - The plugins folder's 15-minute autocommit snapshots work in progress (`plugins: <time>`); a named commit afterwards only holds the tail. Several loops call `Bridge.telegram()` at once at start: connecting is now under a lock, or an older `getMe` overwrote a newer one.
 - Not verified live (no second account, and no posting into the owner's chats): whether a Business bot gets the owner's own outgoing messages (the `/iris` trigger relies on it; forward → Ask Iris does not), and whether a guest answer's `inline_message_id` is editable.
+
+## 2026-12-12 — Houshcode name/mark and its account usage
+
+- **Spelling.** The site (houshcode.com, `/favicon.svg`: three discs, centres
+  (0,-3.9) (4.5,3.9) (-4.5,3.9) r 3, four-colour gradient, no script) is
+  "Houshcode"; its legacy dashboard `<title>` says "HooshCode". Shown text is
+  Houshcode, no "(unofficial)"; internal ids (`hooshcode`, `hooshcode-gpt`,
+  `hooshcode-open|codex` keys, `unofficial` flag, `LOAM_HOOSHCODE_*`) keep the
+  old spelling. The regex for either spelling is `Ho[ou]shcode` (not `Hou?`,
+  which misses "Hooshcode"). The launcher `bin.claude_alt` prints its own
+  "Hooshcode (unofficial)"; `loam_claude_alt._source_name` maps that to
+  "Houshcode".
+- **Account usage API** (claude.flearning.ir, read with the sign-in cookie
+  `dashboard_v2_user_session`, Max-Age 7 days, not renewed by use):
+  `POST /api/account/session {username,password}` signs in;
+  `GET /api/account/usage?pool=…&range=7d` returns `pools[]` with
+  `weekly.{used,limit,resets_at}` per pool (claude, codex, opensource) in
+  weighted "usage tokens". `/api/account/quota` is `not_configured` for this
+  account. Local Loam counts are raw tokens (cache reads included) and are far
+  larger than the account's units: never add them.
+- Token use is a **plugin** (`/home/loam/plugins/token-use`), not in this repo;
+  the reader is `read_houshcode` in its `server/collect.py`. Its page needs
+  `/x/token-use/` routed to the scratch server to be screenshotted headlessly
+  (`page.route`), and chromium needs `--no-proxy-server` for localhost here.
+- `tests/run-all` fails with "AF_UNIX path too long" when `$TMPDIR` is the long
+  job scratch path; run it with `TMPDIR` unset.
