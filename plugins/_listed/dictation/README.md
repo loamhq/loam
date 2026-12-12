@@ -36,8 +36,13 @@ message or saving the file is still yours to do.
 - **Fast with a safety net.** With Google, Record first runs in a single Gemini
   Flash pass with your terms right in the prompt. If Flash takes longer than
   its take-length ceiling, errs, or replies instead of transcribing, the server
-  falls back automatically to Gemini verbatim transcription and notes quietly
-  that a simpler transcription was used.
+  falls back automatically to Gemini verbatim transcription. After one slow or
+  failed Flash take, the next take runs verbatim alongside Flash so a second
+  miss adds no extra wait; after repeated misses, the server rests Flash for a
+  cooldown window (15, 30, then 60 minutes) and goes straight to verbatim until
+  it probes again (resetting right away if you change your key). When Clean or
+  Rewrite cannot run, the words still land and a quiet line explains what
+  happened.
 - **Be understood.** It knows the names of your agents and threads, capitalized
   words from the last eight messages in the open conversation, and the terms in
   your dictation terms note with Record first. Create or open the note from
@@ -76,6 +81,15 @@ professional or business development. Serving users in the EEA, Switzerland or
 the UK requires paid services. [Google terms](https://aistudio.google.com/docs/terms) · [Available regions](https://aistudio.google.com/docs/available-regions) · [Project limits](https://aistudio.google.com/rate-limit)
 
 ---
+
+Version 1.3.2 matches the processing label to the chosen style (*Transcribing…*,
+*Cleaning…*, *Rewriting…*), stops slow or unavailable Google keys from waiting
+on Gemini Flash take after take (hedging after one miss and cooling down for
+15, 30, then 60 minutes after repeated misses, remembered in the plugin's
+private state folder and reset when the key changes), shows a quiet plain line
+when *Clean* or *Rewrite* could not run, and reports *"Your microphone picked up
+no sound"* when an empty take had completely flat input levels. No new
+permissions, keys, or network hosts are added.
 
 Version 1.3 replaces the two-pass Google smart transcription + Off/Light/Full
 polish with a single Gemini Flash pass and three styles (*As I said it*, *Clean*,
@@ -119,7 +133,13 @@ and sends terms in the multipart request body (no HTTP header size cap).
 The Google one-pass model defaults to `gemini-3.8-flash` and can be overridden
 on the server with `DICTATION_MODEL` (or `DICTATION_POLISH_MODEL`). The Flash
 fallback timeout scales with audio size (`6 s` floor + `12 s/min`, up to `5 min`)
-and can be overridden with `DICTATION_FLASH_TIMEOUT_MS`.
+and can be overridden with `DICTATION_FLASH_TIMEOUT_MS`. Repeated Flash misses
+cool down for 15, 30, then 60 minutes (base overridable with
+`DICTATION_FLASH_COOLDOWN_MS`), stored as `flash-health.json` in the plugin's
+private state folder (`LOAM_PLUGIN_PRIVATE`, containing only a non-reversible
+key hash, model name, miss count, cooldown timestamp, and last reason — never
+audio, words, or terms) so idle restarts do not repeat slow waits and changing
+your key resets it immediately.
 
 ### Install from the Market
 

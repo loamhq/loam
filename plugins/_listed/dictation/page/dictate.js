@@ -256,6 +256,16 @@ export function pushLevel(levels, level, bars = LEVEL_BARS) {
   return next.length > bars ? next.slice(next.length - bars) : next
 }
 
+// A take whose level bars stayed visually flat (3px) across at least three
+// analyser readings (~300ms) while the audio context was running: points at a
+// muted, dead, or hijacked microphone rather than unintelligible speech.
+export const FLAT_LEVEL = 0.015
+export const FLAT_MIN_SAMPLES = 3
+
+export function takeWasFlat(meter) {
+  return Boolean(meter && meter.samples >= FLAT_MIN_SAMPLES && meter.peak < FLAT_LEVEL)
+}
+
 // ---------------------------------------------------------------- biasing
 
 // Words that are capitalised because of where they sit, not because they are

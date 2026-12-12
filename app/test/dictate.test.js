@@ -46,6 +46,9 @@ import {
   levelOf,
   pushLevel,
   LEVEL_BARS,
+  FLAT_LEVEL,
+  FLAT_MIN_SAMPLES,
+  takeWasFlat,
   HAPTICS,
   TONES,
   feel,
@@ -1075,6 +1078,12 @@ test('a take that fails: the field is kept, the quiet line offers one Retry, and
   await until(() => !notice())
   f.value = ''
   f.fire('input')
+  assert.equal(takeWasFlat(null), false)
+  assert.equal(takeWasFlat({ samples: FLAT_MIN_SAMPLES - 1, peak: 0 }), false)
+  assert.equal(takeWasFlat({ samples: FLAT_MIN_SAMPLES, peak: 0 }), true)
+  assert.equal(takeWasFlat({ samples: 12, peak: FLAT_LEVEL - 0.001 }), true)
+  assert.equal(takeWasFlat({ samples: 12, peak: FLAT_LEVEL }), false)
+  assert.equal(takeWasFlat({ samples: 12, peak: 0.25 }), false)
 })
 
 test('a take with no words in it says so, and Try again is a new take', async () => {
@@ -1091,6 +1100,75 @@ test('a take with no words in it says so, and Try again is a new take', async ()
   assert.equal(notice(), null)
   discard().fire('click')
   await until(() => !take())
+})
+
+test('an empty take distinguishes a flat microphone from audible sound with no words', async () => {
+  let fillByte = 128
+  let ctxState = 'running'
+  let reads = 0
+  class MeterContext {
+    constructor() { this.state = ctxState }
+    resume() { return Promise.resolve() }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createAnalyser() {
+      return {
+        fftSize: 512,
+        getByteTimeDomainData: (b) => { reads += 1; b.fill(fillByte) },
+        disconnect() {},
+      }
+    }
+    close() { return Promise.resolve() }
+  }
+  globalThis.AudioContext = MeterContext
+  try {
+    // 1. Running AudioContext, >= 3 flat samples (all 128): tells the owner the mic picked up no sound.
+    reads = 0
+    fillByte = 128
+    ctxState = 'running'
+    answers.push(words(''))
+    fallbackAnswers.push(words(''))
+    mic().fire('click')
+    await until(() => FakeRecorder.last?.state === 'recording' && keep())
+    await until(() => reads >= FLAT_MIN_SAMPLES)
+    keep().fire('click')
+    await until(() => notice())
+    assert.equal(text(notice()), 'Your microphone picked up no sound · Try again')
+    field().fire('input')
+    await until(() => !notice())
+
+    // 2. Running AudioContext with sound above the flat floor, but model heard no words: "Heard no words".
+    reads = 0
+    fillByte = 150
+    ctxState = 'running'
+    answers.push(words(''))
+    fallbackAnswers.push(words(''))
+    mic().fire('click')
+    await until(() => FakeRecorder.last?.state === 'recording' && keep())
+    await until(() => reads >= FLAT_MIN_SAMPLES)
+    keep().fire('click')
+    await until(() => notice())
+    assert.equal(text(notice()), 'Heard no words · Try again')
+    field().fire('input')
+    await until(() => !notice())
+
+    // 3. Suspended AudioContext (no trustworthy meter readings): refuses to blame the mic.
+    reads = 0
+    fillByte = 128
+    ctxState = 'suspended'
+    answers.push(words(''))
+    fallbackAnswers.push(words(''))
+    mic().fire('click')
+    await until(() => FakeRecorder.last?.state === 'recording' && keep())
+    await new Promise((r) => setTimeout(r, 350))
+    assert.equal(reads, 0, 'suspended AudioContext must not sample flat readings')
+    keep().fire('click')
+    await until(() => notice())
+    assert.equal(text(notice()), 'Heard no words · Try again')
+    field().fire('input')
+    await until(() => !notice())
+  } finally {
+    delete globalThis.AudioContext
+  }
 })
 
 test('a microphone that is not allowed says so on the quiet line, and the field is untouched', async () => {
@@ -1481,7 +1559,7 @@ test('processing labels and aria-labels match the active style, stay locked mid-
   }
 })
 
-test('when Flash replies as a chatbot, fallback lands verbatim words and shows a quiet notice', async () => {
+test('when Flash falls back, Clean and Rewrite show a plain quiet notice and As I said it stays quiet', async () => {
   const fbBefore = fallbacks.length
   answers.push(words('Here’s the polished transcript:\n\nThe deploy is done.'))
   fallbackAnswers.push(words('the deploy is done'))
@@ -1494,12 +1572,55 @@ test('when Flash replies as a chatbot, fallback lands verbatim words and shows a
   assert.equal(fallbacks.at(-1).generation_config.transcription_config.mode, 'verbatim')
   assert.deepEqual(fallbacks.at(-1).generation_config.transcription_config.language_codes, ['en-GB'])
   await until(() => notice())
-  assert.equal(text(notice()), 'Used a simpler transcription.')
+  assert.equal(text(notice()), 'Transcribed as spoken — couldn’t clean this take. A faster key helps if this keeps happening.')
+  assert.doesNotMatch(text(notice()), /gemini|flash|openai/i)
   assert.equal(find(notice(), 'noticerow-act'), null, 'a fallback offered something to do')
   field().value = ''
   field().fire('input')
+  await until(() => !notice())
 
-  // A normal Flash take lands its words and shows no notice.
+  const pressStyle = (label) => all(card('Style'), 'segmented')[0].childNodes.find((b) => text(b) === label).fire('click')
+
+  // Rewrite fallback names Rewrite plainly, with no model names.
+  await openDictation()
+  pressStyle('Rewrite')
+  await until(() => held()?.style === 'rewrite')
+  await closeSettings()
+  answers.push(words('Here’s the rewritten transcript:\n\nShip it.'))
+  fallbackAnswers.push(words('ship it'))
+  mic().fire('click')
+  await until(() => FakeRecorder.last?.state === 'recording' && keep())
+  keep().fire('click')
+  await until(() => !take() && field().value !== '')
+  assert.equal(field().value, 'ship it')
+  await until(() => notice())
+  assert.equal(text(notice()), 'Transcribed as spoken — couldn’t rewrite this take. A faster key helps if this keeps happening.')
+  assert.doesNotMatch(text(notice()), /gemini|flash|openai/i)
+  field().value = ''
+  field().fire('input')
+  await until(() => !notice())
+
+  // As I said it: verbatim fallback is already as spoken, so no tidy notice appears.
+  await openDictation()
+  pressStyle('As I said it')
+  await until(() => held()?.style === 'said')
+  await closeSettings()
+  answers.push(words('Here’s the transcript:\n\nKeep it plain.'))
+  fallbackAnswers.push(words('keep it plain'))
+  mic().fire('click')
+  await until(() => FakeRecorder.last?.state === 'recording' && keep())
+  keep().fire('click')
+  await until(() => !take() && field().value !== '')
+  assert.equal(field().value, 'keep it plain')
+  assert.equal(notice(), null)
+  field().value = ''
+  field().fire('input')
+
+  // Restore Clean and verify a normal Flash take lands its words and shows no notice.
+  await openDictation()
+  pressStyle('Clean')
+  await until(() => held()?.style === 'clean')
+  await closeSettings()
   answers.push(words('The deploy is done.'))
   mic().fire('click')
   await until(() => FakeRecorder.last?.state === 'recording' && keep())

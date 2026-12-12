@@ -4,7 +4,10 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import { once } from 'node:events'
 
 import {
@@ -43,7 +46,14 @@ import {
 } from '../../plugins/_listed/dictation/server/polish.js'
 import { dictationConfig as readConfig } from './key-fixture.js'
 import { dictationApp } from './audio-servers.mjs'
-import { TRANSCRIBE_MODEL, VOCABULARY_MAX_TERMS } from '../../plugins/_listed/dictation/server/transcribe.js'
+import {
+  FLASH_COOLDOWN_MS,
+  FLASH_COOLDOWN_STEPS,
+  FLASH_MISS_THRESHOLD,
+  TRANSCRIBE_MODEL,
+  VOCABULARY_MAX_TERMS,
+  createTranscriber,
+} from '../../plugins/_listed/dictation/server/transcribe.js'
 import { shut } from './harness.js'
 
 const KEY = 'test-gemini-key-not-a-real-one'
@@ -357,11 +367,297 @@ test('through /transcribe: legacy polish field migrates (off/light/full) and omi
   }
 })
 
-test('model and timeout env overrides work (DICTATION_MODEL, DICTATION_POLISH_MODEL, DICTATION_FLASH_TIMEOUT_MS)', () => {
+test('model and timeout env overrides work (DICTATION_MODEL, DICTATION_POLISH_MODEL, DICTATION_FLASH_TIMEOUT_MS, DICTATION_FLASH_COOLDOWN_MS)', () => {
   assert.equal(readConfig({}).flashModel, DEFAULT_FLASH_MODEL)
   assert.equal(readConfig({ DICTATION_POLISH_MODEL: ' gemini-9-flash ' }).flashModel, 'gemini-9-flash')
   assert.equal(readConfig({ DICTATION_MODEL: 'gemini-10-flash', DICTATION_POLISH_MODEL: 'gemini-9-flash' }).flashModel, 'gemini-10-flash')
   assert.equal(readConfig({}).flashTimeoutMs, null)
   assert.equal(readConfig({ DICTATION_FLASH_TIMEOUT_MS: '7500' }).flashTimeoutMs, 7500)
   assert.equal(readConfig({ DICTATION_FLASH_TIMEOUT_MS: 'nope' }).flashTimeoutMs, null)
+  assert.equal(readConfig({}).flashCooldownMs, null)
+  assert.equal(readConfig({ DICTATION_FLASH_COOLDOWN_MS: '30000' }).flashCooldownMs, 30000)
+  assert.equal(readConfig({ DICTATION_FLASH_COOLDOWN_MS: '0' }).flashCooldownMs, null)
+})
+
+// ------------------------------------------------ adaptive Flash health / fallback
+
+function mockFetch(handler) {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body)
+    const entry = { url, key: init.headers['x-goog-api-key'], model: body.model, body, aborted: false }
+    calls.push(entry)
+    return await new Promise((resolve, reject) => {
+      const signal = init.signal
+      if (signal?.aborted) {
+        entry.aborted = true
+        return reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+      const onAbort = () => {
+        entry.aborted = true
+        clearTimeout(timer)
+        reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      const spec = handler(entry, calls.length)
+      const finish = () => {
+        signal?.removeEventListener('abort', onAbort)
+        if (spec.throw) return reject(spec.throw)
+        resolve(new Response(JSON.stringify(spec.body), { status: spec.status ?? 200, headers: { 'content-type': 'application/json' } }))
+      }
+      const timer = spec.delayMs ? setTimeout(finish, spec.delayMs) : (finish(), null)
+    })
+  }
+  return { calls, fetchImpl }
+}
+
+const SAMPLE_TAKE = {
+  audio: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]),
+  contentType: 'audio/webm;codecs=opus',
+  vocabulary: ['Acme'],
+  style: 'clean',
+  language: 'en-US',
+}
+
+test('healthy Flash: single call only, never hedges verbatim', async () => {
+  const { calls, fetchImpl } = mockFetch((entry) => {
+    assert.equal(entry.model, DEFAULT_FLASH_MODEL)
+    return { status: 200, body: completed(TRAP_CLEAN) }
+  })
+  const transcriber = createTranscriber(
+    readConfig({ GEMINI_API_KEY: KEY, GEMINI_API_URL: 'http://gemini.invalid' }),
+    { fetchImpl },
+  )
+  for (let i = 0; i < 4; i += 1) {
+    const out = await transcriber.transcribe(SAMPLE_TAKE)
+    assert.equal(out.status, 200)
+    assert.equal(out.body.model, DEFAULT_FLASH_MODEL)
+    assert.equal(out.body.fallback, undefined)
+    assert.equal(out.report.flash_hedged, false)
+    assert.equal(out.report.flash_skipped, false)
+  }
+  assert.equal(calls.length, 4, 'only one API call per healthy take')
+})
+
+test('slow Flash: hedges on second miss, skips during cooldown, then recovers on probe', async () => {
+  let clock = 1_000_000
+  let flashSlow = true
+  const { calls, fetchImpl } = mockFetch((entry) => {
+    if (entry.model === DEFAULT_FLASH_MODEL) {
+      return flashSlow
+        ? { status: 200, body: completed(TRAP_CLEAN), delayMs: 400 }
+        : { status: 200, body: completed(TRAP_CLEAN), delayMs: 10 }
+    }
+    return { status: 200, body: completed(TRAP_RAW), delayMs: 15 }
+  })
+  const transcriber = createTranscriber(
+    readConfig({
+      GEMINI_API_KEY: KEY,
+      GEMINI_API_URL: 'http://gemini.invalid',
+      DICTATION_FLASH_TIMEOUT_MS: '60',
+      DICTATION_FLASH_COOLDOWN_MS: '10000',
+    }),
+    { fetchImpl, now: () => clock },
+  )
+
+  // Miss 1 (healthy -> single Flash, times out, sequential verbatim).
+  const t1 = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(t1.status, 200)
+  assert.equal(t1.body.model, TRANSCRIBE_MODEL)
+  assert.deepEqual(t1.body.fallback, { why: WHY_TOO_SLOW })
+  assert.equal(t1.report.flash_hedged, false)
+  assert.equal(t1.report.flash_skipped, false)
+
+  // Miss 2 (cautious -> Flash + verbatim in parallel; verbatim finishes while Flash waits -> enters cooldown).
+  const beforeT2 = calls.length
+  const t2Started = performance.now()
+  const t2 = await transcriber.transcribe(SAMPLE_TAKE)
+  const t2Elapsed = performance.now() - t2Started
+  assert.equal(t2.status, 200)
+  assert.equal(t2.body.model, TRANSCRIBE_MODEL)
+  assert.deepEqual(t2.body.fallback, { why: WHY_TOO_SLOW })
+  assert.equal(t2.report.flash_hedged, true)
+  assert.equal(t2.report.flash_skipped, false)
+  assert.equal(calls.length - beforeT2, 2, 'Flash and verbatim both ran')
+  assert.ok(t2Elapsed < 140, `hedged take should not add sequential verbatim wait (was ${Math.round(t2Elapsed)}ms)`)
+
+  // Take 3 during cooldown: skips Flash completely, straight to verbatim.
+  clock += 5_000
+  const beforeT3 = calls.length
+  const t3 = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(t3.status, 200)
+  assert.equal(t3.body.model, TRANSCRIBE_MODEL)
+  assert.deepEqual(t3.body.fallback, { why: WHY_TOO_SLOW, skipped: true })
+  assert.equal(t3.report.flash_skipped, true)
+  assert.equal(t3.report.flash_hedged, false)
+  assert.equal(t3.report.flash_ms, null)
+  assert.equal(calls.length - beforeT3, 1, 'only verbatim ran during cooldown')
+  assert.equal(calls[beforeT3].model, TRANSCRIBE_MODEL)
+
+  // Cooldown expires and Flash is healthy again: hedged probe succeeds and resets health.
+  clock += 6_000
+  flashSlow = false
+  const beforeT4 = calls.length
+  const t4 = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(t4.status, 200)
+  assert.equal(t4.body.model, DEFAULT_FLASH_MODEL)
+  assert.equal(t4.body.fallback, undefined)
+  assert.equal(t4.report.flash_hedged, true)
+  assert.equal(t4.report.flash_skipped, false)
+  assert.equal(calls.length - beforeT4, 2, 'probe ran hedged')
+
+  // Next take is back to single-call healthy Flash.
+  const beforeT5 = calls.length
+  const t5 = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(t5.status, 200)
+  assert.equal(t5.body.model, DEFAULT_FLASH_MODEL)
+  assert.equal(t5.report.flash_hedged, false)
+  assert.equal(t5.report.flash_skipped, false)
+  assert.equal(calls.length - beforeT5, 1, 'back to single Flash call after recovery')
+})
+
+test('503 Flash: enters cooldown, backs off on failed probes (1x -> 2x -> 4x), and single transient miss recovers', async () => {
+  assert.equal(FLASH_MISS_THRESHOLD, 2)
+  assert.equal(FLASH_COOLDOWN_MS, 15 * 60_000)
+  assert.deepEqual(FLASH_COOLDOWN_STEPS, [1, 2, 4])
+
+  let clock = 2_000_000
+  let flashStatus = 503
+  const { calls, fetchImpl } = mockFetch((entry) => {
+    if (entry.model === DEFAULT_FLASH_MODEL) {
+      if (flashStatus === 200) return { status: 200, body: completed(TRAP_CLEAN) }
+      return { status: flashStatus, body: { error: { code: flashStatus, message: 'Service unavailable' } } }
+    }
+    return { status: 200, body: completed(TRAP_RAW) }
+  })
+  const transcriber = createTranscriber(
+    readConfig({
+      GEMINI_API_KEY: KEY,
+      GEMINI_API_URL: 'http://gemini.invalid',
+      DICTATION_FLASH_COOLDOWN_MS: '1000',
+    }),
+    { fetchImpl, now: () => clock },
+  )
+
+  // Single transient 503 followed immediately by healthy 200 recovers without cooldown.
+  const transient = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(transient.body.model, TRANSCRIBE_MODEL)
+  assert.deepEqual(transient.body.fallback, { why: whyError(503) })
+  flashStatus = 200
+  const recovered = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(recovered.body.model, DEFAULT_FLASH_MODEL)
+  assert.equal(recovered.report.flash_hedged, true)
+  const beforeHealthy = calls.length
+  const steady = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(steady.body.model, DEFAULT_FLASH_MODEL)
+  assert.equal(steady.report.flash_hedged, false)
+  assert.equal(calls.length - beforeHealthy, 1)
+
+  // Two consecutive 503s -> 1x cooldown (1000ms).
+  flashStatus = 503
+  await transcriber.transcribe(SAMPLE_TAKE)
+  await transcriber.transcribe(SAMPLE_TAKE)
+  clock += 500
+  assert.equal((await transcriber.transcribe(SAMPLE_TAKE)).report.flash_skipped, true)
+
+  // After 1000ms: probe fails -> backs off to 2x (2000ms).
+  clock += 600
+  const probe1 = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(probe1.report.flash_skipped, false)
+  assert.equal(probe1.report.flash_hedged, true)
+  clock += 1_500
+  assert.equal((await transcriber.transcribe(SAMPLE_TAKE)).report.flash_skipped, true, 'still cooling inside 2x window')
+
+  // After 2000ms: probe fails -> backs off to 4x (4000ms).
+  clock += 600
+  const probe2 = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(probe2.report.flash_skipped, false)
+  assert.equal(probe2.report.flash_hedged, true)
+  clock += 3_500
+  assert.equal((await transcriber.transcribe(SAMPLE_TAKE)).report.flash_skipped, true, 'still cooling inside 4x window')
+
+  // After 4000ms with Flash healthy: recovers.
+  clock += 600
+  flashStatus = 200
+  const probe3 = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(probe3.body.model, DEFAULT_FLASH_MODEL)
+  assert.equal(probe3.report.flash_skipped, false)
+})
+
+test('cooldown persists across server restarts in LOAM_PLUGIN_PRIVATE and resets when the Google key changes', async (t) => {
+  const privateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-health-'))
+  t.after(() => fs.rmSync(privateDir, { recursive: true, force: true }))
+
+  let clock = 3_000_000
+  let currentKey = 'slow-free-tier-key-one'
+  let flashStatus = 503
+  const { calls, fetchImpl } = mockFetch((entry) => {
+    if (entry.model === DEFAULT_FLASH_MODEL) {
+      return flashStatus === 200
+        ? { status: 200, body: completed(TRAP_CLEAN) }
+        : { status: flashStatus, body: { error: { code: flashStatus, message: 'Overloaded' } } }
+    }
+    return { status: 200, body: completed(TRAP_RAW) }
+  })
+
+  const cfg = readConfig({
+    GEMINI_API_URL: 'http://gemini.invalid',
+    LOAM_PLUGIN_PRIVATE: privateDir,
+    DICTATION_FLASH_COOLDOWN_MS: '60000',
+  })
+  const first = createTranscriber(cfg, { fetchImpl, getKey: async () => currentKey, now: () => clock })
+  await first.transcribe(SAMPLE_TAKE)
+  await first.transcribe(SAMPLE_TAKE)
+
+  // Verify the saved file never contains the raw key or transcript words.
+  const rawSaved = fs.readFileSync(path.join(privateDir, 'flash-health.json'), 'utf8')
+  assert.doesNotMatch(rawSaved, /slow-free-tier-key-one/)
+  assert.doesNotMatch(rawSaved, /ackme|Acme/i)
+
+  // Simulate an idle server restart: brand-new transcriber reads the persisted cooldown.
+  clock += 10_000
+  const restarted = createTranscriber(cfg, { fetchImpl, getKey: async () => currentKey, now: () => clock })
+  const beforeSkip = calls.length
+  const skipped = await restarted.transcribe(SAMPLE_TAKE)
+  assert.equal(skipped.report.flash_skipped, true)
+  assert.equal(calls.length - beforeSkip, 1)
+  assert.equal(calls[beforeSkip].model, TRANSCRIBE_MODEL)
+
+  // Replacing the Google API key resets health immediately without waiting for cooldown.
+  currentKey = 'faster-paid-key-two'
+  flashStatus = 200
+  const beforeNewKey = calls.length
+  const upgraded = await restarted.transcribe(SAMPLE_TAKE)
+  assert.equal(upgraded.body.model, DEFAULT_FLASH_MODEL)
+  assert.equal(upgraded.report.flash_skipped, false)
+  assert.equal(upgraded.report.flash_hedged, false)
+  assert.equal(calls.length - beforeNewKey, 1)
+})
+
+test('reply-guard hits and silent takes do not put Flash into cooldown', async () => {
+  let replyCount = 0
+  const { calls, fetchImpl } = mockFetch((entry) => {
+    if (entry.model === DEFAULT_FLASH_MODEL) {
+      replyCount += 1
+      return replyCount <= 3
+        ? { status: 200, body: completed('Here’s the cleaned transcript:\n\nHello.') }
+        : { status: 200, body: completed('') }
+    }
+    return { status: 200, body: completed(replyCount <= 3 ? 'Hello.' : '') }
+  })
+  const transcriber = createTranscriber(
+    readConfig({ GEMINI_API_KEY: KEY, GEMINI_API_URL: 'http://gemini.invalid' }),
+    { fetchImpl },
+  )
+  for (let i = 0; i < 3; i += 1) {
+    const out = await transcriber.transcribe(SAMPLE_TAKE)
+    assert.equal(out.status, 200)
+    assert.equal(out.report.flash_skipped, false)
+    assert.equal(out.report.flash_hedged, false)
+  }
+  const silent = await transcriber.transcribe(SAMPLE_TAKE)
+  assert.equal(silent.status, 422)
+  assert.equal(silent.report.flash_skipped, false)
+  assert.equal(silent.report.flash_hedged, false)
+  assert.equal(calls.length, 8, 'Flash was still tried on every take')
 })

@@ -14,6 +14,9 @@
 // The key stays on this plugin's server. The browser posts bytes to
 // `/x/dictation/transcribe` and gets text back; it never holds a key.
 
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import { keyFrom } from './http.js'
 import { transcribeOpenAI, openAIPolisher, MODEL as OPENAI_MODEL } from './openai.js'
 import {
@@ -63,6 +66,19 @@ export function geminiTimeoutMs(bytes) {
 export const FLASH_TIMEOUT_FLOOR_MS = 6_000
 export const FLASH_TIMEOUT_PER_MINUTE_MS = 12_000
 export const FLASH_TIMEOUT_MAX_MS = 300_000
+
+// Adaptive Flash health:
+// - Healthy (0 consecutive misses): call Flash alone (1 API call, zero extra cost).
+// - After 1 speed/availability miss where verbatim succeeded: hedge the next take
+//   (run verbatim alongside Flash) so a second miss returns verbatim with no extra wait.
+// - After 2 consecutive misses: rest Flash for a cooldown window (15m -> 30m -> 60m)
+//   and go straight to verbatim; probe Flash hedged once the window expires.
+// - Persisted in the plugin's private state directory keyed by a SHA-256 prefix of
+//   the active Google key and Flash model, so idle server restarts remember the
+//   cooldown and replacing the key resets health immediately.
+export const FLASH_MISS_THRESHOLD = 2
+export const FLASH_COOLDOWN_MS = 15 * 60_000
+export const FLASH_COOLDOWN_STEPS = Object.freeze([1, 2, 4])
 
 export function flashTimeoutMs(bytes) {
   const minutes = Math.max(0, Number(bytes) || 0) / AUDIO_BYTES_PER_MINUTE
@@ -172,37 +188,138 @@ function redactWhy(why) {
   return typeof why === 'string' && why.startsWith('the answer had "') ? 'a name that wasn’t said' : why
 }
 
+function keyFingerprint(key) {
+  return crypto.createHash('sha256').update(String(key ?? '')).digest('hex').slice(0, 16)
+}
+
+function isHttpHealthMiss(status, body) {
+  const err = body && typeof body === 'object' ? body.error : null
+  const message = typeof err?.message === 'string' ? err.message : ''
+  if (status === 401 || status === 403 || /api key/i.test(message)) return false
+  if (status === 429 || err?.status === 'RESOURCE_EXHAUSTED') return true
+  if (status === 404 || status >= 500) return true
+  return false
+}
+
+function freshHealth(keyHash, flashModel) {
+  return { key: keyHash, model: flashModel, misses: 0, backoff: 0, cooldownUntil: 0, lastWhy: null }
+}
+
 export function createTranscriber(
   config = {},
   {
     fetchImpl = fetch,
     getKey = async () => config.geminiApiKey || '',
     getOpenAIKey = keyFrom(config.keysFile, 'OPENAI_API_KEY'),
+    now = () => Date.now(),
+    healthFile = config.privateDir ? path.join(config.privateDir, 'flash-health.json') : null,
   } = {},
 ) {
   const endpoint = `${config.geminiUrl}/v1beta/interactions`
+  const baseCooldownMs = Number.isFinite(config.flashCooldownMs) && config.flashCooldownMs > 0
+    ? config.flashCooldownMs
+    : FLASH_COOLDOWN_MS
+  let cachedHealth = null
+
+  function loadHealthFromDisk() {
+    if (!healthFile) return null
+    try {
+      const parsed = JSON.parse(fs.readFileSync(healthFile, 'utf8'))
+      if (!parsed || typeof parsed !== 'object') return null
+      return {
+        key: typeof parsed.key === 'string' ? parsed.key : '',
+        model: typeof parsed.model === 'string' ? parsed.model : '',
+        misses: Number.isInteger(parsed.misses) && parsed.misses >= 0 ? parsed.misses : 0,
+        backoff: Number.isInteger(parsed.backoff) && parsed.backoff >= 0 ? parsed.backoff : 0,
+        cooldownUntil: Number.isFinite(parsed.cooldown_until) && parsed.cooldown_until >= 0 ? parsed.cooldown_until : 0,
+        lastWhy: typeof parsed.why === 'string' && parsed.why ? parsed.why : null,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  function readHealth(keyHash, flashModel) {
+    if (!cachedHealth) cachedHealth = loadHealthFromDisk()
+    if (cachedHealth && cachedHealth.key === keyHash && cachedHealth.model === flashModel) {
+      return cachedHealth
+    }
+    cachedHealth = freshHealth(keyHash, flashModel)
+    return cachedHealth
+  }
+
+  function writeHealth(next) {
+    cachedHealth = next
+    if (!healthFile) return
+    try {
+      fs.mkdirSync(path.dirname(healthFile), { recursive: true })
+      const tmp = `${healthFile}.tmp.${process.pid}`
+      const payload = JSON.stringify({
+        key: next.key,
+        model: next.model,
+        misses: next.misses,
+        backoff: next.backoff,
+        cooldown_until: next.cooldownUntil,
+        why: next.lastWhy,
+      })
+      fs.writeFileSync(tmp, payload, { mode: 0o600 })
+      fs.renameSync(tmp, healthFile)
+    } catch {
+      /* private state is an optimisation, never a refusal */
+    }
+  }
+
+  function recordFlashHealthy(keyHash, flashModel) {
+    const cur = readHealth(keyHash, flashModel)
+    if (cur.misses === 0 && cur.backoff === 0 && cur.cooldownUntil === 0 && cur.lastWhy === null) return
+    writeHealth(freshHealth(keyHash, flashModel))
+  }
+
+  function recordFlashMiss(keyHash, flashModel, why, wasProbing) {
+    const cur = readHealth(keyHash, flashModel)
+    const misses = cur.misses + 1
+    let backoff = cur.backoff
+    let cooldownUntil = cur.cooldownUntil
+    if (wasProbing) {
+      backoff = Math.min(cur.backoff + 1, FLASH_COOLDOWN_STEPS.length - 1)
+      cooldownUntil = now() + baseCooldownMs * FLASH_COOLDOWN_STEPS[backoff]
+    } else if (misses >= FLASH_MISS_THRESHOLD) {
+      backoff = 0
+      cooldownUntil = now() + baseCooldownMs * FLASH_COOLDOWN_STEPS[0]
+    }
+    writeHealth({ key: keyHash, model: flashModel, misses, backoff, cooldownUntil, lastWhy: why })
+  }
 
   async function provider() {
     if (await getKey()) return 'google'
     return (await getOpenAIKey()) ? 'openai' : 'browser'
   }
 
-  async function call(body, timeoutMs) {
+  async function call(body, timeoutMs, { key = null, signal = null } = {}) {
+    const apiKey = key ?? (await getKey())
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    const combined = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal
     let res
+    let text
     try {
       res = await fetchImpl(endpoint, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': await getKey() },
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: combined,
       })
+      text = await res.text()
     } catch (err) {
+      if (signal?.aborted) {
+        const cancelled = new Error('Cancelled')
+        cancelled.name = 'CancelledError'
+        throw cancelled
+      }
       if (isTimeoutError(err)) {
         throw new Refusal(504, 'Gemini took too long to transcribe this. Try again, or send a shorter take.')
       }
       throw new Refusal(502, `Gemini could not be reached: ${err?.message ?? err}`)
     }
-    const text = await res.text()
     let parsed = null
     try {
       parsed = JSON.parse(text)
@@ -218,6 +335,35 @@ export function createTranscriber(
 
   function saysLanguage(out) {
     return /language/i.test(String(out.body?.error?.message ?? ''))
+  }
+
+  async function runVerbatim({ apiKey, audio, mimeType, cappedTerms, lang, timeoutMs, signal = null }) {
+    let vocab = cappedTerms
+    let useLang = lang
+    let retriedWithoutTerms = false
+    let retriedWithoutLanguage = false
+    let lastStatus = null
+    const ask = async (body) => {
+      const out = await call(body, timeoutMs, { key: apiKey, signal })
+      lastStatus = out.status
+      return out
+    }
+    try {
+      let out = await ask(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
+      if (out.status === 400 && vocab.length > 0 && saysVocabulary(out)) {
+        vocab = []
+        retriedWithoutTerms = true
+        out = await ask(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
+      }
+      if (out.status === 400 && useLang && saysLanguage(out)) {
+        useLang = null
+        retriedWithoutLanguage = true
+        out = await ask(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
+      }
+      return { ok: true, out, vocab, retriedWithoutTerms, retriedWithoutLanguage, status: lastStatus }
+    } catch (err) {
+      return { ok: false, err, vocab, retriedWithoutTerms, retriedWithoutLanguage, status: lastStatus }
+    }
   }
 
   return {
@@ -243,6 +389,8 @@ export function createTranscriber(
         flash_ms: null,
         flash_status: null,
         flash_timeout_ms: null,
+        flash_hedged: false,
+        flash_skipped: false,
         timeout_ms: null,
         fallback: false,
         fallback_why: null,
@@ -255,17 +403,6 @@ export function createTranscriber(
         polish_ran: null,
         polish_why: null,
         outcome: 'ok',
-      }
-
-      const timedFallback = async (body) => {
-        const started = performance.now()
-        try {
-          const out = await call(body, report.timeout_ms)
-          report.gemini_status = out.status
-          return out
-        } finally {
-          report.gemini_ms = (report.gemini_ms ?? 0) + Math.round(performance.now() - started)
-        }
       }
 
       try {
@@ -327,72 +464,113 @@ export function createTranscriber(
 
         // Google: one pass on Gemini Flash; fall back to `gemini-3.5-transcribe`
         // verbatim on timeout, error, incomplete interaction, empty text, or a
-        // reply that talks to the speaker instead of transcribing.
+        // reply that talks to the speaker instead of transcribing. After a miss,
+        // hedge the next take in parallel; after repeated misses, rest Flash for
+        // a cooldown window and go straight to verbatim.
+        const apiKey = await getKey()
+        const keyHash = keyFingerprint(apiKey)
         const flashModel = String(config.flashModel ?? config.polishModel ?? '').trim() || DEFAULT_FLASH_MODEL
         const flashLimit = Number.isFinite(config.flashTimeoutMs) && config.flashTimeoutMs > 0
           ? config.flashTimeoutMs
           : flashTimeoutMs(audio.length)
         report.flash_timeout_ms = flashLimit
 
+        const googleStarted = performance.now()
+        const healthState = readHealth(keyHash, flashModel)
+        const currentTime = now()
+        const cooling = healthState.cooldownUntil > currentTime
+        const probing = healthState.cooldownUntil > 0 && healthState.cooldownUntil <= currentTime
+        const hedged = !cooling && (healthState.misses > 0 || probing)
+
         let fallbackWhy = null
-        const flashStarted = performance.now()
-        try {
-          const out = await call(flashBody({ model: flashModel, style: chosenStyle, audio, mimeType, terms: allTerms }), flashLimit)
-          report.flash_status = out.status
-          report.gemini_status = out.status
-          if (!out.ok) {
-            fallbackWhy = flashFailure(out.status, out.body, flashModel)
-          } else if (out.body?.status && out.body.status !== 'completed') {
-            fallbackWhy = WHY_UNREADABLE
-          } else {
-            const candidate = unwrap(transcriptOf(out.body))
-            const guardWhy = guardAudio(candidate)
-            if (guardWhy === null) {
-              const elapsed = Math.round(performance.now() - flashStarted)
-              report.flash_ms = elapsed
-              report.gemini_ms = elapsed
-              report.model = flashModel
-              report.biased = allTerms.length > 0
-              report.chars = candidate.length
-              return {
-                status: 200,
-                body: { text: candidate, biased: report.biased, model: flashModel, style: chosenStyle },
-                report,
+        let flashHealthMiss = false
+        let flashRespondedOk = false
+        let verbatimPromise = null
+        let verbatimAbort = null
+
+        if (cooling) {
+          report.flash_skipped = true
+          fallbackWhy = healthState.lastWhy || WHY_TOO_SLOW
+        } else {
+          if (hedged) {
+            report.flash_hedged = true
+            verbatimAbort = new AbortController()
+            verbatimPromise = runVerbatim({
+              apiKey,
+              audio,
+              mimeType,
+              cappedTerms,
+              lang,
+              timeoutMs: report.timeout_ms,
+              signal: verbatimAbort.signal,
+            })
+          }
+
+          const flashStarted = performance.now()
+          try {
+            const out = await call(
+              flashBody({ model: flashModel, style: chosenStyle, audio, mimeType, terms: allTerms }),
+              flashLimit,
+              { key: apiKey },
+            )
+            report.flash_status = out.status
+            report.gemini_status = out.status
+            if (!out.ok) {
+              fallbackWhy = flashFailure(out.status, out.body, flashModel)
+              flashHealthMiss = isHttpHealthMiss(out.status, out.body)
+            } else if (out.body?.status && out.body.status !== 'completed') {
+              fallbackWhy = WHY_UNREADABLE
+            } else {
+              flashRespondedOk = true
+              const candidate = unwrap(transcriptOf(out.body))
+              const guardWhy = guardAudio(candidate)
+              if (guardWhy === null) {
+                verbatimAbort?.abort()
+                recordFlashHealthy(keyHash, flashModel)
+                const elapsed = Math.round(performance.now() - flashStarted)
+                report.flash_ms = elapsed
+                report.gemini_ms = Math.round(performance.now() - googleStarted)
+                report.model = flashModel
+                report.biased = allTerms.length > 0
+                report.chars = candidate.length
+                return {
+                  status: 200,
+                  body: { text: candidate, biased: report.biased, model: flashModel, style: chosenStyle },
+                  report,
+                }
               }
+              fallbackWhy = guardWhy
             }
-            fallbackWhy = guardWhy
-          }
-        } catch (err) {
-          if (err instanceof Refusal) {
-            fallbackWhy = err.status === 504 ? WHY_TOO_SLOW : WHY_UNREACHABLE
-          } else {
-            throw err
-          }
-        } finally {
-          if (report.flash_ms === null) {
-            const elapsed = Math.round(performance.now() - flashStarted)
-            report.flash_ms = elapsed
-            report.gemini_ms = elapsed
+          } catch (err) {
+            if (err instanceof Refusal) {
+              fallbackWhy = err.status === 504 ? WHY_TOO_SLOW : WHY_UNREACHABLE
+              flashHealthMiss = true
+            } else {
+              verbatimAbort?.abort()
+              throw err
+            }
+          } finally {
+            if (report.flash_ms === null) {
+              report.flash_ms = Math.round(performance.now() - flashStarted)
+            }
           }
         }
 
         // Fallback: `gemini-3.5-transcribe` verbatim with vocabulary and language.
         report.fallback = true
         report.fallback_why = redactWhy(fallbackWhy)
-        let vocab = cappedTerms
-        let useLang = lang
-        let out = await timedFallback(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
-        if (out.status === 400 && vocab.length > 0 && saysVocabulary(out)) {
-          vocab = []
-          report.retried_without_terms = true
-          out = await timedFallback(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
-        }
-        if (out.status === 400 && useLang && saysLanguage(out)) {
-          useLang = null
-          report.retried_without_language = true
-          out = await timedFallback(geminiRequest({ audio, mimeType, vocabulary: vocab, language: useLang }))
-        }
-        const biased = vocab.length > 0
+        const fb = verbatimPromise
+          ? await verbatimPromise
+          : await runVerbatim({ apiKey, audio, mimeType, cappedTerms, lang, timeoutMs: report.timeout_ms })
+
+        report.gemini_ms = Math.round(performance.now() - googleStarted)
+        report.retried_without_terms = fb.retriedWithoutTerms
+        report.retried_without_language = fb.retriedWithoutLanguage
+        if (fb.status !== null) report.gemini_status = fb.status
+        if (!fb.ok) throw fb.err
+
+        const out = fb.out
+        const biased = fb.vocab.length > 0
         report.biased = biased
         report.model = TRANSCRIBE_MODEL
         if (!out.ok) {
@@ -405,14 +583,25 @@ export function createTranscriber(
         if (out.body?.status && out.body.status !== 'completed') {
           throw new Refusal(502, `Gemini did not finish transcribing this (${out.body.status}).`)
         }
+
+        // Verbatim answered cleanly (words or silence): update Flash health now.
+        if (!cooling) {
+          if (flashHealthMiss) {
+            recordFlashMiss(keyHash, flashModel, fallbackWhy, probing)
+          } else if (flashRespondedOk && probing) {
+            recordFlashHealthy(keyHash, flashModel)
+          }
+        }
+
         const text = transcriptOf(out.body)
         report.chars = text.length
         if (text === '') {
           throw new Refusal(422, 'Gemini heard no words in this recording.', 'heard-no-words')
         }
+        const fallback = cooling ? { why: fallbackWhy, skipped: true } : { why: fallbackWhy }
         return {
           status: 200,
-          body: { text, biased, model: TRANSCRIBE_MODEL, style: chosenStyle, fallback: { why: fallbackWhy } },
+          body: { text, biased, model: TRANSCRIBE_MODEL, style: chosenStyle, fallback },
           report,
         }
       } catch (err) {

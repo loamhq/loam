@@ -1,7 +1,8 @@
 // Every knob Dictation's server has, from its environment. Loam starts the
 // server with its own variables (`LOAM_PLUGIN_*`, `PORT`); `GEMINI_API_URL`,
-// `DICTATION_MODEL` (or `DICTATION_POLISH_MODEL`), `DICTATION_FLASH_TIMEOUT_MS`
-// and `DICTATION_TERMS` are for a test or a box that wants to override one.
+// `DICTATION_MODEL` (or `DICTATION_POLISH_MODEL`), `DICTATION_FLASH_TIMEOUT_MS`,
+// `DICTATION_FLASH_COOLDOWN_MS` and `DICTATION_TERMS` are for a test or a box
+// that wants to override one.
 
 import path from 'node:path'
 import { DEFAULT_FLASH_MODEL } from './polish.js'
@@ -10,6 +11,7 @@ export function readConfig(env = process.env) {
   const privateDir = (env.LOAM_PLUGIN_PRIVATE ?? '').trim()
   const flashModel = (env.DICTATION_MODEL ?? '').trim() || (env.DICTATION_POLISH_MODEL ?? '').trim() || DEFAULT_FLASH_MODEL
   const rawFlashTimeout = Number.parseInt((env.DICTATION_FLASH_TIMEOUT_MS ?? '').trim(), 10)
+  const rawFlashCooldown = Number.parseInt((env.DICTATION_FLASH_COOLDOWN_MS ?? '').trim(), 10)
   return {
     port: Number.parseInt(env.PORT ?? env.LOAM_PLUGIN_PORT ?? '0', 10) || 0,
     geminiUrl: (env.GEMINI_API_URL ?? 'https://generativelanguage.googleapis.com').trim().replace(/\/+$/, ''),
@@ -19,6 +21,9 @@ export function readConfig(env = process.env) {
     // Optional fixed ceiling (ms) for Flash before falling back to verbatim.
     // Unset uses `flashTimeoutMs(bytes)`, which scales with take length.
     flashTimeoutMs: Number.isFinite(rawFlashTimeout) && rawFlashTimeout > 0 ? rawFlashTimeout : null,
+    // Optional base cooldown (ms) after repeated Flash misses before probing again.
+    flashCooldownMs: Number.isFinite(rawFlashCooldown) && rawFlashCooldown > 0 ? rawFlashCooldown : null,
+    privateDir: privateDir || null,
     logLevel: (env.LOG_LEVEL ?? '').trim().toLowerCase() || 'info',
     keysFile: (env.LOAM_PLUGIN_KEYS ?? '').trim() || (privateDir ? path.join(privateDir, 'keys.env') : ''),
     terms: termsNote(env),

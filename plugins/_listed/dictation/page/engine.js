@@ -9,9 +9,13 @@ const PROCESSING_COPY = Object.freeze({
   clean: Object.freeze({ label: 'Cleaning…', aria: 'Cleaning the dictation' }),
   rewrite: Object.freeze({ label: 'Rewriting…', aria: 'Rewriting the dictation' }),
 })
+const FALLBACK_NOTICE = Object.freeze({
+  clean: 'Transcribed as spoken — couldn’t clean this take. A faster key helps if this keeps happening.',
+  rewrite: 'Transcribed as spoken — couldn’t rewrite this take. A faster key helps if this keeps happening.',
+})
 // Mounted once. Cross-module state and operations are explicit host services.
 export function mount(host, { segmentedControl }) {
-const { screenKeeper, feel, playTone, recordMaxMs, recorderType, RECORD_BITS_PER_SECOND, recordPhase, pushLevel, levelOf, dictationVocabulary, vaultTerms, cleanTerm, mergeAt, LEVEL_BARS, clock, RECORD_MINUTES_MIN, RECORD_MINUTES_MAX, readField, caretPoint, setMarkdown, fetch, h, icon, longAgo } = host
+const { screenKeeper, feel, playTone, recordMaxMs, recorderType, RECORD_BITS_PER_SECOND, recordPhase, pushLevel, levelOf, takeWasFlat, dictationVocabulary, vaultTerms, cleanTerm, mergeAt, LEVEL_BARS, clock, RECORD_MINUTES_MIN, RECORD_MINUTES_MAX, readField, caretPoint, setMarkdown, fetch, h, icon, longAgo } = host
 
 function processingStyle(take) {
   return dictationStyle(take?.style ?? host.state.dictation?.style)
@@ -262,7 +266,7 @@ async function startRecording(target) {
   // The cap is read at the press and kept with the take, so a change in
   // Settings while it records is the next take's and not this one's.
   const maxMs = recordMaxMs(host.state.dictation.maxMinutes)
-  const take = { mode: 'record', provider: host.provider?.(), phase: 'recording', target, caret, started: Date.now(), elapsed: 0, maxMs, levels: [], audio: null, retried: false, capture: {} }
+  const take = { mode: 'record', provider: host.provider?.(), phase: 'recording', target, caret, started: Date.now(), elapsed: 0, maxMs, levels: [], meter: { samples: 0, peak: 0 }, audio: null, retried: false, capture: {} }
   host.state.rec = take
   host.captureStarted()
   audioSessionType('play-and-record')
@@ -306,6 +310,7 @@ async function startRecording(target) {
     const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext
     if (Context) {
       here.context = new Context()
+      here.context.resume?.()?.catch?.(() => {})
       here.source = here.context.createMediaStreamSource(stream)
       here.analyser = here.context.createAnalyser()
       here.analyser.fftSize = 512
@@ -360,11 +365,13 @@ function tickRecording(here) {
   const elapsed = Date.now() - here.started
   const phase = recordPhase(elapsed, host.state.rec.maxMs)
   let level = 0
-  if (here.analyser) {
+  let meter = host.state.rec.meter
+  if (here.analyser && here.context?.state !== 'suspended') {
     here.analyser.getByteTimeDomainData(here.bytes)
     level = levelOf(here.bytes)
+    meter = { samples: (meter?.samples ?? 0) + 1, peak: Math.max(meter?.peak ?? 0, level) }
   }
-  host.state.rec = { ...host.state.rec, elapsed, levels: pushLevel(host.state.rec.levels, level) }
+  host.state.rec = { ...host.state.rec, elapsed, levels: pushLevel(host.state.rec.levels, level), meter }
   if (phase === 'closing' && !here.warned) {
     here.warned = true
     sense('closing', here)
@@ -487,14 +494,16 @@ async function transcribeTake() {
     }
     restoreField(take)
   } else if (words === '') {
-    say(TAKE_EMPTY, { act: 'again', label: 'Try again', target: take.target })
+    const empty = typeof takeWasFlat === 'function' && takeWasFlat(take.meter) ? TAKE_SILENT : TAKE_EMPTY
+    say(empty, { act: 'again', label: 'Try again', target: take.target })
     restoreField(take)
   } else {
     land(take, words)
-    // When the server fell back to verbatim transcription (or skipped the
-    // OpenAI cleanup pass), the words still land and a quiet line notes it.
-    if (fallback || (polish && polish.ran === false)) {
-      host.state.takeNotice = { text: 'Used a simpler transcription.', detail: fallback?.why ?? polish?.why ?? null, offer: null, quiet: true }
+    // When Clean or Rewrite could not run (server fell back to verbatim or
+    // OpenAI skipped cleanup), the words still land and a quiet line notes it.
+    if ((style === 'clean' || style === 'rewrite') && (fallback || (polish && polish.ran === false))) {
+      host.state.takeNotice = { text: FALLBACK_NOTICE[style], detail: fallback?.why ?? polish?.why ?? null, offer: null, quiet: true }
+      host.schedule()
     }
   }
 }
@@ -502,6 +511,8 @@ async function transcribeTake() {
 const TAKE_FAILED = 'Couldn’t transcribe that take'
 
 const TAKE_EMPTY = 'Heard no words'
+
+const TAKE_SILENT = 'Your microphone picked up no sound'
 
 const NO_TERMS_NOTE = 'No terms note yet'
 
