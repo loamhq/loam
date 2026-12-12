@@ -258,7 +258,8 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       { id: '', name: automaticProvider ? `${inherited} · ${providerName(automaticProvider)}` : 'No provider connected' },
       ...allowed.map(id => ({ id, name: providerName(id), disabled: !host.state.providers.find(p => p.id === id)?.connected })),
     ]
-    const models = modelChoicesOf(provider)
+    // A second source's models are a chat's own pick, never a default.
+    const models = modelChoicesOf(provider).filter((m) => !m.per_chat)
     const activeModel = effective.model || (effective.provider === 'opencode' ? defaultsOf(provider).model : null)
     const isAgy = effective.provider === 'antigravity'
     const activeVariant = isAgy && isVariantModel(provider, activeModel)

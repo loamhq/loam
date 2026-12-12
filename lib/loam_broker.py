@@ -558,12 +558,17 @@ ALIAS_TABLE_RE = re.compile(rb'aliases:\{\w+:\{default:"')
 ALIAS_ENTRY_RE = re.compile(rb'[{,](\w+):\{default:"([^"]+)"')
 ALIAS_BEST_RE = re.compile(rb'best:"(\w+)"')
 _ALIASES: dict = {}
+_ALIASES_MAX = 4
 
 
 def alias_table(binary: str | Path | None = None) -> dict:
     """`{"version", "binary", "aliases": {family: id}, "best"}` of the
     installed CLI, read once per build (see ALIAS_TABLE_RE). `aliases` is {}
-    when the build has no table this can read."""
+    when the build has no table this can read.
+
+    Kept per build, a few of them: a second source for Claude Code's models
+    (lib/loam_claude_alt.py) runs its own CLI, whose table is asked for
+    beside the official one's."""
     import mmap  # noqa: PLC0415
 
     link = Path(binary or CLAUDE)
@@ -573,8 +578,8 @@ def alias_table(binary: str | Path | None = None) -> dict:
     except OSError:
         return {"version": None, "binary": None, "aliases": {}, "best": None}
     key = (str(target), info.st_size, info.st_mtime_ns)
-    if _ALIASES.get("key") == key:
-        return _ALIASES["table"]
+    if _ALIASES.get(key):
+        return _ALIASES[key]
     aliases, best = {}, None
     try:
         with target.open("rb") as handle, mmap.mmap(
@@ -592,7 +597,9 @@ def alias_table(binary: str | Path | None = None) -> dict:
         aliases, best = {}, None
     table = {"version": target.name, "binary": str(target),
              "aliases": aliases, "best": best}
-    _ALIASES.update(key=key, table=table)
+    if len(_ALIASES) >= _ALIASES_MAX:
+        _ALIASES.pop(next(iter(_ALIASES)))
+    _ALIASES[key] = table
     return table
 
 

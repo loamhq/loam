@@ -154,6 +154,9 @@ REVIEWER_HARNESS = tuple(f"reviewer/{name}" for name in
 
 LOCAL_BIN = HOME / ".local" / "bin"
 CLAUDE_BIN = _path("bin.claude", LOCAL_BIN / "claude")
+# A second source for Claude Code's models, chosen for one chat at a time
+# (lib/loam_claude_alt.py). Unset, there is none and nothing asks about it.
+CLAUDE_ALT_BIN = _path("bin.claude_alt", None)
 CODEX_BIN = _path("bin.codex", LOCAL_BIN / "codex")
 AGY_BIN = _path("bin.agy", LOCAL_BIN / "agy")
 OPENCODE_BIN = _path("bin.opencode", LOCAL_BIN / "opencode")
@@ -451,6 +454,7 @@ def as_dict() -> dict:
         "bin.claude": str(CLAUDE_BIN), "bin.codex": str(CODEX_BIN),
         "bin.agy": str(AGY_BIN), "bin.opencode": str(OPENCODE_BIN),
         "bin.uv": str(UV_BIN),
+        "bin.claude_alt": str(CLAU_ALT_BIN) if CLAUDE_ALT_BIN else "",
         "owner.id": OWNER_ID, "owner.name": OWNER_NAME,
         "owner.link": OWNER_LINK, "timezone": TIMEZONE,
         "timezone_token": ZONE_TOKEN, "timezone_word": ZONE_WORD,

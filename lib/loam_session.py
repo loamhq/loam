@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+import loam_claude_alt as claude_alt
 import loam_config as lc
 from typing import NamedTuple
 
@@ -22,9 +23,11 @@ SESSIONS_DIR = lc.CLAUDE_HOME / "projects"
 def model_family(value: str) -> str:
     """``fable`` and ``claude-fable-5-1`` are one family; ``claude-opus-4-8``
     is another. A context suffix (``fable[1m]``) names a window, not a model.
+    A second source's id (``hooshcode/opus``) is its alias: the CLI reports
+    what it ran on in the official vocabulary.
     """
     v = re.sub(r"\[\d+m\]$", "", value.strip().lower())
-    return re.sub(r"^claude-", "", v).split("-")[0]
+    return re.sub(r"^claude-", "", claude_alt.unprefixed(v)).split("-")[0]
 
 
 def model_matches(configured: str, seen: str) -> bool:
@@ -115,15 +118,26 @@ def latest_session(d: Path) -> tuple[Path, str] | None:
     return best
 
 
+def _transcript_roots() -> tuple[Path, ...]:
+    """The folders sessions write transcripts under: the official one, then a
+    second source's own while its launcher is named (lib/loam_claude_alt.py)."""
+    return (SESSIONS_DIR, *claude_alt.transcript_roots())
+
+
 def effective_model(workspace: Path) -> SessionModel | None:
     """Inspect the latest session's transcript for the model its last turn used. A /model
     choice supersedes a refusal, and a later fallback supersedes that choice. Return
-    None when there is no transcript.
+    None when there is no transcript. A chat on a second source keeps its transcript
+    in that source's own folder; both are read, and the newest session wins.
     """
-    found = latest_session(SESSIONS_DIR / str(workspace).replace("/", "-"))
-    if found is None:
+    key = str(workspace).replace("/", "-")
+    latest, last = None, ""
+    for root in _transcript_roots():
+        found = latest_session(root / key)
+        if found and found[1] > last:
+            latest, last = found
+    if latest is None:
         return None
-    latest, last = found
     model, refusal, refusal_to, chosen = None, "", None, None
     try:
         with latest.open(encoding="utf-8", errors="replace") as fh:
@@ -191,13 +205,23 @@ def turn_cap_hit(envelope: dict) -> bool:
 
 
 def session_file(session_id: str | None) -> Path | None:
-    """The session's transcript, or None if it cannot be found."""
+    """The session's transcript, or None if it cannot be found. A chat on a second
+    source writes its transcript under that source's own config folder; it is looked
+    for there only when the official folder has nothing, so an ordinary session
+    never asks that source anything."""
     if not session_id:
         return None
+    found = None
     try:
-        return next(SESSIONS_DIR.glob(f"*/{session_id}.jsonl"), None)
+        found = next(SESSIONS_DIR.glob(f"*/{session_id}.jsonl"), None)
+        if found is None:
+            for root in claude_alt.transcript_roots():
+                found = next(root.glob(f"*/{session_id}.jsonl"), None)
+                if found is not None:
+                    break
     except OSError:
         return None
+    return found
 
 
 def api_error(session_id: str | None) -> str | None:

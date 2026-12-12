@@ -24,6 +24,8 @@ import loam_lane_notice as lane_notice
 import loam_limits as limits
 import loam_provider_memory as provider_memory
 import loam_broker as cfg
+import loam_claude_alt as claude_alt
+import loam_session
 from loam_provider_session import RECLAIM_REASONS, configure_thread
 import loam_thread_steps as steps
 from loam_thread_summaries import Summaries, prior as prior_summary
@@ -733,7 +735,29 @@ def working_now(session) -> bool:
 def used_model(reply: "Reply", session, chosen: str | None) -> str | None:
     """Prefer the model reported by the reply, then session init, then the requested model."""
     said = getattr(session, "_init_model", None)
-    return reply.model or (said if isinstance(said, str) and said else None) or chosen
+    used = reply.model or (said if isinstance(said, str) and said else None) or chosen
+    # A reply from a process started through a second source for Claude
+    # Code's models (lib/loam_claude_alt.py) is recorded under that source's
+    # id, which says whose it is. That CLI reports what it ran on in the
+    # official vocabulary, which would read as the official sign-in's.
+    #
+    # Whose the process is, is read off the session's record, the model its
+    # process was started for, whoever picked what for this turn: the record
+    # is what the host tells the API, where no process of the session's can
+    # be seen. And it ran on another of the source's families than the one
+    # picked: say so too, as that source's own id for the family. By the id's
+    # shape and not by what the source serves at this moment: the process
+    # that answered is the source's whatever it serves anything new now.
+    own = claude_alt.split(getattr(session, "model", None))
+    if used and own:
+        family = loam_session.model_family(used)
+        pick = claude_alt.split(chosen) if isinstance(chosen, str) else None
+        if pick and pick[0] == own[0] and family == loam_session.model_family(chosen):
+            return chosen
+        other = f"{own[0]}/{family}"
+        if claude_alt.names_ours(other):
+            return other
+    return used
 
 
 def used_effort(reply: "Reply", session, engine: str, model: str | None,

@@ -112,6 +112,10 @@ stream inside `lib/loam_provider_session.py` (`Session` for Claude Code,
   wake/cron runner, engineer job runner and conversation retention.
 - `lib/loam_opencode.py`, `lib/loam_opencode_wake.py`, `lib/loam_opencode_job.py`
   — OpenCode server integration, wake/cron runner and engineer/reviewer runner.
+- `lib/loam_claude_alt.py` — a second, unofficial source of Claude models behind
+  the `bin.claude_alt` launcher: what it serves, which model ids are its own,
+  per-chat picks of them, and the transcripts it keeps apart from the official
+  CLI's.
 
 ### 4. Agents, profiles, memory, settings and vault files
 Entry points: `bin/settings`, `bin/loam-tell`, `bin/sweep-commons`,

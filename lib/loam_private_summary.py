@@ -7,6 +7,7 @@ import tempfile
 
 import loam_antigravity as agy
 import loam_broker as cfg
+import loam_claude_alt as claude_alt
 import loam_codex as codex
 import loam_opencode as opencode
 from loam_provider_session import first_to_go
@@ -20,12 +21,22 @@ TIMEOUT_S = 180.0
 def command(session, prompt, scratch):
     """Fork durable provider history where supported. The foreground keeps its own cursor."""
     model = session.model or getattr(session, "_init_model", None)
-    choice = ["--model", model] if model else []
     if session.provider == "claude-code":
-        return ([cfg.CLAUDE, "--print", "--safe-mode", "--tools", "",
+        # A chat on a second source (lib/loam_claude_alt.py) forks there: its
+        # history is in that source's own config folder, which its launcher
+        # names. With that source serving nothing the fork is not had at all:
+        # the official CLI knows neither the id nor the history.
+        if claude_alt.names_ours(model):
+            why = claude_alt.unserved(model)
+            if why:
+                raise ValueError(f"private claude-code turn is not had: {why}")
+        binary, picked = claude_alt.launch(model, cfg.CLAUDE)
+        return ([binary, "--print", "--safe-mode", "--tools", "",
                  "--strict-mcp-config", "--no-session-persistence", "--output-format", "json",
-                 "--resume", session.cli_session_id or session.id, "--fork-session", *choice],
+                 "--resume", session.cli_session_id or session.id, "--fork-session",
+                 *(["--model", picked] if picked else [])],
                 session.workspace, dict(os.environ, DISABLE_AUTOUPDATER="1"), prompt)
+    choice = ["--model", model] if model else []
     if session.provider == "codex":
         argv = [codex.CODEX, "exec", "--skip-git-repo-check", "--ignore-user-config",
                 "--ephemeral", "--sandbox", "read-only", "--disable", "hooks",

@@ -17,6 +17,7 @@ import loam_limits as limits
 import loam_lock
 import loam_session_fence as fence
 import loam_broker as cfg
+import loam_claude_alt as claude_alt
 import loam_private_summary
 import loam_thread_inputs
 import loam_threads
@@ -408,8 +409,9 @@ class SessionHost:
                 raise BrokerError(409, "session is starting for another agent or provider")
             return await asyncio.shield(task)
         # A resident CLI keeps its tools and env from launch. Apply an Images
-        # switch or an updated LOAM_THREAD_ID binding when the next turn
-        # resumes, after work on the old route has finished.
+        # switch, an updated LOAM_THREAD_ID binding, or a change of the source
+        # its model runs on, when the next turn resumes, after work on the
+        # old route has finished.
         retire = None
         clean_tid = (loam_thread_id or "").strip() or None
         if session_id and session_id in self.sessions:
@@ -426,7 +428,22 @@ class SessionHost:
                     thread_mismatch = False
                 images_mismatch = (existing.provider in ("claude-code", "codex")
                                    and existing.images_tool != existing.has_images_tool())
-                if existing.busy() or (not images_mismatch and not thread_mismatch):
+                # A process started through a second source for Claude Code's
+                # models is that source's, binary, login and transcripts
+                # alike, and one started on the official sign-in is not it
+                # (lib/loam_claude_alt.py): the chat's next model decides
+                # which the next process is. With no model on the request,
+                # the session's own record is the pick, as the launch after
+                # it would read it. Whose id the pick is written as decides,
+                # and not what the source serves this moment: a pick of the
+                # second source's must never quietly run on the official
+                # sign-in because the source has stopped serving it.
+                wanted = model if model is not None else existing.model
+                source_mismatch = (existing.provider == "claude-code"
+                                   and claude_alt.names_ours(wanted)
+                                   != bool(getattr(existing, "launch_alt", False)))
+                if (existing.busy() or (not images_mismatch and not thread_mismatch
+                                        and not source_mismatch)):
                     if clean_tid and existing.loam_thread_id != clean_tid:
                         existing.loam_thread_id = clean_tid
                     self._superseded.discard(existing.id)
@@ -437,6 +454,12 @@ class SessionHost:
                     # pass cannot reclaim this session before its turn dispatches.
                     existing.last_activity = time.time()
                     return existing
+                if source_mismatch:
+                    # Said before the resident process is stopped for a start
+                    # that could not follow: a refusal costs the chat nothing.
+                    why = claude_alt.unserved(wanted)
+                    if why:
+                        raise BrokerError(400, why)
                 retire = existing
                 resume = True
             elif (existing._stopping_event is not None

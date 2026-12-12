@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import loam_config as lc  # noqa: E402
 import loam_broker as cfg
+import loam_claude_alt as claude_alt  # noqa: E402
 import loam_provider_defaults as provider_defaults  # noqa: E402
 # Import sessions created outside the broker from the provider's local records.
 import loam_adopt as adoption  # noqa: E402
@@ -875,9 +876,15 @@ LIVE_REFRESH_S = 10
 LIVE_DEBOUNCE_S = 1
 
 
-def choices(payload: dict, provider: str | None = None) -> dict:
+def choices(payload: dict, provider: str | None = None,
+            *, per_chat: bool = False) -> dict:
     """The ``model`` and ``effort`` a body asked for, checked here so that
     POST and PATCH refuse the same things in the same words.
+
+    ``per_chat`` says the request is a chat's own model menu (a thread's
+    member or a turn), which is the one place a second source's model is
+    taken (lib/loam_claude_alt.py): a default, an engineer's tier and the
+    reviewer's stay on the official sign-in.
 
     Only the keys that are PRESENT come back, because present-and-null is a
     request ("put this chat back on the persona's own setting") and absent is
@@ -930,6 +937,18 @@ def choices(payload: dict, provider: str | None = None) -> dict:
                     raise BrokerError(
                         400, f"effort {value!r} is not an OpenCode level: "
                              f"{', '.join(offered)}.")
+            out[field] = value
+            continue
+        if field == "model" and (source := claude_alt.source_of(value)):
+            if not per_chat:
+                raise BrokerError(
+                    400, f"model {value!r} is {source}'s, and a second source "
+                         f"is chosen for one chat at a time, in that chat's own "
+                         f"model menu: it is never an agent's default, an "
+                         f"engineer's model or tier, or the reviewer's.")
+            unserved = claude_alt.unserved(value)
+            if unserved:
+                raise BrokerError(400, unserved)
             out[field] = value
             continue
         if field == "model" and not cfg.model_ok(value):
@@ -2318,14 +2337,17 @@ class Server:
         finally:
             self.broker.record_subscribers.discard(queue)
 
-    def thread_model(self, persona: str, engine: str, model) -> str | None:
-        """Validate the requested turn or member model against that provider's supported choices."""
+    def thread_model(self, persona: str, engine: str, model,
+                     *, per_chat: bool = False) -> str | None:
+        """Validate the requested turn or member model against that provider's supported choices.
+
+        ``per_chat``: the request is a chat's own model menu, not a default."""
         if model is None:
             return None
         if not engine:
             raise BrokerError(409, provider_defaults.SETUP)
         if engine in ("claude-code", "codex", "opencode"):
-            return choices({"model": model}, engine).get("model")
+            return choices({"model": model}, engine, per_chat=per_chat).get("model")
         if not isinstance(model, str) or not model.strip():
             raise BrokerError(400, "`model` is a string or null")
         listed = [m.get("id") for m in (agy.login_state().get("models") or [])
@@ -3969,7 +3991,8 @@ class Server:
                 engines = dict(engines or {})
                 for persona, model in models.items():
                     chosen = engines_after.get(persona) or threads_rec.default_engine(persona)
-                    models[persona] = self.thread_model(persona, chosen, model)
+                    models[persona] = self.thread_model(persona, chosen, model,
+                                                        per_chat=True)
                     if model is not None:
                         engines[persona] = chosen
                         engines_after[persona] = chosen
@@ -4159,7 +4182,8 @@ class Server:
                 meta = threads_rec.read(thread_id)[0]
                 for p in threads_rec.mentions(payload.get("text") or "") or (
                         [meta["default"]] if meta.get("default") else []):
-                    self.thread_model(p, threads_rec.member_engine(meta, p), model)
+                    self.thread_model(p, threads_rec.member_engine(meta, p), model,
+                                      per_chat=True)
             # Validate reply_to against the thread before appending the reply.
             reply_to = payload.get("reply_to") or None
             msg = engine.post_person(thread_id, payload.get("text") or "",
@@ -5796,6 +5820,19 @@ class Server:
                     if after:
                         model["resolves_to_after_plan"] = after
                     row["models"].append(model)
+                # A second source for Claude Code's models
+                # (lib/loam_claude_alt.py): the same CLI by another login, so
+                # its aliases resolve by that build. Listed on this row and
+                # picked for one chat at a time; the row's sign-in, usage and
+                # default stay the official ones'.
+                alt = claude_alt.models()
+                if alt:
+                    binary = claude_alt.status()["binary"]
+                    table = cfg.alias_table(binary) if binary else {"aliases": {}}
+                    for model in alt:
+                        model["resolves_to"] = cfg.resolves_to(
+                            model["id"].partition("/")[2], table)
+                        row["models"].append(model)
                 row["efforts"] = list(cfg.EFFORTS)
             # Include the connected account in sign-in state while it is available.
             row["sign_in"] = cfg.sign_in(

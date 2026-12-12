@@ -39,6 +39,7 @@ place on a particular machine. Added 2026-11-14 (first release, job L1).
 | `paths.host_history` | the host's own setup, kept (root's alone; docs/host-history.md) | `/var/lib/loam/host-history` |
 | `paths.pycache` | Python's bytecode cache (`PYTHONPYCACHEPREFIX`). Nightly housekeeping removes bytecode whose source directory is gone or whose last access and modification are both over 14 days old. `bin/sweep-pycache --dry-run` previews the sweep. | `~/.cache/loam/pycache` |
 | `bin.claude`, `bin.codex`, `bin.agy`, `bin.uv` | the CLIs | `~/.local/bin/<name>` |
+| `bin.claude_alt` | a second source for Claude Code's models: a launcher that answers `--loam-status` with one JSON line saying what it serves and otherwise starts that source's own CLI (lib/loam_claude_alt.py). Its models, ids written `<prefix>/<alias>`, are one chat's own pick in that chat's model menu, never a persona's default, an engineer's model or the reviewer's. | absent: none |
 | `vault.inbox`, `vault.boards`, `vault.conversations`, `vault.projects`, `vault.attachments`, `vault.system` | the vault's own folders, relative to it | `Inbox`, `Boards`, `Conversations`, `Projects`, `Attachments`, `System` |
 | `vault.failure_log` | Wake failure ledger, relative to the vault | `<vault.system>/loam-wake-failures.md` |
 | `vault.engineer_dir` | Platform engineer role/project folder, relative to the vault | `<vault.system>/engineer` (`<vault.projects>/Loam/engineer` when `vault.projects` is set explicitly) |

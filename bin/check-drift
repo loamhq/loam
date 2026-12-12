@@ -1096,7 +1096,7 @@ def check_lane_models(findings: list, names: list[str], prov) -> list[str]:
             f"{label} effective model", str(ws / ".claude" / "settings.json"),
             f"config names {configured!r}; the lane's most recent session ran "
             f"its last turn on {model!r}.\n"
-            f"session: {sess.SESSIONS_DIR / str(ws).replace('/', '-') / session}\n"
+            f"session: {sess.session_file(Path(session).stem)}\n"
             f"{'an explicit id must match exactly' if exact else 'family mismatch'}"
             + (f"\n\nCause, from the session's own record: {refusal}. That "
                f"switch is the `switchModelsOnFlag` behaviour; provision "

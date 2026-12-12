@@ -57,8 +57,12 @@ API, Codex catalog with `client_version`); each connects its own model source on
 the OpenCode page. Its models read “Hooshcode · GLM-5.4” and sit in a
 “Hooshcode (unofficial)” group in every picker, are listed live, and run only
 when picked: they never become the default model, never make OpenCode the
-automatic choice, and never touch the Claude or ChatGPT sign-ins (Hooshcode's
-Claude-model token needs its own wrapper and is not used). An explicit choice in
+automatic choice, and never touch the Claude or ChatGPT sign-ins. Claude Code's
+models can come from a second source as well, when the install sets
+`bin.claude_alt` to a launcher for one (docs/config.md): its models sit in that
+chat's model menu under the source's own “(unofficial)” group, are listed live,
+and are that chat's own pick alone — never a persona's default, an engineer's
+model or the reviewer's. An explicit choice in
 Settings › Agents or a thread's Providers & models (or Thread details) stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
 Each thread member can also override its **Thinking** level beside Provider and Model whenever the active model supports thinking levels (hidden only when a model offers none, such as non-reasoning OpenCode models); Gemini/Antigravity models whose CLI IDs encode a level suffix (such as `gemini-4-neon-high`) are parsed into a single base model plus a separate **Thinking** level across threads, composer pills, reply details, and Settings › Agents, resolving back to the concrete variant ID when running. Switching to an incompatible provider or model clears or adapts the thinking level automatically. The composer pill shows the effective model and thinking level together when one is set, and each reply records the thinking level it ran with so clicking a reply's timestamp shows it alongside the turn's details.

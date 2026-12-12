@@ -2461,11 +2461,13 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     } else if (field === 'model') {
       const listed = modelChoicesOf(prov)
       const multiSource = new Set(listed.map((m) => m.source).filter(Boolean)).size > 1
+      // A second source's models (Claude Code through another login) say so
+      // under their name, as OpenCode's backends do.
       options = [
         { id: '', name: 'Agent’s default' },
         ...listed.map((m) => ({
           ...m,
-          reason: m.source && (multiSource || prov?.id === 'opencode') ? m.source : undefined,
+          reason: m.source && (multiSource || prov?.id === 'opencode' || prov?.id === 'claude-code') ? m.source : undefined,
         })),
       ]
       const savedBase = baseModelId(prov, member.model)

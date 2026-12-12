@@ -29,6 +29,7 @@ from pathlib import Path
 import loam_adopt as adoption
 import loam_antigravity as agy
 import loam_broker as cfg
+import loam_claude_alt as claude_alt
 import loam_clock
 import loam_codex as codex
 import loam_loading
@@ -323,6 +324,10 @@ class Session:
     _stop_requested = False
     _stop_reason: str | None = None
     _stopping_event: asyncio.Event | None = None
+    # Whether the process this object holds was started through a second
+    # source for Claude Code's models (lib/loam_claude_alt.py). True only
+    # between that start and the process's end, so it is not on the record.
+    launch_alt = False
 
     def __init__(self, agent: str, session_id: str | None = None,
                  provider: str | None = None, model: str | None = None,
@@ -735,10 +740,11 @@ class Session:
         """
         # The shared stream flags send permission prompts over stdio so the client can
         # answer.
-        argv = [cfg.CLAUDE, *cfg.CLAUDE_STREAM_FLAGS, "--append-system-prompt",
+        binary, model = claude_alt.launch(self.model, cfg.CLAUDE)
+        argv = [binary, *cfg.CLAUDE_STREAM_FLAGS, "--append-system-prompt",
                 loam_loading.display_name_line(self.workspace)]
-        if self.model:
-            argv += ["--model", self.model]
+        if model:
+            argv += ["--model", model]
         if self.effort:
             argv += ["--effort", self.effort]
         if self.origin == adoption.ORIGIN_APP:
@@ -786,6 +792,18 @@ class Session:
                 f"the session file it was read out of is gone, so there is "
                 f"nothing to fork from. Start a new session with the same "
                 f"agent instead.")
+        # A model of a second source (lib/loam_claude_alt.py) starts that
+        # source's own CLI, with its own login and transcripts. Said before
+        # anything is started: why none can run this chat's model right now,
+        # and when the chat it resumes lives in the other source's folder.
+        # The thread engine takes the second as "start this chat fresh".
+        why = claude_alt.unserved(self.model)
+        if why:
+            raise BrokerError(400, why)
+        alt = bool(self.model and claude_alt.listed(self.model))
+        held = claude_alt.history_elsewhere(self.argv(resume), alt)
+        if held:
+            raise BrokerError(409, held)
         # The shared skills, current for this start (first release L7): the
         # Claude shelf above the workspaces and this persona's view. Never
         # fails a start (lib/loam_skills.py).
@@ -846,6 +864,7 @@ class Session:
             # line, so the limit is set where it can be set at all.
             limit=16 * 1024 * 1024,
         )
+        self.launch_alt = alt
         self.state = "running"
         self.save()
         self.stdout_task = asyncio.create_task(self._pump_stdout())
@@ -990,13 +1009,30 @@ class Session:
             if field not in changes:
                 continue
             value = changes[field]
+            # The record holds the chat's pick at once, a cleared one too:
+            # it is what the next launch starts on.
             setattr(self, field, value)
-            if value and self.state == "running" and not self._stop_requested:
-                await self.send_raw({
-                    "type": "user",
-                    "message": {"role": "user",
-                                "content": f"{command} {value}"}})
-                sent.append(f"{command} {value}")
+            if not value or self.state != "running" or self._stop_requested:
+                continue
+            if field == "model":
+                ours = claude_alt.names_ours(value)
+                if ours != bool(self.launch_alt):
+                    # The other source's model. A running process cannot change
+                    # source -- its binary, login and transcripts are the ones
+                    # it started with, and the CLI would refuse the id -- so
+                    # the command is not sent: the pick is kept, and this
+                    # chat's next turn starts a process of that source
+                    # (loam_session_host's start_session).
+                    continue
+                # A process of the second source knows the alias alone, not
+                # Loam's id for it.
+                if ours:
+                    value = claude_alt.split(value)[1]
+            await self.send_raw({
+                "type": "user",
+                "message": {"role": "user",
+                            "content": f"{command} {value}"}})
+            sent.append(f"{command} {value}")
         # Model changes leave activity time alone so the session keeps its position in the
         # list.
         self.save()
@@ -1336,11 +1372,13 @@ class Session:
             self.save()
         if kind == "control_response":
             return  # the initialize handshake's answer; not the client's business
-        if kind == "rate_limit_event" and self.provider == cfg.DEFAULT_PROVIDER:
+        if (kind == "rate_limit_event" and self.provider == cfg.DEFAULT_PROVIDER
+                and not self.launch_alt):
             # The provider's own reading of the quota, which arrives here and
             # nowhere else: no route asks for it, the CLI volunteers it
             # mid-turn. Kept on disk so a restart -- or a day when nobody
-            # takes a turn -- does not blank the providers page.
+            # takes a turn -- does not blank the providers page. Not a second
+            # source's reading: it is that source's quota, for another page.
             try:
                 cfg.keep_usage_event(obj, self.id)
             except OSError as exc:
@@ -1637,6 +1675,8 @@ class Session:
         pid = getattr(self.proc, "pid", None)
         self.exit_code = await self.proc.wait()
         self.state = "exited"
+        # The process is gone, and with it the source it was started through.
+        self.launch_alt = False
         if not self._stop_requested and self.on_unexpected_exit is not None:
             try:
                 self.on_unexpected_exit(self, self.exit_code, pid)
@@ -1696,6 +1736,7 @@ class Session:
             # well.
             await self.close_pending("ended")
             self.state = "exited"
+            self.launch_alt = False
             # Whatever it was running behind the turn went with it. `_reap` says
             # the same thing on the stream when the pipe closes; this is what the
             # record says, and the two must not disagree for even one write.

@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 
 import loam_config as lc
+import loam_claude_alt as claude_alt
 import loam_provider_defaults as providers
 
 from loam_broker import PROVIDERS, PROVIDER_NAMES
@@ -100,7 +101,14 @@ def claude_model(config: dict | None) -> str:
     config = config if isinstance(config, dict) else {}
     if (config.get("provider") or "claude-code") != "claude-code":
         return WAKE_MODEL_DEFAULT
-    return providers.agent_choice(config, "claude-code")["model"] or WAKE_MODEL_DEFAULT
+    model = providers.agent_choice(config, "claude-code")["model"]
+    # A second source's model (lib/loam_claude_alt.py) is one chat's pick and
+    # never a default: a wake, the engineer and the reviewer start the
+    # official CLI, which does not know the id. Judged by how the id is
+    # written, so that it holds while the source is switched off or not ready.
+    if not model or claude_alt.names_ours(model):
+        return WAKE_MODEL_DEFAULT
+    return model
 
 
 def codex_verbosity(config: dict | None) -> str | None:

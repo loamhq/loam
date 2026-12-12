@@ -133,6 +133,9 @@ export function choicesOf(entries) {
       const item = { id: entry.id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : entry.id }
       if (typeof entry.source === 'string' && entry.source !== '') item.source = entry.source
       if (typeof entry.backend === 'string' && entry.backend !== '') item.backend = entry.backend
+      // Offered in a chat's own model menu and nowhere else (a second source
+      // for Claude Code's models): a profile's default picker leaves it out.
+      if (entry.per_chat === true) item.per_chat = true
       if (entry.default === true) item.default = true
       out.push(item)
     }
