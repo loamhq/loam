@@ -4325,3 +4325,9 @@ listener for immediate notification in an open page.
 
 - The Bot API has them: `getMe` carries `has_topics_enabled`; `createForumTopic` with the user's chat id answers `400 the chat is not a forum` until the bot owner switches Threaded Mode on in BotFather. Only the owner can flip it. The plugin (the owner's plugins folder, not this repo) re-reads `getMe` every 5 minutes and falls back to the single chat while it is off.
 - Not verified against the real API before the toggle was on: the shape of the `forum_topic_created` / `forum_topic_edited` service updates and whether the bot receives the echo of its own topic edits. The code tolerates both (bot-authored service messages ignored; stored title set first).
+
+## Telegram plugin: voice transcription (2026-12-12, plugin 1.3.0)
+
+- Voice, audio and video notes are transcribed in `server/tg_speech.py` (the plugin's own copy of the Foodprint/Dictation Soniox shape) during `_attachments`; the message is posted with `🎤 (voice, transcribed) <words>`. Soniox, then Gemini, then OpenRouter, one 60 s deadline. The plugin lives in the owner's plugins folder (its own git repo), not in this repo.
+- **Keys are per plugin.** A plugin gets only the providers it declares in `keys.env`. After editing PLUGIN.md in place, `bin/plugin-servers reconcile` rewrites `private/<id>/keys.env` (the 5-minute timer does it too); a server restart alone does not.
+- **On this box there is no working Soniox key.** The `soniox` provider is `own` to Foodprint and Dictation (not the shared one) and Soniox answers 401 to it; Telegram's shows `no key`. Gemini answered 429 on 2026-12-12, so OpenRouter did the real transcription. A fake-Soniox test covers the Soniox path; the real one is unproven until a valid key is saved.
