@@ -4320,3 +4320,8 @@ listener for immediate notification in an open page.
 - **Browser evidence**: `~/pw/node_modules/playwright-core` with
   `/opt/loam/chromium/chromium_headless_shell-1255/*/chrome-headless-shell`;
   `app/test/work-source-browser.mjs` (`WORK_SOURCE_EVIDENCE=<dir>`).
+
+## Telegram plugin: topics in the bot's private chat (2026-12-12)
+
+- The Bot API has them: `getMe` carries `has_topics_enabled`; `createForumTopic` with the user's chat id answers `400 the chat is not a forum` until the bot owner switches Threaded Mode on in BotFather. Only the owner can flip it. The plugin (the owner's plugins folder, not this repo) re-reads `getMe` every 5 minutes and falls back to the single chat while it is off.
+- Not verified against the real API before the toggle was on: the shape of the `forum_topic_created` / `forum_topic_edited` service updates and whether the bot receives the echo of its own topic edits. The code tolerates both (bot-authored service messages ignored; stored title set first).
