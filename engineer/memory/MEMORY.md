@@ -4295,3 +4295,22 @@ listener for immediate notification in an open page.
 - `tests/test_claude_alt.py` sessions are not bound to threads; since work-only
   models need a work thread, its session part runs under a patched
   `loam_work_scope.thread_is_work`.
+
+## 2026-12-12 — automatic work or personal detection
+
+- **Detection is per message for the label, one-way for history.** `lib/loam_scope_detect.py`
+  runs before `run_turn` picks a model (`detect_scope` in the engine): one `claude -p`
+  Haiku call (the titler's pinned id) on the owner's unjudged messages plus the title.
+  A thread is auto-work only while *every* owner message in it was judged work
+  (`scope_clean`); one personal/unsure/failed answer and it stays personal, so Basalam's
+  tokens never read an earlier personal message. A failed call judges nothing (retried at
+  the next turn). Frontmatter: `scope_by: auto`, `scope_checked`, `scope_clean`. A scope
+  with no `scope_by` is the owner's. Clearing the mark (null) hands the thread back.
+- **The titler needs no wake token here**: `wake.env` is absent on this install and
+  `claude -p` runs on the CLI's own login (about 7 s a call). `LOAM_OFFLINE` makes the
+  classifier answer nothing, so the sealed suite never calls a model.
+- **`.chip` is painted flat by `button-tiers.css`** (`:root :is(.chip,…)`): a visible
+  header pill needs its own class (`.tt-scope-head`), not `.chip`.
+- **Browser evidence**: `~/pw/node_modules/playwright-core` with
+  `/opt/loam/chromium/chromium_headless_shell-1255/*/chrome-headless-shell`;
+  `app/test/work-source-browser.mjs` (`WORK_SOURCE_EVIDENCE=<dir>`).

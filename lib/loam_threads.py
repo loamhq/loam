@@ -196,6 +196,14 @@ def render_front(meta: dict) -> str:
     # Whose work this thread is (lib/loam_work_scope.py), only when the owner said.
     if meta.get("scope") in ("work", "personal"):
         lines.append(f"scope: {meta['scope']}")
+        # Automatic detection (lib/loam_scope_detect.py): the label was
+        # guessed from the owner's messages, not set by the owner.
+        if meta.get("scope_by") == "auto":
+            lines.append("scope_by: auto")
+    if meta.get("scope_checked"):
+        lines.append(f"scope_checked: {meta['scope_checked']}")
+    if meta.get("scope_clean") is True:
+        lines.append("scope_clean: true")
     # Preserve the imported session ID and original transcript location on imported
     # threads.
     if meta.get("imported_from"):
@@ -1015,6 +1023,12 @@ def read(thread_id: str) -> tuple[dict, list[dict], Path]:
     meta["icon"] = meta.get("icon") or None
     meta["archived"] = meta.get("archived") is True
     meta["scope"] = meta.get("scope") if meta.get("scope") in ("work", "personal") else None
+    # Who decided it: "auto" (guessed from the owner's messages) or "owner".
+    # A scope with no scope_by was set by the owner, before detection existed.
+    meta["scope_by"] = (None if meta["scope"] is None
+                        else "auto" if meta.get("scope_by") == "auto" else "owner")
+    meta["scope_checked"] = meta.get("scope_checked") or None
+    meta["scope_clean"] = meta.get("scope_clean") is True
     meta["imported_from"] = meta.get("imported_from") or None
     meta["source"] = meta.get("source") or None
     meta["branched_from"] = meta.get("branched_from") or None
@@ -1669,11 +1683,34 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
             if why:
                 raise ThreadError(409 if scope in work_scope.SCOPES else 400, why)
             meta["scope"] = scope
+            # The owner's word wins and stops detection; clearing it hands
+            # the thread back to detection, which starts its record afresh.
+            meta["scope_by"] = "owner" if scope else None
+            if not scope:
+                meta["scope_checked"] = None
+                meta["scope_clean"] = False
         if title is not None:
             if _apply_title_locked(thread_id, meta, path, title, title_source):
                 return meta
         _rewrite(path, meta)
     return meta
+
+
+def set_auto_scope(thread_id: str, scope: str, *, checked: str | None,
+                   clean: bool) -> tuple[dict, dict] | None:
+    """Record automatic detection's verdict: ``(before, after)`` metadata, or
+    None when the owner has set the scope (theirs always wins). ``checked``
+    is the last owner message judged; ``clean`` says every owner message in
+    the thread has been judged work (lib/loam_scope_detect.py)."""
+    with locked(VAULT):
+        meta, _, path = read(thread_id)
+        if meta.get("scope") in ("work", "personal") and meta.get("scope_by") != "auto":
+            return None
+        before = dict(meta)
+        meta.update(scope=scope, scope_by="auto", scope_checked=checked or meta.get("scope_checked"),
+                    scope_clean=bool(clean))
+        _rewrite(path, meta)
+    return before, meta
 
 
 def apply_auto_title(thread_id: str, title: str) -> dict | None:
@@ -2203,6 +2240,8 @@ def summary(thread_id: str, running=None) -> dict:
         # Whose work this is: "work", "personal" or null (not said), and
         # whether work-only models may run here (a branch also needs its source).
         "scope": meta.get("scope"),
+        # "auto" when detection guessed it, "owner" when the owner set it.
+        "scope_by": meta.get("scope_by"),
         "work": work,
         "locked": locks,
         "pin_first": bool(spec.get("pin_first")) if spec else False,

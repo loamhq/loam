@@ -95,6 +95,25 @@ try {
     await into('.tt-scope')
     await shot('unmarked-confirm')
 
+    // 2b. The header chip: Work or Personal and whether it was automatic.
+    const headChip = page.locator('.tt-scope-head')
+    await page.evaluate((id) => { __w.threads.setView?.('thread'); __w.threads.st.manage = false; return __w.threads.open(id) }, work)
+    await headChip.waitFor()
+    assert.equal(await headChip.innerText(), 'Work')
+    await shot('header-chip-work-owner')
+    await page.evaluate((id) => { __w.threads.st.open.thread.scope_by = 'auto'; __w.threads.st.open.thread.scope = 'work' }, work)
+    await page.evaluate(() => __w.threads.setView?.('thread')); await page.evaluate(() => globalThis.dispatchEvent(new Event('resize')))
+    assert.match(await headChip.innerText(), /^Work( · auto)?$/)
+    await headChip.click()
+    await page.waitForFunction(() => __w.threads.st.open.thread.scope === 'personal')
+    assert.equal(await headChip.innerText(), 'Personal')
+    await shot('header-chip-personal-owner')
+    await api('PATCH', `/threads/${work}`, { scope: null })
+    await page.evaluate((id) => __w.threads.open(id), work)
+    await page.waitForFunction(() => __w.threads.st.open.thread.scope == null && !__w.threads.st.open.loading)
+    assert.equal(await headChip.innerText(), 'Personal · auto')
+    await shot('header-chip-auto')
+
     // 3. The agent's profile: its model in work threads.
     await page.evaluate(() => { __w.state.sheet = null; __w.goProfile('sprout') })
     await page.getByRole('tab', { name: 'Settings', exact: true }).click()

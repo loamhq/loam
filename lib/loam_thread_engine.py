@@ -33,6 +33,7 @@ import loam_session_fence as fence
 import loam_thread_inputs as inputs
 import loam_threads as threads
 import loam_waiters
+import loam_scope_detect as scope_detect
 import loam_work_scope as work_scope
 
 # How long a turn waits for room (memory, lib/loam_broker.py) before it gives up
@@ -1082,6 +1083,7 @@ class ThreadEngine:
         # (thread id, persona) -> the lock one steer at a time holds
         # (2026-11-14), so rapid messages go in in their order.
         self.steer_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self.scope_locks: dict[str, asyncio.Lock] = {}
 
     # -- the turns in flight ---------------------------------------------------
 
@@ -2676,7 +2678,38 @@ class ThreadEngine:
             inputs.bind(*turn.key, turn.input_id, intent)
             self._unclaim(turn.key, refused)
 
+    async def detect_scope(self, thread_id: str) -> None:
+        """Judge the owner's new messages as work or personal before the turn
+        picks its model, unless the owner set the scope (lib/loam_scope_detect.py).
+        Never raises: a failure leaves the thread personal for this turn."""
+        lock = self.scope_locks.setdefault(thread_id, asyncio.Lock())
+        async with lock:
+            try:
+                meta, msgs, _ = threads.read(thread_id)
+                if (meta.get("scope") and meta.get("scope_by") != "auto") \
+                        or not scope_detect.unjudged(meta, msgs):
+                    return
+                done = await asyncio.to_thread(scope_detect.detect, thread_id)
+                if not done:
+                    return
+                before, after = done
+                if after.get("scope") == before.get("scope"):
+                    return
+                said = {"work": "Loam marked this thread as work (automatic, from what "
+                                "was said): work-only models may read it. Change it "
+                                "from the chip in the header.",
+                        "personal": "Loam marked this thread as personal (automatic): "
+                                    "work-only models are not used here."}[after["scope"]]
+                if before.get("scope") is None and after["scope"] == "personal":
+                    return  # the safe default is not news; the chip shows it
+                line = threads.append(thread_id, "system", said, kind="system")
+                self.publish(thread_id, {"type": "message.done", "message": line})
+                steps.log(f"{thread_id}: scope {before.get('scope')} -> {after['scope']} (automatic)")
+            except Exception as exc:  # noqa: BLE001 -- detection never blocks a turn
+                steps.log(f"{thread_id}: scope detection failed: {exc}")
+
     async def run_turn(self, turn: Turn) -> dict | None:
+        await self.detect_scope(turn.thread_id)
         meta, msgs, _ = threads.read(turn.thread_id)
         if turn.persona not in meta["members"]:
             return None

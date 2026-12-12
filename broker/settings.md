@@ -78,7 +78,7 @@ own `thread.*` rows cover the same things.
 | `thread.model` | A member's model in a thread | PATCH /api/threads/{id} | persona | no |
 | `thread.pinned` | Pinned | PATCH /api/threads/{id} | persona | no |
 | `thread.archived` | Archived | PATCH /api/threads/{id} | persona | no |
-| `thread.scope` | Whether a thread is work or personal (work-only models run only in threads marked work; `lib/loam_work_scope.py`) | PATCH /api/threads/{id} | owner only | no |
+| `thread.scope` | Whether a thread is work or personal (work-only models run only in threads that are work, by the owner's mark or automatic detection, `lib/loam_scope_detect.py`; null hands the thread back to detection; `lib/loam_work_scope.py`) | PATCH /api/threads/{id} | owner only | no |
 | `thread.seen` | Marked seen (opening it or Mark as seen in row menu) | GET/PATCH /api/threads/{id} | persona | no |
 | `threads.seen` | Mark every unread thread seen (Thread list actions › Mark all as seen) | POST /api/threads/seen | persona | no |
 | `thread.create` | Start a thread | POST /api/threads | persona | no |
