@@ -4302,3 +4302,8 @@ listener for immediate notification in an open page.
 - **Bug seen with the real model, not the fake one**: Flash-Lite borrowed a time from the "Already logged" list in the prompt (3 of 5 runs of the owner's carrot-juice sequence; once it dropped the second juice as a "restatement"). Fix is three layers: no times in that list, a prompt rule, and code that keeps a model time only if the words contain a clock time or part of the day. Fake-model tests cannot catch this; replay with the real model several times.
 - **"that X was 250cc" was logged as a new meal by the parse call** in 2 of 3 runs, and v1 duplicated it 4 of 4. Words that start with a back-reference now go straight to the amend call (one cheaper call); if amend finds nothing to change it says so and logs nothing.
 - Headless screenshots: `/opt/loam/chromium/chromium_headless_shell-1255/.../chrome-headless-shell` with `playwright-core` from `~/pw`. `$TMPDIR` is not exported in the engineer shell; use the job scratch path.
+
+## Telegram plugin: topics in the bot's private chat (2026-12-12)
+
+- The Bot API has them: `getMe` carries `has_topics_enabled`; `createForumTopic` with the user's chat id answers `400 the chat is not a forum` until the bot owner switches Threaded Mode on in BotFather. Only the owner can flip it. The plugin (the owner's plugins folder, not this repo) re-reads `getMe` every 5 minutes and falls back to the single chat while it is off.
+- Not verified against the real API before the toggle was on: the shape of the `forum_topic_created` / `forum_topic_edited` service updates and whether the bot receives the echo of its own topic edits. The code tolerates both (bot-authored service messages ignored; stored title set first).
