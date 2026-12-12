@@ -62,6 +62,7 @@ def bootstrap(launcher: Path) -> str:
         m.THREAD = {str(launcher.parent / "settings-echo")!r}
         m.MARKET = {str(launcher.parent / "settings-echo")!r}
         m.LIMITS = {str(launcher.parent / "settings-echo")!r}
+        m.VISUAL = {str(launcher.parent / "settings-echo")!r}
         import logging
         logging.getLogger().setLevel(logging.DEBUG)
         m.mcp.run()
@@ -236,9 +237,14 @@ def main() -> int:
             rid = server.send("tools/list")
             tools = (server.replies({rid}, 30).get(rid) or {}).get("result", {}).get("tools", [])
             brief = next((t for t in tools if t["name"] == "brief"), None)
-            check("the tools are `brief`, `cancel`, `limits`, `market`, `notify`, `status`, `settings`, `site`, `thread`",
+            check("the tools are `brief`, `cancel`, `limits`, `market`, `notify`, `preview_visual`, `status`, `settings`, `site`, `thread`",
                   sorted(t["name"] for t in tools),
-                  ["brief", "cancel", "limits", "market", "notify", "settings", "site", "status", "thread"])
+                  ["brief", "cancel", "limits", "market", "notify", "preview_visual", "settings", "site", "status", "thread"])
+            rid = server.send("tools/call", {"name": "preview_visual", "arguments": {
+                "html": "<svg/>", "width": 390, "mode": "dark", "theme": "plain"}})
+            got = tool_result(server.replies({rid}, 30).get(rid) or {})
+            check("`preview_visual` hands bin/loam-visual its flags",
+                  got.get("argv"), ["preview", "--width", "390", "--mode", "dark", "--theme", "plain"])
             rid = server.send("tools/call", {"name": "limits", "arguments": {
                 "days": 14, "kind": "oom_kill", "limit": 50}})
             got = tool_result(server.replies({rid}, 30).get(rid) or {})
