@@ -15,7 +15,7 @@ provider lists it and reads it when its subject comes up:
 |---|---|
 | `loam-how-it-works` | The parts of Loam and how a run is put together |
 | `loam-what-you-can-reach` | What an agent can reach and use on its box |
-| `loam-inline-visuals` | Drawing inline HTML/SVG visuals in thread replies using Loam's theme tokens |
+| `loam-inline-visuals` | Drawing and previewing inline HTML/SVG visuals (charts, diagrams, depictions of ideas) in thread replies |
 | `loam-inline-cards` | Putting live interactive HTML/CSS/script cards in thread replies (`loam` handle, secrets, Leaves Loam mark) |
 | `loam-skills` | The three shelves, which one wins, and writing a skill |
 | `loam-filing-a-bug-or-feature` | Offering a scrubbed bug, fix or idea to Loam’s makers and hearing back |

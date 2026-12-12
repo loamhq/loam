@@ -4151,4 +4151,26 @@ listener for immediate notification in an open page.
   `Reply`/`run_turn` pass `result["context"]` directly into `session_context()`,
   `summary_due()`, and `remember_session()`.
 
+## 2026-12-11 — Inline visual preview (`bin/loam-visual`, `preview_visual`) and principles-first skill
+
+- **Zero-drift preview through the real `/visual-frame.html` (`app/src/visual-preview.js`, `bin/loam-visual`, `mcp/engineer_server.py` `preview_visual`):**
+  Spins up a short-lived loopback host page (`127.0.0.1:0`) that proxies `/visual-frame.html`,
+  `/tokens.css`, `/themes.css`, `/theme-fonts/*`, `/fonts/*`, `/api/plugins/*/files/*`, and
+  `/appearance-state.js` from the running Loam app (default `http://127.0.0.1:8081` from
+  `deploy/loam-ui/deploy.toml`, falling back to local `app/src/visual-frame.js`,
+  `app/src/themes.js`, and `app/public/` when offline or in tests), mounts the real
+  sandboxed `/visual-frame.html` iframe via `collectVisualTokens` and `loadThemeFontsCss`,
+  resolves active `sun` mode via `app/public/sun.js`, and captures a 2× PNG using the
+  already-installed `chromium-headless-shell` over `--remote-debugging-pipe` with
+  `--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"` and `choom -n 800`.
+  Requires zero extra packages or idle RAM (lives on `engineer_server.py`, idle PSS ~8.7 MB).
+- **Phone vs. desktop width semantics:** `width <= 500` (default phone `390`) uses
+  `--reading-ground: var(--paper-page)` and `14px` horizontal padding (`362px` visual column);
+  `width > 500` (default desktop `760`) uses `--reading-ground: var(--paper-pane)` and
+  `20px` padding around the `760px` visual column, matching `app/public/style.css`.
+- **`loam-inline-visuals` rewritten around principles + 3 SVG drawings:** Removed the table
+  and recommendation-card examples and "comparisons / compact cards" framing across
+  `loam-inline-visuals`, `loam-what-you-can-reach`, `loam-how-it-works`, and `docs/library/README.md`.
+
+
 

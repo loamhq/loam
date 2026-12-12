@@ -105,8 +105,12 @@ after the working file is removed. If a referenced local image cannot be kept,
 notifies the agent so it can fix or retake it; an unavailable image keeps its
 caption and shows **Image no longer available**.
 
-An agent can also weave inline HTML or SVG visuals into a reply with a fenced
-`visual` block (` ```visual Optional title `). Loam draws each block in a
+An agent can also weave inline HTML or SVG visuals — charts, diagrams, or
+depictions of an idea — into a reply with a fenced `visual` block
+(` ```visual Optional title `), and can preview one before sending through the
+same visual frame (`preview_visual` on the `engineer` MCP server, or
+`loam visual` in the shell) at phone or desktop width, light or dark, in the
+owner's active theme. Loam draws each block in a
 sealed, script-free, zero-network frame with the active theme's tokens and base
 styles, recolouring live on theme, mode, or option changes (including installed
 plugin themes). While a reply streams, an unfinished visual block shows a quiet

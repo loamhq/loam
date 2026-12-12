@@ -325,6 +325,7 @@ SITE = str(lc.ROOT / "bin" / "site")
 THREAD = str(lc.ROOT / "bin" / "thread")
 LIMITS = str(lc.ROOT / "bin" / "loam-limits")
 NOTIFY = str(lc.ROOT / "bin" / "notify")
+VISUAL = str(lc.ROOT / "bin" / "loam-visual")
 
 
 async def _hand_off(argv: list[str], value_stdin: bytes | None = None) -> str:
@@ -598,6 +599,72 @@ async def notify(
         argv += ["--by", by]
     argv += ["--", text]
     return await _hand_off(argv)
+
+
+@mcp.tool(
+    name="preview_visual",
+    description=(
+        "Render the body of an inline `visual` block to a PNG image through "
+        "Loam's real visual frame, design tokens, base styles, local fonts "
+        "and the owner's active theme, so you can look at what you drew "
+        "before sending your reply. Returns the rendered image plus JSON "
+        "metadata (`path`, `width`, `column_width`, `height`, `mode`, "
+        "`theme`, `can_expand`, `natural_width`).\n"
+        "- `html`: the body of the `visual` block (HTML, inline SVG, optional "
+        "`<style>`); an outer ```` ```visual ... ``` ```` fence is stripped if included.\n"
+        "- `width`: viewport/column width in pixels — `760` (default, desktop "
+        "reading column) or `390` (phone screen); range 280–1400.\n"
+        "- `mode`: `\"light\"`, `\"dark\"`, or empty (default: the owner's "
+        "active mode right now).\n"
+        "- `theme`: theme id (e.g. `\"latte\"`, `\"plain\"`, or an installed "
+        "theme), or empty (default: the owner's active theme).\n"
+        "- `output_path`: optional PNG path (default: a temp file returned in `path`).\n"
+        "CLI fallback (and on engineer lanes): `loam visual --width 390 --mode light` "
+        "reading markup from stdin."
+    ),
+)
+async def preview_visual(
+    html: str,
+    width: int = 760,
+    mode: str = "",
+    theme: str = "",
+    output_path: str = "",
+) -> Any:
+    argv = [VISUAL, "preview", "--width", str(width)]
+    if mode:
+        argv += ["--mode", mode]
+    if theme:
+        argv += ["--theme", theme]
+    if output_path:
+        argv += ["--out", output_path]
+    returncode, raw_out, raw_err = await _run_process(argv, input=html.encode("utf-8"))
+    stdout = raw_out.decode("utf-8", errors="replace").strip()
+    stderr = raw_err.decode("utf-8", errors="replace").strip()
+    try:
+        meta = json.loads(stdout) if stdout else None
+    except ValueError:
+        meta = None
+    if not isinstance(meta, dict):
+        return [{
+            "type": "text",
+            "text": json.dumps({
+                "ok": False,
+                "error": (
+                    f"{VISUAL} returned no JSON verdict (exit {returncode}). "
+                    f"stdout: {stdout[:400]!r}; stderr: {stderr[-400:]!r}"
+                ),
+            }, indent=2),
+        }]
+    if meta.get("ok") is True and isinstance(meta.get("path"), str):
+        png_path = Path(meta["path"])
+        if png_path.is_file():
+            import base64  # noqa: PLC0415
+            data = base64.b64encode(png_path.read_bytes()).decode("ascii")
+            return [
+                {"type": "text", "text": json.dumps(meta, indent=2)},
+                {"type": "image", "data": data, "mimeType": "image/png"},
+            ]
+    return [{"type": "text", "text": json.dumps(meta, indent=2)}]
 
 
 if __name__ == "__main__":

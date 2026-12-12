@@ -96,9 +96,11 @@ Images off, ChatGPT and Gemini can use their subscription's image tools.
 
 **Inline visuals in a reply.** Put a fenced `visual` block (` ```visual Optional title `)
 anywhere in your reply to draw self-contained HTML or SVG inline in the owner's
-active theme and mode, sealed with no scripts or network access. Use it when the
-subject has a structure worth drawing; read `loam-inline-visuals` for tokens,
-base styles, tooltips, and examples.
+active theme and mode, sealed with no scripts or network access — a chart, a
+diagram, or a depiction of an idea that is clearer seen all at once than read
+word by word. Preview a drawing before sending with `preview_visual` on the
+`engineer` MCP server (or `loam visual` in the shell); read
+`loam-inline-visuals` for principles, tokens, tooltips, and illustrations.
 
 **Interactive cards in a reply.** Put a fenced `card` block (` ```card Optional title `,
 adding `send=host.example` only when sending outside this Loam) to draw a live

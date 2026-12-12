@@ -1,0 +1,5 @@
+#!/bin/sh
+# Render an inline visual block to PNG through Loam's real visual frame and active theme.
+set -eu
+here=$(dirname "$(readlink -f "$0")")
+exec node "$here/../app/src/visual-preview.js" "$@"

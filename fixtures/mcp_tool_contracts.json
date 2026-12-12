@@ -722,6 +722,44 @@
           "title": "notifyOutput",
           "type": "object"
         }
+      },
+      {
+        "name": "preview_visual",
+        "description_sha256": "50c1a6a79d9bf1caad333c645d45ba1f09ba673d31da4b0a0a31bf6ac26770ec",
+        "inputSchema": {
+          "properties": {
+            "html": {
+              "title": "Html",
+              "type": "string"
+            },
+            "width": {
+              "default": 760,
+              "title": "Width",
+              "type": "integer"
+            },
+            "mode": {
+              "default": "",
+              "title": "Mode",
+              "type": "string"
+            },
+            "theme": {
+              "default": "",
+              "title": "Theme",
+              "type": "string"
+            },
+            "output_path": {
+              "default": "",
+              "title": "Output Path",
+              "type": "string"
+            }
+          },
+          "type": "object",
+          "title": "preview_visualArguments",
+          "required": [
+            "html"
+          ]
+        },
+        "outputSchema": null
       }
     ]
   },

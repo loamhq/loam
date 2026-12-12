@@ -123,8 +123,12 @@ with tempfile.TemporaryDirectory(prefix="loam-reply-shape-") as td:
 vis_skill = (AGENTS / "docs" / "library" / "skills" / "loam-inline-visuals" / "SKILL.md").read_text(encoding="utf-8")
 check("loam-inline-visuals drops 'Otherwise write prose' framing",
       "Otherwise write prose" not in vis_skill and "carries what prose cannot" not in vis_skill)
-check("loam-inline-visuals encourages drawing structure while skipping decoration",
-      "mental model" in vis_skill and "decorate" in vis_skill)
+check("loam-inline-visuals carries principles-first framing and preview pointer",
+      "**How it appears.**" in vis_skill
+      and "**What a visual is for.**" in vis_skill
+      and "**How to think about one.**" in vis_skill
+      and "**You can look.**" in vis_skill
+      and "When, what and whether to draw is yours to judge." in vis_skill)
 
 ctx_skill = (AGENTS / "docs" / "library" / "skills" / "loam-bringing-context-from-another-ai" / "SKILL.md").read_text(encoding="utf-8")
 check("loam-bringing-context-from-another-ai treats other AI's answer shape as evidence for both routes",
