@@ -4266,3 +4266,10 @@ listener for immediate notification in an open page.
   proxy/network failure on the refresh call. A fresh disconnect should be
   checked against `refreshTokenExpiresAt`/`expiresAt` (never print tokens)
   and the proxy's own log before assuming Loam is at fault.
+
+## 2026-12-12 — Foodprint v2 first slice (Trends, body, repeats, honest times)
+
+- **Foodprint lives in `/home/loam/plugins/foodprint/`, not in Loam's repo**; the plugins folder autocommits. Restart with `bin/plugin-servers restart foodprint`. Run a scratch copy with `LOAM_PLUGIN_DIR/DATA/PRIVATE`, `LOAM_PLUGIN_KEYS=<state>/plugins/private/foodprint/keys.env`, `PORT`; a v1 copy comes from `git -C ~/plugins archive <commit> foodprint`.
+- **Bug seen with the real model, not the fake one**: Flash-Lite borrowed a time from the "Already logged" list in the prompt (3 of 5 runs of the owner's carrot-juice sequence; once it dropped the second juice as a "restatement"). Fix is three layers: no times in that list, a prompt rule, and code that keeps a model time only if the words contain a clock time or part of the day. Fake-model tests cannot catch this; replay with the real model several times.
+- **"that X was 250cc" was logged as a new meal by the parse call** in 2 of 3 runs, and v1 duplicated it 4 of 4. Words that start with a back-reference now go straight to the amend call (one cheaper call); if amend finds nothing to change it says so and logs nothing.
+- Headless screenshots: `/opt/loam/chromium/chromium_headless_shell-1255/.../chrome-headless-shell` with `playwright-core` from `~/pw`. `$TMPDIR` is not exported in the engineer shell; use the job scratch path.
