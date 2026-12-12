@@ -661,3 +661,205 @@ test('reply-guard hits and silent takes do not put Flash into cooldown', async (
   assert.equal(silent.report.flash_hedged, false)
   assert.equal(calls.length, 8, 'Flash was still tried on every take')
 })
+
+test('slowKey: omitted on one miss, reported on cooldown entry, persists dismissal across restarts and healthy probes, resets on key change', async (t) => {
+  const privateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-slowkey-google-'))
+  t.after(() => fs.rmSync(privateDir, { recursive: true, force: true }))
+
+  let clock = 5_000_000
+  let currentKey = 'slow-google-key-alpha'
+  let flashStatus = 503
+  const { fetchImpl } = mockFetch((entry) => {
+    if (entry.model === DEFAULT_FLASH_MODEL) {
+      return flashStatus === 200
+        ? { status: 200, body: completed(TRAP_CLEAN) }
+        : { status: flashStatus, body: { error: { code: flashStatus, message: 'Slow/overloaded' } } }
+    }
+    return { status: 200, body: completed(TRAP_RAW) }
+  })
+
+  const cfg = readConfig({
+    GEMINI_API_URL: 'http://gemini.invalid',
+    LOAM_PLUGIN_PRIVATE: privateDir,
+    DICTATION_FLASH_COOLDOWN_MS: '60000',
+  })
+  const make = () => createTranscriber(cfg, { fetchImpl, getKey: async () => currentKey, now: () => clock })
+  const first = make()
+
+  assert.deepEqual(await first.status(), { provider: 'google', slowKey: null })
+
+  // Miss 1: one-off hiccup does NOT report slowKey.
+  const m1 = await first.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  assert.equal(m1.status, 200)
+  assert.equal(m1.body.slowKey, undefined)
+  assert.deepEqual(await first.status(), { provider: 'google', slowKey: null })
+
+  // Miss 2: enters cooldown and reports slowKey for Clean and Rewrite.
+  const m2 = await first.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  assert.equal(m2.status, 200)
+  assert.deepEqual(m2.body.slowKey, { provider: 'google' })
+  assert.deepEqual(await first.status(), { provider: 'google', slowKey: { provider: 'google' } })
+
+  // Take during cooldown on Rewrite keeps reporting slowKey; As I said it omits it.
+  const m3 = await first.transcribe({ ...SAMPLE_TAKE, style: 'rewrite' })
+  assert.deepEqual(m3.body.slowKey, { provider: 'google' })
+  const said = await first.transcribe({ ...SAMPLE_TAKE, style: 'said' })
+  assert.equal(said.body.slowKey, undefined)
+
+  // Dismiss via server seam: stays dismissed across later takes and server restarts.
+  assert.deepEqual(await first.dismissSlowKey(), { ok: true, dismissed: true })
+  assert.deepEqual(await first.status(), { provider: 'google', slowKey: null })
+  const m4 = await first.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  assert.equal(m4.body.slowKey, undefined)
+
+  const restarted = make()
+  assert.deepEqual(await restarted.status(), { provider: 'google', slowKey: null })
+  const m5 = await restarted.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  assert.equal(m5.body.slowKey, undefined)
+
+  // Even if a probe temporarily succeeds and later misses again on the SAME key,
+  // dismissal remains in effect until the key changes.
+  clock += 70_000
+  flashStatus = 200
+  assert.equal((await restarted.transcribe({ ...SAMPLE_TAKE, style: 'clean' })).body.slowKey, undefined)
+  flashStatus = 503
+  await restarted.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  const sameKeySlowAgain = await restarted.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  assert.equal(sameKeySlowAgain.body.slowKey, undefined, 'dismissal persists on the same key')
+
+  // Key change resets both health and dismissal; a new slow pattern surfaces slowKey again.
+  currentKey = 'slow-google-key-beta'
+  assert.deepEqual(await restarted.status(), { provider: 'google', slowKey: null })
+  const newKeyMiss1 = await restarted.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  assert.equal(newKeyMiss1.body.slowKey, undefined, 'one miss on new key stays quiet')
+  const newKeyMiss2 = await restarted.transcribe({ ...SAMPLE_TAKE, style: 'clean' })
+  assert.deepEqual(newKeyMiss2.body.slowKey, { provider: 'google' }, 'pattern on new key brings message back')
+
+  // Verify 1.3.2 health file (without provider/slow/dismissed) upgrades cleanly.
+  const legacyFile = path.join(privateDir, 'flash-health.json')
+  const keyHash = JSON.parse(fs.readFileSync(legacyFile, 'utf8')).key
+  fs.writeFileSync(legacyFile, JSON.stringify({
+    key: keyHash,
+    model: DEFAULT_FLASH_MODEL,
+    misses: 2,
+    backoff: 0,
+    cooldown_until: clock + 30_000,
+    why: WHY_TOO_SLOW,
+  }))
+  const upgraded = make()
+  assert.deepEqual(await upgraded.status(), { provider: 'google', slowKey: { provider: 'google' } })
+})
+
+test('slowKey: OpenAI cleanup path matches Google (pattern, cooldown skip, As I said it quiet, dismissal, key-change reset)', async (t) => {
+  const privateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-slowkey-openai-'))
+  t.after(() => fs.rmSync(privateDir, { recursive: true, force: true }))
+
+  let clock = 7_000_000
+  let openaiKey = 'openai-key-one'
+  let cleanupMode = '503'
+  let cleanupCalls = 0
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/audio/transcriptions')) {
+      return Response.json({ text: 'the garden grows' })
+    }
+    cleanupCalls += 1
+    if (cleanupMode === 'ok') {
+      return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text: 'The garden grows.' }] }] })
+    }
+    if (cleanupMode === 'timeout') {
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+    }
+    if (cleanupMode === 'reply') {
+      return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text: 'Sure! Here is the cleaned transcript: The garden grows.' }] }] })
+    }
+    return new Response(JSON.stringify({ error: { message: 'Overloaded' } }), { status: 503, headers: { 'content-type': 'application/json' } })
+  }
+
+  const cfg = readConfig({
+    LOAM_PLUGIN_PRIVATE: privateDir,
+    DICTATION_FLASH_COOLDOWN_MS: '60000',
+  })
+  const make = () => createTranscriber(cfg, {
+    fetchImpl,
+    getKey: async () => '',
+    getOpenAIKey: async () => openaiKey,
+    now: () => clock,
+  })
+  const first = make()
+  const take = { audio: Buffer.from([1, 2, 3, 4]), contentType: 'audio/webm', vocabulary: [], style: 'clean' }
+
+  // Reply-guard failures do not trigger slowKey or cooldown.
+  cleanupMode = 'reply'
+  assert.equal((await first.transcribe(take)).body.slowKey, undefined)
+  assert.equal((await first.transcribe(take)).body.slowKey, undefined)
+
+  // One timeout miss: quiet.
+  cleanupMode = 'timeout'
+  const o1 = await first.transcribe(take)
+  assert.equal(o1.status, 200)
+  assert.equal(o1.body.text, 'the garden grows')
+  assert.equal(o1.body.slowKey, undefined)
+
+  // Second consecutive miss (503): enters cooldown and reports slowKey for openai.
+  cleanupMode = '503'
+  const o2 = await first.transcribe(take)
+  assert.equal(o2.status, 200)
+  assert.deepEqual(o2.body.slowKey, { provider: 'openai' })
+  assert.deepEqual(await first.status(), { provider: 'openai', slowKey: { provider: 'openai' } })
+
+  // During cooldown: skips OpenAI cleanup call completely; As I said it omits slowKey.
+  const beforeCool = cleanupCalls
+  const o3 = await first.transcribe({ ...take, style: 'rewrite' })
+  assert.equal(cleanupCalls, beforeCool, 'cleanup call skipped during cooldown')
+  assert.deepEqual(o3.body.fallback, { why: 'OpenAI refused the text request (HTTP 503).', skipped: true })
+  assert.deepEqual(o3.body.slowKey, { provider: 'openai' })
+  const oSaid = await first.transcribe({ ...take, style: 'said' })
+  assert.equal(oSaid.body.slowKey, undefined)
+
+  // Dismiss persists across restart.
+  await first.dismissSlowKey()
+  const restarted = make()
+  assert.deepEqual(await restarted.status(), { provider: 'openai', slowKey: null })
+  assert.equal((await restarted.transcribe(take)).body.slowKey, undefined)
+
+  // Changing OpenAI key resets health and dismissal.
+  openaiKey = 'openai-key-two'
+  assert.deepEqual(await restarted.status(), { provider: 'openai', slowKey: null })
+  assert.equal((await restarted.transcribe(take)).body.slowKey, undefined)
+  const oNew2 = await restarted.transcribe(take)
+  assert.deepEqual(oNew2.body.slowKey, { provider: 'openai' })
+})
+
+test('HTTP routes: GET /status reports slowKey and POST /slow-key/dismiss clears it', async (t) => {
+  const privateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-http-slowkey-'))
+  t.after(() => fs.rmSync(privateDir, { recursive: true, force: true }))
+  const { fetchImpl } = mockFetch((entry) => {
+    if (entry.model === DEFAULT_FLASH_MODEL) {
+      return { status: 503, body: { error: { code: 503, message: 'Unavailable' } } }
+    }
+    return { status: 200, body: completed(TRAP_RAW) }
+  })
+  const cfg = readConfig({
+    GEMINI_API_KEY: KEY,
+    GEMINI_API_URL: 'http://gemini.invalid',
+    LOAM_PLUGIN_PRIVATE: privateDir,
+    DICTATION_FLASH_COOLDOWN_MS: '60000',
+  })
+  const app = await dictationApp({}, { transcriber: createTranscriber(cfg, { fetchImpl }) })
+  t.after(() => shut(app.server))
+
+  assert.deepEqual(await (await fetch(`${app.url}/status`)).json(), { provider: 'google', slowKey: null })
+  const r1 = await (await take(app, { style: 'clean' })).json()
+  assert.equal(r1.slowKey, undefined)
+
+  const r2 = await (await take(app, { style: 'clean' })).json()
+  assert.deepEqual(r2.slowKey, { provider: 'google' })
+  assert.deepEqual(await (await fetch(`${app.url}/status`)).json(), { provider: 'google', slowKey: { provider: 'google' } })
+
+  const dismissRes = await fetch(`${app.url}/slow-key/dismiss`, { method: 'POST' })
+  assert.equal(dismissRes.status, 200)
+  assert.deepEqual(await dismissRes.json(), { ok: true, dismissed: true })
+  assert.deepEqual(await (await fetch(`${app.url}/status`)).json(), { provider: 'google', slowKey: null })
+  const r3 = await (await take(app, { style: 'clean' })).json()
+  assert.equal(r3.slowKey, undefined)
+})

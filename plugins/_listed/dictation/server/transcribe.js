@@ -19,6 +19,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { keyFrom } from './http.js'
 import { transcribeOpenAI, openAIPolisher, MODEL as OPENAI_MODEL } from './openai.js'
+import { TEXT_MODEL as OPENAI_TEXT_MODEL } from './openai-text.js'
 import {
   DEFAULT_FLASH_MODEL,
   WHY_TOO_SLOW,
@@ -201,8 +202,18 @@ function isHttpHealthMiss(status, body) {
   return false
 }
 
-function freshHealth(keyHash, flashModel) {
-  return { key: keyHash, model: flashModel, misses: 0, backoff: 0, cooldownUntil: 0, lastWhy: null }
+function freshHealth(providerName, keyHash, modelName, dismissed = false) {
+  return {
+    provider: providerName,
+    key: keyHash,
+    model: modelName,
+    misses: 0,
+    backoff: 0,
+    cooldownUntil: 0,
+    lastWhy: null,
+    slow: false,
+    dismissed: Boolean(dismissed),
+  }
 }
 
 export function createTranscriber(
@@ -221,30 +232,43 @@ export function createTranscriber(
     : FLASH_COOLDOWN_MS
   let cachedHealth = null
 
+  function activeFlashModel() {
+    return String(config.flashModel ?? config.polishModel ?? '').trim() || DEFAULT_FLASH_MODEL
+  }
+
   function loadHealthFromDisk() {
     if (!healthFile) return null
     try {
       const parsed = JSON.parse(fs.readFileSync(healthFile, 'utf8'))
       if (!parsed || typeof parsed !== 'object') return null
+      const misses = Number.isInteger(parsed.misses) && parsed.misses >= 0 ? parsed.misses : 0
+      const cooldownUntil = Number.isFinite(parsed.cooldown_until) && parsed.cooldown_until >= 0 ? parsed.cooldown_until : 0
       return {
+        provider: parsed.provider === 'openai' || parsed.provider === 'google' ? parsed.provider : 'google',
         key: typeof parsed.key === 'string' ? parsed.key : '',
         model: typeof parsed.model === 'string' ? parsed.model : '',
-        misses: Number.isInteger(parsed.misses) && parsed.misses >= 0 ? parsed.misses : 0,
+        misses,
         backoff: Number.isInteger(parsed.backoff) && parsed.backoff >= 0 ? parsed.backoff : 0,
-        cooldownUntil: Number.isFinite(parsed.cooldown_until) && parsed.cooldown_until >= 0 ? parsed.cooldown_until : 0,
+        cooldownUntil,
         lastWhy: typeof parsed.why === 'string' && parsed.why ? parsed.why : null,
+        slow: typeof parsed.slow === 'boolean' ? parsed.slow : (misses >= FLASH_MISS_THRESHOLD || cooldownUntil > 0),
+        dismissed: Boolean(parsed.dismissed),
       }
     } catch {
       return null
     }
   }
 
-  function readHealth(keyHash, flashModel) {
+  function readHealth(providerName, keyHash, modelName) {
     if (!cachedHealth) cachedHealth = loadHealthFromDisk()
-    if (cachedHealth && cachedHealth.key === keyHash && cachedHealth.model === flashModel) {
+    if (cachedHealth && cachedHealth.provider === providerName && cachedHealth.key === keyHash) {
+      if (cachedHealth.model === modelName) return cachedHealth
+      // Model override changed while the API key stayed the same: reset timing
+      // health for the new model, keeping the owner's dismissal for this key.
+      cachedHealth = freshHealth(providerName, keyHash, modelName, cachedHealth.dismissed)
       return cachedHealth
     }
-    cachedHealth = freshHealth(keyHash, flashModel)
+    cachedHealth = freshHealth(providerName, keyHash, modelName, false)
     return cachedHealth
   }
 
@@ -255,12 +279,15 @@ export function createTranscriber(
       fs.mkdirSync(path.dirname(healthFile), { recursive: true })
       const tmp = `${healthFile}.tmp.${process.pid}`
       const payload = JSON.stringify({
+        provider: next.provider,
         key: next.key,
         model: next.model,
         misses: next.misses,
         backoff: next.backoff,
         cooldown_until: next.cooldownUntil,
         why: next.lastWhy,
+        slow: next.slow,
+        dismissed: next.dismissed,
       })
       fs.writeFileSync(tmp, payload, { mode: 0o600 })
       fs.renameSync(tmp, healthFile)
@@ -269,30 +296,66 @@ export function createTranscriber(
     }
   }
 
-  function recordFlashHealthy(keyHash, flashModel) {
-    const cur = readHealth(keyHash, flashModel)
-    if (cur.misses === 0 && cur.backoff === 0 && cur.cooldownUntil === 0 && cur.lastWhy === null) return
-    writeHealth(freshHealth(keyHash, flashModel))
+  function recordHealthy(providerName, keyHash, modelName) {
+    const cur = readHealth(providerName, keyHash, modelName)
+    if (cur.misses === 0 && cur.backoff === 0 && cur.cooldownUntil === 0 && cur.lastWhy === null && !cur.slow) return
+    writeHealth(freshHealth(providerName, keyHash, modelName, cur.dismissed))
   }
 
-  function recordFlashMiss(keyHash, flashModel, why, wasProbing) {
-    const cur = readHealth(keyHash, flashModel)
+  function recordMiss(providerName, keyHash, modelName, why, wasProbing) {
+    const cur = readHealth(providerName, keyHash, modelName)
     const misses = cur.misses + 1
     let backoff = cur.backoff
     let cooldownUntil = cur.cooldownUntil
+    let slow = cur.slow
     if (wasProbing) {
       backoff = Math.min(cur.backoff + 1, FLASH_COOLDOWN_STEPS.length - 1)
       cooldownUntil = now() + baseCooldownMs * FLASH_COOLDOWN_STEPS[backoff]
+      slow = true
     } else if (misses >= FLASH_MISS_THRESHOLD) {
       backoff = 0
       cooldownUntil = now() + baseCooldownMs * FLASH_COOLDOWN_STEPS[0]
+      slow = true
     }
-    writeHealth({ key: keyHash, model: flashModel, misses, backoff, cooldownUntil, lastWhy: why })
+    writeHealth({
+      provider: providerName,
+      key: keyHash,
+      model: modelName,
+      misses,
+      backoff,
+      cooldownUntil,
+      lastWhy: why,
+      slow,
+      dismissed: cur.dismissed,
+    })
+  }
+
+  function slowKeyFor(providerName, health) {
+    return health.slow && !health.dismissed ? { provider: providerName } : null
   }
 
   async function provider() {
     if (await getKey()) return 'google'
     return (await getOpenAIKey()) ? 'openai' : 'browser'
+  }
+
+  async function status() {
+    const selected = await provider()
+    if (selected === 'browser') return { provider: 'browser', slowKey: null }
+    const apiKey = selected === 'google' ? await getKey() : await getOpenAIKey()
+    const model = selected === 'google' ? activeFlashModel() : OPENAI_TEXT_MODEL
+    const health = readHealth(selected, keyFingerprint(apiKey), model)
+    return { provider: selected, slowKey: slowKeyFor(selected, health) }
+  }
+
+  async function dismissSlowKey() {
+    const selected = await provider()
+    if (selected === 'browser') return { ok: true, dismissed: false }
+    const apiKey = selected === 'google' ? await getKey() : await getOpenAIKey()
+    const model = selected === 'google' ? activeFlashModel() : OPENAI_TEXT_MODEL
+    const cur = readHealth(selected, keyFingerprint(apiKey), model)
+    writeHealth({ ...cur, dismissed: true })
+    return { ok: true, dismissed: true }
   }
 
   async function call(body, timeoutMs, { key = null, signal = null } = {}) {
@@ -368,6 +431,8 @@ export function createTranscriber(
 
   return {
     provider,
+    status,
+    dismissSlowKey,
     get configured() {
       return Boolean(config.geminiApiKey)
     },
@@ -444,21 +509,45 @@ export function createTranscriber(
           if (raw === '') {
             throw new Refusal(422, 'OpenAI heard no words in this recording.', 'heard-no-words')
           }
-          const started = performance.now()
-          const polished = await polishTranscript(openAIPolisher(key, fetchImpl), raw, chosenStyle, allTerms)
-          if (polished.why) polished.why = polished.why.replace(/^Gemini/, 'OpenAI')
+          const body = { text: raw, biased, model: OPENAI_MODEL, style: chosenStyle }
           if (chosenStyle !== 'said') {
-            report.polish_ms = Math.round(performance.now() - started)
-            report.polish_ran = polished.ran
-            if (!polished.ran) {
-              report.polish_why = redactWhy(polished.why)
+            const keyHash = keyFingerprint(key)
+            const healthState = readHealth('openai', keyHash, OPENAI_TEXT_MODEL)
+            const currentTime = now()
+            const cooling = healthState.cooldownUntil > currentTime
+            const probing = healthState.cooldownUntil > 0 && healthState.cooldownUntil <= currentTime
+            if (cooling) {
+              const why = healthState.lastWhy || 'OpenAI took too long for the text request.'
+              report.polish_ran = false
+              report.polish_why = redactWhy(why)
               report.fallback = true
               report.fallback_why = report.polish_why
+              body.fallback = { why, skipped: true }
+            } else {
+              const started = performance.now()
+              const polished = await polishTranscript(openAIPolisher(key, fetchImpl), raw, chosenStyle, allTerms)
+              if (polished.why) polished.why = polished.why.replace(/^Gemini/, 'OpenAI')
+              report.polish_ms = Math.round(performance.now() - started)
+              report.polish_ran = polished.ran
+              if (polished.ran) {
+                recordHealthy('openai', keyHash, OPENAI_TEXT_MODEL)
+                body.text = polished.text
+              } else {
+                if (polished.healthMiss) {
+                  recordMiss('openai', keyHash, OPENAI_TEXT_MODEL, polished.why, probing)
+                } else if (probing) {
+                  recordHealthy('openai', keyHash, OPENAI_TEXT_MODEL)
+                }
+                report.polish_why = redactWhy(polished.why)
+                report.fallback = true
+                report.fallback_why = report.polish_why
+                body.fallback = { why: polished.why }
+              }
             }
+            const slowKey = slowKeyFor('openai', readHealth('openai', keyHash, OPENAI_TEXT_MODEL))
+            if (slowKey) body.slowKey = slowKey
           }
-          report.chars = polished.text.length
-          const body = { text: polished.text, biased, model: OPENAI_MODEL, style: chosenStyle }
-          if (!polished.ran) body.fallback = { why: polished.why }
+          report.chars = body.text.length
           return { status: 200, body, report }
         }
 
@@ -469,14 +558,14 @@ export function createTranscriber(
         // a cooldown window and go straight to verbatim.
         const apiKey = await getKey()
         const keyHash = keyFingerprint(apiKey)
-        const flashModel = String(config.flashModel ?? config.polishModel ?? '').trim() || DEFAULT_FLASH_MODEL
+        const flashModel = activeFlashModel()
         const flashLimit = Number.isFinite(config.flashTimeoutMs) && config.flashTimeoutMs > 0
           ? config.flashTimeoutMs
           : flashTimeoutMs(audio.length)
         report.flash_timeout_ms = flashLimit
 
         const googleStarted = performance.now()
-        const healthState = readHealth(keyHash, flashModel)
+        const healthState = readHealth('google', keyHash, flashModel)
         const currentTime = now()
         const cooling = healthState.cooldownUntil > currentTime
         const probing = healthState.cooldownUntil > 0 && healthState.cooldownUntil <= currentTime
@@ -526,7 +615,7 @@ export function createTranscriber(
               const guardWhy = guardAudio(candidate)
               if (guardWhy === null) {
                 verbatimAbort?.abort()
-                recordFlashHealthy(keyHash, flashModel)
+                recordHealthy('google', keyHash, flashModel)
                 const elapsed = Math.round(performance.now() - flashStarted)
                 report.flash_ms = elapsed
                 report.gemini_ms = Math.round(performance.now() - googleStarted)
@@ -587,9 +676,9 @@ export function createTranscriber(
         // Verbatim answered cleanly (words or silence): update Flash health now.
         if (!cooling) {
           if (flashHealthMiss) {
-            recordFlashMiss(keyHash, flashModel, fallbackWhy, probing)
+            recordMiss('google', keyHash, flashModel, fallbackWhy, probing)
           } else if (flashRespondedOk && probing) {
-            recordFlashHealthy(keyHash, flashModel)
+            recordHealthy('google', keyHash, flashModel)
           }
         }
 
@@ -599,9 +688,14 @@ export function createTranscriber(
           throw new Refusal(422, 'Gemini heard no words in this recording.', 'heard-no-words')
         }
         const fallback = cooling ? { why: fallbackWhy, skipped: true } : { why: fallbackWhy }
+        const body = { text, biased, model: TRANSCRIBE_MODEL, style: chosenStyle, fallback }
+        if (chosenStyle !== 'said') {
+          const slowKey = slowKeyFor('google', readHealth('google', keyHash, flashModel))
+          if (slowKey) body.slowKey = slowKey
+        }
         return {
           status: 200,
-          body: { text, biased, model: TRANSCRIBE_MODEL, style: chosenStyle, fallback },
+          body,
           report,
         }
       } catch (err) {

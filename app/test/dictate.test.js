@@ -1559,77 +1559,160 @@ test('processing labels and aria-labels match the active style, stay locked mid-
   }
 })
 
-test('when Flash falls back, Clean and Rewrite show a plain quiet notice and As I said it stays quiet', async () => {
-  const fbBefore = fallbacks.length
-  answers.push(words('Here’s the polished transcript:\n\nThe deploy is done.'))
-  fallbackAnswers.push(words('the deploy is done'))
-  mic().fire('click')
-  await until(() => FakeRecorder.last?.state === 'recording' && keep())
-  keep().fire('click')
-  await until(() => !take() && field().value !== '')
-  assert.equal(field().value, 'the deploy is done')
-  assert.equal(fallbacks.length, fbBefore + 1)
-  assert.equal(fallbacks.at(-1).generation_config.transcription_config.mode, 'verbatim')
-  assert.deepEqual(fallbacks.at(-1).generation_config.transcription_config.language_codes, ['en-GB'])
-  await until(() => notice())
-  assert.equal(text(notice()), 'Transcribed as spoken — couldn’t clean this take. A faster key helps if this keeps happening.')
-  assert.doesNotMatch(text(notice()), /gemini|flash|openai/i)
-  assert.equal(find(notice(), 'noticerow-act'), null, 'a fallback offered something to do')
-  field().value = ''
-  field().fire('input')
-  await until(() => !notice())
-
+test('one-off fallbacks land quietly; repeated slow/refused cleanup shows one dismissible slow-key message with choices', async () => {
+  const slowCard = () => find(root, 'dictation-slow')
+  const slowActions = () => (slowCard() ? all(slowCard(), 'dictation-slow-action') : [])
   const pressStyle = (label) => all(card('Style'), 'segmented')[0].childNodes.find((b) => text(b) === label).fire('click')
+  const recordTake = async (expected) => {
+    mic().fire('click')
+    await until(() => FakeRecorder.last?.state === 'recording' && keep())
+    keep().fire('click')
+    await until(() => !take() && field().value !== '')
+    assert.equal(field().value, expected)
+  }
+  const clearDraft = () => {
+    field().value = ''
+    field().fire('input')
+  }
 
-  // Rewrite fallback names Rewrite plainly, with no model names.
-  await openDictation()
-  pressStyle('Rewrite')
-  await until(() => held()?.style === 'rewrite')
-  await closeSettings()
-  answers.push(words('Here’s the rewritten transcript:\n\nShip it.'))
-  fallbackAnswers.push(words('ship it'))
-  mic().fire('click')
-  await until(() => FakeRecorder.last?.state === 'recording' && keep())
-  keep().fire('click')
-  await until(() => !take() && field().value !== '')
-  assert.equal(field().value, 'ship it')
-  await until(() => notice())
-  assert.equal(text(notice()), 'Transcribed as spoken — couldn’t rewrite this take. A faster key helps if this keeps happening.')
-  assert.doesNotMatch(text(notice()), /gemini|flash|openai/i)
-  field().value = ''
-  field().fire('input')
-  await until(() => !notice())
+  const origKey = dictation.config.geminiApiKey
+  const origRec = globalThis.SpeechRecognition
+  const origWebkitRec = globalThis.webkitSpeechRecognition
+  try {
+    // Reply-guard fallback lands quietly with no per-take line and no slow-key message.
+    const fbBefore = fallbacks.length
+    answers.push(words('Here’s the polished transcript:\n\nThe deploy is done.'))
+    fallbackAnswers.push(words('the deploy is done'))
+    await recordTake('the deploy is done')
+    assert.equal(fallbacks.length, fbBefore + 1)
+    assert.equal(fallbacks.at(-1).generation_config.transcription_config.mode, 'verbatim')
+    assert.deepEqual(fallbacks.at(-1).generation_config.transcription_config.language_codes, ['en-GB'])
+    await settle()
+    assert.equal(notice(), null, 'one-off fallback must not show a per-take notice')
+    assert.equal(slowCard(), null, 'reply-guard fallback must not show the slow-key message')
+    clearDraft()
 
-  // As I said it: verbatim fallback is already as spoken, so no tidy notice appears.
-  await openDictation()
-  pressStyle('As I said it')
-  await until(() => held()?.style === 'said')
-  await closeSettings()
-  answers.push(words('Here’s the transcript:\n\nKeep it plain.'))
-  fallbackAnswers.push(words('keep it plain'))
-  mic().fire('click')
-  await until(() => FakeRecorder.last?.state === 'recording' && keep())
-  keep().fire('click')
-  await until(() => !take() && field().value !== '')
-  assert.equal(field().value, 'keep it plain')
-  assert.equal(notice(), null)
-  field().value = ''
-  field().fire('input')
+    // One speed/availability miss (503): words land quietly, still no message.
+    answers.push([503, { error: { code: 503, message: 'Overloaded' } }])
+    fallbackAnswers.push(words('first miss as spoken'))
+    await recordTake('first miss as spoken')
+    await settle()
+    assert.equal(notice(), null)
+    assert.equal(slowCard(), null, 'a single miss must stay quiet')
+    clearDraft()
 
-  // Restore Clean and verify a normal Flash take lands its words and shows no notice.
-  await openDictation()
-  pressStyle('Clean')
-  await until(() => held()?.style === 'clean')
-  await closeSettings()
+    // Second consecutive miss: enters cooldown and surfaces the quiet slow-key message.
+    answers.push([503, { error: { code: 503, message: 'Overloaded' } }])
+    fallbackAnswers.push(words('second miss as spoken'))
+    await recordTake('second miss as spoken')
+    await until(() => slowCard())
+    assert.equal(notice(), null, 'per-take fallback line is gone')
+    const copy = text(slowCard())
+    assert.match(copy, /Dictation is slow to clean up your words\./)
+    assert.match(copy, /Your Google key is taking a long time to answer, which can come from the plan it’s on\./)
+    assert.doesNotMatch(copy, /flash|gemini|tier|\$|price|on-device/i)
+    assert.deepEqual(slowActions().map(text), ['Keep going as is', 'Use a different key', 'Switch to Live'])
+    assert.match(text(find(slowCard(), 'dictation-slow-note')), /Live shows words as you talk and is less accurate\./)
+
+    // Typing / clearing draft does not wipe the message before the user acts,
+    // and a third take during cooldown keeps showing it.
+    clearDraft()
+    assert.ok(slowCard(), 'message stays until acted on or closed')
+    fallbackAnswers.push(words('third take during cooldown'))
+    await recordTake('third take during cooldown')
+    await until(() => slowCard())
+    clearDraft()
+
+    // Absent on As I said it, present on Rewrite.
+    await openDictation()
+    pressStyle('As I said it')
+    await until(() => held()?.style === 'said')
+    await closeSettings()
+    assert.equal(slowCard(), null, 'message must be absent on As I said it')
+    fallbackAnswers.push(words('said take during cooldown'))
+    await recordTake('said take during cooldown')
+    await settle()
+    assert.equal(slowCard(), null)
+    assert.equal(notice(), null)
+    clearDraft()
+
+    await openDictation()
+    pressStyle('Rewrite')
+    await until(() => held()?.style === 'rewrite')
+    await closeSettings()
+    fallbackAnswers.push(words('rewrite take during cooldown'))
+    await recordTake('rewrite take during cooldown')
+    await until(() => slowCard())
+    clearDraft()
+
+    // Live choice is hidden where this browser cannot do Live.
+    globalThis.SpeechRecognition = undefined
+    globalThis.webkitSpeechRecognition = undefined
+    fallbackAnswers.push(words('no live browser take'))
+    await recordTake('no live browser take')
+    await until(() => slowCard() && slowActions().length === 2)
+    assert.deepEqual(slowActions().map(text), ['Keep going as is', 'Use a different key'])
+    assert.equal(find(slowCard(), 'dictation-slow-note'), null)
+    clearDraft()
+    globalThis.SpeechRecognition = origRec
+    globalThis.webkitSpeechRecognition = origWebkitRec
+    fallbackAnswers.push(words('live restored take'))
+    await recordTake('live restored take')
+    await until(() => slowActions().length === 3)
+    clearDraft()
+
+    // Choice 2: "Use a different key" opens Settings › Connections › API keys for Google.
+    slowActions()[1].fire('click')
+    await until(() => find(root, 'sheet') && /Google|Connections|API key/i.test(text(find(root, 'sheet'))))
+    find(root, 'scrim').fire('click')
+    await until(() => !find(root, 'sheet'))
+    assert.ok(slowCard(), 'opening Settings without changing the key keeps the message available')
+
+    // Choice 1: "Keep going as is" closes the message and keeps it closed on later takes.
+    slowActions()[0].fire('click')
+    await until(() => !slowCard())
+    fallbackAnswers.push(words('kept going as spoken'))
+    await recordTake('kept going as spoken')
+    await settle()
+    assert.equal(slowCard(), null, 'dismissed message stays closed on later takes')
+    clearDraft()
+
+    // Key change resets health and dismissal; pattern on the new key brings the message back.
+    dictation.config.geminiApiKey = 'test-gemini-key-rotated'
+    answers.push([503, { error: { code: 503, message: 'Overloaded' } }])
+    fallbackAnswers.push(words('new key miss one'))
+    await recordTake('new key miss one')
+    await settle()
+    assert.equal(slowCard(), null, 'one miss on the new key stays quiet')
+    clearDraft()
+
+    answers.push([503, { error: { code: 503, message: 'Overloaded' } }])
+    fallbackAnswers.push(words('new key miss two'))
+    await recordTake('new key miss two')
+    await until(() => slowCard())
+    clearDraft()
+
+    // Choice 3: "Switch to Live" switches mode to browser (Live) and closes the message.
+    slowActions()[2].fire('click')
+    await until(() => !slowCard() && held()?.mode === 'browser')
+  } finally {
+    globalThis.SpeechRecognition = origRec
+    globalThis.webkitSpeechRecognition = origWebkitRec
+    dictation.config.geminiApiKey = origKey
+    globalThis.localStorage.setItem('loam-ui.dictation', JSON.stringify({ ...held(), mode: 'record', style: 'clean' }))
+    if (find(root, 'sheet')) {
+      find(root, 'scrim').fire('click')
+      await until(() => !find(root, 'sheet'))
+    }
+  }
+
+  // Healthy key on Clean lands cleanly with no notice and no slow-key message.
   answers.push(words('The deploy is done.'))
-  mic().fire('click')
-  await until(() => FakeRecorder.last?.state === 'recording' && keep())
-  keep().fire('click')
-  await until(() => !take() && field().value !== '')
-  assert.equal(field().value, 'The deploy is done.')
+  await recordTake('The deploy is done.')
+  await settle()
   assert.equal(notice(), null)
-  field().value = ''
-  field().fire('input')
+  assert.equal(slowCard(), null)
+  clearDraft()
 })
 
 test('the Microphone card: nameless until allowed, then by name, and the choice is what a take opens', async () => {

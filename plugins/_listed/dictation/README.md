@@ -40,9 +40,13 @@ message or saving the file is still yours to do.
   failed Flash take, the next take runs verbatim alongside Flash so a second
   miss adds no extra wait; after repeated misses, the server rests Flash for a
   cooldown window (15, 30, then 60 minutes) and goes straight to verbatim until
-  it probes again (resetting right away if you change your key). When Clean or
-  Rewrite cannot run, the words still land and a quiet line explains what
-  happened.
+  it probes again (resetting right away if you change your key). OpenAI's
+  cleanup pass uses the same cooldown after repeated slow or refused takes. A
+  one-off miss lands quietly as spoken; when cleanup is slow or refused
+  repeatedly on *Clean* or *Rewrite*, one dismissible message appears above the
+  draft so you can keep going as is, switch keys in Settings, or switch to Live
+  where your browser supports it (staying closed across devices until you
+  change your key).
 - **Be understood.** It knows the names of your agents and threads, capitalized
   words from the last eight messages in the open conversation, and the terms in
   your dictation terms note with Record first. Create or open the note from
@@ -81,6 +85,14 @@ professional or business development. Serving users in the EEA, Switzerland or
 the UK requires paid services. [Google terms](https://aistudio.google.com/docs/terms) · [Available regions](https://aistudio.google.com/docs/available-regions) · [Project limits](https://aistudio.google.com/rate-limit)
 
 ---
+
+Version 1.3.3 replaces the per-take fallback line with one dismissible slow-key
+message above the draft once cleanup has been slow or refused repeatedly (on
+either Google or OpenAI) while using *Clean* or *Rewrite*: one-off misses land
+quietly as spoken, the message offers quiet choices to keep going as is, open
+the active key in Settings, or switch to Live where supported, and closing it
+persists across devices in the plugin's private state folder until the key
+changes. No new permissions, keys, or network hosts are added.
 
 Version 1.3.2 matches the processing label to the chosen style (*Transcribing…*,
 *Cleaning…*, *Rewriting…*), stops slow or unavailable Google keys from waiting
@@ -133,13 +145,13 @@ and sends terms in the multipart request body (no HTTP header size cap).
 The Google one-pass model defaults to `gemini-3.8-flash` and can be overridden
 on the server with `DICTATION_MODEL` (or `DICTATION_POLISH_MODEL`). The Flash
 fallback timeout scales with audio size (`6 s` floor + `12 s/min`, up to `5 min`)
-and can be overridden with `DICTATION_FLASH_TIMEOUT_MS`. Repeated Flash misses
-cool down for 15, 30, then 60 minutes (base overridable with
+and can be overridden with `DICTATION_FLASH_TIMEOUT_MS`. Repeated cleanup misses
+(Google or OpenAI) cool down for 15, 30, then 60 minutes (base overridable with
 `DICTATION_FLASH_COOLDOWN_MS`), stored as `flash-health.json` in the plugin's
-private state folder (`LOAM_PLUGIN_PRIVATE`, containing only a non-reversible
-key hash, model name, miss count, cooldown timestamp, and last reason — never
-audio, words, or terms) so idle restarts do not repeat slow waits and changing
-your key resets it immediately.
+private state folder (`LOAM_PLUGIN_PRIVATE`, containing only the provider, a
+non-reversible key hash, model name, miss count, cooldown timestamp, last
+reason, and slow-key dismissal flag — never audio, words, or terms) so idle
+restarts remember it across devices and changing your key resets it immediately.
 
 ### Install from the Market
 
@@ -155,8 +167,9 @@ settings section through Loam's plugin interface (API 0), and
 server (Node's standard library), which Loam runs while the plugin is on and
 reaches at `/x/dictation/`: `POST transcribe` takes a multipart take (`audio`,
 `terms`, `style`, optional `language`; legacy `polish` accepted) and answers
-the words, `GET terms` reads your vault's terms note, `GET status` reports the
-active provider, and `GET up` answers liveness. It holds the key; the page
+the words, `GET terms` reads your vault's terms note, `GET status` reports the active
+provider and slow-key notice state, `POST slow-key/dismiss` persists dismissing
+the slow-key message for the active key, and `GET up` answers liveness. It holds the key; the page
 holds none. Needs Loam 0.2.3 or later. Loam's own repository runs this plugin's
 tests against its copy in `plugins/_listed/dictation/`. The pictures are from
 Loam's demo world (`app/tools/capture-plugin-shots.mjs`).

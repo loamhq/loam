@@ -1,7 +1,7 @@
 ---
 id: dictation
 name: Dictation
-version: 1.3.2
+version: 1.3.3
 author: Loam contributors
 api: 0
 default_on: false
@@ -46,7 +46,7 @@ In Settings › Plugins › Dictation, choose Record first to pick a Style (**As
 
 ## What you need, and what leaves your server
 
-Loam uses a Google key first, then an OpenAI key, then the browser. A provider error stays with that provider. With Google, Record first runs in a single Gemini Flash pass (`store: false`) with your chosen style and full terms list; if Flash is too slow, errs, or answers instead of transcribing, the server automatically falls back to Gemini verbatim transcription using your vocabulary (up to 1,000 terms) and your browser’s language tag. After a slow or failed Flash take, the next take runs verbatim alongside Flash so a second miss adds no extra wait; after repeated misses, the server skips Flash for a cooldown window (15, 30, then 60 minutes) before probing again, keeping only a small timing record (key hash, model, miss count, cooldown time, and last reason — no audio, words, or terms) in its private state folder so restarts do not repeat slow waits and replacing the key resets it immediately. When Clean or Rewrite cannot run, the words still land and a quiet line notes what happened. With OpenAI, As I said it returns the transcript directly, while Clean and Rewrite run a guarded text pass (`store: false`).
+Loam uses a Google key first, then an OpenAI key, then the browser. A provider error stays with that provider. With Google, Record first runs in a single Gemini Flash pass (`store: false`) with your chosen style and full terms list; if Flash is too slow, errs, or answers instead of transcribing, the server automatically falls back to Gemini verbatim transcription using your vocabulary (up to 1,000 terms) and your browser’s language tag. After a slow or failed Flash take, the next take runs verbatim alongside Flash so a second miss adds no extra wait; after repeated misses, the server skips Flash for a cooldown window (15, 30, then 60 minutes) before probing again. With OpenAI, As I said it returns the transcript directly, while Clean and Rewrite run a guarded text pass (`store: false`) with the same repeated-miss cooldown. A one-off miss lands quietly as spoken; when cleanup is slow or refused repeatedly on Clean or Rewrite (for either Google or OpenAI), one dismissible message appears above the draft with choices to keep going as is, use a different key in Settings, or switch to Live where this browser supports it. Closing it keeps it closed across your devices until you change your key. The server keeps only a small timing and dismissal record (provider, key hash, model, miss count, cooldown time, last reason, and dismissal — no audio, words, or terms) in its private state folder so restarts remember it and replacing the key resets it immediately.
 
 Open Settings › Plugins › Dictation to see the provider. After a browser take, the composer explains that it used browser speech and offers a free Gemini key for better results. Choose Don’t show again to dismiss the offer on all your devices. The guide remains available in Dictation preferences. To use the guide, sign in to Google AI Studio, create a key and paste it in the guide. Loam checks it and saves it in Settings › Connections › API keys for both plugins.
 

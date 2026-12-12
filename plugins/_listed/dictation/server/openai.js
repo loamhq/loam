@@ -17,12 +17,15 @@ export async function transcribeOpenAI({ audio, mimeType, terms, key, timeout, f
   return { text: String((await response.json()).text ?? '').trim(), biased: keywords.length > 0 }
 }
 
-export function openAIPolisher(key, fetchImpl) {
+export function openAIPolisher(key, fetchImpl, { timeoutMs = POLISH_WAIT_MS } = {}) {
   return { async polish(transcript, style, terms) {
     try {
-      return await openAIText({ key, fetchImpl, instructions: textPrompt(style), input: polishInput(transcript, terms), signal: AbortSignal.timeout(POLISH_WAIT_MS) })
+      return await openAIText({ key, fetchImpl, instructions: textPrompt(style), input: polishInput(transcript, terms), signal: AbortSignal.timeout(timeoutMs) })
     } catch (error) {
-      throw new PolishError(error.message.startsWith('OpenAI') ? error.message : 'OpenAI did not answer the cleanup request.')
+      const out = new PolishError(error.message.startsWith('OpenAI') ? error.message : 'OpenAI did not answer the cleanup request.')
+      if (error?.healthMiss) out.healthMiss = true
+      if (error?.status) out.status = error.status
+      throw out
     }
   } }
 }

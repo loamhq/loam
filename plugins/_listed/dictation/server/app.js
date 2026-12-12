@@ -1,13 +1,15 @@
 // Dictation's routes, served by its own server at `/x/dictation/` (Loam's
 // plugin gateway takes the prefix off, so these paths start at `/`):
 //
-//   POST /transcribe   a take in, the words out: a multipart form (`audio`,
-//                      `terms` as a JSON list, `style` — or legacy `polish` —
-//                      and optional `language`), or the audio bytes alone with
-//                      the terms in `x-vocabulary`
-//   GET  /terms        the vault's dictation terms note, read fresh; 404 none
-//   GET  /status       the active speech provider (`google`, `openai`, `browser`)
-//   GET  /up           liveness probe
+//   POST /transcribe         a take in, the words out: a multipart form (`audio`,
+//                            `terms` as a JSON list, `style` — or legacy `polish` —
+//                            and optional `language`), or the audio bytes alone with
+//                            the terms in `x-vocabulary`
+//   GET  /terms              the vault's dictation terms note, read fresh; 404 none
+//   GET  /status             the active speech provider (`google`, `openai`, `browser`)
+//                            and slow-key notice state (`slowKey`)
+//   POST /slow-key/dismiss   dismiss the slow-key notice for the active key
+//   GET  /up                 liveness probe
 
 import http from 'node:http'
 import { sendJson, readRaw } from './http.js'
@@ -57,7 +59,14 @@ export function createDictationServer({ config, transcriber, log = { info() {}, 
   async function route(req, res) {
     const url = new URL(req.url, 'http://plugin.invalid')
     const rest = url.pathname.replace(/\/+$/, '') || '/'
-    if (rest === '/status' && req.method === 'GET') return sendJson(res, 200, { provider: await transcriber.provider() })
+    if (rest === '/status' && req.method === 'GET') {
+      const answer = transcriber.status ? await transcriber.status() : { provider: await transcriber.provider() }
+      return sendJson(res, 200, answer)
+    }
+    if (rest === '/slow-key/dismiss' && req.method === 'POST') {
+      const answer = transcriber.dismissSlowKey ? await transcriber.dismissSlowKey() : { ok: true, dismissed: false }
+      return sendJson(res, 200, answer)
+    }
     if (rest === '/up' && req.method === 'GET') return sendJson(res, 200, { ok: true })
     if (rest === '/transcribe' && req.method === 'POST') return await transcribe(req, res)
     if (rest === '/terms' && req.method === 'GET') {

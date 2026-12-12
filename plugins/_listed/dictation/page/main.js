@@ -1,17 +1,22 @@
 import { speechGuide } from './guide.js'
 import { mount } from './engine.js'
 import * as helpers from './dictate.js'
-import { createPreferences } from './settings.js'
+import { createPreferences, dictationStyle } from './settings.js'
+
+const PROVIDER_LABELS = Object.freeze({ google: 'Google', openai: 'OpenAI' })
+
 export function activate(loam) {
   loam.ui.styles.add('page/style.css')
   const store = createPreferences(loam.settings)
   const guide = speechGuide(loam, 'dictation', 'Get better transcripts with a free Gemini key')
   const suggestionKey = 'gemini-suggestion', settingsPath = '/plugins/dictation/settings'
-  let provider = null, revision = 0, suggestion = null
+  let provider = null, revision = 0, suggestion = null, slowNotice = null
+  let dismissSlowPending = false, dismissingSlow = null
   const dismissedKey = 'gemini-suggestion-dismissed'
   let dismissed = loam.settings.get(dismissedKey, false), saving = null, pending = null, settingsRead = 0
   const api = async (...args) => loam.ui.host.api(...args)
   const redraw = () => loam.ui.host.schedule()
+  const request = (...args) => (loam.ui.host.fetch ?? fetch)(...args)
   function updateSuggestion() {
     const ticket = ++settingsRead
     return api('GET', settingsPath).then(result => {
@@ -47,17 +52,50 @@ export function activate(loam) {
       redraw()
     })
   }
+  function closeSlowNotice() {
+    if (!slowNotice) return
+    slowNotice = null
+    redraw()
+  }
+  function persistSlowDismissal() {
+    if (dismissingSlow) return dismissingSlow
+    dismissSlowPending = true
+    dismissingSlow = request('/x/dictation/slow-key/dismiss', { method: 'POST' })
+      .then(response => { if (response.ok) dismissSlowPending = false })
+      .catch(() => {})
+      .finally(() => { dismissingSlow = null })
+    return dismissingSlow
+  }
+  function dismissSlowKey() {
+    closeSlowNotice()
+    return persistSlowDismissal()
+  }
+  function reportSlowKey(entry, target, next) {
+    if (next && PROVIDER_LABELS[next.provider]) {
+      slowNotice = { provider: next.provider, entry, target }
+      redraw()
+    } else if (slowNotice) {
+      closeSlowNotice()
+    }
+  }
   async function refresh() {
     const id = ++revision
     try {
-      const response = await (loam.ui.host.fetch ?? fetch)('/x/dictation/status')
+      const response = await request('/x/dictation/status')
       if (!response.ok) return
       const status = await response.json()
-      if (id === revision && status.provider && provider !== status.provider) {
+      if (id !== revision) return
+      let changed = false
+      if (status.provider && provider !== status.provider) {
         provider = status.provider
         if (provider !== 'browser') { pending = null; closeSuggestion() }
-        redraw()
+        changed = true
       }
+      if (slowNotice && (!status.slowKey || status.slowKey.provider !== slowNotice.provider)) {
+        slowNotice = null
+        changed = true
+      }
+      if (changed) redraw()
     } catch { /* Keep the last known selection through a connection failure. */ }
   }
   refresh()
@@ -66,6 +104,7 @@ export function activate(loam) {
   loam.events.on('page.visible', () => {
     if (loam.settings.get(dismissedKey, false) && !loam.settings.get('gemini-dismissal-saved', false)) saveSuggestion()
     else updateSuggestion()
+    if (dismissSlowPending) persistSlowDismissal()
   })
   loam.events.on('plugin.secrets.changed', ({ id }) => { if (id === 'dictation') refresh() })
   const owners = loam.ui.host.panelHosts?.() ?? [loam.ui.host]
@@ -74,12 +113,14 @@ export function activate(loam) {
       mics: { loaded: false, list: [], named: false, error: '' },
       termsNote: { loaded: false, found: false, path: null, vaultPath: null, terms: [], readAt: null, error: '' } }
     Object.defineProperty(local, 'dictation', { get: () => store.dictation, set: value => { store.dictation = value } })
+    const panel = owner.panelId ?? 'main'
     const context = loam.ui.extension({ host: owner, state: local, store, helpers: { ...helpers, provider: () => provider, guide,
-      browserTakeLanded: target => showSuggestion(owner.panelId ?? 'main', target),
+      browserTakeLanded: target => showSuggestion(panel, target),
+      slowKeyReported: (next, target) => reportSlowKey(panel, target, next),
       captureStarted: () => loam.events.emit('audio.capture', {}),
     } })
     const host = context.host, service = context.attach(mount(host, loam.ui))
-    return [owner.panelId ?? 'main', { local, host, service }]
+    return [panel, { local, host, service }]
   }))
   const at = context => mounts.get(context?.host?.panelId ?? context?.panel ?? 'main')
   loam.places.composer.tool.add({ id: 'dictation.state', slot: 'state', render: context => {
@@ -108,14 +149,74 @@ export function activate(loam) {
           saveSuggestion()
         } }, icon.close(14)))
   }
+  function slowFor(context) {
+    if (!slowNotice) return null
+    const panel = context?.host?.panelId ?? context?.panel ?? 'main'
+    if (slowNotice.entry !== panel || slowNotice.target !== context.target) return null
+    const entry = mounts.get(panel)
+    if (!entry) return null
+    const { local, host, service } = entry
+    if (service.dictationMode() !== 'record') return null
+    const style = dictationStyle(local.dictation?.style)
+    if (style !== 'clean' && style !== 'rewrite') return null
+    const activeProvider = slowNotice.provider
+    const providerName = PROVIDER_LABELS[activeProvider]
+    if (!providerName) return null
+    const canLive = service.canLive()
+    const { h, icon } = loam.ui
+    return h('aside', { key: 'dictation-slow', class: 'dictation-slow', role: 'status', 'aria-label': 'Dictation cleanup is slow' },
+      h('div', { class: 'dictation-slow-head' },
+        h('p', { class: 'dictation-slow-copy' },
+          h('strong', { text: 'Dictation is slow to clean up your words.' }),
+          ` Your ${providerName} key is taking a long time to answer, which can come from the plan it’s on.`,
+        ),
+        h('button', {
+          class: 'iconbtn ghost dictation-slow-close',
+          type: 'button',
+          'aria-label': 'Close',
+          title: 'Close',
+          onclick: dismissSlowKey,
+        }, icon.close(14)),
+      ),
+      h('div', { class: 'dictation-slow-actions' },
+        h('button', {
+          class: 'quietlink dictation-slow-action',
+          type: 'button',
+          text: 'Keep going as is',
+          onclick: dismissSlowKey,
+        }),
+        h('button', {
+          class: 'quietlink dictation-slow-action',
+          type: 'button',
+          text: 'Use a different key',
+          onclick: () => host.goSettings?.('api-key', activeProvider),
+        }),
+        canLive
+          ? h('button', {
+              class: 'quietlink dictation-slow-action',
+              type: 'button',
+              text: 'Switch to Live',
+              onclick: () => {
+                service.setDictation({ mode: 'browser' })
+                dismissSlowKey()
+              },
+            })
+          : null,
+      ),
+      canLive
+        ? h('p', { class: 'dictation-slow-note', text: 'Live shows words as you talk and is less accurate.' })
+        : null,
+    )
+  }
   loam.places.composer.tool.add({ id: 'dictation.suggestion', slot: 'advice', render: suggestionFor })
+  loam.places.composer.tool.add({ id: 'dictation.slow', slot: 'advice', render: slowFor })
   loam.places.composer.tool.add({ id: 'dictation.notice', slot: 'notice', render: context => {
     const entry = at(context)
     if (!entry) return null
     const { local, host, service } = entry
     if (context.target !== 'file') return service.takeNoticeLine()
     const n = local.takeNotice
-    if (!n) return suggestionFor(context)
+    if (!n) return slowFor(context) ?? suggestionFor(context)
     return host.activeThread() ? null : loam.ui.h('div', { class: 'listnotice inline', role: 'status', title: n.detail ?? n.offer?.detail ?? null }, loam.ui.h('span', { text: n.offer ? `${n.text} · ` : n.text }), n.offer ? loam.ui.h('button', { class: 'noticerow-act', type: 'button', text: n.offer.label, onclick: service.actOnNotice }) : null)
   } })
   loam.places.settings.section.add({ id: 'dictation', group: 'plugin', worksWithoutKeys: true, title: 'Dictation preferences', render: () => mounts.get('main').service.settingsDictation({ back: false }) })
@@ -138,7 +239,7 @@ export function activate(loam) {
   loam.events.on('plugin.settings.opened', ({ id }) => { if (id === 'dictation') loadPreferences() })
   const sheet = loam.ui.host.state.sheet
   if (sheet?.kind === 'settings' && sheet.page === 'plugins' && sheet.provider === 'dictation') loadPreferences()
-  const cleanup = () => { revision++; settingsRead++; pending = null; closeSuggestion(); guide.close(); for (const { service, local } of mounts.values()) { service.discardTake(); service.stopLive(); service.dispose(); local.takeNotice = null } }
+  const cleanup = () => { revision++; settingsRead++; pending = null; closeSuggestion(); closeSlowNotice(); guide.close(); for (const { service, local } of mounts.values()) { service.discardTake(); service.stopLive(); service.dispose(); local.takeNotice = null } }
   loam.events.on('page.leaving', cleanup)
   return cleanup
 }
