@@ -1,5 +1,5 @@
 // Work-only models (lib/loam_work_scope.py) as one source in the pickers:
-// Hooshcode's OpenCode models and its Claude Code models listed together,
+// Houshcode's OpenCode models and its Claude Code models listed together,
 // each saving the runtime it really runs on; offered only in a work thread;
 // a thread's Work or personal mark; the agent's work model. Fixtures only.
 import test from 'node:test'
@@ -12,12 +12,12 @@ import { all, find, text } from './browser.js'
 const PROVIDERS = [
   { id: 'claude-code', name: 'Claude Code', connected: true, models: [
     { id: 'opus', name: 'Opus' },
-    { id: 'hooshcode/opus', name: 'Opus (Hooshcode)', source: 'Hooshcode (unofficial)', per_chat: true, work_only: true, agent_ok: false },
+    { id: 'hooshcode/opus', name: 'Opus (Houshcode)', source: 'Houshcode', per_chat: true, work_only: true, agent_ok: false },
   ] },
   { id: 'opencode', name: 'OpenCode', connected: true, models: [
     { id: 'fireworks-ai/kimi-k3', name: 'Kimi K3', source: 'Fireworks AI' },
-    { id: 'hooshcode/glm-5.3', name: 'Hooshcode · GLM-5.3', source: 'Hooshcode (unofficial)', unofficial: true, work_only: true, agent_ok: true },
-    { id: 'hooshcode-gpt/gpt-6-luna', name: 'Hooshcode · GPT-6-Luna', source: 'Hooshcode (unofficial)', unofficial: true, work_only: true, agent_ok: true },
+    { id: 'hooshcode/glm-5.3', name: 'Houshcode · GLM-5.3', source: 'Houshcode', unofficial: true, work_only: true, agent_ok: true },
+    { id: 'hooshcode-gpt/gpt-6-luna', name: 'Houshcode · GPT-6-Luna', source: 'Houshcode', unofficial: true, work_only: true, agent_ok: true },
   ] },
   { id: 'codex', name: 'Codex', connected: true, models: [{ id: 'gpt-x', name: 'GPT X' }] },
 ]
@@ -78,7 +78,7 @@ test('in a work thread the source is offered beside the providers, and a model s
   f.click(f.control('Provider for Sprout'))
   const source = f.row(WORK_SOURCE)
   assert.ok(source, 'the source is listed'); assert.equal(source.hasAttribute('disabled'), false)
-  assert.match(text(source), /Hooshcode \(unofficial\)/)
+  assert.match(text(source), /Houshcode/)
   f.click(source)
   assert.deepEqual(f.calls, [], 'choosing the source saves nothing yet')
   assert.deepEqual(f.rows().map((n) => n.getAttribute('data-value')), ['', 'hooshcode/opus', 'hooshcode/glm-5.3', 'hooshcode-gpt/gpt-6-luna'])
@@ -86,7 +86,7 @@ test('in a work thread the source is offered beside the providers, and a model s
   f.click(f.row('hooshcode/glm-5.3')); await f.threads.st.open.patchTail
   assert.deepEqual(f.calls.map((c) => c.body), [{ engine: { sprout: 'opencode' }, model: { sprout: 'hooshcode/glm-5.3' } }])
   f.threads.st.open.thread = structuredClone(f.record)
-  assert.match(text(f.control('Provider for Sprout')), /Hooshcode \(unofficial\)/)
+  assert.match(text(f.control('Provider for Sprout')), /Houshcode/)
   assert.match(text(f.control('Model for Sprout')), /GLM-5\.3/)
   f.click(f.control('Model for Sprout'))
   f.click(f.row('hooshcode/opus')); await f.threads.st.open.patchTail
@@ -98,7 +98,7 @@ test('outside a work thread the source is shown but cannot be chosen, and a save
   const refused = "This thread is not marked as work, so 'hooshcode/glm-5.3' is not used."
   const f = setup({ scope: null, members: [{ persona: 'sprout', engine: 'opencode', engine_override: 'opencode', model: 'hooshcode/glm-5.3', work_model: null, refused }] })
   // The saved pick is kept and shown where it belongs: nothing is migrated.
-  assert.match(text(f.control('Provider for Sprout')), /Hooshcode \(unofficial\)/)
+  assert.match(text(f.control('Provider for Sprout')), /Houshcode/)
   assert.match(text(f.view()), /is not marked as work/)
   f.click(f.control('Provider for Sprout'))
   const source = f.row(WORK_SOURCE)
@@ -110,10 +110,10 @@ test("a work thread's member with no model of its own shows its agent's work mod
   const ok = setup({ members: [{ persona: 'sprout', engine: 'claude-code', engine_override: null, model: null,
     work_model: { provider: 'opencode', model: 'hooshcode/glm-5.3', available: true, reason: null } }] })
   assert.match(text(ok.control('Model for Sprout')), /Agent’s work model · GLM-5\.3/)
-  assert.match(text(ok.control('Provider for Sprout')), /Hooshcode \(unofficial\)/)
+  assert.match(text(ok.control('Provider for Sprout')), /Houshcode/)
   ok.threads.pause()
   const stale = setup({ members: [{ persona: 'sprout', engine: 'claude-code', engine_override: null, model: null,
-    work_model: { provider: 'opencode', model: 'hooshcode/glm-old', available: false, reason: 'Hooshcode (unofficial) does not list hooshcode/glm-old right now' } }] })
+    work_model: { provider: 'opencode', model: 'hooshcode/glm-old', available: false, reason: 'Houshcode does not list hooshcode/glm-old right now' } }] })
   assert.match(text(stale.control('Model for Sprout')), /work model unavailable/)
   assert.match(text(stale.control('Provider for Sprout')), /Claude Code/)
   assert.match(text(stale.view()), /does not list hooshcode\/glm-old/)

@@ -48,7 +48,7 @@ Settings › Connections › API keys — standard `fw_...` or Fire Pass `fpk_..
 keys — and also shareable with plugins that declare `fireworks`) or an
 **OpenCode Go** API key (entered on Welcome or the OpenCode page), or both at
 once, reading its live models from the connected source(s) and showing thinking
-levels only for models that support them. **Hooshcode** (claude.flearning.ir)
+levels only for models that support them. **Houshcode** (claude.flearning.ir)
 is a third, *unofficial* OpenCode source: a third-party reseller, not Anthropic
 or OpenAI. Save its tokens as custom API keys `hooshcode-open` (field
 `HOOSHCODE_OPEN_TOKEN`, GLM models over its Anthropic-compatible API) and
@@ -57,9 +57,9 @@ API, Codex catalog with `client_version`); each connects its own model source on
 the OpenCode page. Claude Code's models can come from a second source as
 well, when the install sets `bin.claude_alt` to a launcher for one
 (docs/config.md). **Every unofficial source is work-only** (lib/loam_work_scope.py,
-2026-12-12: on this install Hooshcode's tokens are the owner's employer's, for
+2026-12-12: on this install Houshcode's tokens are the owner's employer's, for
 work alone). In a thread's Providers & models (and Thread details) its models
-are one source, **Hooshcode (unofficial)**, listed beside the providers whatever
+are one source, **Houshcode**, listed beside the providers whatever
 they run on: each says “Runs on OpenCode” or “Runs on Claude Code · this chat
 only”, and choosing one saves that runtime and that model id, so a pick, its
 id and its transcripts are what they always were. A work-only model runs only
@@ -83,7 +83,7 @@ before anything starts, and nothing is migrated. An agent's **In work threads**
 model (Settings › Agents › the agent › Settings, `agent.work_model`) is what a
 member the thread sets no model for runs on in a work thread; when its source
 stops listing it the agent's default runs and the pickers say why. Only
-Hooshcode's OpenCode models can be an agent's work model: its Claude models
+Houshcode's OpenCode models can be an agent's work model: its Claude models
 reach the gateway only through a launcher that rewrites the client's request
 metadata, so they stay a chat's own pick and nothing chooses them for you. An
 engineer job is work only when the thread in its brief is marked work by its own

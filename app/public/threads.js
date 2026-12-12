@@ -2597,7 +2597,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const auto = o.thread.scope_by === 'auto' || !o.thread.scope
     const other = scope === 'work' ? 'personal' : 'work'
     const label = `${scope === 'work' ? 'Work' : 'Personal'}${auto ? ' · auto' : ''}`
-    const tip = `${scope === 'work' ? 'Work' : 'Personal'}${auto ? ', chosen automatically from what was said' : ', set by you'}. ${scope === 'work' ? 'Work-only models (Hooshcode) may answer here.' : 'Work-only models are not used here.'} Tap to mark it ${other}.`
+    const tip = `${scope === 'work' ? 'Work' : 'Personal'}${auto ? ', chosen automatically from what was said' : ', set by you'}. ${scope === 'work' ? 'Work-only models (Houshcode) may answer here.' : 'Work-only models are not used here.'} Tap to mark it ${other}.`
     return button(label, () => setScope(other), { class: `tt-scope-head ${scope}`, title: tip, 'aria-label': `${label}. Tap to mark this thread ${other}`, disabled: o.patching })
   }
   function scopeSection(busy) {
@@ -2607,8 +2607,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const chip = (value, label) => button(label, () => choose(value), { class: `chip tt-scope-chip${scope === value && (value === null || o.thread.scope_by !== 'auto') ? ' on' : ''}`, 'aria-pressed': String(scope === value && (value === null || o.thread.scope_by !== 'auto')), disabled: busy })
     const how = o.thread.scope_by === 'auto' ? 'Chosen automatically from what you say; ' : ''
     const about = how + (scope === 'work'
-      ? (o.thread.work ? 'Work-only models (Hooshcode) may answer here. A member with no model of its own uses its agent’s work model.' : 'Marked work, but branched from a thread that is not: work-only models are not used here.')
-      : 'Work-only models (Hooshcode) are not used here.')
+      ? (o.thread.work ? 'Work-only models (Houshcode) may answer here. A member with no model of its own uses its agent’s work model.' : 'Marked work, but branched from a thread that is not: work-only models are not used here.')
+      : 'Work-only models (Houshcode) are not used here.')
     return h('section', { class: 'tt-details-section tt-scope', id: elementId('tt-scope') }, h('h3', { text: 'Work or personal' }),
       h('div', { class: 'tt-default-choices', role: 'group', 'aria-label': 'Work or personal' }, chip(null, 'Automatic'), chip('personal', 'Personal'), chip('work', 'Work')),
       o.scopeConfirm ? h('div', { class: 'tt-scope-confirm', role: 'group', 'aria-label': 'Confirm marking this thread as work' },

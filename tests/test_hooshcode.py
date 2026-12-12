@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Offline tests for Hooshcode, the unofficial third-party model source.
+"""Offline tests for Houshcode, the unofficial third-party model source.
 
-Hooshcode models reach OpenCode as custom providers. They must read as
-Hooshcode and unofficial everywhere, never become the automatic choice or the
+Houshcode models reach OpenCode as custom providers. They must read as
+Houshcode and unofficial everywhere, never become the automatic choice or the
 default model, and never put a token into the OpenCode config.
 """
 
@@ -92,13 +92,13 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 os.environ["LOAM_HOOSHCODE_URL"] = f"http://127.0.0.1:{srv.server_port}"
 
 # Save the two tokens as custom API keys the way Settings does.
-for pid, name, field, val in (("hooshcode-open", "Hooshcode open models (not official)", "HOOSHCODE_OPEN_TOKEN", OPEN),
-                              ("hooshcode-codex", "Hooshcode Codex/GPT (not official)", "HOOSHCODE_CODEX_TOKEN", CODEX)):
+for pid, name, field, val in (("hooshcode-open", "Houshcode open models (not official)", "HOOSHCODE_OPEN_TOKEN", OPEN),
+                              ("hooshcode-codex", "Houshcode Codex/GPT (not official)", "HOOSHCODE_CODEX_TOKEN", CODEX)):
     keys.set_custom(pid, {"values": {field: val}}, label=name, field=field)
 
 oc.invalidate_cache()
 st = oc.login_state(fresh=True)
-check("both Hooshcode backends connect from their saved tokens",
+check("both Houshcode backends connect from their saved tokens",
       {b["id"]: b["connected"] for b in st["backends"] if b.get("unofficial")},
       {"hooshcode": True, "hooshcode-gpt": True})
 ids = sorted(m["id"] for m in st["models"])
@@ -106,18 +106,18 @@ check("GLM models come from the live /v1/models list",
       [i for i in ids if i.startswith("hooshcode/")], ["hooshcode/glm-5.3-flash", "hooshcode/glm-5.4"])
 check("GPT models: listed chat models only (no hidden, no image)",
       [i for i in ids if i.startswith("hooshcode-gpt/")], ["hooshcode-gpt/gpt-6.2-sol"])
-check("every model is named Hooshcode and grouped as unofficial",
-      all(m["name"].startswith("Hooshcode · ") and m["source"] == oc.HOOSHCODE_SOURCE and m["unofficial"]
+check("every model is named Houshcode and grouped as unofficial",
+      all(m["name"].startswith("Houshcode · ") and m["source"] == oc.HOOSHCODE_SOURCE and m["unofficial"]
           for m in st["models"]), True)
 check("GPT model carries its efforts and context window",
       next((m["efforts"], m["context_window"]) for m in st["models"] if m["raw_id"] == "gpt-6.2-sol"),
       (["low", "high"], 500000))
 
 check("connected for picking, but not for automatic routing", (st["connected"], st["auto_connected"]), (True, False))
-check("Hooshcode is never the default model", (st["default_model"], oc.default_model()), (None, None))
-check("automatic provider choice ignores a Hooshcode-only OpenCode", pdef.available("opencode")[0], False)
-check("a Hooshcode model id is accepted when picked", oc.model_ok("hooshcode/glm-5.4"), True)
-check("no Hooshcode model beats an official one as default",
+check("Houshcode is never the default model", (st["default_model"], oc.default_model()), (None, None))
+check("automatic provider choice ignores a Houshcode-only OpenCode", pdef.available("opencode")[0], False)
+check("a Houshcode model id is accepted when picked", oc.model_ok("hooshcode/glm-5.4"), True)
+check("no Houshcode model beats an official one as default",
       oc.choose_default_model(st["models"]), None)
 
 overlay = oc._runtime_config_overlay()
@@ -135,8 +135,8 @@ check("tokens reach the child only as environment",
       (e.get("HOOSHCODE_OPEN_TOKEN"), e.get("HOOSHCODE_CODEX_TOKEN")), (OPEN, CODEX))
 check("state shown to the app never contains a token", OPEN in json.dumps(st) or CODEX in json.dumps(st), False)
 
-check("errors on a Hooshcode model point at Hooshcode, not Fireworks/Go",
-      "Hooshcode" in job._backend_guidance("hooshcode/glm-5.4") and "Fireworks" not in job._backend_guidance("hooshcode/glm-5.4"), True)
+check("errors on a Houshcode model point at Houshcode, not Fireworks/Go",
+      "Houshcode" in job._backend_guidance("hooshcode/glm-5.4") and "Fireworks" not in job._backend_guidance("hooshcode/glm-5.4"), True)
 
 # A refused token reads as not connected.
 keys.forget_shared("hooshcode-open")

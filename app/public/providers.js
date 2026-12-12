@@ -239,7 +239,7 @@ export function modelsOf(provider) {
 // ------------------------------------------- work-only models, one source
 //
 // A work-only source's models (lib/loam_work_scope.py: today every
-// unofficial one, Hooshcode) run on two runtimes: its open and GPT models
+// unofficial one, Houshcode) run on two runtimes: its open and GPT models
 // through OpenCode, its Claude models through a second Claude Code login.
 // The pickers show them as one source of their own, `WORK_SOURCE`, beside
 // the providers, each model saying which runtime it runs on; choosing one
@@ -247,7 +247,7 @@ export function modelsOf(provider) {
 // model id and its transcripts are what they were. Its runtimes' own lists
 // leave them out.
 export const WORK_SOURCE = 'hooshcode'
-export const WORK_SOURCE_NAME = 'Hooshcode (unofficial)'
+export const WORK_SOURCE_NAME = 'Houshcode'
 const RUNS_ON = { opencode: 'Runs on OpenCode', 'claude-code': 'Runs on Claude Code · this chat only' }
 
 export function workModelsOf(providers = []) {
@@ -257,7 +257,7 @@ export function workModelsOf(providers = []) {
     for (const m of choicesOf(row.models)) {
       if (!m.work_only) continue
       out.push({ ...m, runtime: row.id, via: RUNS_ON[row.id],
-        name: String(m.name).replace(/^Hooshcode · /, '').replace(/ \(Hooshcode\)$/, '') })
+        name: String(m.name).replace(/^Hou?shcode · /, '').replace(/ \(Hou?shcode\)$/, '') })
     }
   }
   return out
@@ -266,7 +266,7 @@ export function workModelsOf(providers = []) {
 export function workSourceOf(providers = []) {
   const models = workModelsOf(providers)
   return { id: WORK_SOURCE, name: WORK_SOURCE_NAME, connected: models.length > 0, models,
-    reason: models.length ? null : 'No Hooshcode model is listed right now' }
+    reason: models.length ? null : 'No Houshcode model is listed right now' }
 }
 
 // Whether `model` on `engine` is a work-only pick, by the catalog or, for a

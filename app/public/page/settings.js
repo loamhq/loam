@@ -769,9 +769,9 @@ function backendCards(providerId, backends) {
       return h('div', { class: `card backend-card${b.connected ? ' is-connected' : ''}`, key: b.id, 'data-backend': b.id },
         h('div', { class: 'backend-head' },
           h('div', { class: 'backend-who' },
-            h('div', { class: 'backend-name', text: b.name }),
+            h('div', { class: 'backend-name' }, b.unofficial ? providerMark('houshcode', 16) : null, b.unofficial ? ' ' : null, b.name),
             b.description ? h('div', { class: 'note', text: b.description }) : null),
-          h('span', { class: `keys-badge backend-badge${b.connected ? '' : ' none'}`, text: b.unofficial ? `${badgeText} · unofficial` : badgeText })),
+          h('span', { class: `keys-badge backend-badge${b.connected ? '' : ' none'}`, text: badgeText })),
         shared ? [
           b.connected
             ? h('p', { class: 'note backend-meta', text: meta ? `Uses your saved ${keyName} · ${meta}` : `Uses your saved ${keyName}.` })
@@ -779,7 +779,7 @@ function backendCards(providerId, backends) {
           h('div', { class: 'keys-actions' },
             h('button', {
               class: `pillbtn ${b.connected ? 'secondary' : 'primary'}`, type: 'button',
-              text: b.connected || b.shown ? `Manage ${b.unofficial ? 'Hooshcode' : 'Fireworks'} key` : `Add ${b.unofficial ? 'Hooshcode' : 'Fireworks'} key`,
+              text: b.connected || b.shown ? `Manage ${b.unofficial ? 'Houshcode' : 'Fireworks'} key` : `Add ${b.unofficial ? 'Houshcode' : 'Fireworks'} key`,
               onclick: () => goSettings('api-key', b.key_provider || 'fireworks'),
             })),
         ] : [

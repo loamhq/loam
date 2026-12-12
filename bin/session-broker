@@ -5896,7 +5896,7 @@ class Server:
         state = opencode.login_state()
         usage = opencode.row_usage()
         connected, reason = provider_defaults.available("opencode", state)
-        # The row says what can be picked: a connected Hooshcode source counts
+        # The row says what can be picked: a connected Houshcode source counts
         # here even though it never counts for the automatic order, which
         # provider_defaults.available (above, and everywhere else) decides.
         if state.get("connected"):

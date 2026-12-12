@@ -322,7 +322,7 @@ export function mountProfile(host, { controller = host.profiles, activity = host
     const applies = kind === 'agent' ? 'The default for new threads, wakes and scheduled runs. Any thread can still choose its own.'
       : kind === 'engineer' ? 'Applies to the next job. Running jobs keep their settings.' : 'Applies to the next run.'
     // In threads marked work (lib/loam_work_scope.py): the agent's work
-    // model, one an agent may run on (Hooshcode's OpenCode models; its
+    // model, one an agent may run on (Houshcode's OpenCode models; its
     // Claude models are a chat's own pick only). Never a default elsewhere.
     const workRow = () => {
       const workModels = workModelsOf(host.state.providers).filter((m) => m.agent_ok)

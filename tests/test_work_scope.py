@@ -36,15 +36,15 @@ def check(label, got, want):
           + ("" if ok else f" got={got!r} want={want!r}"))
 
 
-# The OpenCode catalog as Loam keeps it, with two Hooshcode backends and an
+# The OpenCode catalog as Loam keeps it, with two Houshcode backends and an
 # official one. `hooshcode/glm-old` is a stale id: picked once, listed no more.
 CATALOG = {"connected": True, "auto_connected": True, "reason": None,
-           "models": [{"id": "hooshcode/glm-5.3", "name": "Hooshcode · GLM-5.3"},
-                      {"id": "hooshcode-gpt/gpt-6-luna", "name": "Hooshcode · GPT-6-Luna"},
+           "models": [{"id": "hooshcode/glm-5.3", "name": "Houshcode · GLM-5.3"},
+                      {"id": "hooshcode-gpt/gpt-6-luna", "name": "Houshcode · GPT-6-Luna"},
                       {"id": "fireworks-ai/kimi-k3", "name": "Kimi K3"}]}
 # The second Claude Code source, as its launcher would say it is ready.
 ALT = {"configured": True, "ready": True, "reason": None,
-       "source": "Hooshcode (unofficial)", "prefix": "hooshcode",
+       "source": "Houshcode", "prefix": "hooshcode",
        "config_dir": "/nonexistent", "launcher": "/nonexistent/claude",
        "binary": None, "version": None,
        "models": [{"id": "opus", "name": "Opus"}]}
@@ -71,16 +71,16 @@ def load(name, path):
 
 
 def part_sources():
-    check("A Hooshcode's open models on OpenCode are work-only",
-          ws.work_only("opencode", "hooshcode/glm-5.3"), "Hooshcode (unofficial)")
+    check("A Houshcode's open models on OpenCode are work-only",
+          ws.work_only("opencode", "hooshcode/glm-5.3"), "Houshcode")
     check("A ...and its GPT models", ws.work_only("opencode", "hooshcode-gpt/gpt-6-luna"),
-          "Hooshcode (unofficial)")
+          "Houshcode")
     check("A ...a stale id of theirs still is, by how it is written",
-          ws.work_only("opencode", "hooshcode/glm-old"), "Hooshcode (unofficial)")
+          ws.work_only("opencode", "hooshcode/glm-old"), "Houshcode")
     check("A an official OpenCode backend is not",
           ws.work_only("opencode", "fireworks-ai/kimi-k3"), None)
     check("A the second Claude Code source's id is work-only",
-          ws.work_only("claude-code", "hooshcode/opus"), "Hooshcode (unofficial)")
+          ws.work_only("claude-code", "hooshcode/opus"), "Houshcode")
     check("A ...while an official alias is not, and costs no launcher question",
           ws.work_only("claude-code", "opus"), None)
     check("A an id on another runtime is that runtime's own",
@@ -238,7 +238,7 @@ def part_defaults():
         except loam_profile.ProfileError as exc:
             outcomes.append(exc.status)
     # `hooshcode/opus` as a work model is read as an OpenCode id under
-    # Hooshcode's prefix, which OpenCode does not list: the Claude alias has
+    # Houshcode's prefix, which OpenCode does not list: the Claude alias has
     # no way in.
     check("E ...a Claude alias, an official model and a stale one are refused",
           outcomes, [409, 400, 409])

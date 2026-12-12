@@ -1,10 +1,10 @@
 """Work-only model sources and the work scope that lets them run.
 
 Some model sources on a box are paid for by someone other than the owner:
-on the install this was written for, every Hooshcode token belongs to the
+on the install this was written for, every Houshcode token belongs to the
 owner's employer, for the owner's work and nothing else (decided by the
 owner, 2026-12-12). Loam calls such a source *work-only*: today that is
-every unofficial source, the Hooshcode backends OpenCode runs
+every unofficial source, the Houshcode backends OpenCode runs
 (``lib/loam_opencode.py`` ``BACKENDS`` with ``unofficial``) and the second
 source for Claude Code's models (``lib/loam_claude_alt.py``).
 
@@ -30,7 +30,7 @@ agent can run on and its source lists it now; else on the agent's usual
 default, with the reason said.
 
 An agent can run on a work-only source only through a supported transport.
-OpenCode's Hooshcode backends are ordinary API providers. The second
+OpenCode's Houshcode backends are ordinary API providers. The second
 Claude Code source is not: its launcher rewrites the client's own request
 metadata to get past the gateway's refusal of non-interactive runs, so it
 stays what it was, a chat's own pick in a thread's model menu, and is never

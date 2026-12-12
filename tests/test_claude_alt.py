@@ -257,7 +257,7 @@ for path in (OFFICIAL_BIN, LAUNCHER, OTHER):
     "ready": True, "source": "Acme", "prefix": "acme", "config_dir": str(SECOND),
     "models": [{"id": "one", "name": "One"}]}}))
 
-READY = {"ready": True, "reason": None, "source": "Hooshcode (unofficial)",
+READY = {"ready": True, "reason": None, "source": "Houshcode",
          "prefix": "hooshcode", "unofficial": True, "config_dir": str(SECOND),
          "binary": str(TMP / "alt-cli"),  # not on disk: the launcher itself is what starts
          "version": "9.9.9",
@@ -265,15 +265,15 @@ READY = {"ready": True, "reason": None, "source": "Hooshcode (unofficial)",
 # As the launcher answers when it is not ready: the same account of itself
 # (the real launcher prints its folder on every answer), nothing served.
 NOT_READY = {"ready": False,
-             "reason": "Hooshcode's bundle is not installed under /home/loam/.hooshcode "
+             "reason": "Houshcode's bundle is not installed under /home/loam/.hooshcode "
                        "(iclaude update installs it).", "models": [],
-             "source": "Hooshcode (unofficial)", "prefix": "hooshcode", "unofficial": True,
+             "source": "Houshcode", "prefix": "hooshcode", "unofficial": True,
              "config_dir": str(SECOND), "binary": None, "version": None}
 UNCONFIGURED = {"configured": False, "ready": False, "reason": None,
-                "source": "Hooshcode (unofficial)", "prefix": "hooshcode",
+                "source": "Houshcode", "prefix": "hooshcode",
                 "config_dir": None, "launcher": None, "binary": None,
                 "version": None, "models": []}
-OF_THE_SOURCE = ("model 'hooshcode/opus' is Hooshcode (unofficial)'s, and a second "
+OF_THE_SOURCE = ("model 'hooshcode/opus' is Houshcode's, and a second "
                  "source is chosen for one chat at a time, in that chat's own model "
                  "menu: it is never an agent's default, an engineer's model or tier, "
                  "or the reviewer's.")
@@ -281,7 +281,7 @@ NO_SOURCE = ("'hooshcode/opus' names a model of a second source this box does no
              "have. Pick another in this chat's model menu.")
 
 
-def entry(alias, name, source="Hooshcode (unofficial)", prefix="hooshcode"):
+def entry(alias, name, source="Houshcode", prefix="hooshcode"):
     """One model as the providers row lists it for the second source."""
     tag = source.partition(" (")[0]
     return {"id": f"{prefix}/{alias}", "name": f"{name} ({tag})", "source": source,
@@ -460,7 +460,7 @@ def part_module():
         asked = len(probes())
         check("A ...a question writes nothing where the source keeps its files",
               sorted(os.listdir(SECOND)), [])
-        listed = ["hooshcode/opus", "hooshcode/sonnet", "opus", "Hooshcode/opus",
+        listed = ["hooshcode/opus", "hooshcode/sonnet", "opus", "Houshcode/opus",
                   "hooshcode/opus ", " hooshcode/opus", "hooshcode/gpt", "other/opus",
                   "hooshcode/op", None, 5]
         check("A an id is served as it is written, under its prefix and nothing else",
@@ -470,10 +470,10 @@ def part_module():
               len(probes()) - asked, 0)
         check("A the source is named for its own ids only",
               [claude_alt.source_of(m) for m in ("hooshcode/opus", "other/opus", "opus")],
-              ["Hooshcode (unofficial)", None, None])
+              ["Houshcode", None, None])
         check("A an id its list lacks is refused, and the list is named",
               claude_alt.refusal("hooshcode/gpt"),
-              "'hooshcode/gpt' is not a model Hooshcode (unofficial) offers right now: "
+              "'hooshcode/gpt' is not a model Houshcode offers right now: "
               "its list is hooshcode/opus, hooshcode/sonnet")
         check("A ...the same words to a launch", claude_alt.unserved("hooshcode/gpt"),
               claude_alt.refusal("hooshcode/gpt"))
@@ -513,10 +513,10 @@ def part_module():
               [True, True, False, False, False])
         check("A ...and what it says of itself is kept: its name, its ids' prefix, its folder",
               (st["source"], st["prefix"], st["config_dir"], claude_alt.transcript_roots()),
-              ("Hooshcode (unofficial)", "hooshcode", str(SECOND), (SECOND / "projects",)))
+              ("Houshcode", "hooshcode", str(SECOND), (SECOND / "projects",)))
         check("A ...and a launch is refused in the launcher's own words",
               claude_alt.unserved("hooshcode/opus"),
-              "'hooshcode/opus' is not a model Hooshcode (unofficial) offers right now: "
+              "'hooshcode/opus' is not a model Houshcode offers right now: "
               + NOT_READY["reason"])
         check("A ...while the source is still named, a model it lacks is not had",
               "does not have" in claude_alt.unserved("other/opus"), True)
@@ -595,8 +595,8 @@ def part_module():
         check("A a launcher that names neither itself nor its ids' prefix gets both defaults",
               (claude_alt.status()["source"], claude_alt.status()["prefix"],
                [m["name"] for m in claude_alt.models()]),
-              ("Hooshcode (unofficial)", "hooshcode",
-               ["Opus (Hooshcode)", "Sonnet (Hooshcode)"]))
+              ("Houshcode", "hooshcode",
+               ["Opus (Houshcode)", "Sonnet (Houshcode)"]))
         launcher_says(READY)
         check("A the row's entries: the source's name on each, for one chat and never a default",
               claude_alt.models(), [entry("opus", "Opus"), entry("sonnet", "Sonnet")])
@@ -614,7 +614,7 @@ def part_module():
               [(str(OFFICIAL_BIN), m) for m in
                ("opus", "claude-opus-5-5", "other/opus", "hooshcode/gpt", None)])
         check("A an id splits only as <prefix>/<alias>, as written",
-              [claude_alt.split(m) for m in ("opus", "Hooshcode/opus", "hooshcode/", "/opus",
+              [claude_alt.split(m) for m in ("opus", "Houshcode/opus", "hooshcode/", "/opus",
                                              "a/b/c", "hooshcode/opus ", "", None, 7)],
               [None] * 9)
         check("A ...into the two parts a launch and a list are asked for",
@@ -645,7 +645,7 @@ def part_module():
           claude_alt.HELD.format(other=claude_alt.OFFICIAL))
     check("A ...nor one it holds by the official CLI",
           claude_alt.history_elsewhere(resuming("far"), False),
-          claude_alt.HELD.format(other="Hooshcode (unofficial)"))
+          claude_alt.HELD.format(other="Houshcode"))
     check("A ...while a chat each already holds, or nobody does, is left to the CLI",
           [claude_alt.history_elsewhere(a, alt) for a, alt in
            ((resuming("old"), False), (resuming("far"), True), (resuming("gone"), True),
@@ -654,7 +654,7 @@ def part_module():
     launcher_says(NOT_READY)
     check("A ...and while the second source serves nothing, its folder is still the other side",
           claude_alt.history_elsewhere(resuming("far"), False),
-          claude_alt.HELD.format(other="Hooshcode (unofficial)"))
+          claude_alt.HELD.format(other="Houshcode"))
     lc.CLAUDE_ALT_BIN = None
     claude_alt._forget()
     check("A ...while with the second source switched off there is no other side to look in",
@@ -838,11 +838,11 @@ async def part_session():
 
     check("C a start is refused before anything runs when the source lacks the model",
           await refused("hooshcode/gpt"),
-          (400, "'hooshcode/gpt' is not a model Hooshcode (unofficial) offers right now: "
+          (400, "'hooshcode/gpt' is not a model Houshcode offers right now: "
                 "its list is hooshcode/opus, hooshcode/sonnet"))
     launcher_says(NOT_READY)
     check("C ...when it serves nothing, in its own words", await refused("hooshcode/opus"),
-          (400, "'hooshcode/opus' is not a model Hooshcode (unofficial) offers right now: "
+          (400, "'hooshcode/opus' is not a model Houshcode offers right now: "
                 + NOT_READY["reason"]))
     lc.CLAUDE_ALT_BIN = None
     claude_alt._forget()
@@ -920,7 +920,7 @@ async def part_session():
     check("C ...and with the second source serving nothing, its fork is not had elsewhere",
           [fork("hooshcode/opus"), fork("opus")],
           ["refused: private claude-code turn is not had: 'hooshcode/opus' is not a model "
-           "Hooshcode (unofficial) offers right now: " + NOT_READY["reason"], cfg.CLAUDE])
+           "Houshcode offers right now: " + NOT_READY["reason"], cfg.CLAUDE])
     launcher_says(READY)
 
     event = {"type": "rate_limit_event",
@@ -952,7 +952,7 @@ async def part_broker():
           {"model": "hooshcode/opus"})
     out, error = await refused(broker_mod.choices, {"model": "hooshcode/gpt"}, per_chat=True)
     check("D ...when the source serves that model, else in its words",
-          (out, error), (None, (400, "'hooshcode/gpt' is not a model Hooshcode (unofficial) "
+          (out, error), (None, (400, "'hooshcode/gpt' is not a model Houshcode "
                                    "offers right now: its list is hooshcode/opus, hooshcode/sonnet")))
     with (patch.object(broker_mod.opencode, "model_ok", return_value=True),
           patch.object(broker_mod.codex, "model_ok", return_value=True)):
@@ -979,7 +979,7 @@ async def part_broker():
     launcher_says(NOT_READY)
     out, error = await refused(broker_mod.choices, {"model": "hooshcode/opus"}, per_chat=True)
     check("D while the source serves nothing, a pick of it is refused in the launcher's words",
-          (out, error), (None, (400, "'hooshcode/opus' is not a model Hooshcode (unofficial) "
+          (out, error), (None, (400, "'hooshcode/opus' is not a model Houshcode "
                                    "offers right now: " + NOT_READY["reason"])))
     check("D ...and the same while the source serves nothing", loam_profile.claude_model(
         {"provider": "claude-code", "model": "hooshcode/opus"}), loam_profile.WAKE_MODEL_DEFAULT)
@@ -1002,7 +1002,7 @@ async def part_broker():
           (["hooshcode/opus", "hooshcode/sonnet"], True, False))
     check("D ...each under the source's name",
           [alt["hooshcode/opus"][k] for k in ("name", "source", "unofficial")],
-          ["Opus (Hooshcode)", "Hooshcode (unofficial)", True])
+          ["Opus (Houshcode)", "Houshcode", True])
     check("D ...resolving by its own build, which here says nothing",
           [alt[m]["resolves_to"] for m in alt], [None, None])
     build = TMP / "alt-cli"
@@ -1192,7 +1192,7 @@ async def chat(server, host, remote):
     except BrokerError as exc:
         got = (exc.status, exc.message)
     check("E ...and the official CLI cannot resume what the second source holds", got,
-          (409, claude_alt.HELD.format(other="Hooshcode (unofficial)")))
+          (409, claude_alt.HELD.format(other="Houshcode")))
 
     # 3. Back to an official model: a new official session.
     status, _ = await pick("opus")
@@ -1245,7 +1245,7 @@ async def chat(server, host, remote):
                                 {"text": "and this?", "model": "hooshcode/gpt"})
     check("E a message's own model is refused when the source lacks it",
           (status, answer.get("error")),
-          (400, "'hooshcode/gpt' is not a model Hooshcode (unofficial) offers right now: "
+          (400, "'hooshcode/gpt' is not a model Houshcode offers right now: "
                 "its list is hooshcode/opus, hooshcode/sonnet"))
     check("E ...and nothing was started for it", len(starts()) - before, 0)
 
@@ -1254,7 +1254,7 @@ async def chat(server, host, remote):
     status, answer = await pick("hooshcode/opus")
     check("E while the source serves nothing its models cannot be picked",
           (status, answer.get("error")),
-          (400, "'hooshcode/opus' is not a model Hooshcode (unofficial) offers right now: "
+          (400, "'hooshcode/opus' is not a model Houshcode offers right now: "
                 + NOT_READY["reason"]))
     status, answer = await pick("opus")
     check("E ...while an official one still can", status, 200)
@@ -1293,7 +1293,7 @@ async def chat(server, host, remote):
     failed = [row for row in server.threads.marks_for(tid) if row["persona"] == "ada"]
     check("E ...the turn is refused in the launcher's words, and may be tried again",
           [(row.get("text"), row.get("retryable")) for row in failed],
-          [("Ada's turn failed: 'hooshcode/opus' is not a model Hooshcode (unofficial) "
+          [("Ada's turn failed: 'hooshcode/opus' is not a model Houshcode "
             "offers right now: " + NOT_READY["reason"], True)])
     check("E ...and the chat's process is left as it was: nothing started, no reply written",
           (host.sessions.get(s6_id) is s6, s6.state, s6.is_live(), current(),

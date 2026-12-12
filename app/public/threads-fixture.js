@@ -136,7 +136,7 @@ export function createThreadFixture({ modern = true } = {}) {
       // As the runtime says of each member (lib/loam_work_scope.py): why its
       // own work-only pick will not run here, and its agent's work model in a work thread.
       for (const m of r.thread.members) {
-        m.refused = !r.thread.work && /^hooshcode(-[a-z]+)?\//.test(m.model ?? '') ? `This thread is not marked as work, so '${m.model}' is not used: Hooshcode (unofficial) models are for work only. Mark the thread as work in its details, or pick another model for this member.` : null
+        m.refused = !r.thread.work && /^hooshcode(-[a-z]+)?\//.test(m.model ?? '') ? `This thread is not marked as work, so '${m.model}' is not used: Houshcode models are for work only. Mark the thread as work in its details, or pick another model for this member.` : null
         m.work_model = r.thread.work ? (workModels[m.persona] ?? null) : null
       }
       emit(id, { type: 'thread.changed', summary: copy(r.thread) })

@@ -13,16 +13,16 @@ const out = process.env.WORK_SOURCE_EVIDENCE
 if (!out) throw new Error('Set WORK_SOURCE_EVIDENCE')
 await mkdir(out, { recursive: true })
 
-const SOURCE = 'Hooshcode (unofficial)'
+const SOURCE = 'Houshcode'
 const app = await profileHost()
 const cc = app.f.providers.find((p) => p.id === 'claude-code')
 cc.models.push(
-  { id: 'hooshcode/opus', name: 'Opus (Hooshcode)', source: SOURCE, per_chat: true, work_only: true, agent_ok: false },
-  { id: 'hooshcode/sonnet', name: 'Sonnet (Hooshcode)', source: SOURCE, per_chat: true, work_only: true, agent_ok: false })
+  { id: 'hooshcode/opus', name: 'Opus (Houshcode)', source: SOURCE, per_chat: true, work_only: true, agent_ok: false },
+  { id: 'hooshcode/sonnet', name: 'Sonnet (Houshcode)', source: SOURCE, per_chat: true, work_only: true, agent_ok: false })
 app.f.providers.push({ id: 'opencode', name: 'OpenCode', connected: true, efforts: [], models: [
   { id: 'fireworks-ai/kimi-k3', name: 'Kimi K3', source: 'Fireworks AI' },
-  { id: 'hooshcode/glm-5.3', name: 'Hooshcode · GLM-5.3', source: SOURCE, work_only: true, agent_ok: true },
-  { id: 'hooshcode-gpt/gpt-6.2-sol', name: 'Hooshcode · GPT-6.2-Sol', source: SOURCE, work_only: true, agent_ok: true },
+  { id: 'hooshcode/glm-5.3', name: 'Houshcode · GLM-5.3', source: SOURCE, work_only: true, agent_ok: true },
+  { id: 'hooshcode-gpt/gpt-6.2-sol', name: 'Houshcode · GPT-6.2-Sol', source: SOURCE, work_only: true, agent_ok: true },
 ] })
 app.f.workModels.sprout = { provider: 'opencode', model: 'hooshcode/glm-5.3', available: true, reason: null }
 const profile = app.profiles.get('sprout')

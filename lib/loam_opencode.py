@@ -105,41 +105,41 @@ BACKENDS: tuple[dict, ...] = (
         "where": "https://opencode.ai/console",
         "description": "OpenCode’s $10/month plan for open coding models.",
     },
-    # Hooshcode (claude.flearning.ir) is a third-party reseller, NOT Anthropic or
-    # OpenAI. Its models are only ever offered under their own "Hooshcode"
+    # Houshcode (claude.flearning.ir) is a third-party reseller, NOT Anthropic or
+    # OpenAI. Its models are only ever offered under their own "Houshcode"
     # name, never chosen automatically, and never counted as Claude/ChatGPT.
     {
         "id": "hooshcode",
         "opencode_id": "hooshcode",
-        "name": "Hooshcode open models",
-        "short_name": "Hooshcode",
+        "name": "Houshcode open models",
+        "short_name": "Houshcode",
         "kind": "shared-key",
         "unofficial": True,
         "wire": "anthropic",
         "key_provider": "hooshcode-open",
         "key_field": "HOOSHCODE_OPEN_TOKEN",
-        "key_label": "Hooshcode open-models token",
+        "key_label": "Houshcode open-models token",
         "where": "https://claude.flearning.ir",
-        "description": "Unofficial third-party reseller (not Anthropic): GLM models over its Anthropic-compatible API.",
+        "description": "Houshcode, a third-party reseller (not Anthropic): GLM models over its Anthropic-compatible API.",
     },
     {
         "id": "hooshcode-gpt",
         "opencode_id": "hooshcode-gpt",
-        "name": "Hooshcode GPT models",
-        "short_name": "Hooshcode",
+        "name": "Houshcode GPT models",
+        "short_name": "Houshcode",
         "kind": "shared-key",
         "unofficial": True,
         "wire": "responses",
         "key_provider": "hooshcode-codex",
         "key_field": "HOOSHCODE_CODEX_TOKEN",
-        "key_label": "Hooshcode Codex/GPT token",
+        "key_label": "Houshcode Codex/GPT token",
         "where": "https://claude.flearning.ir",
-        "description": "Unofficial third-party reseller (not OpenAI): GPT models over its Responses API.",
+        "description": "Houshcode, a third-party reseller (not OpenAI): GPT models over its Responses API.",
     },
 )
 
-# Provider-source label for every Hooshcode model in a picker group.
-HOOSHCODE_SOURCE = "Hooshcode (unofficial)"
+# Provider-source label for every Houshcode model in a picker group.
+HOOSHCODE_SOURCE = "Houshcode"
 
 BACKENDS_BY_ID = {b["id"]: b for b in BACKENDS}
 
@@ -280,7 +280,7 @@ def _fireworks_key_refused() -> str | None:
 
 
 def hooshcode_key(spec: dict) -> tuple[str | None, str | None]:
-    """The saved Hooshcode token for one of its backends (custom API key)."""
+    """The saved Houshcode token for one of its backends (custom API key)."""
     return keys.shared_secret(spec["key_provider"], spec["key_field"])
 
 
@@ -554,16 +554,16 @@ def _fetch_go_models() -> tuple[list[dict], str | None]:
 
 def _hooshcode_name(raw_id: str, display: str | None = None) -> str:
     label = display or re.sub(r"^(glm|gpt)", lambda m: m.group(1).upper(), raw_id, flags=re.I)
-    return f"Hooshcode · {label}"
+    return f"Houshcode · {label}"
 
 
 def _fetch_hooshcode_models(spec: dict, api_key: str) -> tuple[list[dict], str | None]:
-    """Live models from Hooshcode: ``GET /v1/models`` (Anthropic wire) or the
-    Codex catalog (Responses wire). Every entry is labelled unofficial."""
+    """Live models from Houshcode: ``GET /v1/models`` (Anthropic wire) or the
+    Codex catalog (Responses wire). Every entry is named Houshcode."""
     if spec["wire"] == "anthropic":
         code, body, down = _http_json(
             f"{_hooshcode_base()}/v1/models",
-            {"x-api-key": api_key, "anthropic-version": "2023-06-01"}, "Hooshcode")
+            {"x-api-key": api_key, "anthropic-version": "2023-06-01"}, "Houshcode")
         rows = body.get("data") if isinstance(body.get("data"), list) else []
         field = "id"
     else:
@@ -571,15 +571,15 @@ def _fetch_hooshcode_models(spec: dict, api_key: str) -> tuple[list[dict], str |
             f"{_hooshcode_base()}/backend-api/codex/models"
             f"?client_version={_hooshcode_codex_client_version()}",
             {"Authorization": f"Bearer {api_key}",
-             "x-openai-actor-authorization": "enabled"}, "Hooshcode")
+             "x-openai-actor-authorization": "enabled"}, "Houshcode")
         rows = body.get("models") if isinstance(body.get("models"), list) else []
         field = "slug"
     if code is None:
         return [], down
     if code in (401, 403):
-        return [], "Hooshcode refused the saved token."
+        return [], "Houshcode refused the saved token."
     if code >= 300:
-        return [], f"Hooshcode answered {code} when listing models."
+        return [], f"Houshcode answered {code} when listing models."
     models: list[dict] = []
     seen: set[str] = set()
     for item in rows:
@@ -958,7 +958,7 @@ def _probe() -> dict:
         "models_count": len(go_models),
     })
 
-    # 3. Hooshcode (unofficial reseller; its own saved tokens, never automatic)
+    # 3. Houshcode (unofficial reseller; its own saved tokens, never automatic)
     unofficial_ids: set[str] = set()
     for spec in BACKENDS:
         if not spec.get("unofficial"):
@@ -970,7 +970,7 @@ def _probe() -> dict:
         if not cli_ok:
             h_reason = "opencode is not installed on the box"
         elif not key:
-            h_reason = f"Add a {spec['key_label']} in API keys to use these Hooshcode models."
+            h_reason = f"Add a {spec['key_label']} in API keys to use these Houshcode models."
         elif _key_refused(spec["key_provider"]):
             h_reason = _key_refused(spec["key_provider"])
         else:
@@ -984,7 +984,7 @@ def _probe() -> dict:
             else:
                 h_models, h_connected = fetched, True
         if h_connected:
-            connected_names.append("Hooshcode")
+            connected_names.append("Houshcode")
             connected_oc_ids.append(spec["opencode_id"])
             unofficial_ids.add(spec["opencode_id"])
             all_models.extend(h_models)
@@ -1010,7 +1010,7 @@ def _probe() -> dict:
 
     connected = bool(cli_ok and connected_oc_ids)
     # Automatic routing and the default model only ever consider the official
-    # OpenCode backends: Hooshcode is used when it is picked, never otherwise.
+    # OpenCode backends: Houshcode is used when it is picked, never otherwise.
     auto_connected = bool(cli_ok and set(connected_oc_ids) - unofficial_ids)
     default_id = (choose_default_model([m for m in all_models if not m.get("unofficial")])
                   if auto_connected else None)
@@ -1368,7 +1368,7 @@ def reader() -> usage_store.Reader:
 # -- runtime environment & config overlay -------------------------------------
 
 def _hooshcode_provider_config(spec: dict, state: dict) -> dict:
-    """A custom OpenCode provider for one Hooshcode backend. The token is read
+    """A custom OpenCode provider for one Houshcode backend. The token is read
     from the child's environment, never written into the config."""
     models: dict = {}
     for m in state.get("models") or []:

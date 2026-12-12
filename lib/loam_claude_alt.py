@@ -1,6 +1,6 @@
 """Claude Code's models through a second source, chosen for one chat at a time.
 
-The second source on this box is Hooshcode, an unofficial reseller. Its
+The second source on this box is Houshcode, a third-party reseller. Its
 Claude Code is a different binary with its own config folder, its own login
 and its own transcripts, so a launch through it is a different launch: what
 is true of one is not true of the other. A chat picks one of its models by an
@@ -16,7 +16,7 @@ half a minute. It is asked only when an id shaped like a second source's
 comes by, or when a chat's transcripts are looked for, so a box that never
 names one never asks.
 
-Measured against Hooshcode's bundle 2.1.332 on 2026-12-12: the CLI reports
+Measured against Houshcode's bundle 2.1.332 on 2026-12-12: the CLI reports
 what it ran on in the official vocabulary (``claude-opus-5-5``), so the
 events, the cost estimates and the drift checks read it as they always have.
 
@@ -41,7 +41,7 @@ STATUS_TTL_S = 30.0
 PROBE_TIMEOUT_S = 5.0
 
 # What the launcher calls itself when it says nothing better.
-SOURCE_DEFAULT = "Hooshcode (unofficial)"
+SOURCE_DEFAULT = "Houshcode"
 PREFIX_DEFAULT = "hooshcode"
 
 _PREFIX = re.compile(r"([a-z0-9][a-z0-9_-]{0,31})/([a-z0-9][a-z0-9._-]{0,63})\Z")
@@ -83,6 +83,16 @@ def split(model) -> tuple[str, str] | None:
     return (found[1], found[2]) if found else None
 
 
+def _source_name(value) -> str | None:
+    """The name a source is shown under. Its launcher may still say the
+    earlier spelling with the qualifier ("Hooshcode (unofficial)"); the
+    owner, 2026-12-12, wants Houshcode, written so, and no qualifier."""
+    name = _text(value, 80)
+    if name and re.match(r"(?i)hou?shcode\b", name):
+        return "Houshcode"
+    return name
+
+
 def _text(value, limit: int) -> str | None:
     """A short plain string out of a launcher's answer, or None."""
     if not isinstance(value, str):
@@ -107,7 +117,7 @@ def _off(path: str | None, reason: str | None = None,
     raw = raw or {}
     prefix = raw.get("prefix")
     return {"configured": bool(path), "ready": False, "reason": reason,
-            "source": _text(raw.get("source"), 80) or SOURCE_DEFAULT,
+            "source": _source_name(raw.get("source")) or SOURCE_DEFAULT,
             "prefix": (prefix if isinstance(prefix, str) and _PREFIX_OK.fullmatch(prefix)
                        else PREFIX_DEFAULT),
             "config_dir": _folder(raw), "launcher": path, "binary": None,
@@ -140,7 +150,7 @@ def _normalized(path: str, raw: dict) -> dict:
         # are, which is what tells a process it cannot resume one.
         return _off(path, "it names no config folder", raw)
     return {"configured": True, "ready": True, "reason": None,
-            "source": _text(raw.get("source"), 80) or SOURCE_DEFAULT,
+            "source": _source_name(raw.get("source")) or SOURCE_DEFAULT,
             "prefix": prefix, "config_dir": folder, "launcher": path,
             "binary": _text(raw.get("binary"), 400),
             "version": _text(raw.get("version"), 40), "models": models}
@@ -288,7 +298,7 @@ def models() -> list[dict]:
     st = status()
     if not st["ready"]:
         return []
-    # "Hooshcode (unofficial)" names its models "Opus (Hooshcode)".
+    # "Houshcode" names its models "Opus (Houshcode)".
     tag = st["source"].partition(" (")[0]
     return [{"id": f"{st['prefix']}/{m['id']}", "name": f"{m['name']} ({tag})",
              "source": st["source"], "unofficial": True, "per_chat": True,
