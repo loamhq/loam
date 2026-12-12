@@ -2594,7 +2594,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       : 'Work-only models (Hooshcode) are not used here.'
     return h('section', { class: 'tt-details-section tt-scope', id: elementId('tt-scope') }, h('h3', { text: 'Work or personal' }),
       h('div', { class: 'tt-default-choices', role: 'group', 'aria-label': 'Work or personal' }, chip(null, 'Not set'), chip('personal', 'Personal'), chip('work', 'Work')),
-      o.scopeConfirm ? h('div', { class: 'tt-scope-confirm', role: 'alert' },
+      o.scopeConfirm ? h('div', { class: 'tt-scope-confirm', role: 'group', 'aria-label': 'Confirm marking this thread as work' },
         h('p', { text: `This thread already has ${said} message${said === 1 ? '' : 's'}. Marking it work lets work-only models read all of them. Only do this if the whole thread is work.` }),
         h('div', { class: 'tt-scope-confirm-actions' }, button('Mark as work', () => choose('work'), { class: 'pillbtn', disabled: busy }), button('Cancel', () => { o.scopeConfirm = false; redraw() }, { class: 'quietlink' }))) : null,
       h('p', { class: 'tt-nobody-note', text: about }))

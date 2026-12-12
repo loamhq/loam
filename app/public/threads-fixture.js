@@ -8,6 +8,8 @@ export function createThreadFixture({ modern = true } = {}) {
   if (!owner().id) setOwner({ id: 'preview-owner', name: 'You', accepts: ['preview-owner'] })
   const agents = [ { id: 'sprout', name: 'Sprout' }, { id: 'quill', name: 'Quill' }, { id: 'scout', name: 'Scout' }, { id: 'ledger', name: 'Ledger' }, { id: 'pip', name: 'Pip' } ]
   const providers = [ { id: 'claude-code', name: 'Claude', connected: true, models: [{ id: 'swift', name: 'Swift' }, { id: 'deep', name: 'Deep' }] }, { id: 'codex', name: 'ChatGPT', connected: true }, { id: 'antigravity', name: 'Gemini', connected: true, usage: null } ]
+  // Each agent's work model, as its profile would say (`f.workModels.sprout = {...}`).
+  const workModels = {}
   const now = () => new Date().toISOString()
   let counter = 10
   const members = agents.map((a) => ({ persona: a.id, engine: 'claude-code', ...(modern ? { model: null, effort: null, last_spoke_at: a.id === 'sprout' || a.id === 'quill' ? now() : null, busy: false } : {}) }))
@@ -116,6 +118,8 @@ export function createThreadFixture({ modern = true } = {}) {
       if (body.seen) r.thread.unread = 0
       if (Object.hasOwn(body, 'default')) r.thread.default = body.default
       for (const field of ['icon', 'pinned', 'archived']) if (Object.hasOwn(body, field)) r.thread[field] = body[field]
+      // Work or personal (lib/loam_work_scope.py): the record keeps the mark; `work` is whether work-only models may run.
+      if (Object.hasOwn(body, 'scope')) { r.thread.scope = body.scope; r.thread.work = body.scope === 'work' }
       for (const [persona, engine] of Object.entries(body.engine ?? body.engines ?? {})) { const member = r.thread.members.find((m) => m.persona === persona); if (member) { member.engine = engine; member.model = null; member.effort = null } }
       for (const [persona, model] of Object.entries(body.model ?? {})) {
         const member = r.thread.members.find((m) => m.persona === persona)
@@ -129,6 +133,12 @@ export function createThreadFixture({ modern = true } = {}) {
       if (body.title) r.thread.title = body.title
       for (const persona of body.add ?? []) if (!r.thread.members.some((m) => m.persona === persona)) { r.thread.members.push({ persona, engine: 'claude-code', ...(modern ? { model: null, effort: null, last_spoke_at: null, busy: false } : {}) }); emit(id, { type: 'member.joined', persona, engine: 'claude-code' }) }
       if (body.remove) r.thread.members = r.thread.members.filter((m) => !body.remove.includes(m.persona))
+      // As the runtime says of each member (lib/loam_work_scope.py): why its
+      // own work-only pick will not run here, and its agent's work model in a work thread.
+      for (const m of r.thread.members) {
+        m.refused = !r.thread.work && /^hooshcode(-[a-z]+)?\//.test(m.model ?? '') ? `This thread is not marked as work, so '${m.model}' is not used: Hooshcode (unofficial) models are for work only. Mark the thread as work in its details, or pick another model for this member.` : null
+        m.work_model = r.thread.work ? (workModels[m.persona] ?? null) : null
+      }
       emit(id, { type: 'thread.changed', summary: copy(r.thread) })
       return copy(r.thread)
     }
@@ -142,7 +152,7 @@ export function createThreadFixture({ modern = true } = {}) {
     }
     return { ...copy(r), messages: copy(r.messages.slice(Math.max(0, end - limit), end)), has_more: end > limit }
   }
-  return { api, agents, providers, subscribeList: modern ? (fn) => {
+  return { api, agents, providers, workModels, subscribeList: modern ? (fn) => {
     fn({ type: 'threads.snapshot', threads: [...records.values()].map((r) => copy(r.thread)), agents: copy(agents) }); listListeners.add(fn); return () => listListeners.delete(fn)
   } : null, subscribe: (id, fn, after = null) => {
     const r = records.get(id)

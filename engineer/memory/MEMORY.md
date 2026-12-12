@@ -4250,3 +4250,32 @@ listener for immediate notification in an open page.
 - The app's thread route is `/threads/<id>`; the install's domain is only in `/etc/loam/loam.toml` `[edge].domain` (plugin env does not carry it).
 - `systemctl --user` journal times are local (+0330 here), not UTC; a `--since` in UTC missed the log line.
 - The telegram plugin's process test raced: the MCP tool runs calls in one batch concurrently, so remind + list in one batch can list first. Calls that depend on each other go in separate `tool()` batches.
+## 2026-12-12 — work-only model sources and the work scope
+
+- **The second Claude Code source (`bin.claude_alt`) is not a supported
+  programmatic route.** Its launcher mirrors the seat's own login
+  (device/seat tokens and `.credentials.json` copied from iclaude's folder) and
+  preloads `loam-hooshcode.js`, which rewrites `x-ic-run`, the User-Agent tag
+  and the `cc_entrypoint`/`cc_turn_origin` billing block so the gateway does not
+  answer "403 Non-interactive use isn't supported". Hooshcode's
+  Anthropic-compatible `/v1/models` (read from Loam's cached
+  `state/broker/opencode/models.json`, not asked) lists GLM models only, no
+  Claude. So its Claude models stay a chat's own pick; nothing may route an
+  agent, a job or an automatic choice to them.
+- **A plugin cannot steer which engine/model a thread turn runs on**; work
+  routing is core (`lib/loam_work_scope.py`, called from
+  `ThreadEngine.run_turn`, `provider_defaults.agent_choice`, the session
+  classes and `bin/engineer-job`).
+- **OpenCode takes a model per prompt** (`prompt_async` body), so a resident
+  OpenCode session can switch model without a restart: a gate on start alone
+  does not hold; check per turn in `OpenCodeSession.send_message`. Claude Code
+  takes `--model` at start (a change restarts the process), so its gate is in
+  `start()`.
+- **Every `role="alert"` node built with `h()` grows an "Ask <agent> about
+  this" button** (`public/error-handoff.js`): a confirmation that is not an
+  error needs another role.
+- The agent profile's "Runs on" group is under its **Settings tab**; a script
+  that opens a profile with `goProfile` lands on Threads.
+- `tests/test_claude_alt.py` sessions are not bound to threads; since work-only
+  models need a work thread, its session part runs under a patched
+  `loam_work_scope.thread_is_work`.
