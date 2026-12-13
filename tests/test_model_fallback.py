@@ -286,6 +286,9 @@ def selection():
     got = pick("claude-code", "claude-opus-5-5", "limit", work=True,
                up={"claude", "houshcode-gpt"})
     check("the same failure in a work thread takes Houshcode", choice(got), ("opencode", GPT))
+    got = pick("opencode", "hooshcode-gpt/gpt-6.3-astra", "not_listed", work=True,
+               up={"claude", "houshcode-gpt", "houshcode-open", "codex"})
+    check("an unlisted model: the same pool's other model may answer", choice(got), ("opencode", GPT))
     got = pick("opencode", GPT, "provider_error", work=True, up={"claude", "houshcode-gpt", "houshcode-open", "codex"})
     check("a work thread prefers official Claude to a lighter Houshcode model",
           choice(got), ("claude-code", "claude-opus-5-5"))
@@ -311,6 +314,9 @@ def selection():
     got = pick("claude-code", "claude-opus-5-5", "limit",
                down=lambda e, m: {"kind": "limit"} if e == "antigravity" else None)
     check("a model known down is passed over", got["pool"], "codex")
+    got = pick("claude-code", "opus", "provider_error")
+    check("an unnamed error on an alias is not retried on the same account",
+          got["pool"], "antigravity")
 
     print("-- words --")
     with (patch.object(opencode, "read_models", return_value=catalog([GPT])["models"]),
@@ -431,14 +437,16 @@ async def engine():
 
         print("-- the fallback fails too --")
         tid4 = (await call(server, "POST", "/v1/threads", {"persona": "iris"}))[1]["id"]
-        threads.update(tid4, engines={"iris": "claude-code"}, models={"iris": "claude-opus-5-4"})
+        threads.update(tid4, scope="work", engines={"iris": "claude-code"},
+                       models={"iris": "claude-opus-5-4"})
         fake.scripts["claude-opus-5-4"] = error_script("API Error: 529 overloaded")
-        fake.scripts["claude-opus-5-5"] = error_script("API Error: 500 internal server error")
+        fake.scripts[GPT] = error_script("API Error: 500 internal server error")
         await say(server, fake, tid4)
         mark = server.threads._marks_all().get(tid4, {}).get("iris") or {}
-        check("retried once only", [s[2] for s in fake.started[-2:]], ["claude-opus-5-4", "claude-opus-5-5"])
+        check("retried once only, and not on the same account",
+              [s[2] for s in fake.started[-2:]], ["claude-opus-5-4", GPT])
         check("the mark names the first failure and the fallback's",
-              mark.get("text", "").startswith("Claude Opus 5.4 failed first; Loam tried Claude Opus 5.5, and Iris's turn failed:"), True)
+              mark.get("text", "").startswith("Claude Opus 5.4 failed first; Loam tried GPT-6.2-SOL (Houshcode), and Iris's turn failed:"), True)
         check("...and no line in the thread", system_lines(tid4), [])
 
     print("-- nothing qualifies --")

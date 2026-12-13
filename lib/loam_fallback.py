@@ -56,7 +56,10 @@ MODEL_FAILURES = ("provider_refused", "signin", "limit", "not_listed",
                   "network_error", "provider_error")
 # A failure of the account or the connection is the whole pool's, not the
 # one model's: another model on the same meter and login fails the same way.
-POOL_WIDE = ("signin", "limit", "network_error")
+# So is an error nobody can name: the pool's other model is the same family
+# more often than not ("opus" and "claude-opus-5-5"). Only a refusal or an
+# unlisted model is the one model's, and the pool's next model may answer.
+POOL_WIDE = ("signin", "limit", "network_error", "provider_error")
 
 # How long a failure keeps a model down (seconds). A refusal comes and goes
 # (Houshcode's 403, measured 2026-12-14), a limit until its reset when known.
@@ -136,10 +139,16 @@ def name(engine: str | None, model: str | None) -> str:
     m = re.fullmatch(r"claude-([a-z]+)-(\d+)-(\d+)", bare)
     if m:
         return f"Claude {m.group(1).capitalize()} {m.group(2)}.{m.group(3)}"
+    m = re.fullmatch(r"gemini-(\d+(?:\.\d+)?)-([a-z]+)-([a-z]+)", bare)
+    if m:
+        level = {"xhigh": "XHigh"}.get(m.group(3), m.group(3).capitalize())
+        return f"Gemini {m.group(1)} {m.group(2).capitalize()} ({level})"
     if bare in ("opus", "sonnet", "haiku", "fable"):
         return bare.capitalize()
     if bare.startswith("gpt-"):
-        return "GPT-" + bare[4:] + (" (ChatGPT)" if engine == "codex" else "")
+        words = "-".join(w.capitalize() if w.isalpha() else w for w in bare[4:].split("-"))
+        return "GPT-" + words + (" (ChatGPT)" if engine == "codex" else
+                                 " (Houshcode)" if model.startswith("hooshcode") else "")
     return bare
 
 
@@ -392,6 +401,46 @@ def pick(engine: str | None, model: str | None, *, kind: str = "provider_error",
             "pool": best["pool"], "name": name(best["engine"], best["model"]),
             "why": f"next best for {lane}" + (f" (passed over: {'; '.join(skipped)})"
                                               if skipped else "")}
+
+
+# --------------------------------------------------------------------------
+# What kind of failure a run's error text is (for lanes with no thread)
+# --------------------------------------------------------------------------
+
+# The thread engine classifies its own turns (``classify_turn_failure``);
+# a wake, a cron, a delivery and the reviewer have only a run's error text.
+_REFUSED_RE = re.compile(r"isn.t available for you|contact your administrator|"
+                         r"not (?:available|permitted) for your (?:account|organi[sz]ation)", re.I)
+_LIMIT_RE = re.compile(r"rate[_ ]?limit|usage[_ ]?limit|usagelimitexceeded|spend limit|"
+                       r"out of usage|out of credits|hit your (?:usage |monthly spend )?limit|"
+                       r"usage exceeded|insufficient_quota|credit balance|\bquota\b|"
+                       r"resource_exhausted|exhausted your capacity|\b429\b", re.I)
+_AUTH_RE = re.compile(r"authenticat|oauth|expired|unauthori[sz]ed|\b401\b|\b403\b|"
+                      r"not logged in|log ?in again|sign ?in again|please run /login|"
+                      r"credential|forbidden", re.I)
+_UNLISTED_RE = re.compile(r"model[^.]{0,40}(?:not found|not supported|does not exist|"
+                          r"isn.t (?:listed|offered|supported))|unknown model|"
+                          r"not a model .{0,40}offers", re.I)
+_NETWORK_RE = re.compile(r"ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|"
+                         r"Cannot connect to API|connection (?:reset|refused|error)|"
+                         r"network (?:error|is unreachable)|timed? ?out|\b50[234]\b|overloaded|\b529\b",
+                         re.I)
+
+
+def kind_of(text: str | None) -> str:
+    """A run's error text as one of ``MODEL_FAILURES``."""
+    raw = text or ""
+    if _REFUSED_RE.search(raw):
+        return "provider_refused"
+    if _LIMIT_RE.search(raw):
+        return "limit"
+    if _AUTH_RE.search(raw):
+        return "signin"
+    if _UNLISTED_RE.search(raw):
+        return "not_listed"
+    if _NETWORK_RE.search(raw):
+        return "network_error"
+    return "provider_error"
 
 
 # --------------------------------------------------------------------------
