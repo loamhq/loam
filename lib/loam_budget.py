@@ -556,6 +556,36 @@ def _listed(pool: Pool, model: str) -> bool:
     return True
 
 
+def _unlisted_why(pool: Pool, model: str) -> str:
+    """Why ``model`` is passed over as not listed: the gateway's refusal
+    when that is what it is (lib/loam_claude_alt.py), else the plain words."""
+    if pool.id == "houshcode-claude":
+        try:
+            import loam_claude_alt as claude_alt  # noqa: PLC0415
+            why = claude_alt.refused(model)
+            if why:
+                return why
+        except Exception:  # noqa: BLE001
+            pass
+    return f"{model} is not listed now"
+
+
+def refresh_health(houshcode: bool = True) -> dict:
+    """Ask Houshcode's Claude gateway whether the models the tiers would pick
+    on it answer, for those whose last answer is missing or stale (one short
+    run each; lib/loam_claude_alt.py keeps the answers). Called by a launch
+    that is about to choose, not by anything that only looks. Never raises."""
+    if not houshcode:
+        return {}
+    try:
+        import loam_claude_alt as claude_alt  # noqa: PLC0415
+        pool = BY_ID["houshcode-claude"]
+        aliases = sorted({m[0] for m in pool.models.values() if m})
+        return claude_alt.check(aliases)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def available() -> dict:
     """``{pool_id: (connected, why_not)}`` on this box now."""
     out = {}
@@ -797,7 +827,7 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
         if model is None:
             row["hard"].insert(0, f"no {tier}-class model")
         elif not listed(pool, model[0]):
-            row["hard"].insert(0, f"{model[0]} is not listed now")
+            row["hard"].insert(0, _unlisted_why(pool, model[0]))
         ok, why = connected.get(pool.id, (False, "unknown pool"))
         if not ok:
             row["hard"].insert(0, f"not connected ({why or 'no login'})")

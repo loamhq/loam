@@ -94,6 +94,35 @@ test('in a work thread the source is offered beside the providers, and a model s
   f.threads.pause()
 })
 
+test('a model Houshcode refused a moment ago is listed, marked with why, and not offered', async () => {
+  const refusing = structuredClone(PROVIDERS)
+  refusing[0].models[1].refused = 'Houshcode refused hooshcode/opus at 23:03 UTC (403)'
+  assert.equal(workModelsOf(refusing)[0].refused, 'Houshcode refused hooshcode/opus at 23:03 UTC (403)')
+  assert.equal(workModelsOf(PROVIDERS)[0].refused, undefined)
+  // The menu, built on the refusing catalog.
+  installDom(); globalThis.innerWidth = 390
+  const record = { id: 'one', title: 'A thread', default: 'sprout', scope: 'work', scope_by: 'owner', work: true,
+    members: [{ persona: 'sprout', engine: 'claude-code', engine_override: null, model: null, work_model: null }] }
+  const calls = []
+  const threads = createThreads({ redraw() {}, agents: () => [{ id: 'sprout', name: 'Sprout' }], providers: () => refusing,
+    compose: {}, nav: () => null, api: async (m, r, body) => { calls.push(body); return structuredClone(record) } })
+  threads.st.manage = true
+  threads.st.open = { thread: structuredClone(record), messages: [], typing: new Set(), permissions: new Map() }
+  const view = () => threads.view(false)
+  const control = all(view(), 'modelbtn').find((n) => n.getAttribute('aria-label') === 'Provider for Sprout')
+  control.fire('click')
+  all(find(view(), 'tt-configuration-options'), 'setrow').find((n) => n.getAttribute('data-value') === WORK_SOURCE).fire('click')
+  const rows = all(find(view(), 'tt-configuration-options'), 'setrow')
+  const opus = rows.find((n) => n.getAttribute('data-value') === 'hooshcode/opus')
+  assert.match(text(opus), /Refused by Houshcode \(403\)/)
+  assert.equal(opus.hasAttribute('disabled'), true)
+  const glm = rows.find((n) => n.getAttribute('data-value') === 'hooshcode/glm-5.3')
+  assert.equal(glm.hasAttribute('disabled'), false)
+  opus.fire('click')
+  assert.deepEqual(calls, [], 'a refused model saves nothing')
+  threads.pause()
+})
+
 test('outside a work thread the source is shown but cannot be chosen, and a saved pick says why it will not run', () => {
   const refused = "This thread is not marked as work, so 'hooshcode/glm-5.3' is not used."
   const f = setup({ scope: null, members: [{ persona: 'sprout', engine: 'opencode', engine_override: 'opencode', model: 'hooshcode/glm-5.3', work_model: null, refused }] })

@@ -140,6 +140,9 @@ export function choicesOf(entries) {
       // group, never its runtime's; `agent_ok` when an agent may run on it.
       if (entry.work_only === true) item.work_only = true
       if (entry.agent_ok === true) item.agent_ok = true
+      // The source's gateway refused it a moment ago (lib/loam_claude_alt.py):
+      // listed, marked with why, and not offered.
+      if (typeof entry.refused === 'string' && entry.refused !== '') item.refused = entry.refused
       if (entry.default === true) item.default = true
       out.push(item)
     }
