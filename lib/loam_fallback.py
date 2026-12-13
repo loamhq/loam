@@ -423,7 +423,7 @@ _UNLISTED_RE = re.compile(r"model[^.]{0,40}(?:not found|not supported|does not e
                           r"not a model .{0,40}offers", re.I)
 _NETWORK_RE = re.compile(r"ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|"
                          r"Cannot connect to API|connection (?:reset|refused|error)|"
-                         r"network (?:error|is unreachable)|timed? ?out|\b50[234]\b|overloaded|\b529\b",
+                         r"network (?:error|is unreachable)|request timed out|\b50[234]\b|overloaded|\b529\b",
                          re.I)
 
 
