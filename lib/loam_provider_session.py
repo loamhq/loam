@@ -812,7 +812,7 @@ class Session:
                                       self._bound_thread())
         if why:
             raise BrokerError(403, why)
-        alt = bool(self.model and claude_alt.listed(self.model))
+        alt = bool(self.model and claude_alt.serves(self.model))
         held = claude_alt.history_elsewhere(self.argv(resume), alt)
         if held:
             raise BrokerError(409, held)

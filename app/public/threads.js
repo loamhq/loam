@@ -2483,7 +2483,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       const work = workSourceOf(catalog)
       options = [
         { id: '', name: agentDefaultName({ ...member, model: null, engine_override: null }), clearsSource: true },
-        ...work.models.map((m) => ({ ...m, reason: m.via, disabled: !o.thread.work })),
+        ...work.models.map((m) => ({ ...m, reason: m.refused ? `Refused by ${WORK_SOURCE_NAME} (403) · try again in a few minutes` : m.via, disabled: !o.thread.work || Boolean(m.refused) })),
       ]
       if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: member.model, reason: 'Saved model · not listed now', disabled: true })
     } else if (field === 'model') {

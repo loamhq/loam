@@ -556,6 +556,36 @@ def _listed(pool: Pool, model: str) -> bool:
     return True
 
 
+def _unlisted_why(pool: Pool, model: str) -> str:
+    """Why ``model`` is passed over as not listed: the gateway's refusal
+    when that is what it is (lib/loam_claude_alt.py), else the plain words."""
+    if pool.id == "houshcode-claude":
+        try:
+            import loam_claude_alt as claude_alt  # noqa: PLC0415
+            why = claude_alt.refused(model)
+            if why:
+                return why
+        except Exception:  # noqa: BLE001
+            pass
+    return f"{model} is not listed now"
+
+
+def refresh_health(houshcode: bool = True) -> dict:
+    """Ask Houshcode's Claude gateway whether the models the tiers would pick
+    on it answer, for those whose last answer is missing or stale (one short
+    run each; lib/loam_claude_alt.py keeps the answers). Called by a launch
+    that is about to choose, not by anything that only looks. Never raises."""
+    if not houshcode:
+        return {}
+    try:
+        import loam_claude_alt as claude_alt  # noqa: PLC0415
+        pool = BY_ID["houshcode-claude"]
+        aliases = sorted({m[0] for m in pool.models.values() if m})
+        return claude_alt.check(aliases)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def available() -> dict:
     """``{pool_id: (connected, why_not)}`` on this box now."""
     out = {}
@@ -740,6 +770,16 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
     for pool in POOLS:
         a = assess(meters.get(pool.id), now)
         model = _model_for(pool, tier, overrides)
+        stepped = None
+        if model and pool.id == "houshcode-claude" and not listed(pool, model[0]):
+            # The gateway refuses this tier's model (it refuses sonnet and
+            # fable far more than opus): a stronger tier's model of the same
+            # pool stands in when it answers. Never a weaker one.
+            for up in TIERS[TIERS.index(tier) + 1:]:
+                other = _model_for(pool, up, overrides)
+                if other and other[0] != model[0] and listed(pool, other[0]):
+                    stepped, model = f"{model[0]} -> {other[0]}", other
+                    break
         cost = estimate(pool.id, size, observed)
         here = [j for j in running if j.get("pool") == pool.id]
         inflight: dict = {}
@@ -750,6 +790,7 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
         row = {"pool": pool.id, "name": pool.name, "runtime": pool.runtime,
                "model": model[0] if model else None,
                "effort": model[1] if model else None,
+               "stepped_up": stepped,
                "fresh": a["fresh"], "known": a["known"], "stale_why": a["why"],
                "age_min": None if a["age_s"] is None else round(a["age_s"] / 60),
                "running": [j["job"] for j in here], "cost": cost,
@@ -797,7 +838,7 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
         if model is None:
             row["hard"].insert(0, f"no {tier}-class model")
         elif not listed(pool, model[0]):
-            row["hard"].insert(0, f"{model[0]} is not listed now")
+            row["hard"].insert(0, _unlisted_why(pool, model[0]))
         ok, why = connected.get(pool.id, (False, "unknown pool"))
         if not ok:
             row["hard"].insert(0, f"not connected ({why or 'no login'})")
@@ -847,6 +888,9 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
             chosen = soft[0]
             warnings.append(f"no pool is clear; {chosen['name']} taken although "
                             + "; ".join(chosen["soft"]))
+    if chosen is not None and chosen.get("stepped_up"):
+        warnings.append(f"{chosen['stepped_up'].split(' -> ')[0]} is refused by the "
+                        f"gateway; its {tier} job runs on {chosen['model']}")
     decision = {"tier": tier, "size": size, "work": work, "lane": lane,
                 "pinned": bool(pin), "warnings": warnings, "pools": rows,
                 "at": _iso(now)}

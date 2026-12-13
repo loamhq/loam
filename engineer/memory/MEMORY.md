@@ -4507,3 +4507,20 @@ listener for immediate notification in an open page.
 - `telegram_read` lives in the installed Telegram plugin and reaches the live account through the same request gate as account calls. The result is capped after accounting for JSON formatting. Read requests have their own flood cooldown, and account revocation notices belong to the account monitor.
 - In Telethon 1.46, combining `search` and `reply_to` in `get_messages` dispatches to `GetReplies` and ignores the search text. Topic search uses `messages.SearchRequest` with `top_msg_id`. Topic history continues to use `GetReplies`.
 - The plugin serves its MCP backend on loopback. To verify the live read path, use the installed MCP tool and filter output in memory to counts and IDs before printing. The plugin server is a transient unit. Restart it with `bin/plugin-servers restart telegram`.
+## Houshcode Claude: 403 and 429 are the seat's, not a model's (2026-12-14)
+
+- **The 403 "Claude isn't available for you right now" is partly a
+  per-model refusal and partly intermittent.** Measured 22:58-23:40 UTC on
+  2026-12-14 (answered runs only, 429s left out): sonnet 403 3 of 3 and fable
+  403 3 of 3 (consistently refused); opus 403 once in 4 and haiku 403 twice
+  in 5 (flaky: the same alias answered ok, 429, 403 within a minute). So a
+  refusal is believed for ten minutes only and then asked again, and one probe
+  is never a verdict on a model.
+- **429 "6 Claude Code sessions working at once" is the seat's cap.** Every
+  run counts for five minutes after its last message, refused runs included,
+  and chats and engineer jobs share it. A probe burst starves real work: probe
+  at most two aliases at a time, spaced (`lib/loam_claude_alt.py`, `check`).
+- **A bare `opencode run -m hooshcode…` fails (`UnknownError`) by design:** the
+  keys and provider config come from `loam_opencode.env()`. With that env, all
+  ten Houshcode OpenCode models answer, via `opencode run` and via
+  `loam_opencode_job.run` (`opencode serve`). Probe with `stdin=DEVNULL` or it hangs.

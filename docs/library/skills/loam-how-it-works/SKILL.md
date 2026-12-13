@@ -80,6 +80,15 @@ added to it. The Token use button in a verified work thread shows Houshcode's
 fullest current pool when an account reading is available. The personal header
 and rail gauges still use the direct provider limits. Details lists local GPT,
 open-model and Claude usage under Houshcode when the record identifies its source.
+Houshcode's Claude models are also checked: its gateway sometimes answers a
+listed model with a 403 ("Claude isn't available for you right now"), which
+is consistent for some models (Sonnet, Fable, measured 2026-12-14) and comes and goes for others (Opus, Haiku), and is not a sign-in problem, or a 429 when
+six sessions are already open (busy, not a refusal). Loam runs one short test
+of each model now and then (never more than two at a time; each holds one of the
+seat's six session slots for five minutes), remembers what real turns and jobs
+met, and a model refused a moment ago is shown in the picker marked "Refused by
+Houshcode", is not picked for a work turn or a job (a quick job whose Sonnet is refused runs on Opus, never on a weaker model), and is tried again in about
+ten minutes. A job that meets the 403 is continued on another pool like a usage limit.
 Loam can also mark threads automatically. Before
 a turn chooses its model, his new messages are judged once, by a small
 official Haiku call (never a work-only model; the thread's title and his new

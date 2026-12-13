@@ -1630,6 +1630,9 @@ def budget_decision(project: eng.Project, meta: dict, job_id: str,
         work = work_scope.thread_is_work(meta.get("thread") or None)
     except Exception:  # noqa: BLE001 - unreadable thread: not work
         work = False
+    # Houshcode's Claude models are asked whether they answer before the
+    # budgeter may pick one (a refusing model is skipped, with its reason).
+    budget.refresh_health(houshcode_ok)
     meters = budget.read_meters()
     running = budget.running_jobs(skip=job_id)
     decision = budget.choose(
@@ -1672,7 +1675,35 @@ def hit_limit(outcome: str, codex_run, agy_run, oc_run, envelope: dict,
         return bool(codex_run.failed and LIMIT_RE.search(codex_run.failed))
     said = envelope.get("result")
     return bool(returncode != 0 or envelope.get("is_error")) and isinstance(said, str) \
-        and bool(LIMIT_RE.search(said[:2000]))
+        and bool(LIMIT_RE.search(said[:2000]) or houshcode_refusal_in(said))
+
+
+def houshcode_refusal_in(said) -> bool:
+    """Whether a Claude Code result says the second source's gateway refused
+    the model (its 403: not a sign-in, and not a usage limit either)."""
+    import loam_claude_alt as claude_alt  # noqa: PLC0415
+    return isinstance(said, str) and claude_alt.verdict_of(said[:2000]) == "refused"
+
+
+def houshcode_refused(runtime: str, model: str | None, envelope: dict) -> str | None:
+    """The sentence ("Houshcode refused hooshcode/haiku: ...") when a Claude
+    Code session on one of the second source's models ended on the gateway's
+    403, else None; and what the session found is kept for the budgeter and
+    the pickers either way (lib/loam_claude_alt.py)."""
+    if runtime != "claude" or not model:
+        return None
+    import loam_claude_alt as claude_alt  # noqa: PLC0415
+    if not claude_alt.names_ours(model):
+        return None
+    said = envelope.get("result")
+    failed = bool(envelope.get("is_error")) and isinstance(said, str)
+    try:
+        claude_alt.note_outcome(model, said if failed else None,
+                                envelope.get("api_error_status"))
+    except Exception:  # noqa: BLE001 - keeping a verdict never fails a job
+        pass
+    return claude_alt.refused_text(model, said, envelope.get("api_error_status")) \
+        if failed else None
 
 
 def plan_limit_dispatch(project: eng.Project, job_id: str, meta: dict,
@@ -3551,7 +3582,12 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     # continued in this tree on another pool once this job lets go of it.
     limit = (cancelled is None and not probe
              and hit_limit(outcome, codex_run, agy_run, oc_run, envelope, returncode))
-    if limit:
+    refused_by = (houshcode_refused(runtime, job_model, envelope)
+                  if cancelled is None and not probe else None)
+    if limit and refused_by:
+        outcome += (f" — {refused_by.split(':')[0]}; continued on another "
+                    f"pool like a usage limit")
+    elif limit:
         outcome += f" — usage limit on {(decision or {}).get('pool') or runtime}"
     if cancelled is None and landing.get("reason") == "cancelled":
         # Cancelled while it landed: the landing read the marker and stopped.

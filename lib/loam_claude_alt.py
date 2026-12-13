@@ -30,8 +30,10 @@ everything under it can import it.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -213,6 +215,261 @@ def _serves(st: dict, parts: tuple[str, str]) -> bool:
             and any(m["id"] == parts[1] for m in st["models"]))
 
 
+
+# --------------------------------------------------------------------------
+# Whether a model that is listed will actually answer (2026-12-14).
+#
+# The launcher lists four aliases whatever the gateway does with them, and
+# the gateway sometimes answers a listed model with a 403 "Claude isn't
+# available for you right now" (measured 2026-12-14: one alias, probed every
+# twenty seconds, answered ok, 429, 403, 429 ... so it is the seat's
+# state and not one model's entitlement), or with a 429 "You already have 6
+# Claude Code sessions working at once", which is busy, not refused. A short
+# real run of each alias is the only way to tell, and it costs a session
+# slot for five minutes of the seat's six, so what it found is kept in a file
+# every process reads (the broker for the pickers, a job's launcher for the
+# budgeter), and a real turn or job that meets a refusal writes it there too.
+# Nothing here ever blocks a launch: a launch is itself the best probe, and
+# a refusal that expired stops being believed.
+# --------------------------------------------------------------------------
+
+HEALTH_FILE = "claude-alt-health.json"
+OK_TTL_S = 30 * 60        # a model that answered is believed this long
+REFUSED_TTL_S = 10 * 60   # a refusal is believed briefly: it comes and goes
+BUSY_RETRY_S = 120        # after a "too many sessions" answer, wait before asking again
+# Every run, refused ones too, holds one of the seat's six session slots for
+# five minutes, and real chats and jobs need those slots: a check asks at
+# most this many aliases at a time, and not again within PROBE_SPACING_S.
+MAX_PROBES = 2
+PROBE_SPACING_S = 60
+CHECK_TIMEOUT_S = 75.0
+CHECK_PROMPT = "Reply with just: ok"
+
+# The gateway's own refusal as Claude Code relays it: not a login to renew.
+REFUSED_RE = re.compile(r"isn.t available for you|contact your administrator|"
+                        r"not (?:available|permitted) for your (?:account|organi[sz]ation)", re.I)
+# "Server is temporarily limiting requests (not your usage limit) ... sessions
+# working at once": a seat busy with its own sessions, which says nothing of a model.
+BUSY_RE = re.compile(r"working at once|temporarily limiting requests", re.I)
+
+_health_lock = threading.Lock()
+_checking = threading.Lock()
+
+
+def _health_path() -> Path:
+    return Path(lc.STATE) / HEALTH_FILE
+
+
+def _read_health() -> dict:
+    try:
+        data = json.loads(_health_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_health(data: dict) -> None:
+    path = _health_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".claude-alt-health", dir=path.parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass  # a verdict that could not be kept is asked again
+
+
+def verdict_of(text, status=None) -> str | None:
+    """What an error text from a run says of the model: ``"refused"`` for the
+    gateway's 403, ``"busy"`` for the seat's session cap, else None. The
+    words decide, not the status alone: a 403 that says to sign in is a login."""
+    if not isinstance(text, str) or not text:
+        return None
+    if REFUSED_RE.search(text):
+        return "refused"
+    if BUSY_RE.search(text):
+        return "busy"
+    return None
+
+
+def refused_text(model, text, status=None) -> str | None:
+    """The sentence a turn or job reports when ``model`` (one of the second
+    source's ids) met the gateway's refusal in ``text``: "Houshcode refused
+    hooshcode/haiku ...". None when it did not, or the model is not ours."""
+    if not names_ours(model) or verdict_of(text, status) != "refused":
+        return None
+    return (f"{status_source()} refused {model}: its gateway answered 403 "
+            f"\"Claude isn't available for you right now\". That is Houshcode's "
+            f"to settle, not a sign-in to renew, and it comes and goes.")
+
+
+def status_source() -> str:
+    return status()["source"]
+
+
+def record(model, state: str, detail: str | None = None, now: float | None = None) -> None:
+    """Keep what a run of ``model`` found: ``ok``, ``refused`` or ``busy``.
+    A busy seat says nothing of the model, so it only delays the next probe."""
+    parts = split(model) if "/" in str(model) else (None, model)
+    alias = parts[1] if parts else None
+    if not alias or state not in ("ok", "refused", "busy"):
+        return
+    at = time.time() if now is None else now
+    with _health_lock:
+        data = _read_health()
+        row = data.get(alias) if isinstance(data.get(alias), dict) else {}
+        if state == "busy":
+            row["busy_at"] = at
+        else:
+            row = {"state": state, "at": at, "detail": (detail or "")[:300]}
+        data[alias] = row
+        _write_health(data)
+
+
+def note_outcome(model, error_text=None, status=None, now: float | None = None) -> str | None:
+    """A real turn's or job's result, fed back: its error text when it failed
+    (None when it worked). Returns the verdict it recorded, if any."""
+    if not names_ours(model):
+        return None
+    if not error_text:
+        record(model, "ok", now=now)
+        return "ok"
+    found = verdict_of(error_text, status)
+    if found:
+        record(model, found, error_text, now=now)
+    return found
+
+
+def health(model, now: float | None = None) -> dict:
+    """What is known of ``model`` (an id or an alias): ``state`` is ``ok``,
+    ``refused`` or ``unknown`` (never asked, or the answer is stale),
+    ``at`` when, ``detail``, and ``fresh`` whether it is still believed."""
+    parts = split(model) if "/" in str(model) else (None, model)
+    alias = parts[1] if parts else None
+    row = _read_health().get(alias) if alias else None
+    row = row if isinstance(row, dict) else {}
+    at = row.get("at") if isinstance(row.get("at"), (int, float)) else None
+    state = row.get("state") if row.get("state") in ("ok", "refused") else None
+    ttl = REFUSED_TTL_S if state == "refused" else OK_TTL_S
+    now = time.time() if now is None else now
+    fresh = bool(state and at is not None and now - at < ttl)
+    return {"state": state if fresh else "unknown", "at": at, "fresh": fresh,
+            "detail": row.get("detail") or None,
+            "busy_at": row.get("busy_at") if isinstance(row.get("busy_at"), (int, float)) else None}
+
+
+def refused(model, now: float | None = None) -> str | None:
+    """Why ``model`` should not be chosen for a turn or a job right now: the
+    gateway refused it a moment ago. Read from what is kept; never asks the
+    gateway. None when it did not, or the id is not ours."""
+    if not names_ours(model):
+        return None
+    found = health(model, now)
+    if found["state"] != "refused":
+        return None
+    when = time.strftime("%H:%M UTC", time.gmtime(found["at"]))
+    return (f"{status()['source']} refused {model} at {when} (403 \"Claude isn't "
+            f"available for you right now\"); it is tried again in a few minutes")
+
+
+def probe_model(alias: str) -> tuple[str, str | None]:
+    """Run ``alias`` once through the launcher, as short as a run gets, and
+    say what came of it: ``("ok" | "refused" | "busy" | "error", detail)``."""
+    path = binary()
+    if not path:
+        return "error", "no launcher"
+    argv = [path, "-p", CHECK_PROMPT, "--model", alias, "--output-format", "json",
+            "--max-turns", "1"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="loam-alt-check-") as cwd:
+            done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                  timeout=CHECK_TIMEOUT_S, cwd=cwd, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "error", f"the check did not run ({type(exc).__name__})"
+    line = next((ln for ln in reversed(done.stdout.splitlines()) if ln.startswith("{")), None)
+    try:
+        body = json.loads(line) if line else {}
+    except ValueError:
+        body = {}
+    said = body.get("result") if isinstance(body.get("result"), str) else ""
+    if not said:
+        said = (done.stderr or "").strip()[-300:]
+    if body and not body.get("is_error"):
+        return "ok", None
+    found = verdict_of(said, body.get("api_error_status"))
+    return (found or "error"), (said[:300] or f"exited {done.returncode}")
+
+
+def _probed_lately(now: float | None = None) -> bool:
+    at = _read_health().get("_probe_at")
+    now = time.time() if now is None else now
+    return isinstance(at, (int, float)) and 0 <= now - at < PROBE_SPACING_S
+
+
+def _mark_probe() -> None:
+    with _health_lock:
+        data = _read_health()
+        data["_probe_at"] = time.time()
+        _write_health(data)
+
+
+def check(models=None, *, force: bool = False, now: float | None = None) -> dict:
+    """Make sure what is known of each model is current: ask the gateway about
+    every listed alias (or those named) whose answer is missing or has
+    expired, one at a time, and stop when the seat says it is busy. At most
+    one check runs at a time in a process. Returns ``{alias: health}``.
+    Never raises."""
+    out: dict = {}
+    try:
+        st = status()
+        if not st["ready"]:
+            return out
+        wanted = [split(m)[1] if "/" in str(m) else m for m in models] if models \
+            else [m["id"] for m in st["models"]]
+        if not _checking.acquire(blocking=False):
+            return {a: health(a) for a in wanted}
+        try:
+            asked = 0
+            for alias in wanted:
+                found = health(alias, now)
+                stale = force or not found["fresh"]
+                recent = found["busy_at"] is not None and \
+                    (time.time() if now is None else now) - found["busy_at"] < BUSY_RETRY_S
+                if stale and recent:
+                    break  # the seat said it was full a moment ago, for every alias
+                if stale:
+                    if asked >= MAX_PROBES or (asked == 0 and _probed_lately(now)):
+                        break
+                    asked += 1
+                    _mark_probe()
+                    state, detail = probe_model(alias)
+                    if state in ("ok", "refused", "busy"):
+                        record(alias, state, detail)
+                    if state == "busy":
+                        break  # the seat is full; asking more adds to it
+        finally:
+            _checking.release()
+        return {a: health(a) for a in wanted}
+    except Exception:  # noqa: BLE001 - a health check never takes its caller down
+        return out
+
+
+def check_soon() -> None:
+    """``check()`` in the background, for a caller that must not wait (the
+    pickers' list). Cheap when nothing is stale."""
+    try:
+        st = status()
+        if not st["ready"]:
+            return
+        if all(health(m["id"])["fresh"] or (health(m["id"])["busy_at"] or 0) > time.time() - BUSY_RETRY_S
+               for m in st["models"]):
+            return
+        threading.Thread(target=check, daemon=True, name="claude-alt-check").start()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def refusal(model) -> str | None:
     """Why no process can start on ``model`` right now, in one sentence; None
     when one can, and when the id is not the second source's."""
@@ -223,21 +480,28 @@ def refusal(model) -> str | None:
     if not st["configured"] or parts[0] != st["prefix"]:
         return None
     if _serves(st, parts):
-        return None
+        return refused(model)
     why = st["reason"] or ("its list is "
                            + ", ".join(f"{st['prefix']}/{m['id']}" for m in st["models"]))
     return (f"{model!r} is not a model {st['source']} offers right now: {why}")
 
 
-def listed(model) -> bool:
-    """Whether the second source serves ``model`` right now: an id written
+def serves(model) -> bool:
+    """Whether the second source's launcher lists ``model``: an id written
     under its prefix and in its list. An id with no prefix (answered without
     asking the launcher), one written under another's prefix, and the
-    source's own while it serves nothing are not."""
+    source's own while it serves nothing are not. This says whose launcher
+    starts it, not whether the gateway will answer: that is ``listed``."""
     parts = split(model)
     if parts is None:
         return False
     return _serves(status(), parts)
+
+
+def listed(model) -> bool:
+    """Whether ``model`` can be chosen for a turn or a job now: served, and
+    not refused by the gateway a moment ago (``refused``)."""
+    return serves(model) and refused(model) is None
 
 
 def names_ours(model) -> bool:
@@ -285,7 +549,7 @@ def launch(model, official: str) -> tuple[str, str | None]:
     """The CLI to start for ``model`` and the model name to hand it. A model
     the second source serves starts its launcher with the alias alone; every
     other starts the official binary exactly as before."""
-    if model and listed(model):
+    if model and serves(model):
         path = binary()
         if path:
             return path, split(model)[1]
@@ -303,10 +567,20 @@ def models() -> list[dict]:
         return []
     # "Houshcode" names its models "Opus (Houshcode)".
     tag = st["source"].partition(" (")[0]
-    return [{"id": f"{st['prefix']}/{m['id']}", "name": f"{m['name']} ({tag})",
-             "source": st["source"], "unofficial": True, "per_chat": True,
-             "default": False}
-            for m in st["models"]]
+    check_soon()
+    out = []
+    for m in st["models"]:
+        mid = f"{st['prefix']}/{m['id']}"
+        row = {"id": mid, "name": f"{m['name']} ({tag})",
+               "source": st["source"], "unofficial": True, "per_chat": True,
+               "default": False}
+        # A model the gateway refused a moment ago is still listed, marked,
+        # with the reason: the pickers show it and do not offer it.
+        why = refused(mid)
+        if why:
+            row["refused"] = why
+        out.append(row)
+    return out
 
 
 def transcript_roots() -> tuple[Path, ...]:
