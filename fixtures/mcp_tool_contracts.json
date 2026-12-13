@@ -272,7 +272,7 @@
     "tools": [
       {
         "name": "brief",
-        "description_sha256": "7820683f8c2af0b75cbef4560c2dbbaa2d08e447eb689e718585a97b2e9d2ed2",
+        "description_sha256": "02f15cb2cb5fd62f9d3e9636e56bfa95e34b933dc38c7fd044f4104a8c7d8495",
         "inputSchema": {
           "properties": {
             "project": {
@@ -322,6 +322,28 @@
               "default": "",
               "title": "Scope",
               "type": "string"
+            },
+            "pool": {
+              "default": "",
+              "title": "Pool",
+              "type": "string"
+            },
+            "size": {
+              "default": "",
+              "title": "Size",
+              "type": "string"
+            },
+            "houshcode": {
+              "default": null,
+              "title": "Houshcode",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "type": "object",
@@ -703,11 +725,11 @@
               "type": "string"
             }
           },
+          "type": "object",
+          "title": "notifyArguments",
           "required": [
             "text"
-          ],
-          "title": "notifyArguments",
-          "type": "object"
+          ]
         },
         "outputSchema": {
           "properties": {
@@ -719,8 +741,8 @@
           "required": [
             "result"
           ],
-          "title": "notifyOutput",
-          "type": "object"
+          "type": "object",
+          "title": "notifyOutput"
         }
       }
     ]

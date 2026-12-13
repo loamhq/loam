@@ -48,6 +48,16 @@ evictions, deferred summaries, OOM kills, pressure episodes or sustained swap),
 Loam records one durable event; read counts and recent events with
 `mcp__engineer__limits` (or `loam limits`).
 
+**Which model, by live usage.** Before you choose a provider or model for a
+subagent, a run or a brief, ask the budgeter: `loam budget --tier
+quick|standard|hard` (add `--lane subagent` or `--lane chat` for anything
+that is not an engineer job, `--work` when the work is the owner's
+employer's, `--json` for the whole picture). It reads every subscription's
+meter, paces it against its clock and the owner's reserves (his ChatGPT is
+his own first), and prints its choice with one line of reason and every
+pool's pacing. Outside an engineer job it never offers Houshcode for work
+that is not `--work`. Engineer jobs ask it on their own.
+
 **Your own subdomains.** `mcp__engineer__site` puts what you build (a
 mockup, slides, a prototype and its backend) on `<name>.<domain>` in under
 a minute: `up` with a `name` and `by`, then write files into the folder it

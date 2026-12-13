@@ -32,6 +32,7 @@ import loam_config as lc  # noqa: E402
 import loam_contributions as contributions  # noqa: E402
 
 import loam_autodeploy  # noqa: E402
+import loam_budget as budget  # noqa: E402
 import loam_broker  # noqa: E402
 import loam_agy_files as agy_files  # noqa: E402
 import loam_agy_job as agy_job  # noqa: E402
@@ -729,6 +730,20 @@ def read_brief_meta(p: dict[str, Path]) -> dict:
         # continuation.
         "tier": (head.get("tier") or "").strip().lower()
         if (head.get("tier") or "").strip().lower() in eng.TIERS else "",
+        # The budgeter's inputs (lib/loam_budget.py): a pool the brief pins
+        # (`pool:`, or `provider:` by its page id), a rough size, and
+        # `houshcode: no` to keep this job off Houshcode.
+        "pool": str(head.get("pool") or head.get("provider") or "").strip(),
+        "size": (str(head.get("size") or "").strip().lower()
+                 if str(head.get("size") or "").strip().lower() in budget.SIZES else ""),
+        "houshcode": str(head.get("houshcode") or "").strip(),
+        # A continuation after a usage limit: which one in the chain, and the
+        # pools that ran out on it.
+        "limit_continuation": int(head.get("limit_continuation") or 0)
+        if str(head.get("limit_continuation") or "0").isdigit() else 0,
+        "exclude_pools": str(head.get("exclude_pools") or "").strip(),
+        "engineer": head.get("engineer") or "",
+        "scope": head.get("scope") or "",
         "body": text,
     }
 
@@ -1062,6 +1077,7 @@ what makes the two halves worth reading together.*
 | turns | {turns} |
 | runtime | {runtime} |
 | model | {model_row} |
+| budget | {budget_row} |
 | cost (CLI estimate) | {cost} |
 | last heartbeat | {heartbeat} |
 | unit | `{unit}.service` |
@@ -1507,10 +1523,233 @@ def take_slot(project: eng.Project, job_id: str, lane: str, p: dict[str, Path]):
         time.sleep(QUEUE_POLL_SECONDS)
 
 
+# ---------------------------------------------------------------------------
+# The budgeter at launch (2026-12-13, lib/loam_budget.py). A job whose brief
+# pins no pool runs where the budgeter says: the tier names the class of
+# model, the live meters and the owner's reserves pick the pool. A pin (the
+# brief's `pool:`, a project record's `runtime`, or a project row the owner
+# set by hand) is honoured, with a warning in the receipt for every rule it
+# breaks. A job that dies on a usage limit is continued in its own tree on
+# another pool (`plan_limit_dispatch`), never landed half-done.
+# ---------------------------------------------------------------------------
+
+# What a provider says when a subscription window or a quota is spent.
+LIMIT_RE = re.compile(
+    r"usage limit|hit your (?:usage )?limit|limit reached|rate[ _-]?limit(?:ed)?\b|"
+    r"RESOURCE_EXHAUSTED|exhausted your capacity|insufficient_quota|"
+    r"out of credits?|\bquota\b", re.I)
+MAX_LIMIT_CONTINUATIONS = 3
+
+LIMIT_CONTINUE_NOTE = """
+
+This job continues job {continue_job}, which stopped on a usage limit on \
+{pool} before it was done. You are in its tree, with whatever it committed and \
+whatever it left uncommitted; its session is not available to you (another \
+provider ran it). Before anything else read its brief (the same as yours), \
+`git status`, `git log main..HEAD` and, if it is there, {last_message}, and \
+keep what is sound. Nothing of it has landed at its end; any mid-job landing it \
+made is already on `main`. Say in your receipt that this job finished the \
+work of {continue_job} after its limit.
+"""
+
+
+def budget_on() -> bool:
+    """The budgeter decides on the real install; a test asks for it with
+    ``LOAM_BUDGET=on`` (and a test's scratch install keeps its fixtures)."""
+    said = (os.environ.get("LOAM_BUDGET") or "").strip().lower()
+    if said in ("off", "0", "no"):
+        return False
+    if said in ("on", "1", "yes"):
+        return True
+    return lc.is_install_config() and not probe_seconds()
+
+
+def _setting_rows(project: eng.Project) -> tuple[dict | None, dict | None]:
+    stored = eng.engineer_settings()
+    governing = eng.settings_project(project)
+    own = (stored.get("projects") or {}).get(governing.name)
+    default = stored.get("default") if not governing.platform else None
+    return (own if isinstance(own, dict) else None,
+            default if isinstance(default, dict) else None)
+
+
+def pinned_pool(project: eng.Project, meta: dict) -> tuple[str | None, str]:
+    """(pool, why) when something pins this job's pool, else (None, "")."""
+    said = (meta.get("pool") or "").strip()
+    if said:
+        return budget.PROVIDER_POOL.get(said, said), f"the brief names `{said}`"
+    record = eng.settings_project(project).record_runtime
+    if record:
+        return (budget.pool_of(record, None),
+                f"{project.name}'s project record stores runtime `{record}`")
+    own, default = _setting_rows(project)
+    for row, whose in ((own, f"{eng.settings_project(project).name}'s"),
+                       (default, "the default engineer's")):
+        if row and row.get("set_by") == "owner" and row.get("provider") in eng.RUNTIME_OF:
+            pool = budget.pool_of(eng.RUNTIME_OF[row["provider"]], row.get("model"))
+            return pool, f"{whose} provider was set by {lc.OWNER_NAME} by hand"
+    return None, ""
+
+
+def budget_hints(project: eng.Project) -> tuple[str | None, dict, bool]:
+    """(preferred pool, model overrides, houshcode allowed) from the engineer's
+    stored, unpinned setting: its provider is a tie-breaker, its `tiers` name
+    the model for that pool, and `houshcode: false` forbids Houshcode."""
+    own, default = _setting_rows(project)
+    row = own if own and own.get("provider") in eng.RUNTIME_OF else default
+    prefer, overrides = None, {}
+    if row and row.get("provider") in eng.RUNTIME_OF:
+        prefer = budget.pool_of(eng.RUNTIME_OF[row["provider"]], None)
+        tiers = row.get("tiers") if isinstance(row.get("tiers"), dict) else {}
+        own_tiers = {t: m for t, m in tiers.items()
+                     if t in eng.TIERS and isinstance(m, str) and m
+                     and budget.pool_of(eng.RUNTIME_OF[row["provider"]], m) == prefer}
+        if own_tiers:
+            overrides[prefer] = own_tiers
+    allowed = not any(r is not None and r.get("houshcode") is False
+                      for r in (own, default))
+    return prefer, overrides, allowed
+
+
+def budget_decision(project: eng.Project, meta: dict, job_id: str,
+                    exclude: tuple = ()) -> dict:
+    """The budgeter's decision for this job, with what pinned it and the
+    chosen pool's meter as it stood, for the size estimate to learn from."""
+    import loam_work_scope as work_scope  # noqa: PLC0415
+    budget.refresh()
+    pin, pin_why = pinned_pool(project, meta)
+    prefer, overrides, houshcode_ok = budget_hints(project)
+    if (meta.get("houshcode") or "").strip().lower() in ("no", "false", "0", "off"):
+        houshcode_ok = False
+    try:
+        work = work_scope.thread_is_work(meta.get("thread") or None)
+    except Exception:  # noqa: BLE001 - unreadable thread: not work
+        work = False
+    meters = budget.read_meters()
+    running = budget.running_jobs(skip=job_id)
+    decision = budget.choose(
+        meta.get("tier") or "standard", work=work, size=meta.get("size") or None,
+        lane="engineer", houshcode=houshcode_ok, pin=pin, exclude=exclude,
+        prefer=prefer, overrides=overrides, meters=meters, running=running)
+    decision["pin_why"] = pin_why
+    decision["houshcode_forbidden"] = not houshcode_ok
+    decision["meter_before"] = meters.get(decision["pool"]) if decision["pool"] else None
+    decision["alone"] = not any(j["pool"] == decision["pool"] for j in running)
+    decision["excluded"] = list(exclude)
+    return decision
+
+
+def budget_row(decision: dict | None) -> str:
+    """The receipt's `budget` row: the budgeter's reason line and warnings."""
+    if not decision:
+        return "— (a continuation on its parent's pool, or the budgeter is off here)"
+    text = decision.get("reason") or "—"
+    if decision.get("pin_why"):
+        text += f" *(pinned: {decision['pin_why']})*"
+    for warning in decision.get("warnings") or []:
+        text += f"; **warning: {warning}**"
+    if decision.get("excluded"):
+        text += f"; left out after a limit: {', '.join(decision['excluded'])}"
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def hit_limit(outcome: str, codex_run, agy_run, oc_run, envelope: dict,
+              returncode: int) -> bool:
+    """Whether the session ended because its pool ran out."""
+    if outcome == "completed":
+        return False
+    if agy_run is not None:
+        return bool(agy_run.quota)
+    if oc_run is not None:
+        return bool(oc_run.quota and not oc_run.auth_error)
+    if codex_run is not None:
+        return bool(codex_run.failed and LIMIT_RE.search(codex_run.failed))
+    said = envelope.get("result")
+    return bool(returncode != 0 or envelope.get("is_error")) and isinstance(said, str) \
+        and bool(LIMIT_RE.search(said[:2000]))
+
+
+def plan_limit_dispatch(project: eng.Project, job_id: str, meta: dict,
+                        decision: dict | None, runtime: str, model: str | None,
+                        tree_alive: bool) -> dict | None:
+    """After a usage limit: a continuation of this job in its own tree on
+    another pool, chosen by the budgeter with every pool that ran out on this
+    chain left out. None when the tree is gone."""
+    if not tree_alive:
+        return None
+    count = int(meta.get("limit_continuation") or 0)
+    if count >= MAX_LIMIT_CONTINUATIONS:
+        return {"job_id": None, "count": count, "ended": True, "limit": True}
+    spent = (decision or {}).get("pool") or budget.pool_of(runtime, model)
+    excluded = [x for x in (meta.get("exclude_pools") or "").split(",") if x]
+    excluded = sorted(set(excluded + ([spent] if spent else [])))
+    try:
+        child, directory = eng.claim_job_dir(project)
+    except eng.BriefError as exc:
+        return {"job_id": None, "count": count, "error": str(exc), "limit": True}
+    root = meta["title"].split(" — continued after a usage limit")[0] or job_id
+    body = meta["body"].split("\n---\n", 1)[1] if meta["body"].startswith("---") \
+        and "\n---\n" in meta["body"] else meta["body"]
+    extra = {"limit_continuation": count + 1, "exclude_pools": ",".join(excluded),
+             "dispatched_by": job_id,
+             **{k: meta[k] for k in ("caller", "caller_session", "thread", "tier",
+                                     "size", "houshcode", "lane", "deploy",
+                                     "engineer", "scope")
+                if meta.get(k)}}
+    write_brief(directory, project, f"{root} — continued after a usage limit",
+                meta["briefed_by"], meta["involvement"] or "—",
+                meta["max_minutes"], job_id, body.strip(), extra=extra)
+    return {"job_id": child, "count": count + 1, "limit": True,
+            "excluded": excluded}
+
+
+def learn_cost(decision: dict, job_id: str, started_at: datetime,
+               codex_after: dict | None) -> dict | None:
+    """What this job spent of its pool, kept for the size estimate when the
+    measurement is clean: it ran alone on its pool from start to end, the
+    reading before it was fresh, and one after it is had (Codex's from the
+    job's own rollout, the rest from the broker's next read)."""
+    pool = decision.get("pool")
+    before = decision.get("meter_before")
+    if not pool or not decision.get("alone") or not before:
+        return None
+    start = started_at.timestamp()
+    if before.get("seen_at") is None or start - before["seen_at"] > budget.FRESH_S:
+        return None
+    after = None
+    if pool == "codex" and codex_after:
+        after = {"windows": [
+            {"name": name, "used": codex_after[name] / 100.0,
+             "resets_at": codex_after.get(f"{name}_resets_at")}
+            for name in ("five_hour", "seven_day")
+            if isinstance(codex_after.get(name), (int, float))]}
+    else:
+        budget.refresh(timeout=10)
+        ended = time.time()
+        for _ in range(8):
+            reading = budget.read_meters().get(pool)
+            if reading and (reading.get("seen_at") or 0) >= ended - 5:
+                after = reading
+                break
+            time.sleep(2)
+    if after is None:
+        return None
+    alone = not any(j["pool"] == pool for j in budget.running_jobs(skip=job_id))
+    return budget.observe(pool, decision.get("size") or "medium", before, after,
+                          job_id, clean=alone)
+
+
 def job_choice(project: eng.Project, runtime: str, meta: dict,
-               continue_job: str | None) -> dict:
+               continue_job: str | None, decision: dict | None = None) -> dict:
     """Resolve tier, model and effort, then the job's work scope
-    (``work_scoped``)."""
+    (``work_scoped``). A budgeter's decision is the choice as it stands: it
+    has already applied the rules on Houshcode and the work scope."""
+    if decision and decision.get("pool"):
+        import loam_work_scope as work_scope  # noqa: PLC0415
+        return {"tier": decision["tier"], "model": decision["model"],
+                "effort": decision["effort"], "from": "budget",
+                "pool": decision["pool"],
+                "work": work_scope.thread_is_work(meta.get("thread") or None)}
     return work_scoped(runtime, meta, _job_choice(project, runtime, meta, continue_job))
 
 
@@ -1564,6 +1803,11 @@ def model_text(choice: dict, continue_job: str | None = None) -> str:
         text = (f"`{choice['model']}`, the briefing agent's work model (the brief's "
                 f"thread is marked work; the tier `{choice.get('tier')}` would have "
                 f"run `{choice.get('was') or 'the default'}`)")
+    elif choice.get("from") == "budget":
+        text = (f"tier `{choice['tier']}` → `{choice['model']}`"
+                + (f", effort {choice['effort']}" if choice.get("effort") else "")
+                + f" on {budget.BY_ID[choice['pool']].name if choice.get('pool') in budget.BY_ID else choice.get('pool')}"
+                  f" (the budgeter's choice; its reason is the next row)")
     elif choice.get("from") == "tier":
         text = f"tier `{choice['tier']}` → `{choice['model']}` (the tier's setting)"
     else:
@@ -1584,6 +1828,12 @@ def model_text(choice: dict, continue_job: str | None = None) -> str:
 def quota_fallback(project: eng.Project, runtime: str, choice: dict) -> tuple[dict | None, str]:
     """(the tier one down to retry on, or None and why not). Once, never a
     loop: the caller retries at most one time."""
+    # The tier is never lowered to save quota (the owner, 2026-12-13; see
+    # lib/loam_budget.py): a job that runs out ends here, unlanded, and the
+    # launcher continues it in its tree on another pool (plan_limit_dispatch).
+    if not os.environ.get("LOAM_TIER_DOWN_RETRY"):
+        return None, ("the tier is never lowered to save quota; the job is "
+                      "continued on another pool instead")
     below = eng.tier_below(choice.get("tier") or eng.DEFAULT_TIER)
     if below is None:
         return None, "the quick tier has no tier below it"
@@ -2630,6 +2880,21 @@ def plan_dispatch(project: eng.Project, job_id: str, meta: dict,
 def dispatch_text(dispatch: dict | None) -> str:
     if not dispatch:
         return ""
+    if dispatch.get("limit"):
+        if dispatch.get("ended"):
+            return (f"\n\n**The chain ends here.** This work has run out of quota "
+                    f"{dispatch['count'] + 1} times; nothing more is sent on its "
+                    f"own. The branch and its tree are kept. A persona decides "
+                    f"what happens next.")
+        if dispatch.get("error"):
+            return (f"\n\n**No continuation was dispatched after the usage limit:** "
+                    f"{dispatch['error']}. The branch and its tree are kept.")
+        return (f"\n\n**Continued after the usage limit:** nothing of this job "
+                f"landed at its end, and this launcher sent job "
+                f"`{dispatch['job_id']}` to finish it in the same tree, on a pool "
+                f"the budgeter chooses without "
+                f"{', '.join(dispatch.get('excluded') or []) or 'this one'}. Its "
+                f"receipt lands beside this one.")
     if dispatch.get("ended"):
         return (f"\n\n**The chain ends here.** This branch has had "
                 f"{dispatch['count']} automatic continuations and still does "
@@ -2687,16 +2952,28 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     # loses the context.
     continue_job = meta["continue_job"]
     resume_from = None
-    if continue_job:
+    # A continuation after a usage limit runs on another pool, so it starts a
+    # session of its own in the parent's tree: there is nothing to resume.
+    switching = bool(continue_job and meta["limit_continuation"])
+    if continue_job and not switching:
         resume_from, refusal = resolve_continuation(project, continue_job)
         if refusal:
             write_result(p, {"ok": False, "stage": "refused",
                              "receipt_text": refusal})
             return 3
+    elif switching and not paths(project, continue_job)["dir"].is_dir():
+        write_result(p, {"ok": False, "stage": "refused", "receipt_text": (
+            f"Refused before starting: job {continue_job}, which this one "
+            f"continues after a usage limit, has no directory any more.")})
+        return 3
 
     # Resume a continuation with the provider that owns its parent session.
-    runtime = (job_runtime(paths(project, continue_job)) if continue_job
-               else project.runtime)
+    # Every other job's runtime is the budgeter's (chosen below, once the job
+    # holds its slot and its tree, so a queued job decides on fresh meters).
+    use_budget = budget_on() and not (continue_job and not switching)
+    runtime = (job_runtime(paths(project, continue_job))
+               if continue_job and not switching
+               else "pending" if use_budget else project.runtime)
     if runtime is None:
         write_result(p, {"ok": False, "stage": "refused", "receipt_text":
                          "Connect a provider in Settings › Connections to run the engineer."})
@@ -2775,6 +3052,24 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                 f"Refused before starting: {why}. Nothing ran; a job does "
                 f"not run without its wall.")})
             return 3
+
+    # The budgeter's choice, made now: after the slot and the tree, so a job
+    # that queued decides on the meters as they are when it starts.
+    decision = None
+    if use_budget:
+        excluded = tuple(x for x in meta["exclude_pools"].split(",") if x)
+        decision = budget_decision(project, meta, job_id, exclude=excluded)
+        if not decision["pool"]:
+            loam_lock._release(tree_handle)  # noqa: SLF001
+            free_slot()
+            write_result(p, {"ok": False, "stage": "refused", "receipt_text": (
+                f"Refused before starting: {decision['reason']}. Nothing ran. "
+                f"Send it again after the earliest reset above, or pin a pool "
+                f"with `pool:` in the brief.")})
+            return 3
+        runtime = decision["runtime"]
+        (p["dir"] / "budget.json").write_text(
+            json.dumps(decision, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     started_at = eng.now_utc()
     before = eng.git_heads(project)
@@ -2887,13 +3182,27 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         prompt = JOB_PROMPT.format(
             brief=p["brief"], receipt=p["receipt"], owner=owner, tree_note=note,
             release_note=release_note)
+        if switching:
+            parent_dir = paths(project, continue_job)["dir"]
+            prompt += LIMIT_CONTINUE_NOTE.format(
+                continue_job=continue_job,
+                pool=", ".join(x for x in meta["exclude_pools"].split(",") if x)
+                or "its pool",
+                last_message=parent_dir / "last-message.md")
 
-    # Use the engineer's provider settings and the tier resolved for this job.
-    choice = job_choice(project, runtime, meta, continue_job)
+    # Use the budgeter's choice, or the engineer's provider settings and the
+    # tier resolved for this job.
+    choice = job_choice(project, runtime, meta, continue_job, decision)
     job_model, job_effort = choice["model"], choice["effort"]
+    # Claude Code's models through the second source (lib/loam_claude_alt.py)
+    # start its launcher with the alias; it never registers a device.
+    claude_binary, claude_model = CLAUDE, job_model
+    if runtime == "claude" and job_model:
+        import loam_claude_alt as claude_alt  # noqa: PLC0415
+        claude_binary, claude_model = claude_alt.launch(job_model, CLAUDE)
     argv = [
-        CLAUDE, "-p", prompt,
-        *(["--model", job_model] if job_model else []),
+        claude_binary, "-p", prompt,
+        *(["--model", claude_model] if claude_model else []),
         *(["--effort", job_effort] if job_effort and runtime == "claude" else []),
         "--permission-mode", PERMISSION_MODE,
         "--output-format", "json",
@@ -2912,7 +3221,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         argv += ["--add-dir", str(p["dir"])]
         if vault_dir:
             argv += ["--add-dir", str(vault_dir)]
-        if resume_from:
+        if continue_job:
             # The previous job's directory, so a continued session can still
             # read the brief it was working from. Its own receipt is in there
             # too; the prompt says that one is filed and not to be rewritten.
@@ -2938,7 +3247,9 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             instructions, encoding="utf-8")
         argv = codex_job.argv(
             workdir=workdir, tree=tree, job_dir=p["dir"], prompt=prompt,
-            extra_dirs=vault_dirs, fork_from=resume_from,
+            extra_dirs=[*vault_dirs, *([paths(project, continue_job)["dir"]]
+                                       if switching else [])],
+            fork_from=resume_from,
             instructions_text=instructions,
             model=job_model, effort=job_effort,
             mcp_servers=contributions.lane_servers("engineer"),
@@ -2976,7 +3287,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                 job_dir=p["dir"], conversation=resume_from,
                 model=model, effort=effort,
                 extra_dirs=[*platform_dirs, *vault_dirs,
-                            *([paths(project, continue_job)["dir"]] if resume_from else [])])
+                            *([paths(project, continue_job)["dir"]] if continue_job else [])])
             return wt.walled(project, record, p["dir"], line, protect=protect)
         argv = agy_argv(job_model, job_effort)
     elif on_opencode:
@@ -3225,6 +3536,13 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             landing["release"] = wt.release_refused(
                 release, "the job did not complete, and only a completed "
                          "job's landing cuts a release")
+    # A session that ended on a usage limit: never landed or deployed half
+    # done (the landing above already refused an incomplete job), and
+    # continued in this tree on another pool once this job lets go of it.
+    limit = (cancelled is None and not probe
+             and hit_limit(outcome, codex_run, agy_run, oc_run, envelope, returncode))
+    if limit:
+        outcome += f" — usage limit on {(decision or {}).get('pool') or runtime}"
     if cancelled is None and landing.get("reason") == "cancelled":
         # Cancelled while it landed: the landing read the marker and stopped.
         cancelled = read_cancelled(p)
@@ -3246,7 +3564,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     # Deploy at landing (lib/loam_autodeploy.py): after the merge, the tests
     # and the push, and never able to fail the landing, which has happened.
     deployed = None
-    if meta["deploy"] and cancelled is None and not meta["read_only"]:
+    if meta["deploy"] and cancelled is None and not meta["read_only"] and not limit:
         sha = loam_autodeploy.should_deploy(landing)
         if sha:
             mark_landing(p, "deploy", sha=sha)
@@ -3259,6 +3577,8 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             deployed = {"skipped": "the landing did not push `main`, so the "
                                    "commit is not one bin/deploy may build"}
     dispatch = (None if cancelled is not None
+                else plan_limit_dispatch(project, job_id, meta, decision, runtime,
+                                         job_model, tree.is_dir()) if limit
                 else plan_dispatch(project, job_id, meta, landing))
     tree_alive = tree.is_dir()
     after = eng.git_heads(project)
@@ -3315,6 +3635,13 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         "runtime": runtime,
         # Record the requested tier and the model used after any quota retry.
         "model_row": ("—" if probe else model_text(choice, continue_job)),
+        "budget_row": budget_row(decision),
+        "budget_pool": (decision or {}).get("pool"),
+        "budget_learned": (None if probe or decision is None or limit
+                           or cancelled is not None or outcome != "completed"
+                           else learn_cost(decision, job_id, started_at,
+                                           codex_job.meters(ran_as) if codex_run else None)),
+        "usage_limit": limit,
         "tier": choice.get("tier"), "resolved_model": job_model,
         "quota_retry": choice.get("retry"),
         "codex_usage": codex_run.usage if codex_run else None,
@@ -3426,6 +3753,8 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             "runtime": runtime, "codex_usage": facts["codex_usage"],
             "tier": facts["tier"], "model": facts["resolved_model"],
             "quota_retry": facts["quota_retry"],
+            "budget_pool": facts["budget_pool"],
+            "usage_limit": facts["usage_limit"] or None,
             "codex_meters": facts["codex_meters"],
             "agy_usage": facts.get("agy_usage"),
             "opencode_usage": facts.get("opencode_usage"),
@@ -3584,6 +3913,24 @@ def accept(args: dict, briefed_by: str):
                 f"refactors). Name one of those, or leave it out.")
     if tier:
         extra = {**(extra or {}), "tier": tier}
+    # The budgeter's inputs (lib/loam_budget.py): a pinned pool, a size, and
+    # whether Houshcode is forbidden for this job.
+    pool = one_line(args.get("pool")).lower()
+    if pool:
+        pool = budget.PROVIDER_POOL.get(pool, pool)
+        if pool not in budget.BY_ID:
+            return (f"pool {pool!r} is not one of the budgeter's pools: "
+                    f"{', '.join(budget.BY_ID)}. Leave it out to let the "
+                    f"budgeter choose by live usage.")
+        extra = {**(extra or {}), "pool": pool}
+    size = one_line(args.get("size")).lower()
+    if size:
+        if size not in budget.SIZES:
+            return (f"size {size!r} is not small, medium or large; leave it "
+                    f"out for the tier's usual size.")
+        extra = {**(extra or {}), "size": size}
+    if args.get("houshcode") is False:
+        extra = {**(extra or {}), "houshcode": "no"}
     if project.lane_of:
         # Whose job it is and what it may touch, for the receipt, Activity
         # and the reader of the brief; the folder is the landing's to hold.

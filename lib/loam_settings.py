@@ -466,7 +466,7 @@ ENTRIES: list[Entry] = [
             target="project name, or default", values=values, unattended=False,
             body=(lambda v, m, field=field: {field: v}),
             read="GET /v1/engineers/{engineer}",
-            pick=(lambda a, m, field=field: a.get(field) if field == "deploy_on_land"
+            pick=(lambda a, m, field=field: a.get(field) if field in ("deploy_on_land", "houshcode")
                   else (a.get("effective") or {}).get(field)))
       for field, label, values in (
           ("provider", "An engineer's provider",
@@ -479,7 +479,29 @@ ENTRIES: list[Entry] = [
            "a level its provider takes, or null for the built-in "
            "(Antigravity takes none: the level is in its model id)"),
           ("deploy_on_land", "Deploy when a job lands (a project with an app)",
-           "true or false; a brief's own deploy still wins"))],
+           "true or false; a brief's own deploy still wins"),
+          ("houshcode", "Whether an engineer's jobs may run on Houshcode",
+           "false keeps this engineer's jobs off Houshcode; null (the default) "
+           "lets the budgeter use it (the owner, 2026-12-13: engineers may, "
+           "unless he forbids it)"))],
+    # The model budgeter's owner reserves (2026-12-13, lib/loam_budget.py):
+    # the share of a five-hour window at which the budgeter stops starting
+    # work on a subscription the owner also uses himself (`start`), and the
+    # share it never plans to push it past (`ceiling`).
+    *[Entry(f"budget.{pool}", "setting", label, "PATCH /api/budget",
+            route="PATCH /v1/budget", unattended=False,
+            values=('{"start": <0..1>, "ceiling": <0..1>} (either alone), '
+                    f'null for a default; defaults {defaults}'),
+            body=(lambda v, m, pool=pool: {pool: v}),
+            read="GET /v1/budget",
+            pick=(lambda a, m, pool=pool: (a.get("reserves") or {}).get(pool)),
+            note="Read the budgeter's choice itself with `loam budget` or "
+                 "GET /v1/budget?tier=quick|standard|hard.")
+      for pool, label, defaults in (
+          ("codex", "The owner's reserve on ChatGPT (Codex) for Loam's own work",
+           "start 0.50, ceiling 0.70"),
+          ("claude", "The owner's reserve on official Claude for Loam's own work",
+           "start 0.85, ceiling 0.95"))],
     # Three tiers per engineer (2026-11-15): the model a brief at each tier
     # runs on. A brief names the tier (the brief tool's `tier`), never the
     # model; a tier left unset runs on engineer.model.
@@ -967,7 +989,10 @@ PAGE_RELAY_AHEAD: dict[str, list[str] | str] = {
     "/^\\/agents\\/([^/]+)\\/face$/": ["agent.face"],
     "rest === '/engineers'": "a read: every engineer and the default",
     "/^\\/engineers\\/([^/]+)$/": ["engineer.provider", "engineer.model",
-                                   "engineer.effort", "engineer.deploy_on_land"],
+                                   "engineer.effort", "engineer.deploy_on_land",
+                                   "engineer.houshcode"],
+    # The model budgeter (2026-12-13, lib/loam_budget.py).
+    "rest === '/budget'": ["budget.codex", "budget.claude"],
     "/^\\/plugins\\/([^/]+)\\/agents(?:\\/([^/]+))?$/": ["plugin.agent"],
     # A plugin's own settings (2026-11-14, first release L4).
     "/^\\/plugins\\/([^/]+)\\/settings$/": "a plugin's contributed settings (plugin.<id>.<key>)",

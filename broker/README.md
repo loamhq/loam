@@ -4666,13 +4666,46 @@ Answers 200 with the whole `GET /v1/engineers`.
   no app). A brief's own `deploy` still wins; a brief that leaves it out
   takes this.
 
-The launcher reads all of it on every job (`lib/loam_engineer.py`,
-`engineer_choice`, `tier_choice`); a running job is unchanged. A
-continuation that names no tier keeps the model its parent ran on
-(`engine.json`). An Antigravity job out of quota (`lib/loam_agy_job.py`
-`QUOTA_RE`) runs once more on the tier below, never past `quick` nor onto
-the same model; the receipt's `model` row says the tier, the model and any
-retry.
+- `houshcode` (2026-12-13): false keeps this engineer's jobs off Houshcode;
+  null (the default) lets the budgeter use it.
+
+Since 2026-12-13 a `provider` written records `set_by`: `owner` when the
+owner set it (no `by`, or the owner's id), else the agent's name. Rows
+carry `pinned` (the owner's own provider) and `houshcode`.
+
+**The budgeter decides on the real install** (`lib/loam_budget.py`,
+`GET /v1/budget` below): every job with no pin runs on the pool and model
+it picks for the brief's tier by the live meters. A pin is the brief's
+`pool`, a project record's `runtime`, or a `provider` the owner set by
+hand; a provider an agent set is a preference (a tie-breaker), and its
+`tiers` name the model on that pool. Without the budgeter (a test's
+scratch install, or `LOAM_BUDGET=off`) the launcher reads all of the above
+on every job (`lib/loam_engineer.py`, `engineer_choice`, `tier_choice`); a
+running job is unchanged. A continuation that names no tier keeps the
+model its parent ran on (`engine.json`). The tier is never lowered on a
+quota error since 2026-12-13 (the tier-down retry stays behind
+`LOAM_TIER_DOWN_RETRY=1`): a job that stops on a usage limit lands nothing
+and the launcher continues it in its tree on another pool.
+
+### `GET /v1/budget` and `PATCH /v1/budget` (2026-12-13)
+
+`GET /v1/budget?tier=quick|standard|hard[&size=small|medium|large][&work=1]
+[&lane=engineer|chat|subagent|wake][&no_houshcode=1][&pin=<pool>]`: asks
+each provider for its usage (at most once a minute, as `/v1/providers`),
+then answers the budgeter's decision: `pool`, `runtime`, `provider`,
+`model`, `effort`, `tier`, `size`, `reason` (one line), `warnings`,
+`pinned`, `reserves`, and `pools`, every pool as judged: its model for the
+tier, whether its reading is fresh (`stale_why` when not), what is running
+on it, its cost estimate, and per window `used`, `elapsed` (share of the
+window gone), `pace` (used − elapsed), `after` (with this job and half of
+what is running), `slack` and `resets_at`, with the `hard` and `soft`
+reasons it was passed over. `pool` is null when nothing can take the work.
+The same is `loam budget [--json]`.
+
+`PATCH /v1/budget` with `{"codex": {"start", "ceiling"}, "claude": {...}}`
+(shares of the five-hour window; null for the default: Codex 0.50/0.70,
+Claude 0.85/0.95) changes the owner's reserves and answers `{"reserves"}`.
+Settings `budget.codex`, `budget.claude`.
 
 ### `GET /v1/system/persona` and `PATCH /v1/system/persona` (2026-11-19)
 

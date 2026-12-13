@@ -42,7 +42,7 @@ Two separation rules shape the whole codebase:
 Entry points: `install.sh`, `bin/loam`, `bin/loam-install`, `bin/loam-config`,
 `bin/loam-update`, `bin/loam-status`, `bin/loam-check`, `bin/loam-claim`,
 `bin/loam-await-dns`, `bin/loam-host`, `bin/loam-data-disk`, `bin/loam-swap`,
-`bin/loam-limits`, `bin/loam-usage`, `bin/gen-units`, `bin/check-drift`,
+`bin/loam-limits`, `bin/loam-usage`, `bin/loam-budget`, `bin/gen-units`, `bin/check-drift`,
 `bin/provision`, `bin/library`, `bin/move-state`, `bin/pressure`,
 `bin/autocommit`, `bin/vault-autocommit`, `bin/ai-labs-autocommit`,
 `bin/plugins-autocommit`, `systemd/`, `docs/library/`.
@@ -105,6 +105,10 @@ stream inside `lib/loam_provider_session.py` (`Session` for Claude Code,
   interactive session adapters and event journals, provider readiness/routing,
   native memory suppression, usage/quota refresh, permission modes and
   install-local clock envelopes.
+- `lib/loam_budget.py`, `bin/loam-budget` (`loam budget`, `GET /v1/budget`) —
+  the model budgeter: which pool and model for a tier of work by the live
+  meters, paced against each window's clock and the owner's reserves; the
+  engineer launcher asks it for every job no pin decides.
 - `lib/loam_codex.py`, `lib/loam_codex_wake.py`, `lib/loam_codex_job.py` —
   Codex app-server protocol, wake/cron runner and engineer job runner.
 - `lib/loam_antigravity.py`, `lib/loam_antigravity_wake.py`,

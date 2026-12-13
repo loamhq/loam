@@ -5,8 +5,11 @@ Claude Code is a different binary with its own config folder, its own login
 and its own transcripts, so a launch through it is a different launch: what
 is true of one is not true of the other. A chat picks one of its models by an
 id written ``<prefix>/<alias>`` (``hooshcode/opus``). Every other launch
-stays on the official sign-in: a wake, the engineer, the reviewer, and a
-persona's default, none of which take one of these ids.
+stays on the official sign-in -- a wake, the reviewer, and a persona's
+default, none of which take one of these ids -- except an engineer job the
+budgeter puts on Houshcode's Claude pool (lib/loam_budget.py, 2026-12-13):
+bin/engineer-job starts it through ``launch`` like a chat. The launcher
+never registers a device; it reuses the one login the seat has.
 
 The binary that starts those launches is named by ``bin.claude_alt`` in
 loam.toml. Unset, nothing here does anything at all. Set, it is asked
