@@ -295,6 +295,40 @@ def on_antigravity(rv, tmp: Path, check) -> None:
               "a Claude Code model and effort are never run on Antigravity")
         check(loam_profile.reviewer_provider() == "antigravity",
               "LOAM_REVIEWER_PROVIDER names one for a one-off run")
+        # An explicit Houshcode pick: connected but not auto_connected.
+        oc, which = loam_profile.providers.opencode, loam_profile.providers.shutil.which
+        pd = loam_profile.providers
+        saved_logins = [(m, m.login_state) for m in (oc, pd.codex, pd.broker, pd.antigravity)]
+        pick = {"provider": "opencode", "model": "hooshcode-gpt/gpt-6.2-sol", "effort": "high"}
+        os.environ.pop("LOAM_REVIEWER_PROVIDER", None)
+        loam_profile.providers.available = saved_available
+        try:
+            loam_profile.providers.shutil.which = lambda b: "/fake/" + b
+            oc.login_state = lambda: {"connected": True, "auto_connected": False,
+                                      "reason": None, "models": []}
+            loam_profile.providers.codex.login_state = lambda: {
+                "connected": True, "reason": None}
+            loam_profile.providers.broker.login_state = lambda: {
+                "connected": False, "reason": "no"}
+            loam_profile.providers.antigravity.login_state = lambda: {
+                "connected": False, "reason": "no"}
+            prov, info = loam_profile.reviewer_routing(pick)
+            check(prov == "opencode" and not info["fallback"],
+                  "a stored opencode pick on a connected login is honoured")
+            check(loam_profile.reviewer_choice("fable", stored=pick)
+                  == ("hooshcode-gpt/gpt-6.2-sol", "high"),
+                  "reviewer_choice keeps the stored Houshcode model and effort")
+            prov, info = loam_profile.reviewer_routing({})
+            check(prov == "codex", "nothing stored never picks the unofficial source")
+            oc.login_state = lambda: {"connected": False, "auto_connected": False,
+                                      "reason": "no", "models": []}
+            prov, info = loam_profile.reviewer_routing(pick)
+            check(prov == "codex" and info["fallback"] is True,
+                  "a disconnected stored pick falls back and says so")
+        finally:
+            loam_profile.providers.shutil.which = which
+            for m, fn in saved_logins:
+                m.login_state = fn
     finally:
         loam_profile.reviewer_stored = saved_stored
         loam_profile.providers.available = saved_available

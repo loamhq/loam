@@ -211,8 +211,12 @@ def reviewer_routing(stored: dict) -> tuple[str | None, dict]:
     automatic, reason = automatic_reviewer(connected)
     pinned = os.environ.get("LOAM_REVIEWER_PROVIDER")
     configured = stored.get("provider")
-    fallback = configured in REVIEWER_PROVIDERS and configured not in connected
-    effective = configured if configured in connected else automatic
+    # An explicit stored pick needs only a connected login, so an unofficial
+    # source (Houshcode) the owner chose is honoured; automatic never picks it.
+    honoured = configured in REVIEWER_PROVIDERS and (
+        configured in connected or providers.picked_available(configured)[0])
+    fallback = configured in REVIEWER_PROVIDERS and not honoured
+    effective = configured if honoured else automatic
     return (pinned if pinned in REVIEWER_PROVIDERS else effective,
             {"provider": automatic, "reason": reason, "fallback": fallback})
 
@@ -231,6 +235,13 @@ def reviewer_choice(model: str, pinned: bool = False,
     if not provider:
         return None, None
     choice = providers.agent_choice(stored, provider)
+    # The owner (2026-12-14) chose Houshcode for the reviewer by name: an
+    # explicit stored pick on OpenCode is kept though the id is work-only.
+    # Nothing stored never lands on it (the default is the source's own).
+    if (provider == "opencode" and not choice["model"]
+            and stored.get("provider") == provider
+            and isinstance(stored.get("model"), str) and stored["model"].strip()):
+        choice["model"] = stored["model"].strip()
     if provider == "codex":
         import loam_engineer as eng  # noqa: PLC0415
         default_model, default_effort = providers.compatible_defaults(

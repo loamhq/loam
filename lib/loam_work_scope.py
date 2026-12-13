@@ -42,7 +42,12 @@ may use Houshcode by default unless he forbids it). The budgeter
 (lib/loam_budget.py) may run any engineer job on a Houshcode pool, Claude
 included through the same launcher, unless the brief (`houshcode: no`) or
 the engineer's setting (`houshcode: false`) forbids it; a work job looks
-there first. Personal chats, wakes, crons and the reviewer are unchanged.
+there first. Personal chats, wakes and crons are unchanged.
+
+**The nightly reviewer** may run on a Houshcode model only when the owner
+stored that pick for it by name (the owner, 2026-12-14: «Your nightly
+reviewer must use the freeest smart enough model available (even
+Houshcode)»). Automatic selection never picks an unofficial source.
 
 This module reads Loam's catalogs and thread records; it starts nothing.
 """

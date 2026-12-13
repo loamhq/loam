@@ -30,6 +30,17 @@ def available(provider: str, login: dict | None = None) -> tuple[bool, str | Non
     return state.get("auto_connected", state["connected"]), state["reason"]
 
 
+def picked_available(provider: str) -> tuple[bool, str | None]:
+    """Usable when the owner explicitly picked it: any connected login counts,
+    including an unofficial OpenCode source that automatic routing skips."""
+    if available(provider)[0]:
+        return True, None
+    if provider != "opencode" or not shutil.which(opencode.OPENCODE):
+        return False, None
+    state = opencode.login_state()
+    return bool(state["connected"]), state["reason"]
+
+
 def automatic(eligible: tuple[str, ...] = ORDER) -> str | None:
     """Pick the first usable provider in the lane's existing preference order."""
     return next((provider for provider in eligible if available(provider)[0]), None)
