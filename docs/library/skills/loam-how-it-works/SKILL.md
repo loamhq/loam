@@ -504,9 +504,20 @@ of that class and are connected (official Claude, ChatGPT through Codex,
 Gemini through Antigravity, and Houshcode's Claude, GPT and open-model pools),
 it picks by the live meters, paced against each window's clock (a pool
 ahead of its pace drops back; unused room close to its reset is used
-first), and keeps the owner's reserves: ChatGPT is not used once its
+first; every window counts and the tightest decides), and keeps the
+owner's reserves: ChatGPT is not used once its
 five-hour window is at 50% nor pushed past 70%, official Claude not past
-85%/95% (settings `budget.codex`, `budget.claude`). It does not stack two
+85%/95% (settings `budget.codex`, `budget.claude`). No pool is picked
+while a window of a day or less is at 90% or more. Houshcode's pools pace on
+every window its dashboard reports, read by the Token use plugin: the
+Claude seat's five-hour session as well as the week, the open models' daily
+window, and each week. Houshcode's per-minute and per-five-minute request
+limits are a throttle, never quota: a pool whose request window is 80% used,
+or that already runs as many jobs as its per-minute limit carries (about 12
+requests a minute each), is given no other job. Token use shows the budget:
+each pool's windows (used against elapsed, and when each resets), the pick
+for each tier with its reason, and the last engineer jobs with the pool
+each ran on and why. It does not stack two
 hard jobs on one pool, treats a stale or missing meter as unknown rather
 than empty, and may use Houshcode for any engineer job unless the brief
 (`houshcode: no`) or the engineer's setting (`engineer.houshcode` false)

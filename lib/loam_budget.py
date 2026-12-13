@@ -6,6 +6,11 @@ That morning three engineer jobs went to Codex in parallel and emptied
 ChatGPT's five-hour window in under an hour while Claude sat at 14%. The
 meters existed; nothing read them before choosing. This reads them.
 
+Houshcode's pools pace on every window its dashboard reports (2026-12-13):
+Claude's seat has a five-hour session as well as the week, open models a
+daily token window, and every pool per-minute and per-five-minute request
+limits; Token use reads them all (``houshcode-account.json``).
+
 **A pool** is one meter a run spends: official Claude Code (``claude``),
 ChatGPT through Codex (``codex``), Gemini through Antigravity
 (``antigravity``), and Houshcode's three account pools, Claude through the
@@ -21,12 +26,18 @@ GPT and open models through OpenCode (``houshcode-gpt``,
 2. *Hard exclusions.* A pool that is not connected, not allowed for this work
    (Houshcode outside an engineer job or a work thread, or forbidden by the
    brief or the project), full (a window at its limit), or inside the owner's
-   reserve: ChatGPT/Codex is not picked at five-hour ≥ ``codex.start``
+   reserve, or a short window (one day or less) at ``NEAR_FULL`` (0.90) or
+   more, so the next job does not start where the window is about to stop
+   it. The owner's reserve: ChatGPT/Codex is not picked at five-hour ≥ ``codex.start``
    (0.50) nor when the work would plausibly push it past ``codex.ceiling``
    (0.70), because the owner chats with it himself; official Claude likewise
    at ``claude.start`` / ``claude.ceiling`` (0.85 / 0.95), for claude.ai.
 3. *Soft exclusions.* A hard job is not stacked on a pool already running
-   one; work that would take a window past 100% is not started there. When
+   one; work that would take a window past 100% is not started there; a pool
+   whose request limits are busy (a fresh request window at ``RATE_BUSY`` or
+   more) or that already runs as many jobs as its per-minute limit carries
+   (``JOB_RPM`` each) is not given another. Request limits are a throttle on
+   parallel work, never a quota: they do not pace and do not score. When
    nothing else is left, the best of these is taken with a warning.
 4. *Pace.* Each window's slack is the share of it that has elapsed minus
    what is used, after this work's own estimated cost and half of what the
@@ -34,7 +45,8 @@ GPT and open models through OpenCode (``houshcode-gpt``,
    as its tightest window. Unused capacity close to its reset scores high
    (use it or lose it); a pool ahead of its pace scores low.
 5. *Fresh before unknown.* A reading older than ``FRESH_S`` (or
-   ``FRESH_WEEKLY_S`` for a pool with only a weekly window), or one whose
+   ``FRESH_DAILY_S`` when its shortest window is a day, ``FRESH_WEEKLY_S``
+   for a pool with only a weekly window), or one whose
    window has reset since, is unknown, not empty: such pools rank after
    every pool with a fresh reading. A stale reading still excludes: within a
    window, use only goes up, so a stale 1.0 is still full.
@@ -72,7 +84,18 @@ DEFAULT_SIZE = {"quick": "small", "standard": "medium", "hard": "large"}
 
 FRESH_S = 20 * 60
 FRESH_WEEKLY_S = 3 * 3600
+FRESH_DAILY_S = 3600
 FULL = 0.98
+# A window of a day or less this full takes no new job: the job would stop
+# within its first minutes when the window does.
+NEAR_FULL = 0.90
+SHORT_WINDOW_S = 86400
+# Request limits (Houshcode's per-minute and per-five-minute): a fresh window
+# at this share is busy, and one job is counted at this many requests a
+# minute at its peak (2026-12-13: one engineer job on Houshcode Claude made
+# 2-4 a minute, 12 in its busiest minute, from the dashboard's history).
+RATE_BUSY = 0.80
+JOB_RPM = 12
 # A Houshcode pool is the owner's employer's (lib/loam_work_scope.py). For
 # work that is the employer's, it is the first place to spend.
 WORK_BONUS = 0.10
@@ -149,12 +172,17 @@ SEED_COSTS = {
     "antigravity": {"small": {"five_hour": 0.08, "seven_day": 0.02},
                     "medium": {"five_hour": 0.20, "seven_day": 0.04},
                     "large": {"five_hour": 0.35, "seven_day": 0.07}},
-    "houshcode-claude": {"small": {"seven_day": 0.01}, "medium": {"seven_day": 0.03},
-                         "large": {"seven_day": 0.05}},
+    # The seat's five-hour session is shared with other Houshcode accounts:
+    # judged as official Claude's until observed.
+    "houshcode-claude": {"small": {"five_hour": 0.04, "seven_day": 0.01},
+                         "medium": {"five_hour": 0.12, "seven_day": 0.03},
+                         "large": {"five_hour": 0.20, "seven_day": 0.05}},
     "houshcode-gpt": {"small": {"seven_day": 0.01}, "medium": {"seven_day": 0.03},
                       "large": {"seven_day": 0.05}},
-    "houshcode-open": {"small": {"seven_day": 0.01}, "medium": {"seven_day": 0.03},
-                       "large": {"seven_day": 0.05}},
+    # A day is 20M units, the week 70M: a week's 1% is 3.5% of a day.
+    "houshcode-open": {"small": {"day": 0.035, "seven_day": 0.01},
+                       "medium": {"day": 0.10, "seven_day": 0.03},
+                       "large": {"day": 0.17, "seven_day": 0.05}},
 }
 LEARN_AFTER = 3
 LEARN_LAST = 10
@@ -239,18 +267,62 @@ def read_meters(broker_dir: Path | None = None,
         for row in hc.get("pools") or []:
             if not isinstance(row, dict):
                 continue
-            pool = {"claude": "houshcode-claude", "codex": "houshcode-gpt",
-                    "opensource": "houshcode-open"}.get(row.get("pool"))
-            used, limit = row.get("units_used"), row.get("units_limit")
+            pool = HOUSHCODE_POOL_IDS.get(row.get("pool"))
             if pool is None:
                 continue
-            window = None
-            if (isinstance(used, (int, float)) and isinstance(limit, (int, float))
-                    and limit > 0):
-                window = {"name": "seven_day", "used": max(0.0, used / limit),
-                          "resets_at": _epoch(row.get("resets_at")), "span": float(WEEK)}
             out[pool] = _meter("token-use houshcode-account.json", hc.get("seen_at"),
-                               [window])
+                               _houshcode_windows(row))
+            out[pool]["rate"] = _houshcode_rate(row)
+    return out
+
+
+HOUSHCODE_POOL_IDS = {"claude": "houshcode-claude", "codex": "houshcode-gpt",
+                      "opensource": "houshcode-open"}
+# Token use's window ids to the budgeter's names.
+HOUSHCODE_WINDOW_NAMES = {"session": "five_hour", "hour": "hour", "day": "day",
+                          "week": "seven_day", "month": "month"}
+
+
+def _houshcode_windows(row: dict) -> list:
+    """One Houshcode pool's quota windows from Token use's row: every window
+    its dashboard reports (``windows``, since 2026-12-13), else the week alone
+    from a reading made before then."""
+    windows = []
+    for w in row.get("windows") or []:
+        if not isinstance(w, dict):
+            continue
+        name = HOUSHCODE_WINDOW_NAMES.get(w.get("id"))
+        used, mins = w.get("used"), w.get("window_mins")
+        if name is None or not isinstance(used, (int, float)) or isinstance(used, bool):
+            continue
+        windows.append({"name": name, "used": max(0.0, float(used)),
+                        "resets_at": _epoch(w.get("resets_at")),
+                        "span": float(mins) * 60 if isinstance(mins, (int, float)) and mins > 0
+                        else float(WEEK)})
+    if windows:
+        return windows
+    used, limit = row.get("units_used"), row.get("units_limit")
+    if isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit > 0:
+        return [{"name": "seven_day", "used": max(0.0, used / limit),
+                 "resets_at": _epoch(row.get("resets_at")), "span": float(WEEK)}]
+    return []
+
+
+def _houshcode_rate(row: dict) -> list:
+    """One Houshcode pool's request limits: ``[{name, used_n, limit,
+    resets_at, span}]``."""
+    out = []
+    for r in row.get("rate") or []:
+        if not isinstance(r, dict):
+            continue
+        limit, used, mins = r.get("limit"), r.get("used_n"), r.get("window_mins")
+        if not isinstance(limit, (int, float)) or limit <= 0 or not isinstance(mins, (int, float)):
+            continue
+        out.append({"name": str(r.get("id") or f"per {mins} min"),
+                    "used_n": int(used) if isinstance(used, (int, float)) else 0,
+                    "limit": int(limit), "resets_at": _epoch(r.get("resets_at")),
+                    "span": float(mins) * 60})
+    return out
     return out
 
 
@@ -510,11 +582,14 @@ def available() -> dict:
     return out
 
 
-HOUSHCODE_STALE_S = 30 * 60
+# Below FRESH_S: Houshcode Claude has a five-hour window now, so a reading
+# older than FRESH_S no longer counts as fresh (Token use itself asks the
+# dashboard at most every five minutes).
+HOUSHCODE_STALE_S = 10 * 60
 
 
 def refresh_houshcode(timeout: float = 20.0, path: Path | None = None) -> bool:
-    """When Token use's Houshcode reading is older than half an hour, ask the
+    """When Token use's Houshcode reading is older than ten minutes, ask the
     plugin's own read-only route (``GET /api/summary`` on its local port,
     which reads the account at most every five minutes) so the reading is
     current. Nothing happens when the plugin is not installed or running.
@@ -566,7 +641,8 @@ def _pct(x: float | None) -> str:
 
 
 def _short(name: str) -> str:
-    return {"five_hour": "5h", "seven_day": "week"}.get(name, name)
+    return {"five_hour": "5h", "seven_day": "week", "requests_per_minute": "req/min",
+            "requests_per_5_minutes": "req/5min"}.get(name, name)
 
 
 def assess(meter: dict | None, now: float) -> dict:
@@ -579,7 +655,8 @@ def assess(meter: dict | None, now: float) -> dict:
     seen = meter.get("seen_at")
     age = None if seen is None else max(0.0, now - seen)
     shortest = min(w["span"] for w in meter["windows"])
-    limit = FRESH_S if shortest <= FIVE_H else FRESH_WEEKLY_S
+    limit = (FRESH_S if shortest <= FIVE_H else FRESH_DAILY_S if shortest <= 86400
+             else FRESH_WEEKLY_S)
     windows, reset_since = [], False
     for w in meter["windows"]:
         reset = w.get("resets_at")
@@ -600,6 +677,26 @@ def assess(meter: dict | None, now: float) -> dict:
                else f"its reading is {int(age // 60)} min old" if age is not None
                else "its reading has no time")
     return {"known": True, "fresh": fresh, "age_s": age, "windows": windows, "why": why}
+
+
+def _rate(meter: dict | None, now: float, running: int) -> dict:
+    """A pool's request limits as a throttle: ``windows`` (each with
+    ``used_n``, ``limit``, ``resets_at``, ``current``: it has not reset since
+    the reading), ``max_parallel`` (jobs its per-minute limit carries at
+    ``JOB_RPM`` each, None without one) and ``soft`` (why not to add a job)."""
+    out = {"windows": [], "max_parallel": None, "soft": []}
+    for r in (meter or {}).get("rate") or []:
+        current = r.get("resets_at") is not None and r["resets_at"] > now
+        out["windows"].append({"name": r["name"], "used_n": r["used_n"], "limit": r["limit"],
+                               "resets_at": _iso(r.get("resets_at")), "current": current})
+        if r["span"] <= 60 and r["limit"] > 0:
+            out["max_parallel"] = max(1, int(r["limit"] // JOB_RPM))
+        if current and r["used_n"] >= RATE_BUSY * r["limit"]:
+            out["soft"].append(f"{_short(r['name'])} busy ({r['used_n']}/{r['limit']})")
+    if out["max_parallel"] is not None and running >= out["max_parallel"]:
+        out["soft"].append(f"{running} jobs already at its request limit "
+                           f"({out['max_parallel']} at ~{JOB_RPM}/min each)")
+    return out
 
 
 def _model_for(pool: Pool, tier: str, overrides: dict | None) -> tuple | None:
@@ -676,6 +773,10 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
             if not w["reset_since"] and w["used"] >= FULL:
                 row["hard"].append(f"{_short(w['name'])} full ({_pct(w['used'])}, "
                                    f"resets {_iso(w.get('resets_at'))})")
+            elif (not w["reset_since"] and w["span"] <= SHORT_WINDOW_S
+                  and w["used"] >= NEAR_FULL):
+                row["hard"].append(f"{_short(w['name'])} near full ({_pct(w['used'])}, "
+                                   f"resets {_iso(w.get('resets_at'))})")
             elif after is not None and after > 1.0:
                 row["soft"].append(f"{_short(w['name'])} would pass 100% "
                                    f"({_pct(w['used'])} + {_pct(after - w['used'])})")
@@ -706,6 +807,9 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
             row["hard"].insert(0, "ran out on this job already")
         if tier == "hard" and any(j.get("tier") == "hard" for j in here):
             row["soft"].append("already running a hard job")
+        rate = _rate(meters.get(pool.id), now, len(here))
+        row["rate"], row["max_parallel"] = rate["windows"], rate["max_parallel"]
+        row["soft"].extend(rate["soft"])
         if a["fresh"] and tightest is not None:
             score = tightest
             if work and pool.houshcode:
@@ -827,4 +931,143 @@ def text(decision: dict) -> str:
                 f"{_short(w['name']):6} {_pct(w['used']):>5} "
                 f"{_pct(w['elapsed']):>8} {_pct(w['after']):>6} "
                 f"{('' if w['slack'] is None else format(w['slack'], '+.2f')):>6}  {tail}")
+        if r.get("rate"):
+            parts = [f"{_short(x['name'])} {x['used_n']}/{x['limit']}"
+                     + ("" if x["current"] else " (reset since)") for x in r["rate"]]
+            cap = (f"; up to {r['max_parallel']} jobs at once"
+                   if r.get("max_parallel") else "")
+            lines.append(f"{'':22} {'':28} {'rate':6} {', '.join(parts)}{cap}")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# The overview: what Token use shows (2026-12-13)
+# --------------------------------------------------------------------------
+
+def _front(path: Path) -> dict:
+    """A brief's frontmatter as plain strings (``title``, ``briefed_by``...)."""
+    out: dict = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    if not lines or lines[0].strip() != "---":
+        return out
+    for line in lines[1:60]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep and key and not key.startswith(" "):
+            out[key.strip()] = value.strip().strip('"')
+    return out
+
+
+def recent_jobs(limit: int = 5, roots: dict | None = None,
+                now: float | None = None) -> list[dict]:
+    """The last ``limit`` engineer jobs, newest first: ``job``, ``project``,
+    ``title``, ``briefed_by``, ``pool``, ``name`` (the pool's), ``model``,
+    ``tier``, ``reason`` (the budgeter's line, or how the pool was set before
+    it was recorded), ``pinned``, ``warnings``, ``state`` (running,
+    completed, failed, ended) and ``outcome`` (the launcher's word for how it
+    ended). ``roots``: ``{project: jobs folder}``."""
+    now = time.time() if now is None else now
+    if roots is None:
+        try:
+            import loam_engineer as eng  # noqa: PLC0415
+            roots = {name: p.jobs for name, p in eng.projects().items()}
+        except Exception:  # noqa: BLE001 - no registry, no jobs
+            roots = {}
+    found = []
+    seen_dirs = set()
+    for project, root in roots.items():
+        try:
+            dirs = [d for d in Path(root).iterdir() if (d / "brief.md").is_file()]
+        except OSError:
+            continue
+        for d in dirs:
+            key = d.resolve()
+            if key in seen_dirs:
+                continue
+            seen_dirs.add(key)
+            found.append((d.name, project, d))
+    found.sort(key=lambda t: t[0], reverse=True)
+    out = []
+    for name, project, d in found[:max(0, limit)]:
+        front = _front(d / "brief.md")
+        chosen = _load(d / "budget.json") or {}
+        engine = _load(d / "engine.json") or {}
+        result = _load(d / "result.json")
+        try:
+            runtime = (d / "runtime").read_text(encoding="utf-8").strip()
+        except OSError:
+            runtime = None
+        pool = chosen.get("pool") or pool_of(runtime, engine.get("model"))
+        if chosen.get("pool"):
+            reason = chosen.get("reason") or ""
+        elif chosen:
+            reason = chosen.get("reason") or "the budgeter found no pool"
+        else:
+            reason = (f"no budgeter record: ran on {runtime or 'an unknown runtime'}"
+                      f"{' with ' + engine['model'] if engine.get('model') else ''}")
+        outcome = None
+        if result is not None:
+            state = "completed" if result.get("ok") else "failed"
+            outcome = result.get("outcome")
+        else:
+            try:
+                alive = now - (d / "heartbeat").stat().st_mtime < JOB_STALE_S
+            except OSError:
+                alive = False
+            state = "running" if alive else "ended"
+        out.append({"job": name, "project": project, "title": front.get("title") or name,
+                    "briefed_by": front.get("briefed_by"), "pool": pool,
+                    "name": BY_ID[pool].name if pool in BY_ID else (pool or "unknown"),
+                    "model": chosen.get("model") or engine.get("model"),
+                    "tier": chosen.get("tier") or engine.get("tier") or front.get("tier"),
+                    "reason": reason, "pinned": bool(chosen.get("pinned")),
+                    "warnings": chosen.get("warnings") or [], "state": state,
+                    "outcome": outcome,
+                    "at": chosen.get("at") or engine.get("at") or front.get("created")})
+    return out
+
+
+def overview(now: float | None = None, recent: int = 5, **inputs) -> dict:
+    """What the budgeter would do now, for a page: ``picks`` (per tier: the
+    pool, model and its one-line reason), ``pools`` (every pool's windows,
+    each with ``used``, ``elapsed`` and ``resets_at``, its request limits,
+    freshness, and why it is passed over at the standard tier), ``recent``
+    (``recent_jobs``) and ``reserves``. Reads the meters as they are; it asks
+    nobody for a new reading. ``inputs`` are ``choose``'s fixtures."""
+    now = time.time() if now is None else now
+    shared = {"meters": inputs.get("meters"), "running": inputs.get("running"),
+              "connected": inputs.get("connected"), "reserves": inputs.get("reserves"),
+              "observed": inputs.get("observed")}
+    shared["meters"] = read_meters() if shared["meters"] is None else shared["meters"]
+    shared["running"] = (running_jobs(now=now) if shared["running"] is None
+                         else shared["running"])
+    shared["connected"] = available() if shared["connected"] is None else shared["connected"]
+    shared["reserves"] = settings() if shared["reserves"] is None else shared["reserves"]
+    shared["observed"] = _observations() if shared["observed"] is None else shared["observed"]
+    listed = inputs.get("listed")
+    picks, decisions = {}, {}
+    for tier in TIERS:
+        d = choose(tier, now=now, listed=listed, **shared)
+        decisions[tier] = d
+        picks[tier] = {k: d.get(k) for k in ("pool", "model", "effort", "reason", "warnings",
+                                             "size")}
+        picks[tier]["name"] = BY_ID[d["pool"]].name if d.get("pool") else None
+    pools = []
+    for r in decisions["standard"]["pools"]:
+        ok, why = shared["connected"].get(r["pool"], (False, None))
+        pools.append({"pool": r["pool"], "name": r["name"], "connected": bool(ok),
+                      "why_not_connected": None if ok else why, "fresh": r["fresh"],
+                      "known": r["known"], "stale_why": r["stale_why"], "age_min": r["age_min"],
+                      "running": r["running"], "max_parallel": r.get("max_parallel"),
+                      "rate": r.get("rate") or [],
+                      "windows": [{k: w[k] for k in ("name", "used", "elapsed", "pace",
+                                                     "resets_at", "reset_since")}
+                                  for w in r["windows"]],
+                      "passed_over": r["hard"] + r["soft"]})
+    return {"at": _iso(now), "picks": picks, "pools": pools,
+            "recent": recent_jobs(recent, inputs.get("roots"), now=now),
+            "reserves": shared["reserves"]}

@@ -4700,7 +4700,16 @@ on it, its cost estimate, and per window `used`, `elapsed` (share of the
 window gone), `pace` (used − elapsed), `after` (with this job and half of
 what is running), `slack` and `resets_at`, with the `hard` and `soft`
 reasons it was passed over. `pool` is null when nothing can take the work.
-The same is `loam budget [--json]`.
+The same is `loam budget [--json]`. Since 2026-12-13 each pool row also
+carries `rate` (Houshcode's request limits: `name`, `used_n`, `limit`,
+`resets_at`, `current`) and `max_parallel` (jobs its per-minute limit
+carries at `JOB_RPM` requests a minute each), and Houshcode's pools have
+every window Token use reads from the dashboard (`five_hour` for the Claude
+seat's session, `day` for open models, `seven_day`), not only the week. A
+window of a day or less at `NEAR_FULL` (0.90) excludes the pool; a busy or
+full request limit is a soft exclusion. `loam_budget.overview()` (no route;
+the Token use plugin calls it through `LOAM_LIB`) answers the three tiers'
+picks, every pool's windows and the last engineer jobs (`recent_jobs`).
 
 `PATCH /v1/budget` with `{"codex": {"start", "ceiling"}, "claude": {...}}`
 (shares of the five-hour window; null for the default: Codex 0.50/0.70,
