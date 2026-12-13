@@ -53,6 +53,8 @@ GOOD = {
                           "accept": ["application/epub+zip", ".epub", ".pdf"],
                           "redirect": "/?added={book.id}",
                           "error_redirect": "/?share_error={error}"}],
+    "web.shortcut": [{"id": "capture", "name": "فکر سریع", "short_name": "فکر",
+                      "description": "A quick thought, into the Inbox"}],
     "made.up": [{"x": 1}],
 }
 
@@ -83,7 +85,12 @@ for bad, why in (({"agent.tool": [{"name": "X", "run": "true"}]}, "a bad name"),
                  ({"web.share_target": [{"endpoint": "/../escape", "accept": [".epub"]}]}, "a share target with traversal endpoint"),
                  ({"web.share_target": [{"endpoint": "/upload"}]}, "a share target accepting nothing"),
                  ({"web.share_target": [{"endpoint": "/upload", "accept": ["not a mime"]}]}, "a share target with invalid accept"),
-                 ({"web.share_target": [{"endpoint": "/upload", "accept": [".epub"], "redirect": "//evil.example/"}]}, "a share target with protocol-relative redirect")):
+                 ({"web.share_target": [{"endpoint": "/upload", "accept": [".epub"], "redirect": "//evil.example/"}]}, "a share target with protocol-relative redirect"),
+                 ({"web.shortcut": [{"id": "Capture", "name": "x"}]}, "a shortcut id with capitals"),
+                 ({"web.shortcut": [{"id": "capture"}]}, "a shortcut without a name"),
+                 ({"web.shortcut": [{"id": "capture", "name": "a\nb"}]}, "a two-line shortcut name"),
+                 ({"web.shortcut": [{"id": "a", "name": "x"}, {"id": "a", "name": "y"}]}, "a shortcut id twice"),
+                 ({"web.shortcut": [{"id": f"s{i}", "name": "x"} for i in range(5)]}, "five shortcuts")):
     try:
         c.contributes_of(bad, None, [])
         check(f"refused: {why}", False, "accepted")
@@ -109,7 +116,11 @@ check("the declaration says what it adds, computed",
       and t["vault"] == ["(its greeting setting)", "Manages a Markdown file for each thread"]
       and t["engineer_job"] == ["python3 job.py (acme)"]
       and t["open_web"] == "visitors by a link reach one doc"
-      and t["share_target"] == ["application/epub+zip, .epub, .pdf"], t)
+      and t["share_target"] == ["application/epub+zip, .epub, .pdf"]
+      and t["shortcuts"] == ["فکر سریع"], t)
+check("a shortcut is kept as written",
+      got["web.shortcut"] == [{"id": "capture", "name": "فکر سریع", "short_name": "فکر",
+                               "description": "A quick thought, into the Inbox"}], got["web.shortcut"])
 later = dict(manifest)
 later["contributes"] = dict(manifest["contributes"])
 later["contributes"]["agent.tool"] = manifest["contributes"]["agent.tool"] + [
