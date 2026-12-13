@@ -2175,7 +2175,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const o = st.open
     const canDismiss = Boolean(m.mark)
     const dismissing = Boolean(canDismiss && o?.dismissingMarks?.has(m.persona ?? ''))
-    const busy = Boolean(o?.retrying || o?.sending || dismissing)
+    const busy = Boolean(o?.retrying || o?.sending || dismissing || o?.activeTurns?.has(m.persona))
     const ask = info.kind !== 'setup' ? askAgentButton({
       message: [info.summary, info.note].filter(Boolean).join(' '),
       detail: info.raw || undefined,

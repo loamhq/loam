@@ -700,12 +700,13 @@ def classify_turn_failure(
     }
     extra = {k: v for k, v in extra.items() if v is not None}
     who = threads.display(persona)
+    plain = raw.splitlines()[0] if engine == "opencode" else raw
     if source == "job":
-        text = f"{who}'s background job update failed: {raw}"
+        text = f"{who}'s background job update failed: {plain}"
     elif source == "background":
-        text = f"{who}'s background update failed: {raw}"
+        text = f"{who}'s background update failed: {plain}"
     else:
-        text = f"{who}'s turn failed: {raw}"
+        text = f"{who}'s turn failed: {plain}"
     return {"kind": kind, "text": text, "error": raw, "extra": extra}
 
 
@@ -1524,7 +1525,6 @@ class ThreadEngine:
             )
         if target is None:
             raise threads.ThreadError(409, "There is no message to try again.")
-        self.clear_mark(thread_id, persona)
         reason = f"retry:{target['id']}"
         ask_title = (
             threads.can_auto_title(thread_id, meta)
@@ -2759,7 +2759,8 @@ class ThreadEngine:
                                 "model": model, "effort": effort,
                                 "started_at": threads.now_iso(),
                                 "started_ts": time.time()}
-        self.clear_mark(turn.thread_id, turn.persona)
+        if not self._has_failed_mark(turn.thread_id, turn.persona):
+            self.clear_mark(turn.thread_id, turn.persona)
         self.publish(turn.thread_id, {"type": "turn.started", "persona": turn.persona,
                                       "engine": engine, "model": model,
                                       **({"effort": effort} if effort else {})})
@@ -2843,6 +2844,7 @@ class ThreadEngine:
         turn_open = True
         rate_limit_info: dict | None = None
         provider_error: str | None = None
+        attachment_notices: list[str] = []
         api_retry_error: str | None = None
         synthetic_error: str | None = None
         synthetic_text: str | None = None
@@ -3054,6 +3056,8 @@ class ThreadEngine:
                     msg_text = event.get("message")
                     if isinstance(msg_text, str) and msg_text.strip():
                         provider_error = msg_text.strip()
+                elif kind == "broker.attachment_omitted" and event.get("text"):
+                    attachment_notices.append(event["text"])
                 elif kind == "system" and event.get("subtype") == "api_retry":
                     err_cat = event.get("error")
                     if isinstance(err_cat, str) and err_cat.strip():
@@ -3335,7 +3339,10 @@ class ThreadEngine:
             # state the cause on the mark instead of "ended without a reply".
             self.mark(turn.thread_id, turn.persona,
                       failure["text"], **failure["extra"])
-        elif ended != "result" or not posted:
+        elif ended == "result" and attachment_notices:
+            self.mark(turn.thread_id, turn.persona, " ".join(attachment_notices))
+        elif (ended != "result" or not posted) and not self._has_failed_mark(
+                turn.thread_id, turn.persona):
             # A turn that died, or finished saying nothing: a mark on the
             # turn in the app, never a line in the record (2026-11-19; a
             # system line since 2026-11-10).
@@ -3659,6 +3666,10 @@ class ThreadEngine:
         self._marks_save()
         self.publish(thread_id, {"type": "turn.mark", "persona": persona or None,
                                  "text": None})
+
+    def _has_failed_mark(self, thread_id: str, persona: str) -> bool:
+        row = self._marks_all().get(thread_id, {}).get(persona) or {}
+        return row.get("kind") in ("provider_error", "limit", "signin")
 
     def _clear_stale_mark_for_post(self, thread_id: str, persona: str,
                                    msg: dict | None = None) -> bool:

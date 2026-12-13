@@ -37,6 +37,16 @@ test('a snapshot carries the marks; a cleared mark and the thread\'s own mark', 
   assert.equal(withMarks(o.messages, []), o.messages)
 })
 
+test('a new turn keeps the failure visible until the server clears it', () => {
+  const o = open()
+  const mark = { type: 'turn.mark', persona: 'ada', kind: 'provider_error', text: "Ada's turn failed" }
+  applyThreadEvent(o, mark)
+  applyThreadEvent(o, { type: 'turn.started', persona: 'ada' })
+  assert.equal(o.marks[0].text, mark.text)
+  applyThreadEvent(o, { type: 'turn.mark', persona: 'ada', text: null })
+  assert.deepEqual(o.marks, [])
+})
+
 test('a usage-limit mark preserves structured fields and formats the reset in the owner timezone', () => {
   const o = open()
   o.messages = [{ id: 'm1', author: 'owner', kind: 'message', text: 'Hello Ada', at: '2026-11-29T06:48:00Z' }]

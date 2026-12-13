@@ -129,6 +129,9 @@ check("GPT uses the Responses wire with the actor header",
       (prov["hooshcode-gpt"]["npm"], prov["hooshcode-gpt"]["options"]["baseURL"].endswith("/backend-api/codex"),
        prov["hooshcode-gpt"]["options"]["headers"]),
       ("@ai-sdk/openai", True, {"x-openai-actor-authorization": "enabled"}))
+gpt = prov["hooshcode-gpt"]["models"]["gpt-6.2-sol"]
+check("GPT chat models are configured to keep images on the Responses wire",
+      (gpt["attachment"], gpt["modalities"]["input"]), (True, ["text", "image"]))
 check("the overlay never holds a token", OPEN in json.dumps(overlay) or CODEX in json.dumps(overlay), False)
 e = oc.env(base={})
 check("tokens reach the child only as environment",
