@@ -95,8 +95,9 @@ the personal part. An agent cannot set it, and a thread with messages already in
 every earlier message becomes readable by it; a branch is work only while the
 thread it came from is). Elsewhere — a personal or unmarked thread, a chat
 with no thread, a wake, a scheduled run, the reviewer, an agent's default — it
-never runs: a saved pick stays on the record and the turn is refused in words
-before anything starts, and nothing is migrated. An agent's **In work threads**
+never runs: a saved pick stays on the record, and since 2026-12-14 the turn
+answers on the next best official model with one line saying so (below);
+nothing is migrated. An agent's **In work threads**
 model (Settings › Agents › the agent › Settings, `agent.work_model`) is what a
 member the thread sets no model for runs on in a work thread; when its source
 stops listing it the agent's default runs and the pickers say why. Only
@@ -330,6 +331,39 @@ asking session on any of those four providers (falling back to a fresh run
 carrying the brief when the session cannot be resumed).
 The nightly reviewer and engineer jobs can also use any of the four connected
 providers — Claude, ChatGPT, Gemini or OpenCode.
+
+**When a model fails, the next best answers** (since 2026-12-14; the owner:
+"when a model doesn't work for any reason, automatically switch to the next
+best available model, but report back to me in the right way"). A thread turn
+whose model fails before it says anything — the provider refuses it (Houshcode
+Claude's 403), its sign-in expired, it is out of usage, its source does not
+offer the model now, the network stays down after Loam's own retries, or any
+other provider error — runs once more, in the same turn, on the next best
+model (`lib/loam_fallback.py`): the strongest other model of the same class
+that is connected, not full on its meters and not known down, Opus/Sonnet- and
+GPT-6.2-class requests going to a model of that class (Houshcode GPT, then
+official Claude, then Gemini) and a lighter one (Houshcode's open models) only
+when nothing of the class is up. The hard limits hold: a personal thread, a
+wake, a cron and the reviewer never fall to a Houshcode model; a work thread
+looks at Houshcode first and may use official ones; Houshcode's Claude models
+and any paid key are never chosen; ChatGPT is the owner's own, so it comes
+last of all and never at or past 70% of its five-hour window. The answer comes
+first, then one quiet line in the thread under it — "Haiku (Houshcode) refused
+this turn; answered on GPT-6.2-Sol (Houshcode)." — with no card and no
+notification. The thread's saved model does not change: the next turn tries it
+again, unless it failed a moment ago (a refusal or sign-in for ten minutes, a
+limit until its reset or half an hour, the network for three) or Houshcode's
+health check knows it refuses, and then it goes straight to the fallback and
+still says so in one line. The reply records the model that answered. When the
+same model has failed three times in a day, one notification (once a day per
+model) says which and what is used instead. If the fallback fails too, or
+nothing qualifies, the turn's mark says so plainly ("No other model could
+answer instead"), as before. Wakes, crons, result and attention deliveries and
+the nightly reviewer do the same and leave the line in their run record
+(`fallback.note` in `wake-<agent>.jsonl`, the reviewer's `run.json`); a
+failure a fallback answered is not filed as a failed run. An engineer job that
+is signed out, refused, not offered or unreachable is continued on another
+pool like a usage limit.
 
 **Notifications.** The owner manages enabled devices and the account-wide level in Settings › Notifications: **Everything** (default — automatic push notifications on every finished agent reply or post in a thread, plus explicit agent `notify` calls), **Up to my agents** (no automatic reply notifications; explicit agent `notify` calls only), or **Off**. Every agent can call `mcp__engineer__notify` (or `bin/notify`) to send a push notification linking to a thread or vault file; notifications targeting a thread the owner currently has open and visible on a device are suppressed on that device.
 
