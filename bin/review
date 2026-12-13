@@ -86,6 +86,7 @@ import loam_due  # noqa: E402
 import loam_contributions as contributions  # noqa: E402
 
 import loam_engineer as eng  # noqa: E402
+import loam_fallback  # noqa: E402
 import loam_agy_files as agy_files  # noqa: E402
 import loam_agy_job as agy_job  # noqa: E402
 import loam_antigravity as agy  # noqa: E402
@@ -571,7 +572,43 @@ def new_run_id(moment: datetime) -> str:
 LOCK_WAIT_S: float | None = None
 
 
+# The reviewer's run on the next best model after its own failed
+# (lib/loam_fallback.py, 2026-12-14): what failed, what ran, the one line.
+FALLBACK: dict | None = None
+
+
+def reviewer_fallback(error: str, *, known: dict | None = None) -> dict | None:
+    """Switch this run's provider and model to the next best once, after a
+    failure of the model (``error``) or a model ``known`` down. Never to
+    Houshcode: an automatic choice for the reviewer is official only
+    (lib/loam_work_scope.py)."""
+    global FALLBACK, PROVIDER, MODEL, EFFORT
+    if FALLBACK is not None or PROVIDER is None or not loam_fallback.on():
+        return None
+    kind = known["kind"] if known else loam_fallback.kind_of(error)
+    try:
+        got = loam_fallback.pick(PROVIDER, MODEL, kind=kind, work=False, lane=LANE)
+    except Exception as exc:  # noqa: BLE001
+        got = {"engine": None, "why": str(exc)}
+    if not known:
+        loam_fallback.note_failure(PROVIDER, MODEL, kind, error,
+                                   used=(got["engine"], got["model"]) if got.get("engine") else None)
+    if not got.get("engine"):
+        print(f"{LANE}: {loam_fallback.name(PROVIDER, MODEL)} {kind}; {got.get('why')}",
+              file=sys.stderr)
+        return None
+    line = loam_fallback.note((PROVIDER, MODEL), (got["engine"], got["model"]), kind,
+                              what="this run", known=bool(known))
+    FALLBACK = {"from_provider": PROVIDER, "from_model": MODEL, "provider": got["engine"],
+                "model": got["model"], "kind": kind, "note": line}
+    PROVIDER, MODEL, EFFORT = got["engine"], got["model"], got.get("effort")
+    print(f"{LANE}: {line}", file=sys.stderr)
+    return FALLBACK
+
+
 def log_line(payload: dict) -> None:
+    if FALLBACK is not None:
+        payload.setdefault("fallback", FALLBACK)
     if LOCK_WAIT_S is not None:
         payload.setdefault("lock_wait_s", LOCK_WAIT_S)
     LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -696,7 +733,7 @@ def claude_argv(prompt: str) -> list[str]:
 def run(pinned: str | None) -> int:
     started_at = now_utc()
     started = iso(started_at)
-    run_id = new_run_id(started_at)
+    run_id = new_run_id(started_at) + ("-fallback" if FALLBACK is not None else "")
     run_dir = RUNS / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     outbox = run_dir / "outbox"
@@ -878,6 +915,25 @@ def run(pinned: str | None) -> int:
         "session_id": envelope.get("session_id"),
         "candidates": [r["name"] for r in rows],
     }
+    cause = (None if ok or probe or antigravity or on_codex or on_opencode
+             else loam_session.api_error(envelope.get("session_id")))
+    # The model failed (exited, refused) before the review was done: once
+    # more on the next best model. Not after a cut, a delivery or a note.
+    model_failed = (not ok and not probe and not timed_out and not defect and not delivered
+                    and outcome.startswith(("exited", "account_refused")))
+    if model_failed and FALLBACK is None and \
+            reviewer_fallback(f"{outcome} {cause or ''}"):
+        record["fell_back"] = True
+        record["fallback"] = FALLBACK
+        tmp = run_dir / "run.json.tmp"
+        tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        os.replace(tmp, run_dir / "run.json")
+        log_line(record)
+        return run(pinned)
+    if ok and loam_fallback.on():
+        loam_fallback.note_ok(PROVIDER, MODEL)
+    if FALLBACK is not None:
+        record["fallback"] = FALLBACK
     tmp = run_dir / "run.json.tmp"
     tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
     os.replace(tmp, run_dir / "run.json")
@@ -894,8 +950,6 @@ def run(pinned: str | None) -> int:
                 detail={"source": "cgroup_memory_events", "oom_kills": oom,
                         "returncode": returncode, "provider": PROVIDER},
             )
-        cause = (None if probe or antigravity or on_codex or on_opencode
-                 else loam_session.api_error(envelope.get("session_id")))
         notice(f"{LANE} run {run_id}: {outcome}"
                + (f" — {cause[:300]}" if cause else "")
                + f". Record: {run_dir}/run.json.")
@@ -938,6 +992,13 @@ def main() -> int:
     if PROVIDER is None:
         print("review: Connect a provider in Settings › Connections to run the reviewer.", file=sys.stderr)
         return 0
+    if loam_fallback.on():
+        try:
+            gone = loam_fallback.down(PROVIDER, MODEL)
+        except Exception:  # noqa: BLE001
+            gone = None
+        if gone:
+            reviewer_fallback(gone.get("error") or "", known=gone)
     refusal = preflight()
     if refusal:
         notice(f"{LANE} preflight refused: {refusal}")

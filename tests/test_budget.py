@@ -495,6 +495,23 @@ check("a completed job is never a limit",
       job.hit_limit("completed", type("R", (), {"failed": "usage limit"})(), None, None,
                     {}, 0), False)
 
+os.environ["LOAM_FALLBACK"] = "on"
+for said, want in (("OAuth token has expired. Please run /login", "signed out"),
+                   ("403 Claude isn't available for you right now", "the provider refused the model"),
+                   ("stream error: ECONNRESET after 5 retries", "the provider could not be reached"),
+                   ("TypeError: cannot read property of undefined", None)):
+    run = type("R", (), {"failed": said})()
+    check(f"a job's model stopped: {said[:30]!r}",
+          job.model_stopped("exited 1", run, None, None, {}, 1), want)
+check("a completed job's model never stopped it",
+      job.model_stopped("completed", type("R", (), {"failed": "OAuth expired"})(), None, None,
+                        {}, 0), None)
+os.environ["LOAM_FALLBACK"] = "off"
+check("...and with fallback off nothing changes",
+      job.model_stopped("exited 1", type("R", (), {"failed": "OAuth expired"})(), None, None,
+                        {}, 1), None)
+os.environ.pop("LOAM_FALLBACK", None)
+
 webapp.jobs.mkdir(parents=True, exist_ok=True)
 tree_record = {"pool": "codex"}
 dispatch = job.plan_limit_dispatch(webapp, "20261213-095000-aaaaaaaa", meta, tree_record,

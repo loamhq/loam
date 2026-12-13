@@ -169,6 +169,7 @@ def main() -> int:
         on_antigravity(rv, tmp, check)
         on_codex(rv, tmp, check)
         on_opencode(rv, tmp, check)
+        falls_back(rv, tmp, check)
 
         print(f"\n{'ALL PASSED' if not failures else f'{failures} FAILED'}")
         return 1 if failures else 0
@@ -463,6 +464,65 @@ def on_codex(rv, tmp: Path, check) -> None:
               and record["codex_usage"]["output_tokens"] == 21
               and Path(record["delivered"]).read_text().endswith("One scoped note\n"),
               "Codex records its usage and delivers its note through the usual inbox")
+
+
+def falls_back(rv, tmp: Path, check) -> None:
+    """A reviewer run whose model fails runs once more on the next best
+    official model (lib/loam_fallback.py), and its record says so."""
+    import loam_budget as budget
+    log = rv.VAULT / "00_INBOX" / "from-agents" / "loam-wake-failures.md"
+    before = log.read_text() if log.exists() else ""
+    calls = []
+
+    def codex_fails(argv, cwd, timeout, run_dir, stderr, **kwargs):
+        calls.append(("codex", argv[argv.index("--model") + 1]))
+        result = rv.codex_job.Run()
+        result.read('{"type":"thread.started","thread_id":"codex-limited"}')
+        result.failed = "You've hit your usage limit. Try again at 4:12 AM."
+        return 1, result, False
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = json.dumps({"subtype": "success", "result": "done", "session_id": "claude-fb",
+                             "num_turns": 3})
+
+    def claude_runs(argv, **kwargs):
+        calls.append(("claude", argv[argv.index("--model") + 1]))
+        outbox = Path(re.search(r"write your one note as (\S+)/<persona>/", argv[2]).group(1))
+        (outbox / "alpha").mkdir(parents=True, exist_ok=True)
+        (outbox / "alpha" / "fallback-finding.md").write_text("# Finding\n\nfrom the fallback\n")
+        return Done()
+
+    up = {p.id: (p.id in ("codex", "claude"), None) for p in budget.POOLS}
+    saved_env = os.environ.get("LOAM_FALLBACK")
+    os.environ["LOAM_FALLBACK"] = "on"
+    try:
+        with patch.multiple(rv, PROVIDER="codex", MODEL="gpt-6.2-sol", EFFORT="high",
+                            RUNS=tmp / "fallback-runs", FALLBACK=None), \
+                patch.object(rv.codex_job, "run", codex_fails), \
+                patch.object(rv.subprocess, "run", claude_runs), \
+                patch.object(budget, "available", return_value=up), \
+                patch.object(budget, "read_meters", return_value={}), \
+                patch.object(budget, "_listed", lambda p, m: True), \
+                patch.object(rv.loam_fallback, "_notify", lambda *a, **k: None):
+            code = rv.run("alpha")
+            records = [json.loads(p.read_text()) for p in sorted(rv.RUNS.glob("*/run.json"))]
+        check(code == 0 and calls == [("codex", "gpt-6.2-sol"), ("claude", "claude-opus-5-5")],
+              "a reviewer run out of usage on ChatGPT runs again on the official Claude")
+        check(len(records) == 2 and records[0].get("fell_back") is True
+              and records[0]["provider"] == "codex"
+              and records[1]["provider"] == "claude-code" and records[1]["outcome"] == "completed",
+              "both runs are on the record: the failed one marked, the fallback's completed")
+        note = (records[1].get("fallback") or {}).get("note")
+        check(note == "GPT-6.2-Sol (ChatGPT) is out of usage; ran on Claude Opus 5.5.",
+              f"the fallback's record carries the one line ({note!r})")
+        after = log.read_text() if log.exists() else ""
+        check(after == before, "a failure the fallback answered is not filed as a failure")
+    finally:
+        if saved_env is None:
+            os.environ.pop("LOAM_FALLBACK", None)
+        else:
+            os.environ["LOAM_FALLBACK"] = saved_env
 
 
 def on_opencode(rv, tmp: Path, check) -> None:

@@ -1706,6 +1706,33 @@ def houshcode_refused(runtime: str, model: str | None, envelope: dict) -> str | 
         if failed else None
 
 
+def model_stopped(outcome: str, codex_run, agy_run, oc_run, envelope: dict,
+                  returncode: int) -> str | None:
+    """Beyond a usage limit (``hit_limit``), the other ways a job's model
+    stops it that another pool would not (lib/loam_fallback.py, 2026-12-14):
+    signed out, refused by the provider, the model not offered, the network
+    gone after the CLI's own retries. A phrase for the outcome, or None. An
+    error nobody can name is not one: it may be the job's own."""
+    import loam_fallback  # noqa: PLC0415
+    if outcome == "completed" or not loam_fallback.on():
+        return None
+    if oc_run is not None:
+        said = oc_run.failed if (oc_run.failed or oc_run.auth_error) else None
+    elif codex_run is not None:
+        said = codex_run.failed
+    elif agy_run is not None:
+        said = agy_run.failed
+    else:
+        result = envelope.get("result")
+        said = result if (returncode != 0 or envelope.get("is_error")) else None
+    if not isinstance(said, str) or not said:
+        return None
+    kind = loam_fallback.kind_of(said[:2000])
+    return {"signin": "signed out", "provider_refused": "the provider refused the model",
+            "not_listed": "the model is not offered",
+            "network_error": "the provider could not be reached"}.get(kind)
+
+
 def plan_limit_dispatch(project: eng.Project, job_id: str, meta: dict,
                         decision: dict | None, runtime: str, model: str | None,
                         tree_alive: bool) -> dict | None:
@@ -3589,6 +3616,15 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                     f"pool like a usage limit")
     elif limit:
         outcome += f" — usage limit on {(decision or {}).get('pool') or runtime}"
+    elif cancelled is None and not probe:
+        # Signed out, refused, not offered, unreachable: continued on another
+        # pool the same way (2026-12-14, the owner: "when a model doesn't work
+        # for any reason, automatically switch to the next best").
+        stopped = model_stopped(outcome, codex_run, agy_run, oc_run, envelope, returncode)
+        if stopped:
+            limit = True
+            outcome += (f" — {stopped} on {(decision or {}).get('pool') or runtime}; "
+                        f"continued on another pool")
     if cancelled is None and landing.get("reason") == "cancelled":
         # Cancelled while it landed: the landing read the marker and stopped.
         cancelled = read_cancelled(p)

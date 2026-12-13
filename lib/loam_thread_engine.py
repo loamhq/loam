@@ -26,6 +26,7 @@ import loam_opencode as opencode
 import loam_provider_memory as provider_memory
 import loam_broker as cfg
 import loam_claude_alt as claude_alt
+import loam_fallback as fallback
 import loam_session
 from loam_provider_session import RECLAIM_REASONS, configure_thread
 import loam_thread_steps as steps
@@ -222,6 +223,11 @@ class _RetryNetwork(Exception):
     """The durable dispatch now points at the next attempt of the same input."""
 
 
+class _RetryFallback(Exception):
+    """The turn's model failed before it said anything: run the same input
+    once more on the next best model (lib/loam_fallback.py, 2026-12-14)."""
+
+
 class Turn:
     def __init__(self, thread_id: str, persona: str, chain: int,
                  reason: str, model: str | None = None,
@@ -264,6 +270,11 @@ class Turn:
         self.fresh_retries = 0
         self.force_fresh = False
         self.in_flight_retries = 0
+        # The model this turn fell back to after its own failed, and the
+        # line that says so (lib/loam_fallback.py); ``fallback_none`` is why
+        # nothing could, for the mark.
+        self.fallback: dict | None = None
+        self.fallback_none: str | None = None
         # Words for this persona alone, after the thread in its prompt
         # (2026-11-12): a job's receipt the persona is to read
         # (`ThreadEngine.deliver_job`). Never posted in the thread.
@@ -287,7 +298,10 @@ class Turn:
     @property
     def dispatch_id(self) -> str | None:
         retry = (self.dispatch or {}).get("network_retry")
-        return f"{self.input_id}-network-{retry['attempt']}" if retry else self.input_id
+        base = self.input_id
+        if base and (self.dispatch or {}).get("fallback"):
+            base = f"{base}-fallback"
+        return f"{base}-network-{retry['attempt']}" if retry else base
 
     def entry(self) -> dict:
         """What the input list on disk keeps to make this turn again."""
@@ -310,6 +324,9 @@ class Turn:
                    auto_title=bool(item.get("auto_title")))
         turn.input_id, turn.queued_at, turn.held = item["id"], item.get("at"), True
         turn.dispatch = item.get("dispatch")
+        turn.fallback = item.get("fallback") or (turn.dispatch or {}).get("fallback")
+        if turn.fallback:
+            turn.force_fresh = True
         return turn
 
 
@@ -2129,8 +2146,14 @@ class ThreadEngine:
                 try:
                     await self.run_turn(turn)
                     break
-                except _RetryNetwork:
+                except (_RetryNetwork, _RetryFallback):
                     continue
+                except (_Reclaimed, _RetryFresh, _TurnInFlight, OSError, NoSeat):
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the model may be at fault
+                    if await self._fall_back_after_error(turn, exc):
+                        continue
+                    raise
             if turn.reclaims > 0 and not turn.reclaim_recorded:
                 self._record_turn_retried(
                     turn, "replied" if turn.posted else "completed")
@@ -2296,8 +2319,10 @@ class ThreadEngine:
                     retryable=not turn.posted,
                     source=_turn_failure_source(turn.reason),
                 )
+                self._fallback_words(turn, failure)
                 self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
-                self._say_refused(thread_id, failure)
+                if not turn.fallback:
+                    self._say_refused(thread_id, failure)
         finally:
             if turn.settle:
                 self._settle_inputs(key, [turn])
@@ -2511,6 +2536,8 @@ class ThreadEngine:
         start_key = f"{turn.thread_id}/{turn.persona}/{turn.input_id}/{engine}"
         if getattr(turn, "fresh_retries", 0):
             start_key += f"/fresh-{turn.fresh_retries}"
+        if getattr(turn, "fallback", None):
+            start_key += "/fallback"
         try:
             while True:
                 try:
@@ -2828,6 +2855,7 @@ class ThreadEngine:
         self.stop_tail(turn.thread_id, turn.persona)
         if turn.dispatch:
             engine, model, effort = (turn.dispatch[key] for key in ("engine", "model", "effort"))
+            turn.fallback = turn.dispatch.get("fallback") or turn.fallback
         else:
             from loam_provider_defaults import SETUP, effort_fits  # noqa: PLC0415
             choice = await asyncio.to_thread(threads.persona_defaults, turn.persona,
@@ -2842,14 +2870,34 @@ class ThreadEngine:
                 self.mark(turn.thread_id, turn.persona, SETUP)
                 return None
             model = turn.model or (meta.get("models") or {}).get(turn.persona) or routed["model"]
-            refused = work_scope.refusal(engine, model,
-                                         work=work_scope.verified_work(meta))
-            if refused:
-                # Said, never swapped: the owner picked this model, and a turn
-                # quietly run on another provider would be a second surprise.
-                self.mark(turn.thread_id, turn.persona, refused)
-                return None
-            if passed_over:
+            picked = None
+            if turn.fallback:
+                # The second run of a turn whose model failed (_RetryFallback).
+                picked = turn.fallback
+            else:
+                refused = work_scope.refusal(engine, model,
+                                             work=work_scope.verified_work(meta))
+                if refused:
+                    # Swapped and said since 2026-12-14 (the owner: "when a
+                    # model doesn't work for any reason, automatically switch
+                    # to the next best available model"): never to Houshcode,
+                    # since this thread is not work.
+                    picked = await self._fallback_for(turn, meta, engine, model,
+                                                      "work_only", refused, known=True)
+                    if picked is None:
+                        self.mark(turn.thread_id, turn.persona, refused)
+                        return None
+                elif fallback.on():
+                    gone = await asyncio.to_thread(fallback.down, engine, model)
+                    if gone:
+                        # The health check already knows: straight to the
+                        # fallback, and still said in one line.
+                        picked = await self._fallback_for(turn, meta, engine, model,
+                                                          gone["kind"], gone.get("error"),
+                                                          known=True)
+            if picked is not None:
+                engine, model = picked["engine"], picked["model"]
+            if passed_over and picked is None:
                 steps.log(f"{turn.thread_id} {turn.persona}: {passed_over}")
                 # The owner reads the thread, not the log: say it there.
                 try:
@@ -2859,6 +2907,8 @@ class ThreadEngine:
                     steps.log(f"{turn.thread_id}: could not note the work model: {exc}")
             raw_effort = ((meta.get("efforts") or {}).get(turn.persona)
                           or (routed["effort"] if worked else choice["effort"]))
+            if picked is not None:
+                raw_effort = picked.get("effort")
             effort = raw_effort if effort_fits(engine, model, raw_effort) else None
             if engine == "antigravity" and model:
                 model, effort = agy.resolve_variant(model, effort)
@@ -2958,6 +3008,7 @@ class ThreadEngine:
                     "previous": kept, "through": through, "since": session.seq,
                     "prompt": prompt, "started_ts": self.turns[turn.key]["started_ts"],
                     "steers": [],
+                    **({"fallback": turn.fallback} if turn.fallback else {}),
                 }
                 inputs.bind(*turn.key, turn.input_id, turn.dispatch)
         turn.read_through = through
@@ -3454,6 +3505,13 @@ class ThreadEngine:
             why_unseen = failure["kind"] if failure is not None else ended
             steps.log(f"{turn.thread_id} {turn.persona}: turn ended ({why_unseen}) "
                       f"before any reply; its messages stay new to the next turn")
+            if (failure is not None and failure["kind"] in fallback.MODEL_FAILURES
+                    and not getattr(self.broker, "stopping", False)):
+                threads.remember_session(turn.thread_id, turn.persona, session.id,
+                                         engine, seen, seq=turn.cursor,
+                                         context=session_context(session), watch=False)
+                if await self._fall_back(turn, meta, engine, model, failure):
+                    raise _RetryFallback(failure["kind"])
         due = self.summary_due(turn, session) if ended in ("result", "handed") else None
         threads.remember_session(turn.thread_id, turn.persona, session.id,
                                  engine, seen, seq=turn.cursor, summary_due=due,
@@ -3471,6 +3529,8 @@ class ThreadEngine:
                 # at all is the usual case and writes nothing.
                 self.keep_unspoken(turn, session, reply, posted, through, "handed", effort=effort)
             turn.completed, turn.posted = True, bool(posted)
+            if turn.fallback and posted:
+                self._say_fallback(turn)
             steps.COUNTS["delivered_while_waiting"] += 1
             tasks = [t.get("description") or t.get("id")
                      for t in background_list(session)]
@@ -3519,9 +3579,11 @@ class ThreadEngine:
         elif failure is not None:
             # A turn that hit a provider usage limit, sign-in issue or error:
             # state the cause on the mark instead of "ended without a reply".
+            self._fallback_words(turn, failure)
             self.mark(turn.thread_id, turn.persona,
                       failure["text"], **failure["extra"])
-            self._say_refused(turn.thread_id, failure)
+            if not turn.fallback:
+                self._say_refused(turn.thread_id, failure)
         elif ended == "result" and attachment_notices:
             self.mark(turn.thread_id, turn.persona, " ".join(attachment_notices))
         elif (ended != "result" or not posted) and not self._has_failed_mark(
@@ -3531,6 +3593,11 @@ class ThreadEngine:
             # system line since 2026-11-10).
             self.mark(turn.thread_id, turn.persona,
                       ended_sentence(turn.persona, ended or "result"))
+        if failure is None and ended == "result":
+            if fallback.on():
+                await asyncio.to_thread(fallback.note_ok, engine, model)
+            if turn.fallback and posted:
+                self._say_fallback(turn)
         # Codex states its thread id once the session is open; mark it too.
         mark(session, turn.thread_id)
         if ended == "result":
@@ -3822,6 +3889,123 @@ class ThreadEngine:
             tmp.replace(path)
         except OSError as exc:  # kept in memory still
             steps.log(f"marks: the record could not be written ({exc})")
+
+    # -- falling back to the next best model (2026-12-14) ---------------------
+
+    async def _fallback_for(self, turn: Turn, meta: dict, engine, model, kind: str,
+                            error: str | None, known: bool = False) -> dict | None:
+        """Choose the model to run ``turn`` on instead of ``model``, once per
+        turn (lib/loam_fallback.py), and keep it on the turn with its line.
+        None when fallback is off, was already used, or nothing qualifies
+        (then ``turn.fallback_none`` says why)."""
+        if turn.fallback is not None or not fallback.on():
+            return None
+        work = work_scope.verified_work(meta)
+        try:
+            got = await asyncio.to_thread(fallback.pick, engine, model, kind=kind,
+                                          work=work, lane="chat")
+        except Exception as exc:  # noqa: BLE001 - a choice that fails is no choice
+            steps.log(f"{turn.thread_id} {turn.persona}: fallback choice failed: {exc}")
+            return None
+        if not got.get("engine"):
+            turn.fallback_none = got.get("why")
+            steps.log(f"{turn.thread_id} {turn.persona}: {fallback.name(engine, model)} "
+                      f"{kind}; {got.get('why')}")
+            return None
+        line = fallback.note((engine, model), (got["engine"], got["model"]), kind,
+                             known=known)
+        turn.fallback = {"engine": got["engine"], "model": got["model"],
+                         "effort": got.get("effort"), "from_engine": engine,
+                         "from_model": model, "kind": kind, "known": known,
+                         "line": line}
+        turn.force_fresh = True
+        steps.log(f"{turn.thread_id} {turn.persona}: falling back: {line} ({got.get('why')})")
+        return turn.fallback
+
+    def _rearm_for_fallback(self, turn: Turn) -> None:
+        """The same input, again, from the start, on the turn's fallback."""
+        turn.dispatch, turn.cursor, turn.read_through = None, None, None
+        if turn.input_id:
+            fb = turn.fallback
+
+            def rearm(item):
+                item = dict(item)
+                item.pop("dispatch", None)
+                item.pop("sent", None)
+                item["fallback"] = fb
+                return item
+            inputs._change(turn.thread_id, turn.persona, [turn.input_id], rearm)
+
+    async def _fall_back(self, turn: Turn, meta: dict, engine, model, failure: dict) -> bool:
+        """``turn`` failed on ``model`` before saying anything: record it, and
+        when a next best model qualifies, rearm the turn for it. True when the
+        caller should run the turn again."""
+        if not fallback.on() or turn.posted:
+            return False
+        kind, error = failure["kind"], failure.get("error")
+        first = turn.fallback is None
+        picked = await self._fallback_for(turn, meta, engine, model, kind, error) if first else None
+        await asyncio.to_thread(
+            fallback.note_failure, engine, model, kind, error,
+            used=(picked["engine"], picked["model"]) if picked else None,
+            persona=turn.persona, thread=turn.thread_id)
+        if picked is None:
+            return False
+        self._rearm_for_fallback(turn)
+        return True
+
+    async def _fall_back_after_error(self, turn: Turn, exc: Exception) -> bool:
+        """A turn that raised (its session would not start, its model was
+        refused at start) before saying anything falls back like one whose
+        result was an error."""
+        if getattr(self.broker, "stopping", False) or turn.posted or not fallback.on():
+            return False
+        active = self.turns.get(turn.key) or {}
+        engine, model = active.get("engine"), active.get("model")
+        if not engine:
+            return False
+        failure = classify_turn_failure(
+            turn.persona, engine, provider_error=str(getattr(exc, "message", None) or exc),
+            model=model, source=_turn_failure_source(turn.reason))
+        if failure["kind"] not in fallback.MODEL_FAILURES:
+            return False
+        try:
+            meta, _, _ = threads.read(turn.thread_id)
+        except Exception:  # noqa: BLE001
+            return False
+        if not await self._fall_back(turn, meta, engine, model, failure):
+            return False
+        steps.log(f"{turn.thread_id} {turn.persona}: {engine} {model} raised "
+                  f"({type(exc).__name__}: {str(exc)[:200]}); running on the fallback")
+        return True
+
+    def _fallback_words(self, turn: Turn, failure: dict) -> None:
+        """A failure's mark says what was tried: the fallback that failed
+        too, or that nothing else could answer."""
+        fb = turn.fallback
+        if fb and not fb.get("known"):
+            failure["text"] = (f"{fallback.name(fb['from_engine'], fb['from_model'])} "
+                               f"failed first; Loam tried {fallback.name(fb['engine'], fb['model'])}, "
+                               f"and {failure['text']}")
+            failure["extra"]["fallback_from"] = fb["from_model"]
+        elif fb and fb.get("known"):
+            failure["text"] = f"{fb['line'].rsplit(';', 1)[0]}; {failure['text']}"
+            failure["extra"]["fallback_from"] = fb["from_model"]
+        elif turn.fallback_none and fallback.on():
+            failure["text"] += " No other model could answer instead."
+            failure["extra"]["fallback_none"] = turn.fallback_none
+
+    def _say_fallback(self, turn: Turn) -> None:
+        """The one quiet line under the answer: which model failed, which
+        answered. No card, no notification."""
+        line = (turn.fallback or {}).get("line")
+        if not line:
+            return
+        try:
+            msg = threads.append(turn.thread_id, "system", line, kind="system")
+            self.publish(turn.thread_id, {"type": "message.done", "message": msg})
+        except Exception as exc:  # noqa: BLE001 -- a note never costs the answer
+            steps.log(f"{turn.thread_id}: could not say the fallback: {exc}")
 
     def _say_refused(self, thread_id: str, failure: dict) -> None:
         """A second source's own 403 is said in the thread, not only on the

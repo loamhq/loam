@@ -4524,3 +4524,32 @@ listener for immediate notification in an open page.
   keys and provider config come from `loam_opencode.env()`. With that env, all
   ten Houshcode OpenCode models answer, via `opencode run` and via
   `loam_opencode_job.run` (`opencode serve`). Probe with `stdin=DEVNULL` or it hangs.
+
+## 2026-12-14 — the next best model when one fails (`lib/loam_fallback.py`)
+
+- **One choice, one place.** `loam_fallback.pick(engine, model, kind=, work=)`
+  takes "available", "down", meters, reserves and `listed` as inputs (each
+  defaults to the box's own: `loam_budget.available/read_meters/settings/_listed`,
+  `loam_fallback.down`), so a health check meets it by feeding `down`. Candidates
+  are the budgeter's pools only (never Houshcode Claude, never a paid key), in
+  quality order `houshcode-gpt, claude, antigravity, houshcode-open, codex`;
+  ChatGPT always last and out at ≥ `codex.ceiling` of its 5h window; Houshcode
+  only when `work`. A signin/limit/network/unnamed error excludes the failed
+  model's whole pool ("opus" and "claude-opus-5-5" are one family).
+- **Thread turns** re-run through `_RetryFallback` in `_work_one`'s loop (like
+  `_RetryNetwork`); the input entry and the dispatch carry `fallback`, so a broker
+  restart mid-fallback resumes on the fallback and still posts the line. The
+  fallback run is always a fresh session (`force_fresh`, `start_key …/fallback`,
+  dispatch id `<input>-fallback`): resuming one provider's transcript on another
+  breaks. Exceptions from `run_turn` other than Loam's own control-flow ones are
+  classified and may fall back too (`_fall_back_after_error`).
+- **Lanes without a thread** (`bin/wake`, `bin/review`) hold the first attempt's
+  failure reports (`DEFER`: the failure file, the attention fact) until it is
+  known whether a fallback answered; the failed attempt stays in the jsonl /
+  `run.json` with `fell_back: true`.
+- **It is on only on the real install** (`LOAM_FALLBACK=on` in a test), like the
+  budgeter: otherwise every thread test that expects a failure mark would start
+  choosing from whatever the sealed box reports.
+- Tests: `tests/test_model_fallback.py` (choice per kind, scope, reserve, engine
+  end to end), `tests/test_lane_fallback.py` (wake, delivery), `test_review.py`
+  `falls_back`, `test_budget.py` `model_stopped`.

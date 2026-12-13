@@ -109,6 +109,10 @@ stream inside `lib/loam_provider_session.py` (`Session` for Claude Code,
   the model budgeter: which pool and model for a tier of work by the live
   meters, paced against each window's clock and the owner's reserves; the
   engineer launcher asks it for every job no pin decides.
+- `lib/loam_fallback.py` — when a model fails, the next best model: the
+  choice (from the budgeter's pools and meters, the work scope and the owner's
+  ChatGPT reserve), what failed lately, and the one line that says so; used by
+  thread turns, wakes, crons, deliveries, the reviewer and engineer jobs.
 - `lib/loam_codex.py`, `lib/loam_codex_wake.py`, `lib/loam_codex_job.py` —
   Codex app-server protocol, wake/cron runner and engineer job runner.
 - `lib/loam_antigravity.py`, `lib/loam_antigravity_wake.py`,

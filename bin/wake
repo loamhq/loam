@@ -41,7 +41,9 @@ import loam_usage  # noqa: E402
 import loam_waiters  # noqa: E402
 from loam_account import AccountRefused, refusal  # noqa: E402
 from loam_permissions import PERMISSION_MODE  # noqa: E402  every lane's, one home
-from loam_inbox import record_denials, record_failure, record_notice  # noqa: E402
+from loam_inbox import record_denials, record_notice  # noqa: E402
+from loam_inbox import record_failure as _record_failure_now  # noqa: E402
+import loam_fallback  # noqa: E402
 
 AGENTS_ROOT = lc.ROOT
 STATE_DIR = lc.STATE / "wake"
@@ -305,7 +307,84 @@ LOCK_WAIT_S: float | None = None
 NOT_ENABLED: str | None = None
 
 
+# Falling back to the next best model (lib/loam_fallback.py, 2026-12-14).
+# FALLBACK is this run's switch once made: what failed, what ran instead, and
+# the one line that says so, kept on every record line written after it.
+# DEFER, while a first attempt may still be followed by a fallback, holds its
+# failure reports (the failure file and the system persona's attention) so a
+# failure that a fallback answered is not reported as one; LAST_FAIL is the
+# last failed record line, whose words say what kind of failure it was.
+FALLBACK: dict | None = None
+DEFER: list | None = None
+LAST_FAIL: dict | None = None
+
+
+def record_failure(agent, vault, reason, **kw):
+    if DEFER is not None:
+        DEFER.append(lambda: _record_failure_now(agent, vault, reason, **kw))
+        return None
+    return _record_failure_now(agent, vault, reason, **kw)
+
+
+def lane_fallback(agent: str, lane: str, error: str | None = None, *,
+                  known: dict | None = None, what: str = "this run") -> dict | None:
+    """Switch this run's provider and model to the next best after the
+    lane's own failed with ``error`` (or is ``known`` down), once per run.
+    A wake, a cron and a delivery are never work: never Houshcode. Returns
+    the switch, or None when off, already used, not a model's failure, or
+    nothing qualifies."""
+    global FALLBACK, LANE_PROVIDER, LANE_MODEL, LANE_EFFORT
+    if FALLBACK is not None or LANE_PROVIDER is None or not loam_fallback.on():
+        return None
+    kind = known["kind"] if known else loam_fallback.kind_of(error)
+    if kind not in loam_fallback.MODEL_FAILURES:
+        return None
+    try:
+        got = loam_fallback.pick(LANE_PROVIDER, LANE_MODEL, kind=kind, work=False, lane=lane)
+    except Exception as exc:  # noqa: BLE001 - a choice that fails is no choice
+        print(f"{lane}: no fallback chosen ({exc})", file=sys.stderr)
+        got = {"engine": None, "why": str(exc)}
+    if not known:
+        loam_fallback.note_failure(
+            LANE_PROVIDER, LANE_MODEL, kind, error,
+            used=(got["engine"], got["model"]) if got.get("engine") else None,
+            persona=agent)
+    if not got.get("engine"):
+        print(f"{lane}: {loam_fallback.name(LANE_PROVIDER, LANE_MODEL)} {kind}; "
+              f"{got.get('why')}", file=sys.stderr)
+        return None
+    line = loam_fallback.note((LANE_PROVIDER, LANE_MODEL), (got["engine"], got["model"]),
+                              kind, what=what, known=bool(known))
+    FALLBACK = {"from_provider": LANE_PROVIDER, "from_model": LANE_MODEL,
+                "provider": got["engine"], "model": got["model"], "kind": kind,
+                "note": line}
+    LANE_PROVIDER, LANE_MODEL, LANE_EFFORT = got["engine"], got["model"], got.get("effort")
+    print(f"{lane}: {line}", file=sys.stderr)
+    return FALLBACK
+
+
+def known_down_fallback(agent: str, lane: str) -> None:
+    """Before a lane starts: a model the health check already knows is down
+    is not tried; the run goes straight to the fallback and says so."""
+    if LANE_PROVIDER is None or not loam_fallback.on():
+        return
+    try:
+        gone = loam_fallback.down(LANE_PROVIDER, LANE_MODEL)
+    except Exception:  # noqa: BLE001
+        gone = None
+    if gone:
+        lane_fallback(agent, lane, gone.get("error"), known=gone)
+
+
 def log_line(agent: str, payload: dict) -> None:
+    global LAST_FAIL
+    if FALLBACK is not None:
+        payload.setdefault("fallback", FALLBACK)
+    if payload.get("ok") is False:
+        LAST_FAIL = payload
+    elif payload.get("ok") is True and payload.get("stage") != "not_enabled" and loam_fallback.on():
+        loam_fallback.note_ok(payload.get("provider") or LANE_PROVIDER,
+                              payload.get("model") or LANE_MODEL)
     if LOCK_WAIT_S is not None:
         payload.setdefault("lock_wait_s", LOCK_WAIT_S)
     payload.setdefault("provider", LANE_PROVIDER)
@@ -320,12 +399,19 @@ def log_line(agent: str, payload: dict) -> None:
     # The attention lane already retains failed deliveries for retry. Reporting
     # its own refusal back into that queue would generate a second incident.
     lane = payload.get("lane") or "reflection"
-    if payload.get("ok") is False and lane != "attention" and payload.get("stage") != "not_enabled":
+    if payload.get("ok") is False and lane != "attention" and payload.get("stage") != "not_enabled" \
+            and not payload.get("fell_back"):
         import loam_attention
         import loam_lane_notice
         reason = loam_lane_notice.cause_of(payload)
-        loam_attention.tell(f"{agent}'s {loam_lane_notice.lane_label(lane)} failed: {reason}",
-                            by="wake", evidence=str(LOG_DIR / f"wake-{agent}.jsonl"))
+
+        def tell():
+            loam_attention.tell(f"{agent}'s {loam_lane_notice.lane_label(lane)} failed: {reason}",
+                                by="wake", evidence=str(LOG_DIR / f"wake-{agent}.jsonl"))
+        if DEFER is not None:
+            DEFER.append(tell)
+        else:
+            tell()
 
 
 def account_refused(agent: str, vault: Path, started: str, lane: str,
@@ -409,6 +495,7 @@ def _main() -> int:
         config, WAKE_MODEL, pinned=bool(os.environ.get("LOAM_WAKE_MODEL")))
     LANE_PROVIDER, LANE_MODEL = choice["provider"], choice["model"]
     LANE_EFFORT, LANE_NOTE = choice["effort"], choice["note"]
+    known_down_fallback(agent, lane)
 
     # LOAM_WAKE outlived the memory layer that introduced it. It used to
     # select which file a SessionStart hook injected; that hook is gone and
@@ -451,7 +538,7 @@ def _main() -> int:
             vault_snap = loam_recent.snapshot_vault(vault)
             snap_started = time.time()
             try:
-                rc = run(project, agent, vault, started, cron)
+                rc = run_with_fallback(project, agent, vault, started, cron, lane)
                 fire["outcome"] = (NOT_ENABLED and "skipped"
                                    or ("ran" if rc == 0 else "failed"))
                 fire["stage"] = NOT_ENABLED or (None if rc == 0 else f"exit {rc}")
@@ -497,6 +584,33 @@ def _main() -> int:
         # a death on top of the skip this already recorded -- one event,
         # written twice, the second time attributed to a crash.
         return 0
+
+
+def run_with_fallback(project: Path, agent: str, vault: Path, started: str,
+                      cron: str | None, lane: str) -> int:
+    """``run``, and when its model failed (the provider refused, signed out,
+    out of usage, unreachable, or the run failed at invoke: exit 7 or 4),
+    once more on the next best model. The first attempt's failure reports
+    wait until it is known whether a fallback answered."""
+    global DEFER, LAST_FAIL
+    DEFER = [] if (loam_fallback.on() and FALLBACK is None) else None
+    LAST_FAIL = None
+    try:
+        rc = run(project, agent, vault, started, cron)
+        failed = LAST_FAIL or {}
+        if (rc in (4, 7) and not NOT_ENABLED and failed.get("stage") in ("invoke", "account_refused")
+                and lane_fallback(agent, lane, str(failed.get("error") or failed.get("stderr") or ""))):
+            DEFER = None   # the fallback's run reports for itself
+            CRASH["launched"] = False
+            return run(project, agent, vault, started, cron)
+        return rc
+    finally:
+        held, DEFER = DEFER, None
+        for report in held or []:
+            try:
+                report()
+            except Exception as exc:  # noqa: BLE001
+                print(f"{lane}: a failure report was not filed: {exc}", file=sys.stderr)
 
 
 # What a crash in this file is recorded against, filled in as main() learns
@@ -1207,6 +1321,7 @@ def run(project: Path, agent: str, vault: Path, started: str,
             "ts": started, "finished": finished, "ok": False,
             "stage": "invoke", "lane": lane, "returncode": result.returncode,
             "stderr": (result.stderr or "")[:2000], "total_cost_usd": cost,
+            **({"error": (cause or reply)[:400]} if (cause or reply) else {}),
             **spent, **memory,
         })
         return 4
@@ -1258,6 +1373,7 @@ def results_main(project: Path) -> int:
     if LANE_PROVIDER is None:
         print(f"wake: {LANE_NOTE} Results remain queued.", file=sys.stderr)
         return 0
+    known_down_fallback(agent, "results")
     tried: set[str] = set()
     while True:
         pending = [r for r in loam_waiters.owed(by="run", persona=agent)
@@ -1307,37 +1423,15 @@ def deliver_attention(project: Path, agent: str, vault: Path) -> str:
             try:
                 prompt = la.input_text(records)
                 step("launch")
-                if LANE_PROVIDER == "codex":
-                    ok, extra, reply = _run_codex_delivery(project, None, None, None, prompt)
-                elif LANE_PROVIDER == "antigravity":
-                    ok, extra, reply, _ = _run_antigravity_delivery(
-                        project, None, None, None, prompt, vault=vault)
-                elif LANE_PROVIDER == "opencode":
-                    ok, extra, reply = _run_opencode_delivery(project, None, None, None, prompt)
-                else:
-                    os.environ[loam_waiters.SESSION_ENV] = new = str(uuid.uuid4())
-                    result = subprocess.run(
-                        claude_argv(agent, lane, prompt, None, session_id=new,
-                                    workspace=project),
-                        cwd=str(project), capture_output=True, text=True,
-                        check=False,
-                        timeout=loam_cron.lane_timeout_s(agent, "reflection"),
-                        stdin=subprocess.DEVNULL)
-                    try:
-                        envelope = json.loads(result.stdout or "{}")
-                    except json.JSONDecodeError:
-                        envelope = {}
-                    reply = envelope.get("result") or result.stdout or ""
-                    ok = (result.returncode == 0
-                          and envelope.get("subtype") in (None, "success"))
-                    extra = {"session_id": envelope.get("session_id") or new,
-                             "num_turns": envelope.get("num_turns"),
-                             "total_cost_usd": envelope.get("total_cost_usd"),
-                             "reply_chars": len(reply),
-                             **loam_usage.from_envelope(envelope)}
-                    if not ok:
-                        extra.update(returncode=result.returncode,
-                                     error=(result.stderr or result.stdout or "").strip()[:2000])
+                ok, extra, reply = _attention_run(project, agent, lane, prompt, vault)
+                if not ok and FALLBACK is None:
+                    tried = (LANE_PROVIDER, LANE_MODEL)
+                    if lane_fallback(agent, lane, str(extra.get("error") or "")):
+                        log_line(agent, {"ts": started, "finished": now_iso(), "ok": False,
+                                         "stage": "invoke", "lane": lane, "fell_back": True,
+                                         "provider": tried[0], "model": tried[1],
+                                         "facts": [r["id"] for r in records], **extra})
+                        ok, extra, reply = _attention_run(project, agent, lane, prompt, vault)
                 CRASH["launched"] = True
                 finished = now_iso()
                 row = {"ts": started, "finished": finished, "ok": ok, "lane": lane,
@@ -1385,6 +1479,44 @@ def deliver_attention(project: Path, agent: str, vault: Path) -> str:
                          "stage": "lock_timeout", "lane": lane,
                          "detail": str(exc)})
         return "busy"
+
+
+def _attention_run(project: Path, agent: str, lane: str, prompt: str,
+                   vault: Path) -> tuple[bool, dict, str]:
+    """One run of the system persona on ``prompt``, on this run's provider:
+    ``(ok, log fields, reply)``."""
+    if LANE_PROVIDER == "codex":
+        ok, extra, reply = _run_codex_delivery(project, None, None, None, prompt)
+    elif LANE_PROVIDER == "antigravity":
+        ok, extra, reply, _ = _run_antigravity_delivery(
+            project, None, None, None, prompt, vault=vault)
+    elif LANE_PROVIDER == "opencode":
+        ok, extra, reply = _run_opencode_delivery(project, None, None, None, prompt)
+    else:
+        os.environ[loam_waiters.SESSION_ENV] = new = str(uuid.uuid4())
+        result = subprocess.run(
+            claude_argv(agent, lane, prompt, None, session_id=new,
+                        workspace=project),
+            cwd=str(project), capture_output=True, text=True,
+            check=False,
+            timeout=loam_cron.lane_timeout_s(agent, "reflection"),
+            stdin=subprocess.DEVNULL)
+        try:
+            envelope = json.loads(result.stdout or "{}")
+        except json.JSONDecodeError:
+            envelope = {}
+        reply = envelope.get("result") or result.stdout or ""
+        ok = (result.returncode == 0
+              and envelope.get("subtype") in (None, "success"))
+        extra = {"session_id": envelope.get("session_id") or new,
+                 "num_turns": envelope.get("num_turns"),
+                 "total_cost_usd": envelope.get("total_cost_usd"),
+                 "reply_chars": len(reply),
+                 **loam_usage.from_envelope(envelope)}
+        if not ok:
+            extra.update(returncode=result.returncode,
+                         error=(result.stderr or result.stdout or "").strip()[:2000])
+    return ok, extra, reply
 
 
 def _given_dead(agent: str, vault: Path, record: dict) -> None:
@@ -1458,18 +1590,30 @@ def _deliver(project: Path, agent: str, vault: Path, record: dict, lane: str,
               "asked_by_lane": record.get("caller_lane") or record.get("caller"),
               "lock_wait_s": lock_wait}
     step("launch")
-    if LANE_PROVIDER == "codex":
-        ok, extra, reply, resumed, why = _deliver_codex(
-            project, cron, lane_text, lane_path, record, session, why)
-    elif LANE_PROVIDER == "antigravity":
-        ok, extra, reply, resumed, why = _deliver_antigravity(
-            project, cron, lane_text, lane_path, record, session, why, vault=vault)
-    elif LANE_PROVIDER == "opencode":
-        ok, extra, reply, resumed, why = _deliver_opencode(
-            project, cron, lane_text, lane_path, record, session, why)
-    else:
-        ok, extra, reply, resumed, why = _deliver_claude(
-            project, agent, lane, record, session, why, lane_text)
+    while True:
+        if LANE_PROVIDER == "codex":
+            ok, extra, reply, resumed, why = _deliver_codex(
+                project, cron, lane_text, lane_path, record, session, why)
+        elif LANE_PROVIDER == "antigravity":
+            ok, extra, reply, resumed, why = _deliver_antigravity(
+                project, cron, lane_text, lane_path, record, session, why, vault=vault)
+        elif LANE_PROVIDER == "opencode":
+            ok, extra, reply, resumed, why = _deliver_opencode(
+                project, cron, lane_text, lane_path, record, session, why)
+        else:
+            ok, extra, reply, resumed, why = _deliver_claude(
+                project, agent, lane, record, session, why, lane_text)
+        if ok or FALLBACK is not None:
+            break
+        tried = (LANE_PROVIDER, LANE_MODEL)
+        if not lane_fallback(agent, lane, str(extra.get("error") or "")):
+            break
+        # The failed attempt stays in the record, marked as answered by the
+        # fallback; another provider cannot resume this one's session.
+        log_line(agent, {**common, "finished": now_iso(), "ok": False, "stage": "invoke",
+                         "fell_back": True, "provider": tried[0], "model": tried[1],
+                         **extra})
+        session, why = None, "the first model failed; a fresh run on the fallback"
     CRASH["launched"] = True
     finished = now_iso()
     outcome = ("resumed" if resumed else "fresh") if ok else "failed"
