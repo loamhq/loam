@@ -3166,9 +3166,11 @@ class ThreadEngine:
                     if (isinstance(detail, str) and opencode.is_network_error(detail)
                             or engine == "claude-code" and (
                                 status in (502, 503, 504) or status is None and err_cat == "unknown")):
-                        at = event.get("retry_at")
-                        network_retry_at = network_retry_at or (
-                            at if isinstance(at, (int, float)) else time.time())
+                        # OpenCode emits once per network interruption. Claude
+                        # emits each attempt, with attempt one starting a new streak.
+                        if network_retry_at is None or engine == "opencode" or event.get("attempt") == 1:
+                            at = event.get("retry_at")
+                            network_retry_at = at if isinstance(at, (int, float)) else time.time()
                 elif kind == "stream_event" and top:
                     inner = event.get("event") or {}
                     delta = inner.get("delta") or {}

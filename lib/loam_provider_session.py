@@ -3647,6 +3647,9 @@ class OpenCodeSession(Session):
         sid = props.get("sessionID") or (item.get("sessionID") if isinstance(item, dict) else None)
         if self._oc.turn_started and sid and self._oc._belongs_to_tree(sid):
             self._last_turn_event = time.monotonic()
+            if kind == "message.part.delta" and props.get("delta"):
+                # Reasoning deltas also show the provider has reconnected.
+                self._retry_started = self._retry_message = None
 
         if kind == "permission.asked":
             oc_id = props.get("id")
