@@ -727,7 +727,7 @@ def classify_turn_failure(
 
 
 # Bun's fetch appends this to every connection error OpenCode reports. It
-# speaks to a developer, not to the owner reading a turn mark.
+# speaks to a developer, not to someone reading a turn mark.
 _FETCH_HINT_RE = re.compile(r"\s*For more information, pass `verbose: true` in the second "
                             r"argument to fetch\(\)\.?")
 

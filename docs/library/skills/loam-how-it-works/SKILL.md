@@ -228,7 +228,7 @@ under its own policy. If the provider gives up, Loam tries the same turn
 again in the same conversation after 5, 10, 20, 40 and 60 seconds, until five
 minutes have passed since the first failure, keeping any work already done.
 It then waits 30 more seconds and tries once more. While it waits, the thread
-shows "Network interrupted. Retrying shortly." The owner's message stays in
+shows "Network interrupted. Retrying shortly." Your message stays in
 the thread once. Only if that last try also fails does the turn mark appear,
 saying that the network failed and that Loam had already retried. Account,
 quota and sign-in errors are never retried this way; they stop at once.
