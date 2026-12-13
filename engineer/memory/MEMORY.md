@@ -4492,10 +4492,13 @@ listener for immediate notification in an open page.
 
 ## Houshcode Claude: 403 and 429 are the seat's, not a model's (2026-12-14)
 
-- **The 403 "Claude isn't available for you right now" is intermittent and
-  seat-wide.** One alias probed every ~20 s answered ok, 429, 403, 429...; on
-  different minutes every one of opus, sonnet, haiku, fable has answered and
-  refused. Do not read one probe as "that model is not entitled".
+- **The 403 "Claude isn't available for you right now" is partly a
+  per-model refusal and partly intermittent.** Measured 22:58-23:40 UTC on
+  2026-12-14 (answered runs only, 429s left out): sonnet 403 3 of 3 and fable
+  403 3 of 3 (consistently refused); opus 403 once in 4 and haiku 403 twice
+  in 5 (flaky: the same alias answered ok, 429, 403 within a minute). So a
+  refusal is believed for ten minutes only and then asked again, and one probe
+  is never a verdict on a model.
 - **429 "6 Claude Code sessions working at once" is the seat's cap.** Every
   run counts for five minutes after its last message, refused runs included,
   and chats and engineer jobs share it. A probe burst starves real work: probe

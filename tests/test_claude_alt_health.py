@@ -176,6 +176,14 @@ d = decide("standard")
 check("a refusing model's pool is not chosen", d["pool"], None)
 why = next(r for r in d["pools"] if r["pool"] == "houshcode-claude")["hard"]
 check("and the budgeter says Houshcode refused it", any("Houshcode refused hooshcode/opus" in w for w in why), True)
+alt.record("hooshcode/opus", "ok")
+alt.record("hooshcode/sonnet", "refused", R403)
+d = decide("quick")
+check("a quick job whose sonnet is refused steps up to opus, never down",
+      (d["pool"], d["model"]), ("houshcode-claude", "hooshcode/opus"))
+check("and says so", any("hooshcode/sonnet is refused" in w for w in d["warnings"]), True)
+alt.record("hooshcode/opus", "refused", R403)
+check("with both refused the pool is not chosen", decide("quick")["pool"], None)
 check("refresh_health asks only the tiers' aliases",
       sorted(budget.refresh_health().keys()), ["opus", "sonnet"])
 

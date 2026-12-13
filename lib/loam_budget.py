@@ -770,6 +770,16 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
     for pool in POOLS:
         a = assess(meters.get(pool.id), now)
         model = _model_for(pool, tier, overrides)
+        stepped = None
+        if model and pool.id == "houshcode-claude" and not listed(pool, model[0]):
+            # The gateway refuses this tier's model (it refuses sonnet and
+            # fable far more than opus): a stronger tier's model of the same
+            # pool stands in when it answers. Never a weaker one.
+            for up in TIERS[TIERS.index(tier) + 1:]:
+                other = _model_for(pool, up, overrides)
+                if other and other[0] != model[0] and listed(pool, other[0]):
+                    stepped, model = f"{model[0]} -> {other[0]}", other
+                    break
         cost = estimate(pool.id, size, observed)
         here = [j for j in running if j.get("pool") == pool.id]
         inflight: dict = {}
@@ -780,6 +790,7 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
         row = {"pool": pool.id, "name": pool.name, "runtime": pool.runtime,
                "model": model[0] if model else None,
                "effort": model[1] if model else None,
+               "stepped_up": stepped,
                "fresh": a["fresh"], "known": a["known"], "stale_why": a["why"],
                "age_min": None if a["age_s"] is None else round(a["age_s"] / 60),
                "running": [j["job"] for j in here], "cost": cost,
@@ -877,6 +888,9 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
             chosen = soft[0]
             warnings.append(f"no pool is clear; {chosen['name']} taken although "
                             + "; ".join(chosen["soft"]))
+    if chosen is not None and chosen.get("stepped_up"):
+        warnings.append(f"{chosen['stepped_up'].split(' -> ')[0]} is refused by the "
+                        f"gateway; its {tier} job runs on {chosen['model']}")
     decision = {"tier": tier, "size": size, "work": work, "lane": lane,
                 "pinned": bool(pin), "warnings": warnings, "pools": rows,
                 "at": _iso(now)}
