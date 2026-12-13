@@ -22,6 +22,7 @@ import loam_antigravity as agy
 import loam_config as lc
 import loam_lane_notice as lane_notice
 import loam_limits as limits
+import loam_opencode as opencode
 import loam_provider_memory as provider_memory
 import loam_broker as cfg
 import loam_claude_alt as claude_alt
@@ -53,10 +54,12 @@ MARKS = "marks.json"
 SYSTEM_KEEP_S = 30 * 86400
 SYSTEM_REPEAT_S = 3600
 CAP_RETRY_S = 5
-# A turn has no clock (2026-11-10, the owner: "I don't want any limitations at
-# all"). `TURN_TIMEOUT_S` (1800) ended the watch on a turn at 30 minutes and
-# posted a system line saying so while the session worked on; a turn is now
-# watched until its `result`, and after it for as long as the session lives.
+# Retry a failed network turn in the same conversation. The provider can
+# retry individual model calls first, while retaining its current tool loop.
+NETWORK_RETRY_WINDOW_S = 300
+NETWORK_RETRY_DELAYS = (5, 10, 20, 40, 60)
+NETWORK_FINAL_WAIT_S = 30
+NETWORK_ENGINES = ("opencode", "claude-code")
 
 # What a fresh session is handed from the record (2026-11-11): the recent
 # exchange (`loam_threads.recent_window`), not the last 200 messages.
@@ -215,6 +218,10 @@ class _TurnInFlight(Exception):
         self.reason = reason
 
 
+class _RetryNetwork(Exception):
+    """The durable dispatch now points at the next attempt of the same input."""
+
+
 class Turn:
     def __init__(self, thread_id: str, persona: str, chain: int,
                  reason: str, model: str | None = None,
@@ -276,6 +283,11 @@ class Turn:
     @property
     def key(self) -> tuple[str, str]:
         return (self.thread_id, self.persona)
+
+    @property
+    def dispatch_id(self) -> str | None:
+        retry = (self.dispatch or {}).get("network_retry")
+        return f"{self.input_id}-network-{retry['attempt']}" if retry else self.input_id
 
     def entry(self) -> dict:
         """What the input list on disk keeps to make this turn again."""
@@ -673,6 +685,11 @@ def classify_turn_failure(
         kind = "signin"
     elif _LIMIT_ERROR_RE.search(raw):
         kind = "limit"
+    elif engine == "opencode" and (
+        raw.startswith("OpenCode could not prepare the image ")
+        or "ImageDecodeError" in raw
+    ):
+        kind = "attachment_error"
     else:
         kind = "provider_error"
 
@@ -707,6 +724,20 @@ def classify_turn_failure(
     else:
         text = f"{who}'s turn failed: {raw}"
     return {"kind": kind, "text": text, "error": raw, "extra": extra}
+
+
+def _network_turn_error(engine, result, provider_error, retry_error, rate_limit):
+    if engine not in NETWORK_ENGINES or _usage_indicates_limit(rate_limit):
+        return None
+    raw = _raw_error_text(result, provider_error, None)
+    if _AUTH_ERROR_RE.search(raw) or _LIMIT_ERROR_RE.search(raw) or opencode.is_account_error(raw):
+        return None
+    if opencode.is_network_error(raw):
+        return raw
+    if raw in ("provider error", "error_during_execution") \
+            and retry_error and opencode.is_network_error(retry_error):
+        return retry_error
+    return None
 
 
 def quiet_turn(turn: "Turn") -> bool:
@@ -2059,7 +2090,12 @@ class ThreadEngine:
                 return
             if not turn.dispatch and self.already_heard(turn):
                 return
-            await self.run_turn(turn)
+            while True:
+                try:
+                    await self.run_turn(turn)
+                    break
+                except _RetryNetwork:
+                    continue
             if turn.reclaims > 0 and not turn.reclaim_recorded:
                 self._record_turn_retried(
                     turn, "replied" if turn.posted else "completed")
@@ -2656,7 +2692,8 @@ class ThreadEngine:
         entries = {i["id"]: i for i in inputs.items(*turn.key)}
         refused = []
         for steer in list(intent["steers"]):
-            accepted = steer["id"] in receipts
+            already_delivered = steer.get("delivered", False)
+            accepted = already_delivered or steer["id"] in receipts
             if not accepted and session.incarnation == intent["incarnation"]:
                 seq = await session.dispatch(steer["id"], steer["text"],
                                              steer["attachments"], steer=True)
@@ -2664,6 +2701,8 @@ class ThreadEngine:
             if accepted:
                 turn.carried.extend(steer["inputs"])
                 turn.steered_messages.extend(steer.get("messages") or [])
+                if already_delivered:
+                    turn.read_through = threads.max_id(turn.read_through, *steer.get("messages", []))
                 if any(entries.get(i, {}).get("kind") == "result"
                        or str(entries.get(i, {}).get("reason") or "").startswith("job:")
                        for i in (steer.get("inputs") or [])):
@@ -2677,6 +2716,41 @@ class ThreadEngine:
         if refused:
             inputs.bind(*turn.key, turn.input_id, intent)
             self._unclaim(turn.key, refused)
+
+    def _retry_network(self, turn, kept, error, started):
+        intent = turn.dispatch
+        if not intent or getattr(self.broker, "stopping", False):
+            return
+        previous = intent.get("network_retry") or {}
+        if previous.get("final"):
+            return
+        now = time.time()
+        deadline = previous.get("deadline", (started or now) + NETWORK_RETRY_WINDOW_S)
+        attempt = previous.get("attempt", 0) + 1
+        backoff = NETWORK_RETRY_DELAYS[min(attempt - 1, len(NETWORK_RETRY_DELAYS) - 1)]
+        final = now + backoff >= deadline
+        delay = max(0, deadline - now) + NETWORK_FINAL_WAIT_S if final else backoff
+        # A new provider write gets a new receipt key. Keep the same input,
+        # prompt, provider, conversation, and position in the member's queue.
+        prompt = intent["prompt"]
+        if not previous:
+            prompt += ("\n\n[Loam: a network failure interrupted the attempt. Continue from "
+                       "any work already completed. Check prior tool results before "
+                       "repeating actions.]")
+        retry = {**intent, "since": turn.cursor or intent["since"],
+                 "previous": kept, "prompt": prompt,
+                 "steers": [{**steer, "delivered": True} for steer in intent["steers"]
+                            if any(i in turn.carried for i in steer["inputs"])],
+                 "network_retry": {"attempt": attempt, "deadline": deadline,
+                                   "not_before": now + delay, "final": final}}
+        inputs.bind(*turn.key, turn.input_id, retry)
+        turn.dispatch, turn.cursor = retry, None
+        turn.carried.clear()
+        turn.steered_messages.clear()
+        turn.steered_results = False
+        steps.log(f"{turn.thread_id} {turn.persona}: network failed ({error}); "
+                  f"{'final turn retry' if final else 'retrying turn'} in {delay:.1f}s")
+        raise _RetryNetwork
 
     async def detect_scope(self, thread_id: str) -> None:
         """Judge the owner's new messages as work or personal before the turn
@@ -2767,6 +2841,22 @@ class ThreadEngine:
         same_host = False
         if recovering:
             intent = turn.dispatch
+            if retry := intent.get("network_retry"):
+                self.turns[turn.key]["started_ts"] = intent["started_ts"]
+                delay = retry["not_before"] - time.time()
+                if delay > 0:
+                    label = "Network interrupted. Retrying shortly."
+                    self.turns[turn.key]["step"] = label
+                    self.publish(turn.thread_id, {"type": "turn.step", "persona": turn.persona,
+                                                  "label": label, "steps": 0})
+                    await asyncio.sleep(delay)
+                if getattr(self.broker, "stopping", False):
+                    turn.settle = False
+                    return None
+                refused = work_scope.refusal(engine, model, work=work_scope.verified_work(meta))
+                if refused:
+                    self.mark(turn.thread_id, turn.persona, refused)
+                    return None
             remote = getattr(self.broker, "remote", False)
             if remote:
                 session = await self.broker.inspect(intent["session_id"])
@@ -2778,14 +2868,16 @@ class ThreadEngine:
             kept, prompt, through = intent["previous"], intent["prompt"], intent["through"]
             history = session.replay(intent["since"])
             receipt = next((e["seq"] for e in history if e.get("type") == "broker.user_message"
-                            and e.get("dispatch_id") == turn.input_id), None)
+                            and e.get("dispatch_id") == turn.dispatch_id), None)
             same_host = session.incarnation == intent["incarnation"]
-            if receipt is None and not same_host:
+            if receipt is None and (not same_host or session.state != "running"):
                 # The old host exited before its journalled write. A new
                 # process can take this intent with its original binding.
                 retry_kw = {"model": model, "effort": intent["effort"]}
                 if _accepts_kwarg(self.broker.start_session, "loam_thread_id"):
                     retry_kw["loam_thread_id"] = turn.thread_id
+                if remote:
+                    session.release()
                 session = await self.broker.start_session(
                     turn.persona, session.id, resume=bool(kept), provider=engine,
                     **retry_kw)
@@ -2844,6 +2936,7 @@ class ThreadEngine:
         rate_limit_info: dict | None = None
         provider_error: str | None = None
         api_retry_error: str | None = None
+        network_retry_at: float | None = None
         synthetic_error: str | None = None
         synthetic_text: str | None = None
         has_real_output = False
@@ -2952,7 +3045,7 @@ class ThreadEngine:
             try:
                 if turn.dispatch:
                     if receipt is None or (same_host and session.state == "running"):
-                        receipt = await session.dispatch(turn.input_id, prompt, turn.attachments)
+                        receipt = await session.dispatch(turn.dispatch_id, prompt, turn.attachments)
                     if kept:
                         await self.recover_late(turn, session, kept, engine, model, before=receipt)
                 elif turn.attachments:
@@ -3058,6 +3151,14 @@ class ThreadEngine:
                     err_cat = event.get("error")
                     if isinstance(err_cat, str) and err_cat.strip():
                         api_retry_error = err_cat.strip()
+                    detail = event.get("message") or err_cat
+                    status = event.get("error_status")
+                    if (isinstance(detail, str) and opencode.is_network_error(detail)
+                            or engine == "claude-code" and (
+                                status in (502, 503, 504) or status is None and err_cat == "unknown")):
+                        at = event.get("retry_at")
+                        network_retry_at = network_retry_at or (
+                            at if isinstance(at, (int, float)) else time.time())
                 elif kind == "stream_event" and top:
                     inner = event.get("event") or {}
                     delta = inner.get("delta") or {}
@@ -3149,6 +3250,11 @@ class ThreadEngine:
                             reply._block_draft = ""
                             reply.draft = ""
                             reply.shown = ""
+                        if _network_turn_error(
+                                engine, event, provider_error or synthetic_text,
+                                api_retry_error, rate_limit_info):
+                            ended = "result"
+                            continue
                     behind = getattr(session, "working_behind", None)
                     more = (event["working_behind"] if "working_behind" in event
                             else bool(callable(behind) and behind()))
@@ -3222,6 +3328,7 @@ class ThreadEngine:
         # as answered that was not (2026-11-14).
         ended_by = (self.turns.get(turn.key) or {}).get("ended_by")
         failure = None
+        network_error = None
         if not ended_by and (
             result_error is not None
             or (provider_error and not posted and not _spoken_for_turn(turn, reply))
@@ -3240,7 +3347,27 @@ class ThreadEngine:
                 retryable=not posted and not _spoken_for_turn(turn, reply),
                 source=_turn_failure_source(turn.reason),
             )
+            network_error = _network_turn_error(
+                engine, result_error, provider_error or synthetic_text, api_retry_error,
+                rate_limit_info) if failure["kind"] == "provider_error" else None
+        elif not ended_by and ended in ("exit", "closed") and network_retry_at:
+            network_error = _network_turn_error(engine, None, None, api_retry_error, rate_limit_info)
         through = turn.read_through or through
+        if network_error and not posted and not ended_by:
+            seen = (kept or {}).get("through") or "m0"
+            threads.remember_session(turn.thread_id, turn.persona, session.id, engine,
+                                     seen, seq=turn.cursor, context=session_context(session),
+                                     watch=False)
+            self._retry_network(turn, {**(kept or {}), "seq": turn.cursor, "through": seen},
+                                network_error, network_retry_at)
+            if (turn.dispatch or {}).get("network_retry", {}).get("final"):
+                raw = f"The network failed after Loam already retried. {network_error}"
+                failure = classify_turn_failure(
+                    turn.persona, engine, provider_error=raw,
+                    message_id=_turn_message_id(turn.reason),
+                    retryable=not _spoken_for_turn(turn, reply),
+                    source=_turn_failure_source(turn.reason))
+                failure["extra"]["kind"] = failure["kind"] = "network_error"
         seen = through
         if (ended in ("exit", "closed") or failure is not None) \
                 and not posted and not _spoken_for_turn(turn, reply) \

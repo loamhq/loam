@@ -1945,6 +1945,9 @@ class Translator:
             name = str(err.get("name") or "")
             data = err.get("data") if isinstance(err.get("data"), dict) else {}
             msg = data.get("message") or err.get("message") or name or "OpenCode turn failed"
+            status_code = data.get("statusCode")
+            if isinstance(status_code, int):
+                msg = f"HTTP {status_code}: {msg}"
             if "Abort" in name:
                 self._aborted = True
             else:
@@ -2025,8 +2028,47 @@ _TERMINAL_RETRY_WORDS = (
     "unauthorized", "authentication", "forbidden", "401", "403",
 )
 
+def is_account_error(message: str) -> bool:
+    flat = message.lower()
+    return any(re.search(rf"\b{word}\b", flat) if word.isdecimal() else word in flat
+               for word in _TERMINAL_RETRY_WORDS)
 
-def is_terminal_retry(status: dict | None) -> str | None:
+
+_NETWORK_ERROR = re.compile(
+    r"\b(?:econnreset|econnrefused|econnaborted|enetunreach|ehostunreach|"
+    r"etimedout|enotfound|eai_again|epipe|fetch failed|failed to fetch|"
+    r"could not reach|cannot connect|could not connect|unable to connect|"
+    r"connection (?:error|reset|refused|closed|lost|aborted)|"
+    r"socket (?:closed|hang up|connection was closed)|remote end closed connection|"
+    r"connection_error|network[-_ ]error|network unreachable|"
+    r"dns (?:error|failure|lookup failed|resolution failed)|getaddrinfo|"
+    r"name or service not known|temporary failure in name resolution|"
+    r"timed out|timeout|502|503|504|bad gateway|service unavailable|"
+    r"temporarily unavailable|provider is overloaded|gateway timeout)\b",
+    re.IGNORECASE,
+)
+
+
+def is_network_error(message: str) -> bool:
+    return bool(_NETWORK_ERROR.search(message)) and not is_account_error(message)
+
+
+def jpeg_for_prompt(path: Path) -> bytes:
+    """Make a bounded, baseline JPEG for OpenCode's inline image decoder."""
+    completed = subprocess.run(
+        ["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-threads", "1",
+         "-max_pixels", "40000000", "-i", str(path), "-map", "0:v:0",
+         "-vf", "scale=w='min(iw,2000)':h='min(ih,2000)':force_original_aspect_ratio=decrease",
+         "-frames:v", "1", "-map_metadata", "-1", "-c:v", "mjpeg",
+         "-threads", "1", "-pix_fmt", "yuvj420p", "-q:v", "3", "-f", "image2pipe", "pipe:1"],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15,
+    )
+    if not completed.stdout:
+        raise ValueError("JPEG decoder returned no image")
+    return completed.stdout
+
+
+def is_terminal_retry(status: dict | None, *, account_only: bool = False) -> str | None:
     """When OpenCode enters ``session.status`` ``type == 'retry'`` on a
     non-transient account/quota error (or after repeated failed retries),
     return its message so Loam aborts instead of spinning in backoff."""
@@ -2034,9 +2076,8 @@ def is_terminal_retry(status: dict | None) -> str | None:
         return None
     msg = str(status.get("message") or "").strip()
     attempt = status.get("attempt")
-    flat = msg.lower()
-    if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+    if is_account_error(msg):
         return msg or "Provider quota or authentication error"
-    if isinstance(attempt, int) and attempt >= 4:
+    if not account_only and isinstance(attempt, int) and attempt >= 4:
         return msg or f"OpenCode failed after {attempt} retries"
     return None

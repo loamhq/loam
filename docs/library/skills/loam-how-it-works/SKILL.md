@@ -215,6 +215,20 @@ to the host closes admission and proceeds only when sessions and queued
 turns are idle. During a brief outage the app keeps submitted messages in this browser and delivers them
 in order when the service returns.
 
+OpenCode and Claude Code retry temporary network failures on the same thread
+input with increasing waits over about five minutes. If the outage continues,
+Loam waits 30 seconds and tries the turn once more in the same conversation.
+The original message stays in the thread once. If the final attempt fails on
+the network, the turn mark says that Loam already retried. Account, quota and
+sign-in errors still end the turn as soon as the provider reports them.
+
+An OpenCode prompt error closes the turn and shows the provider's reason so
+queued messages can run. If OpenCode sends no turn events for ten minutes,
+Loam ends the stalled attempt. Time spent waiting for permission or an answer
+to a question is excluded. Loam prepares inline JPEG attachments for
+OpenCode, preserving their orientation and scaling them to fit within
+2,000 pixels per side. The uploaded original stays available in Files.
+
 While an agent is working on a reply — including when a ChatGPT (Codex) agent spawns
 helper sub-agents — the chat shows its live step progress in the reply slot
 before prose arrives. Across all four providers (Claude Code, Codex, Antigravity,

@@ -16,6 +16,7 @@ import secrets
 import shlex
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1292,6 +1293,9 @@ class Session:
             await self.emit({**obj, "type": "broker.local_command"})
             return
         kind = obj.get("type")
+        if (self.provider == cfg.DEFAULT_PROVIDER and kind == "system"
+                and obj.get("subtype") == "api_retry"):
+            obj.setdefault("retry_at", time.time())
         if kind == "system" and obj.get("subtype") == "init":
             model = obj.get("model")
             if isinstance(model, str) and model:
@@ -3339,6 +3343,11 @@ class OpenCodeSession(Session):
 
     STARTUP_TIMEOUT_S = 30.0
     REQUEST_TIMEOUT_S = 90.0
+    PROMPT_TIMEOUT_S = 15
+    NO_EVENT_TIMEOUT_S = 600
+    ERROR_IDLE_GRACE_S = 2
+    NATIVE_RETRY_TIMEOUT_S = 75
+    WATCHDOG_CHECK_S = 1
     STEERS = False
 
     def __init__(self, *args, **kwargs) -> None:
@@ -3351,6 +3360,10 @@ class OpenCodeSession(Session):
         self._sse_stop: threading.Event | None = None
         self._sse_conn: http.client.HTTPConnection | None = None
         self._sse_ready: asyncio.Event | None = None
+        self._last_turn_event = 0.0
+        self._retry_started: float | None = None
+        self._retry_message: str | None = None
+        self._error_idle_at: float | None = None
 
     def _cost_delta(self, total: float | None) -> float | None:
         """OpenCode reports per-turn cost rather than a cumulative process total."""
@@ -3405,7 +3418,8 @@ class OpenCodeSession(Session):
                     msg = str(payload.get("message") or err or "")
             elif isinstance(payload, str):
                 msg = payload.strip()[:300]
-            raise BrokerError(502, f"opencode {method} {path}: {msg or f'HTTP {status}'}")
+            detail = f"HTTP {status}" + (f" — {msg}" if msg else "")
+            raise BrokerError(502, f"opencode {method} {path}: {detail}")
         return payload
 
     def _sse_reader_thread(self, loop: asyncio.AbstractEventLoop,
@@ -3461,7 +3475,12 @@ class OpenCodeSession(Session):
         assert self._sse_queue is not None
         try:
             while True:
-                obj = await self._sse_queue.get()
+                await self._check_turn_health()
+                try:
+                    async with asyncio.timeout(self.WATCHDOG_CHECK_S):
+                        obj = await self._sse_queue.get()
+                except TimeoutError:
+                    continue
                 if obj is None:
                     break
                 try:
@@ -3471,6 +3490,34 @@ class OpenCodeSession(Session):
                           file=sys.stderr, flush=True)
         finally:
             await self._reap()
+
+    async def _fail_turn(self, message: str, *, abort: bool = False) -> None:
+        events = self._oc.finish(error=message)
+        if not events:
+            return
+        if abort:
+            try:
+                status, _ = await self._http("POST", f"/session/{self.thread_id}/abort", timeout=5)
+            except (OSError, http.client.HTTPException):
+                status = 0
+            if status != 200 and self.proc is not None and self.proc.returncode is None:
+                self._stop_requested = True
+                codex.kill_group(self.proc.pid, signal.SIGTERM)
+            await self.close_pending("ended")
+        for ev in events:
+            await Session._handle(self, ev)
+
+    async def _check_turn_health(self) -> None:
+        if not self._oc.turn_started or self._oc.done or self._stop_requested:
+            return
+        now = time.monotonic()
+        if self._error_idle_at is not None and now >= self._error_idle_at:
+            await self._fail_turn(self._oc._error or "OpenCode reported a turn error", abort=True)
+        elif self._retry_started is not None and now - self._retry_started >= self.NATIVE_RETRY_TIMEOUT_S:
+            await self._fail_turn(self._retry_message or "OpenCode network timeout", abort=True)
+        elif not self.pending and now - self._last_turn_event >= self.NO_EVENT_TIMEOUT_S:
+            message = (f"OpenCode sent no turn events for {self.NO_EVENT_TIMEOUT_S / 60:g} minutes.")
+            await self._fail_turn(self._oc._error or message, abort=True)
 
     async def start(self, resume: bool = False) -> None:
         if not (self.workspace / "agent.json").is_file():
@@ -3596,6 +3643,10 @@ class OpenCodeSession(Session):
     async def _handle_sse(self, obj: dict) -> None:
         kind = obj.get("type")
         props = obj.get("properties") if isinstance(obj.get("properties"), dict) else {}
+        item = props.get("info") if kind == "message.updated" else props.get("part")
+        sid = props.get("sessionID") or (item.get("sessionID") if isinstance(item, dict) else None)
+        if self._oc.turn_started and sid and self._oc._belongs_to_tree(sid):
+            self._last_turn_event = time.monotonic()
 
         if kind == "permission.asked":
             oc_id = props.get("id")
@@ -3655,24 +3706,32 @@ class OpenCodeSession(Session):
             for req_id, req in list(self.pending.items()):
                 if req.get("opencode_id") == oc_id:
                     self.pending.pop(req_id, None)
+                    self._last_turn_event = time.monotonic()
                     await self.emit(_resolved_event(
                         self.id, req_id, "cancelled", req, None, None))
                     self.save()
             return
 
         if kind == "session.status" and props.get("sessionID") == self.thread_id:
-            terminal = opencode.is_terminal_retry(props.get("status"))
-            if terminal and self._turn_active and not self._oc.done:
-                try:
-                    await self._http("POST", f"/session/{self.thread_id}/abort", timeout=5.0)
-                except OSError:
-                    pass
-                for event in self._oc.finish(error=terminal):
-                    await Session._handle(self, event)
-                return
+            status = props.get("status")
+            if isinstance(status, dict) and status.get("type") == "retry" and self._oc.turn_started:
+                terminal = opencode.is_terminal_retry(status, account_only=True)
+                if terminal:
+                    await self._fail_turn(terminal, abort=True)
+                    return
+                message = str(status.get("message") or "")
+                if opencode.is_network_error(message):
+                    self._retry_message = message
+                    if self._retry_started is None:
+                        self._retry_started = time.monotonic()
+                        await self.emit({"type": "system", "subtype": "api_retry",
+                                         "session_id": self.id, "provider": "opencode",
+                                         "message": message, "retry_at": time.time()})
 
         for event in self._oc.feed(obj):
             model = self._oc.model or ""
+            if event.get("type") in ("assistant", "stream_event", "user"):
+                self._retry_started = self._retry_message = None
             await Session._handle(self, event)
             if event.get("type") == "result":
                 if model.startswith("fireworks-ai/") and event.get("usage"):
@@ -3683,6 +3742,13 @@ class OpenCodeSession(Session):
                             session_id=self.id)
                     except OSError:
                         pass
+        if (kind == "session.error" and (not sid or sid == self.thread_id)
+                and self._oc.turn_started and self._oc._error and self._error_idle_at is None):
+            err = props.get("error")
+            name = str(err.get("name") or "") if isinstance(err, dict) else ""
+            # OpenCode also reports context overflow while it tries to compact.
+            if "ContextOverflow" not in name:
+                self._error_idle_at = time.monotonic() + self.ERROR_IDLE_GRACE_S
 
     async def answer_permission(self, request_id: str, behavior: str,
                                 message: str | None = None,
@@ -3693,6 +3759,7 @@ class OpenCodeSession(Session):
         req = self.pending.get(request_id)
         if req is None:
             raise BrokerError(404, f"no permission request {request_id} is pending")
+        self._last_turn_event = time.monotonic()
         allow = behavior == "allow"
         kind = req.get("opencode_kind")
         oc_id = req.get("opencode_id")
@@ -3718,6 +3785,7 @@ class OpenCodeSession(Session):
                 body["message"] = message
             await self._request("POST", f"/permission/{oc_id}/reply", body=body)
         self.last_activity = time.time()
+        self._last_turn_event = time.monotonic()
         await self.emit(_resolved_event(
             self.id, request_id, resolved_as or behavior, req, message, checked))
         self.save()
@@ -3738,6 +3806,7 @@ class OpenCodeSession(Session):
             event["dispatch_id"] = dispatch_id
         if attachments:
             event["attachments"] = attachments
+        image_error = None
         try:
             await self.emit(event)
 
@@ -3751,7 +3820,10 @@ class OpenCodeSession(Session):
                     if (item["type"] in cfg.INLINE_IMAGE_TYPES
                             and item["size"] <= cfg.INLINE_IMAGE_MAX_BYTES):
                         try:
-                            raw = await asyncio.to_thread(Path(item["path"]).read_bytes)
+                            path = Path(item["path"])
+                            raw = (await asyncio.to_thread(opencode.jpeg_for_prompt, path)
+                                   if item["type"] == "image/jpeg"
+                                   else await asyncio.to_thread(path.read_bytes))
                             b64 = base64.b64encode(raw).decode("ascii")
                             file_parts.append({
                                 "type": "file",
@@ -3759,8 +3831,10 @@ class OpenCodeSession(Session):
                                 "filename": item.get("name") or Path(item["path"]).name,
                                 "url": f"data:{item['type']};base64,{b64}",
                             })
-                        except OSError:
-                            pass
+                        except (OSError, subprocess.SubprocessError, ValueError):
+                            image_error = (f"OpenCode could not prepare the image {item['name']!r}. "
+                                           "Please attach a fresh JPEG or PNG.")
+                            break
 
             self.last_activity = time.time()
             if self.title is None:
@@ -3796,6 +3870,11 @@ class OpenCodeSession(Session):
         chosen_model = f"{split[0]}/{split[1]}"
         for ev in self._oc.reset_turn(model=chosen_model):
             await Session._handle(self, ev)
+        self._last_turn_event = time.monotonic()
+        self._retry_started = self._retry_message = self._error_idle_at = None
+        if image_error:
+            await self._fail_turn(image_error)
+            return event["seq"]
 
         body: dict = {
             "parts": [{"type": "text", "text": "\n".join(lines)}, *file_parts],
@@ -3806,10 +3885,12 @@ class OpenCodeSession(Session):
             if not supported or self.effort in supported:
                 body["variant"] = self.effort
         try:
-            await self._request("POST", f"/session/{self.thread_id}/prompt_async", body=body)
+            await self._request("POST", f"/session/{self.thread_id}/prompt_async",
+                                body=body, timeout=self.PROMPT_TIMEOUT_S)
         except BrokerError as exc:
-            for ev in self._oc.finish(error=exc.message):
-                await Session._handle(self, ev)
+            await self._fail_turn(exc.message)
+        except (OSError, http.client.HTTPException) as exc:
+            await self._fail_turn(f"OpenCode prompt submission failed: {exc}", abort=True)
         except BaseException:
             self._turn_active = False
             raise
