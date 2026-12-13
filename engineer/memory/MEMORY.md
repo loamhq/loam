@@ -4450,3 +4450,30 @@ listener for immediate notification in an open page.
 - **The tier-down quota retry is off** (`quota_fallback`; `LOAM_TIER_DOWN_RETRY=1` brings it back for its tests): the owner's rule is that the tier is never lowered to save quota. A limit death lands nothing and dispatches a continuation in the same tree with `limit_continuation`/`exclude_pools` in its header; it starts a fresh session (another provider cannot resume the parent's) with `LIMIT_CONTINUE_NOTE` telling it to read `git status`, `git log main..HEAD` and the parent's `last-message.md`.
 - **Who set an engineer's provider is recorded** (`set_by` on the row, from the PATCH's `by`): only the owner's own pins the pool. Rows written before 2026-12-13 have none and are preferences.
 - **The second Claude Code source runs `-p` fine** through its launcher (one Haiku call, 2026-12-13); `claude_alt.launch(model, CLAUDE)` gives the binary and alias, and `loam_session.session_file` already looks in its config folder for the transcript.
+
+## 2026-12-13 — thread turns and network drops (measured, OpenCode 1.19.6)
+
+- **OpenCode's own retry on a TCP reset**: with a loopback provider that sends
+  RST on every request, `session.status` `retry` attempts 1–5 arrive with waits
+  of about 2, 4, 10, 20 and 30 s (two AI SDK requests per attempt), then
+  OpenCode gives up by itself at about 70 s with `session.error`
+  `APIError` "Cannot connect to API: ECONNRESET … For more information, pass
+  `verbose: true` …" (`isRetryable: true`) and goes idle. So Loam's 75 s
+  native-retry watchdog (`NATIVE_RETRY_TIMEOUT_S`) is normally a backstop;
+  OpenCode ends first. The old `attempt >= 4` abort in `is_terminal_retry`
+  cut this at about 15 s; now only account/quota/auth words abort.
+- **The whole path end to end, at production timings** (a permanent outage):
+  first failure at +75 s, Loam turn retries after 5, 10, 20 s, the fourth
+  try is the final one after `deadline + 30 s`, the mark lands at ~+400 s.
+  Five provider prompts with dispatch IDs `<input>-1`, `-network-1` … `-4`;
+  the owner's message is in the thread once. A 100 s outage recovers on the
+  first Loam retry.
+- **Drill recipe** (no paid calls): a fake chat-completions server that sets
+  `SO_LINGER (1, 0)` and closes = a real RST; an `@ai-sdk/openai-compatible`
+  provider in `OPENCODE_CONFIG_CONTENT` pointed at it (bundled, no npm fetch
+  under `--pure`); the real `ThreadEngine` + `OpenCodeSession` with
+  `opencode.env`/`login_state`/`write_instructions` patched; the sealed env
+  from `tests/run-all`'s `sealed_env()` written to an EnvironmentFile and run
+  under `systemd-run --user` so its lines land in the journal.
+- The official-Claude "disconnects" of 11–12 Dec were sign-in losses, not
+  transport errors; sign-in errors are deliberately not network-retried.
