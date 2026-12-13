@@ -172,11 +172,12 @@ SEED_COSTS = {
     "antigravity": {"small": {"five_hour": 0.08, "seven_day": 0.02},
                     "medium": {"five_hour": 0.20, "seven_day": 0.04},
                     "large": {"five_hour": 0.35, "seven_day": 0.07}},
-    # The seat's five-hour session is shared with other Houshcode accounts:
-    # judged as official Claude's until observed.
-    "houshcode-claude": {"small": {"five_hour": 0.04, "seven_day": 0.01},
-                         "medium": {"five_hour": 0.12, "seven_day": 0.03},
-                         "large": {"five_hour": 0.20, "seven_day": 0.05}},
+    # The seat's five-hour session, measured 2026-12-13 12:03-12:20Z: 40.6%
+    # to 43.2% in 17 minutes with two engineer jobs on it (and whatever else
+    # used the seat), so at most ~4.6% an hour per job.
+    "houshcode-claude": {"small": {"five_hour": 0.02, "seven_day": 0.01},
+                         "medium": {"five_hour": 0.05, "seven_day": 0.03},
+                         "large": {"five_hour": 0.08, "seven_day": 0.05}},
     "houshcode-gpt": {"small": {"seven_day": 0.01}, "medium": {"seven_day": 0.03},
                       "large": {"seven_day": 0.05}},
     # A day is 20M units, the week 70M: a week's 1% is 3.5% of a day.
@@ -934,7 +935,8 @@ def text(decision: dict) -> str:
         if r.get("rate"):
             parts = [f"{_short(x['name'])} {x['used_n']}/{x['limit']}"
                      + ("" if x["current"] else " (reset since)") for x in r["rate"]]
-            cap = (f"; up to {r['max_parallel']} jobs at once"
+            cap = (f"; up to {r['max_parallel']} job"
+                   f"{'' if r['max_parallel'] == 1 else 's'} at once"
                    if r.get("max_parallel") else "")
             lines.append(f"{'':22} {'':28} {'rate':6} {', '.join(parts)}{cap}")
     return "\n".join(lines)
