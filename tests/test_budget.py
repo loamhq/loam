@@ -322,6 +322,16 @@ stored["engineers"] = {"projects": {"webapp": {"provider": "codex", "set_by": "o
 settings_file.write_text(json.dumps(stored))
 check("the owner's own stored provider pins", job.pinned_pool(webapp, meta)[0], "codex")
 check("houshcode: false on the row forbids it", job.budget_hints(webapp)[2], False)
+seen = {}
+orig_choose, orig_refresh = budget.choose, budget.refresh
+budget.refresh = lambda *a, **k: False
+budget.choose = lambda tier, **kw: seen.update(kw) or {"pool": None, "reason": "x",
+                                                       "warnings": []}
+d = job.budget_decision(webapp, meta, "jz", exclude=("codex",))
+check("a pinned pool that ran out on this job yields to the budgeter",
+      (seen.get("pin"), "ran out on this job" in d["pin_why"],
+       seen.get("houshcode")), (None, True, False))
+budget.choose, budget.refresh = orig_choose, orig_refresh
 
 check("the tier is never lowered on a quota error",
       job.quota_fallback(webapp, "codex", {"tier": "hard", "model": "m"})[0], None)

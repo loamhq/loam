@@ -1618,6 +1618,11 @@ def budget_decision(project: eng.Project, meta: dict, job_id: str,
     import loam_work_scope as work_scope  # noqa: PLC0415
     budget.refresh()
     pin, pin_why = pinned_pool(project, meta)
+    if pin and pin in exclude:
+        # A pinned pool that ran out on this very job cannot finish it.
+        pin_why = (f"{pin_why}, but it ran out on this job, so the budgeter "
+                   f"chose another")
+        pin = None
     prefer, overrides, houshcode_ok = budget_hints(project)
     if (meta.get("houshcode") or "").strip().lower() in ("no", "false", "0", "off"):
         houshcode_ok = False
@@ -1645,7 +1650,8 @@ def budget_row(decision: dict | None) -> str:
         return "— (a continuation on its parent's pool, or the budgeter is off here)"
     text = decision.get("reason") or "—"
     if decision.get("pin_why"):
-        text += f" *(pinned: {decision['pin_why']})*"
+        text += (f" *({'pinned: ' if decision.get('pinned') else ''}"
+                 f"{decision['pin_why']})*")
     for warning in decision.get("warnings") or []:
         text += f"; **warning: {warning}**"
     if decision.get("excluded"):
@@ -3322,6 +3328,10 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         if on_opencode:
             write_engine(p, runtime, argv, choice.get("tier"),
                          model=job_model, effort=job_effort)
+        elif claude_binary != CLAUDE:
+            # The second source's alias is on the line; the record keeps the
+            # id it was chosen by, so a continuation knows its source.
+            write_engine(p, runtime, argv, choice.get("tier"), model=job_model)
         else:
             write_engine(p, runtime, argv, choice.get("tier"))
 

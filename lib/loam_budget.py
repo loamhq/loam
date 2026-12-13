@@ -510,10 +510,39 @@ def available() -> dict:
     return out
 
 
+HOUSHCODE_STALE_S = 30 * 60
+
+
+def refresh_houshcode(timeout: float = 20.0, path: Path | None = None) -> bool:
+    """When Token use's Houshcode reading is older than half an hour, ask the
+    plugin's own read-only route (``GET /api/summary`` on its local port,
+    which reads the account at most every five minutes) so the reading is
+    current. Nothing happens when the plugin is not installed or running.
+    Never raises."""
+    path = Path(path or HOUSHCODE_FILE)
+    try:
+        if time.time() - path.stat().st_mtime < HOUSHCODE_STALE_S:
+            return False
+    except OSError:
+        return False
+    try:
+        ports = json.loads((lc.STATE / "plugins" / "ports.json").read_text(encoding="utf-8"))
+        port = int((ports.get("backend_ports") or {})["token-use"])
+        import urllib.request  # noqa: PLC0415
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/summary",
+                                    timeout=timeout) as resp:
+            resp.read(1)
+        return True
+    except Exception:  # noqa: BLE001 - a plugin's meter is a bonus
+        return False
+
+
 def refresh(timeout: float = 20.0) -> bool:
     """Ask the broker to read every provider's usage now (``GET
-    /v1/providers``, which reads each at most once a minute). True when it
-    answered. Never raises."""
+    /v1/providers``, which reads each at most once a minute), and Token use
+    for Houshcode's when its reading is old. True when the broker answered.
+    Never raises."""
+    refresh_houshcode(timeout)
     try:
         import loam_settings as settings_api  # noqa: PLC0415
         settings_api.call("GET", "/v1/providers", timeout=int(timeout))
