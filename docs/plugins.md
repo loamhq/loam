@@ -441,7 +441,27 @@ contributes:
       multiple: false          # optional: true to send all files in one POST instead of one per file
       redirect: /?added={book.id}             # optional relative path under /x/<id> (default: /)
       error_redirect: /?share_error={error}   # optional relative error redirect under /x/<id>
+  web.shortcut:                # an app shortcut on the installed app's icon (new, 2026-12-13)
+    - id: capture              # lower-case letters, digits, dashes
+      name: Quick thought      # at most 60 characters
+      short_name: Thought      # optional, at most 30
+      description: A thought, into the Inbox   # optional, at most 160
 ```
+
+**`web.shortcut`** *(new, 2026-12-13)* adds an app shortcut to Loam's
+installed web app: what Android offers on a long-press of Loam's icon (and
+desktop Chrome on a right-click of the installed app). Any enabled plugin may
+declare up to four; across all plugins the manifest carries the first four,
+by plugin id. `app/src/web-shortcuts.js` merges them into
+`/manifest.webmanifest`'s `shortcuts`, each with Loam's own 192 px icon and the
+URL `/?shortcut=<plugin>.<id>`. That opens Loam's own page, not the plugin's
+server: the plugin's page code reads `shortcut` from `location.search` in
+`activate`, does what the shortcut is for, and removes the parameter with
+`history.replaceState` so a reload does not do it twice. Turning the plugin
+off removes its shortcuts from the manifest. An installed app picks up a
+changed manifest by itself: Chrome on Android checks it when the app is
+opened (at most about once a day) and updates the installed app, so nobody
+reinstalls; the shortcut appears after that check.
 
 **`web.share_target`** *(new, 2026-11-28)* lets an enabled server plugin
 receive files or links shared to Loam from the OS share sheet (such as Android
