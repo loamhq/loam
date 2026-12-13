@@ -155,6 +155,23 @@ test('2. Loam’s lines use plain language and a creation card resolves by agent
   })
 })
 
+// ---------------------------------------------------------------- 3a
+test('3a. a second source\u2019s own 403 names the source and does not send the owner to sign in', async () => {
+  const providers = [{ id: 'claude-code', name: 'Claude', connected: true }, { id: 'codex', name: 'ChatGPT', connected: true }]
+  const raw = "Failed to authenticate. API Error: 403 Claude isn't available for you right now. Please contact your administrator."
+  const mark = { id: 'mark:iris', author: 'system', kind: 'system', persona: 'iris', failureKind: 'provider_refused', refused_by: 'Houshcode', engine: 'claude-code', error: raw, text: `Iris's turn failed: ${raw}` }
+  const info = failedTurnInfo(mark, { agentName: () => 'Iris', providers })
+  assert.equal(info.kind, 'provider_refused')
+  assert.equal(info.summary, 'Houshcode refused Iris’s request.')
+  assert.match(info.note, /signing in again won’t help/)
+  assert.match(info.note, /Choose another model/)
+  assert.equal(info.action, 'model')
+  assert.doesNotMatch(info.summary + info.note, /Sign in again in Settings/)
+  // The official Claude's login failure keeps the sign-in card.
+  const login = failedTurnInfo({ ...mark, failureKind: 'signin', refused_by: undefined }, { agentName: () => 'Iris', providers })
+  assert.equal(login.summary, 'Iris couldn’t reach Claude. Sign in again in Settings › Connections.')
+})
+
 // ---------------------------------------------------------------- 3
 test('3. a failed turn is a system line that says what happened and what to do, the raw error behind Details', async (t) => {
   const providers = [{ id: 'claude-code', name: 'Claude' }, { id: 'codex', name: 'ChatGPT' }]

@@ -659,6 +659,21 @@ def _raw_error_text(result_event: dict | None, provider_error: str | None,
     return "provider error"
 
 
+# A gateway's own refusal, as Claude Code relays it: not a login to renew.
+_REFUSED_RE = re.compile(r"isn.t available for you|contact your administrator|"
+                         r"not (?:available|permitted) for your (?:account|organi[sz]ation)", re.I)
+
+
+def refusing_source(model, raw: str) -> str | None:
+    """The name of the second source (Houshcode) that refused a turn with a
+    403 of its own, when ``model`` is one of its ids and ``raw`` says it
+    refused; None otherwise. The official Claude keeps the sign-in card: its
+    403 is a login that expired."""
+    if not raw or not _REFUSED_RE.search(raw) or not claude_alt.names_ours(model):
+        return None
+    return claude_alt.status().get("source") or "Houshcode"
+
+
 def classify_turn_failure(
     persona: str,
     engine: str | None,
@@ -674,12 +689,16 @@ def classify_turn_failure(
     retryable: bool = False,
     source: str | None = None,
     now: float | None = None,
+    model: str | None = None,
 ) -> dict:
     """Classify a failed turn into structured mark metadata plus a plain fallback line."""
     at_now = time.time() if now is None else now
     raw = _raw_error_text(result_event, provider_error, synthetic_text)
     category = (synthetic_error or api_retry_error or "").strip().lower()
-    if _usage_indicates_limit(rate_limit) or category in ("rate_limit", "billing_error"):
+    refused_by = refusing_source(model, raw)
+    if refused_by:
+        kind = "provider_refused"
+    elif _usage_indicates_limit(rate_limit) or category in ("rate_limit", "billing_error"):
         kind = "limit"
     elif category in ("authentication_failed", "account_on_hold") or _AUTH_ERROR_RE.search(raw):
         kind = "signin"
@@ -713,6 +732,7 @@ def classify_turn_failure(
         "message_id": message_id,
         "source": source,
         "retryable": True if effective_retryable else None,
+        "refused_by": refused_by,
     }
     extra = {k: v for k, v in extra.items() if v is not None}
     who = threads.display(persona)
@@ -2238,7 +2258,6 @@ class ThreadEngine:
                     source=_turn_failure_source(turn.reason),
                 )
                 self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
-                return
             # A failed cursor or markdown write is retryable. Keep the
             # same intent at the head, even if a shutdown interrupts us.
             turn.settle = False
@@ -2271,12 +2290,14 @@ class ThreadEngine:
                 failure = classify_turn_failure(
                     turn.persona, active_engine,
                     provider_error=raw_exc,
+                    model=(self.turns.get(key) or {}).get("model"),
                     stored_usage=_stored_provider_usage(active_engine),
                     message_id=_turn_message_id(turn.reason),
                     retryable=not turn.posted,
                     source=_turn_failure_source(turn.reason),
                 )
                 self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
+                self._say_refused(thread_id, failure)
         finally:
             if turn.settle:
                 self._settle_inputs(key, [turn])
@@ -2830,6 +2851,12 @@ class ThreadEngine:
                 return None
             if passed_over:
                 steps.log(f"{turn.thread_id} {turn.persona}: {passed_over}")
+                # The owner reads the thread, not the log: say it there.
+                try:
+                    line = threads.append(turn.thread_id, "system", passed_over, kind="system")
+                    self.publish(turn.thread_id, {"type": "message.done", "message": line})
+                except Exception as exc:  # noqa: BLE001 -- a note never blocks the turn
+                    steps.log(f"{turn.thread_id}: could not note the work model: {exc}")
             raw_effort = ((meta.get("efforts") or {}).get(turn.persona)
                           or (routed["effort"] if worked else choice["effort"]))
             effort = raw_effort if effort_fits(engine, model, raw_effort) else None
@@ -3373,6 +3400,7 @@ class ThreadEngine:
                 api_retry_error=api_retry_error,
                 synthetic_error=synthetic_error,
                 synthetic_text=synthetic_text,
+                model=(self.turns.get(turn.key) or {}).get("model"),
                 stored_usage=_stored_provider_usage(engine),
                 message_id=_turn_message_id(turn.reason),
                 retryable=not posted and not _spoken_for_turn(turn, reply),
@@ -3493,6 +3521,7 @@ class ThreadEngine:
             # state the cause on the mark instead of "ended without a reply".
             self.mark(turn.thread_id, turn.persona,
                       failure["text"], **failure["extra"])
+            self._say_refused(turn.thread_id, failure)
         elif ended == "result" and attachment_notices:
             self.mark(turn.thread_id, turn.persona, " ".join(attachment_notices))
         elif (ended != "result" or not posted) and not self._has_failed_mark(
@@ -3794,6 +3823,23 @@ class ThreadEngine:
         except OSError as exc:  # kept in memory still
             steps.log(f"marks: the record could not be written ({exc})")
 
+    def _say_refused(self, thread_id: str, failure: dict) -> None:
+        """A second source's own 403 is said in the thread, not only on the
+        turn's mark (which goes at the next turn): which source refused, and
+        that signing in again will not change it."""
+        who = (failure.get("extra") or {}).get("refused_by")
+        if failure.get("kind") != "provider_refused" or not who:
+            return
+        try:
+            line = threads.append(
+                thread_id, "system",
+                f"{who} refused this turn (403: not available for this account; "
+                f"its administrator manages access). Signing in again will not "
+                f"help. Pick another model for this chat.", kind="system")
+            self.publish(thread_id, {"type": "message.done", "message": line})
+        except Exception as exc:  # noqa: BLE001 -- a note never blocks the mark
+            steps.log(f"{thread_id}: could not say {who} refused: {exc}")
+
     def mark(self, thread_id: str, persona: str, text: str, **extra) -> dict:
         """Put ``text`` on ``persona``'s turn in this thread ("" for the
         thread's own), replacing the one before. Nothing is written in the
@@ -3824,7 +3870,7 @@ class ThreadEngine:
     def _has_failed_mark(self, thread_id: str, persona: str) -> bool:
         row = self._marks_all().get(thread_id, {}).get(persona) or {}
         return row.get("kind") in ("provider_error", "network_error", "attachment_error",
-                                   "limit", "signin")
+                                   "limit", "signin", "provider_refused")
 
     def _clear_stale_mark_for_post(self, thread_id: str, persona: str,
                                    msg: dict | None = None) -> bool:

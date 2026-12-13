@@ -2183,7 +2183,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       inThread: true,
       thread: o?.thread,
       panel: sidePanel ? 'side' : 'main',
-      avoidEngine: ['limit', 'signin'].includes(info.kind) ? info.engine : null,
+      avoidEngine: ['limit', 'signin', 'provider_refused'].includes(info.kind) ? info.engine : null,
       variant: 'pill',
       className: 'tt-failed-ask',
     }) : null
