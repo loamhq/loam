@@ -4406,3 +4406,29 @@ listener for immediate notification in an open page.
 - **Real-model replays (OpenRouter only, $0.043 + reruns ≈ $0.10 total):** the English label passed 10 of 10 (the earlier misread did not recur); added one re-read (`parse-label-retry`) when a label fails its own arithmetic. Findings: the model transliterates names ("علی" came back "Ali") unless told to keep the script; the letter prose failed the number check on a negative sign and a Persian year (check now compares absolute values and allows 1400-1411).
 - **Playwright for screenshots:** `/home/loam/pw/node_modules/playwright-core` with `/opt/loam/chromium/chromium_headless_shell-1255/.../chrome-headless-shell`; pass `extraHTTPHeaders {X-Forwarded-Prefix}` so the page counts as the browser.
 - **pkill -f with a pattern that appears in your own command line kills the shell** (exit 144).
+
+## 2026-12-13 — app shortcuts, a page plugin borrowing Dictation's mic, kicks from user units
+
+- **`contributes.web.shortcut`** puts app shortcuts in `/manifest.webmanifest`
+  (`app/src/web-shortcuts.js`); each opens `/?shortcut=<plugin>.<id>`, which
+  the plugin's page code reads in `activate` and strips with
+  `history.replaceState`. A plugin needs no server for it. The broker must be
+  restarted for `lib/loam_contributions.py` to know a new place (a landing
+  restarts it); `bin/deploy loam-ui up` for the manifest.
+- **Page commands are global across plugins** (`loam.commands.run(id)` finds
+  the newest registration by id), so one plugin can lend another a service:
+  Dictation's copy registers `dictation.listen`. Activation order is not
+  promised: the caller retries an "Unknown command" for a few seconds.
+- **`kicks_enabled()` read any `LOAM_CONFIG` as scratch.** An install's user
+  manager can carry `LOAM_CONFIG=/etc/loam/loam.toml` into every unit
+  (`systemctl --user show-environment`), so every plugin's `loam tell` and
+  job-verdict handoff waited for the five-minute sweep. Now only a
+  `LOAM_CONFIG` naming another file is scratch. Check what a unit would do
+  with `systemd-run --user --wait --pipe python3 -c ...`, not from a job
+  shell (which is offline-guarded and has its own environment).
+- **Driving the live app on loopback for key checks:** the page takes ~15 s
+  to leave "Making room for you…"; wait for a plugin's own node, not
+  `networkidle` (two event streams never end). "New thread" POSTs a real
+  thread at once: test a composer in an existing thread with every non-GET
+  `/api/**` answered by the test. `--use-fake-device-for-media-stream` plus a
+  page-side stand-in `WebSocket` replays Soniox-shaped tokens without a key.
