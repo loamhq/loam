@@ -689,6 +689,11 @@ def engineers(running: dict | None = None) -> dict:
             # Loam's own too since 2026-11-19: "It should be like the others."
             "providers": list(ENGINEER_PROVIDERS),
             "deploy_on_land": deploy_on if app else None,
+            # The budgeter (lib/loam_budget.py, 2026-12-13): a provider the
+            # owner set by hand pins it; any other is a preference, and the
+            # budgeter picks each job's pool by live usage.
+            "pinned": own.get("set_by") == "owner" and bool(own.get("provider")),
+            "houshcode": own.get("houshcode") is not False,
             "deploy_app": app,
             # What the toggle does, as the page says it: Loam's deploys the
             # app after an app-only job; a full Loam job deploys itself.
@@ -721,6 +726,9 @@ def engineers(running: dict | None = None) -> dict:
                                             default.get("effort"), default.get("tiers"))
                                 if default.get("provider") else None),
                         "effective": eff,
+                        "pinned": (default.get("set_by") == "owner"
+                                   and bool(default.get("provider"))),
+                        "houshcode": default.get("houshcode") is not False,
                         "providers": list(ENGINEER_PROVIDERS),
                         "note": "Every project engineer without its own setting. "
                                 "Unset, each uses its project record or a connected provider."},
@@ -755,13 +763,19 @@ def update_engineer(name: str, patch: dict, check) -> dict:
     if not isinstance(patch, dict):
         raise ProfileError("the body is an object")
     fields = set(patch) - {"by"}
-    unknown = sorted(fields - {"provider", "model", "effort", "tiers", "deploy_on_land"})
+    unknown = sorted(fields - {"provider", "model", "effort", "tiers", "deploy_on_land",
+                               "houshcode"})
     if unknown:
         raise ProfileError(f"an engineer has no setting {', '.join(unknown)}; it "
-                           f"takes provider, model, effort, tiers and deploy_on_land")
+                           f"takes provider, model, effort, tiers, deploy_on_land "
+                           f"and houshcode")
     if not fields:
         raise ProfileError("name a setting to change: provider, model, effort, "
-                           "tiers, deploy_on_land")
+                           "tiers, deploy_on_land, houshcode")
+    if "houshcode" in patch and patch["houshcode"] is not None \
+            and not isinstance(patch["houshcode"], bool):
+        raise ProfileError("`houshcode` is true, false or null: false keeps this "
+                           "engineer's jobs off Houshcode (lib/loam_budget.py)")
     if "tiers" in patch:
         tiers_patch = patch["tiers"]
         if not isinstance(tiers_patch, dict) or not tiers_patch:
@@ -812,7 +826,7 @@ def update_engineer(name: str, patch: dict, check) -> dict:
         if "provider" in patch:
             p = patch["provider"]
             if p is None:
-                for k in ("provider", "model", "effort", "tiers"):
+                for k in ("provider", "model", "effort", "tiers", "set_by"):
                     row.pop(k, None)
             elif p not in allowed:
                 raise ProfileError(
@@ -824,6 +838,18 @@ def update_engineer(name: str, patch: dict, check) -> dict:
                         if k not in patch:
                             row.pop(k, None)
                 row["provider"] = p
+                # Who set it (2026-12-13): only the owner's own setting pins
+                # the engineer's pool; an agent's is a preference the
+                # budgeter weighs (lib/loam_budget.py, bin/engineer-job
+                # `pinned_pool`).
+                by = patch.get("by")
+                row["set_by"] = ("owner" if not by or lc.is_owner(str(by).strip().lower())
+                                 else str(by))
+        if "houshcode" in patch:
+            if patch["houshcode"] is False:
+                row["houshcode"] = False
+            else:
+                row.pop("houshcode", None)
         setting_choice = (patch.get("model") or patch.get("effort")
                           or any((patch.get("tiers") or {}).values()))
         if setting_choice and not row.get("provider"):

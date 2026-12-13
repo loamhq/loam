@@ -310,9 +310,10 @@ def main() -> int:
             schema = (brief or {}).get("inputSchema", {})
             check("its parameters are unchanged",
                   sorted(schema.get("properties", {})),
-                  # Tier and app scope are optional launcher arguments.
-                  ["brief", "continue_job", "deploy", "involvement",
-                   "max_minutes", "project", "scope", "tier", "title"])
+                  # Tier and app scope are optional launcher arguments; so are
+                  # the budgeter's pool, size and houshcode (2026-12-13).
+                  ["brief", "continue_job", "deploy", "houshcode", "involvement",
+                   "max_minutes", "pool", "project", "scope", "size", "tier", "title"])
             check("`tier` is optional",
                   "tier" in (schema.get("required") or []), False)
             check("`scope` is optional",

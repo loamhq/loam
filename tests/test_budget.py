@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""The model budgeter's rules, with fixture meters, and the launcher's use of
+it: pins, the reserve warnings, the usage-limit continuation. Nothing here
+starts a model or reads the box's own meters, and no prepaid key is touched.
+
+Run: python3 tests/test_budget.py
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+AGENTS = Path(__file__).resolve().parent.parent
+TMP = Path(tempfile.mkdtemp(prefix="loam-budget-"))
+os.environ["LOAM_HOST_SETTINGS"] = str(TMP / "broker" / "settings.json")
+os.environ["LOAM_PROJECTS_DIR"] = str(TMP / "projects")
+os.environ.pop("LOAM_TIER_DOWN_RETRY", None)
+(TMP / "projects").mkdir(parents=True)
+
+sys.path.insert(0, str(AGENTS / "lib"))
+import loam_budget as budget  # noqa: E402
+import loam_engineer as eng  # noqa: E402
+
+fails = 0
+
+
+def check(label: str, got, want) -> None:
+    global fails
+    ok = got == want
+    fails += not ok
+    print(f"{'PASS' if ok else 'FAIL'}  {label:66} {got!r}"[:260]
+          + ("" if ok else f"   want {want!r}"))
+
+
+def load(name: str, path: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# 2026-12-13 10:40Z, the morning of the brief.
+NOW = 1797158400.0
+H = 3600.0
+
+
+def win(used, resets_in_h, span_h):
+    return {"name": "five_hour" if span_h <= 5 else "seven_day", "used": used,
+            "resets_at": NOW + resets_in_h * H, "span": span_h * H}
+
+
+def meter(*windows, age_min=1):
+    return {"source": "fixture", "seen_at": NOW - age_min * 60, "windows": list(windows)}
+
+
+ALL = {p.id: (True, None) for p in budget.POOLS}
+ONLY = lambda *ids: {p.id: ((True, None) if p.id in ids else (False, "fixture"))  # noqa: E731
+                     for p in budget.POOLS}
+
+
+def choose(tier="standard", **kw):
+    kw.setdefault("now", NOW)
+    kw.setdefault("running", [])
+    kw.setdefault("connected", ALL)
+    kw.setdefault("reserves", budget.RESERVE_DEFAULTS)
+    kw.setdefault("observed", [])
+    kw.setdefault("listed", lambda pool, model: True)
+    return budget.choose(tier, **kw)
+
+
+def row(decision, pool):
+    return next(r for r in decision["pools"] if r["pool"] == pool)
+
+
+# -- today's case -------------------------------------------------------------
+TODAY = {"codex": meter(win(1.0, 3.8, 5), win(0.22, 145.7, 168)),
+         "claude": meter(win(0.14, 0.67, 5), win(0.01, 160.3, 168))}
+for tier in budget.TIERS:
+    d = choose(tier, meters=TODAY, connected=ONLY("claude", "codex"))
+    check(f"today, {tier}: Codex at 1.0, Claude at 0.14 -> Claude", d["pool"], "claude")
+d = choose("hard", meters=TODAY, connected=ONLY("claude", "codex"))
+check("today: Codex is excluded as full and inside the reserve",
+      [w.split(" (")[0] for w in row(d, "codex")["hard"]],
+      ["5h full", "owner reserve: 5h at 100% ≥ 50%"])
+check("today: the reason names the choice and why not Codex",
+      ("Claude (official)" in d["reason"], "ChatGPT (Codex): 5h full" in d["reason"],
+       "5h 14%" in d["reason"]), (True, True, True))
+check("today: the hard tier runs Opus, the quick tier Sonnet",
+      (d["model"], choose("quick", meters=TODAY,
+                          connected=ONLY("claude", "codex"))["model"]),
+      ("claude-opus-5-5", "claude-sonnet-5-5"))
+
+# -- the owner's reserve on ChatGPT ----------------------------------------------
+for used in (0.50, 0.55, 0.9):
+    for tier in budget.TIERS:
+        for size in budget.SIZES:
+            # Claude far worse off: ahead of pace on both windows.
+            m = {"codex": meter(win(used, 4.9, 5), win(0.0, 167, 168)),
+                 "claude": meter(win(0.80, 4.5, 5), win(0.6, 160, 168))}
+            d = choose(tier, size=size, meters=m, connected=ONLY("claude", "codex"))
+            if d["pool"] == "codex":
+                check(f"Codex at {used} is never chosen ({tier}, {size})", d["pool"], "claude")
+check("Codex at 0.55 never chosen: every tier and size tried", True, True)
+# Not even when it is the only pool: then nothing is.
+d = choose("quick", meters={"codex": meter(win(0.55, 4, 5), win(0.1, 100, 168))},
+           connected=ONLY("codex"))
+check("Codex at 0.55 alone: no pool, and the reason says so",
+      (d["pool"], "owner reserve" in d["reason"]), (None, True))
+# Below the start, but the work would take it past the ceiling.
+d = choose("standard", meters={"codex": meter(win(0.40, 2.5, 5), win(0.1, 100, 168))},
+           connected=ONLY("codex"))
+check("Codex at 0.40 + a medium job (~0.36) > 0.70: not started",
+      (d["pool"], any("> 70%" in h for h in row(d, "codex")["hard"])), (None, True))
+d = choose("quick", meters={"codex": meter(win(0.40, 2.5, 5), win(0.1, 100, 168))},
+           connected=ONLY("codex"))
+check("Codex at 0.40 + a small job (~0.12) fits under 0.70", d["pool"], "codex")
+d = choose("quick", meters={"codex": meter(win(0.40, 2.5, 5), win(0.1, 100, 168))},
+           connected=ONLY("codex"), reserves={**budget.RESERVE_DEFAULTS,
+                                              "codex": {"start": 0.30, "ceiling": 0.70}})
+check("the reserve is a setting: start 0.30 excludes Codex at 0.40", d["pool"], None)
+# Official Claude's reserve, lower.
+d = choose("quick", meters={"claude": meter(win(0.86, 2, 5), win(0.1, 100, 168)),
+                            "antigravity": meter(win(0.5, 4, 5), win(0.5, 30, 168))},
+           connected=ONLY("claude", "antigravity"))
+check("Claude at 0.86 is inside its reserve (0.85)", d["pool"], "antigravity")
+
+# -- pace against the clock -----------------------------------------------------
+m = {"claude": meter(win(0.30, 4.5, 5), win(0.30, 160, 168)),     # early, ahead of pace
+     "antigravity": meter(win(0.30, 0.5, 5), win(0.30, 10, 168))}  # late, behind pace
+d = choose("standard", meters=m, connected=ONLY("claude", "antigravity"))
+check("same use: the pool whose windows are nearly over is preferred", d["pool"],
+      "antigravity")
+check("...and the pool ahead of its pace scores below it",
+      row(d, "claude")["score"] < row(d, "antigravity")["score"], True)
+check("pacing is reported per window (used, elapsed, slack)",
+      sorted(row(d, "claude")["windows"][0]), sorted(
+          ["name", "used", "elapsed", "pace", "after", "slack", "resets_at", "reset_since"]))
+
+# -- unknown is not empty -----------------------------------------------------------
+m = {"claude": meter(win(0.60, 1, 5), win(0.5, 30, 168)),
+     "codex": meter(win(0.0, 1, 5), win(0.0, 30, 168), age_min=90)}
+d = choose("quick", meters=m, connected=ONLY("claude", "codex"))
+check("a stale 0% reading ranks after a fresh 60% one", d["pool"], "claude")
+check("...and is reported as stale, with its age", row(d, "codex")["stale_why"],
+      "its reading is 90 min old")
+d = choose("quick", meters={"claude": meter(win(0.2, 1, 5), win(0.2, 30, 168))},
+           connected=ONLY("claude", "antigravity"))
+check("a pool with no meter at all ranks after a fresh one", d["pool"], "claude")
+d = choose("quick", meters={}, connected=ONLY("claude", "antigravity"))
+check("with no meter anywhere, a pool is still chosen (unknown, not empty)",
+      d["pool"] is not None, True)
+d = choose("quick", meters={"codex": meter(win(1.0, 3, 5), win(0.2, 30, 168), age_min=200),
+                            "claude": meter(win(0.2, 1, 5), win(0.2, 30, 168), age_min=200)},
+           connected=ONLY("claude", "codex"))
+check("a stale reading still excludes: within a window, use only rises",
+      (d["pool"], any(h.startswith("5h full") for h in row(d, "codex")["hard"])),
+      ("claude", True))
+d = choose("quick", meters={"codex": meter(win(1.0, -0.5, 5), win(0.2, 30, 168), age_min=60)},
+           connected=ONLY("codex"))
+check("a window that has reset since its reading is unknown, not full",
+      (row(d, "codex")["hard"], row(d, "codex")["stale_why"]),
+      ([], "a window reset since its reading"))
+
+# -- no stacking --------------------------------------------------------------------
+m = {"claude": meter(win(0.1, 1, 5), win(0.1, 30, 168)),
+     "antigravity": meter(win(0.3, 4, 5), win(0.3, 100, 168))}
+busy = [{"job": "j1", "pool": "claude", "tier": "hard", "size": "large"}]
+d = choose("hard", meters=m, running=busy, connected=ONLY("claude", "antigravity"))
+check("a second hard job does not go to a pool already running one", d["pool"],
+      "antigravity")
+d = choose("standard", meters=m, running=busy, connected=ONLY("claude", "antigravity"))
+check("a standard job may share it", d["pool"], "claude")
+check("...and the running job's remaining cost counts against it",
+      row(d, "claude")["windows"][0]["after"] > 0.1 + 0.12, True)
+d = choose("hard", meters=m, running=busy, connected=ONLY("claude"))
+check("stacking is soft: the only pool is still taken, with a warning",
+      (d["pool"], bool(d["warnings"])), ("claude", True))
+
+# -- Houshcode ------------------------------------------------------------------------
+HC = {"houshcode-claude": meter(win(0.47, 27.6, 168)),
+      "claude": meter(win(0.2, 0.67, 5), win(0.02, 160, 168))}
+d = choose("hard", meters=HC, connected=ONLY("claude", "houshcode-claude"))
+check("an engineer job may use Houshcode by default", d["pool"], "houshcode-claude")
+check("...with the launcher's alias-shaped id", d["model"], "hooshcode/opus")
+d = choose("hard", meters=HC, connected=ONLY("claude", "houshcode-claude"), houshcode=False)
+check("unless the brief or the project forbids it", d["pool"], "claude")
+for lane in ("chat", "subagent", "wake"):
+    d = choose("hard", meters=HC, connected=ONLY("claude", "houshcode-claude"), lane=lane)
+    check(f"a {lane} that is not work never goes on Houshcode", d["pool"], "claude")
+d = choose("hard", meters=HC, connected=ONLY("claude", "houshcode-claude"), lane="chat",
+           work=True)
+check("work may, in any lane", d["pool"], "houshcode-claude")
+# Claude's tightest slack +0.08; Houshcode GPT's +0.025, +0.10 for work.
+m = {"houshcode-gpt": meter(win(0.35, 100, 168)),
+     "claude": meter(win(0.30, 2.5, 5), win(0.30, 84, 168))}
+plain = choose("standard", meters=m, connected=ONLY("claude", "houshcode-gpt"))
+work = choose("standard", meters=m, connected=ONLY("claude", "houshcode-gpt"), work=True)
+check("Basalam work prefers Houshcode over a slightly better official pool",
+      (plain["pool"], work["pool"]), ("claude", "houshcode-gpt"))
+d = choose("hard", meters={"houshcode-open": meter(win(0.0, 100, 168))},
+           connected=ONLY("houshcode-open"))
+check("quality first: open models take no hard job, even with room", d["pool"], None)
+check("...said as the class, not as quota", row(d, "houshcode-open")["hard"][0],
+      "no hard-class model")
+
+# -- pins, preferences, overrides -----------------------------------------------------
+d = choose("standard", meters=TODAY, connected=ONLY("claude", "codex"), pin="codex")
+check("a pin is honoured even over the reserve", d["pool"], "codex")
+check("...with a warning naming the rule it breaks",
+      any("owner reserve" in w for w in d["warnings"]), True)
+d = choose("standard", meters=TODAY, connected=ONLY("claude", "codex"), pin="claude-code")
+check("a pin by the page's provider id", (d["pool"], d["warnings"]), ("claude", []))
+m = {"houshcode-claude": meter(win(0.2, 84, 168)),
+     "houshcode-gpt": meter(win(0.2, 84, 168))}
+d = choose("standard", meters=m, connected=ONLY("houshcode-claude", "houshcode-gpt"))
+check("an even tie goes to the table's order", d["pool"], "houshcode-claude")
+d = choose("standard", meters=m, connected=ONLY("houshcode-claude", "houshcode-gpt"),
+           prefer="houshcode-gpt")
+check("a stored, unpinned provider breaks a tie", d["pool"], "houshcode-gpt")
+d = choose("quick", meters=TODAY, connected=ONLY("claude", "codex"),
+           overrides={"claude": {"quick": "claude-haiku-5-5"}})
+check("the engineer's tier models apply to their pool", d["model"], "claude-haiku-5-5")
+d = choose("quick", meters=TODAY, connected=ONLY("claude", "codex"), exclude=["claude"])
+check("a pool that ran out on this job is left out", d["pool"], None)
+
+# -- what a job costs, learned -------------------------------------------------------
+check("seeded: a medium Codex job is ~36% of a Plus five-hour window",
+      budget.estimate("codex", "medium", []), {"five_hour": 0.36, "seven_day": 0.06})
+store = TMP / "store"
+before = {"windows": [{"name": "five_hour", "used": 0.10, "resets_at": NOW + 3 * H},
+                      {"name": "seven_day", "used": 0.05, "resets_at": NOW + 99 * H}]}
+for i, spent in enumerate((0.20, 0.30, 0.25)):
+    after = {"windows": [{"name": "five_hour", "used": 0.10 + spent, "resets_at": NOW + 3 * H},
+                         {"name": "seven_day", "used": 0.07, "resets_at": NOW + 99 * H}]}
+    budget.observe("codex", "medium", before, after, f"job{i}", clean=True, store=store)
+observed = budget._observations(store)
+check("three clean observations replace the seed with their median",
+      budget.estimate("codex", "medium", observed), {"five_hour": 0.25, "seven_day": 0.02})
+check("a measurement that is not clean is not kept",
+      budget.observe("codex", "medium", before, before, "jx", clean=False, store=store), None)
+reset = {"windows": [{"name": "five_hour", "used": 0.05, "resets_at": NOW + 8 * H}]}
+check("a window that reset between the readings is not measured",
+      budget.observe("codex", "large", before, reset, "jy", clean=True, store=store), None)
+
+# -- readings from the files the broker and Token use keep -------------------------
+broker = TMP / "broker"
+(broker / "antigravity").mkdir(parents=True)
+(broker / "provider-usage.json").write_text(json.dumps({
+    "seen_at": "2026-12-13T10:37:31Z",
+    "five_hour": {"utilization": 0.14, "resets_at": "2026-12-13T11:20:00Z",
+                  "resets_at_epoch": 1797160800},
+    "seven_day": {"utilization": 0.01, "resets_at_epoch": 1797735600}}))
+(broker / "codex-usage.json").write_text(json.dumps({
+    "seen_at": "2026-12-13T10:23:31Z",
+    "five_hour": {"utilization": 1.0, "resets_at_epoch": 1797172062, "window_mins": 300},
+    "seven_day": {"utilization": 0.22, "resets_at_epoch": 1797682843, "window_mins": 10080}}))
+(broker / "antigravity" / "usage.json").write_text(json.dumps({
+    "seen_at": "2026-12-13T10:23:45Z", "buckets": {
+        "gemini-5h": {"utilization": 0.0, "resets_at_epoch": 1797175419, "window_mins": 300},
+        "gemini-weekly": {"utilization": 0.0, "resets_at_epoch": 1797762219,
+                          "window_mins": 10080}}}))
+hc = TMP / "houshcode-account.json"
+hc.write_text(json.dumps({"seen_at": "2026-12-13T10:33:50Z", "pools": [
+    {"pool": "claude", "units_used": 163362767, "units_limit": 350000000,
+     "resets_at": "2026-12-14T17:54:00+03:30"},
+    {"pool": "codex", "units_used": 3041564, "units_limit": 100000000,
+     "resets_at": "2026-12-19T00:00:00+03:30"}]}))
+meters = budget.read_meters(broker, hc)
+check("every file read", sorted(meters), ["antigravity", "claude", "codex",
+                                          "houshcode-claude", "houshcode-gpt"])
+check("Codex's windows with their spans",
+      [(w["name"], w["used"], w["span"]) for w in meters["codex"]["windows"]],
+      [("five_hour", 1.0, 18000.0), ("seven_day", 0.22, 604800.0)])
+check("Houshcode's account pool as a weekly share",
+      round(meters["houshcode-claude"]["windows"][0]["used"], 3), 0.467)
+d = choose("hard", meters=meters, connected=ONLY("claude", "codex"), now=1797159000.0)
+check("the real files of that morning choose Claude over Codex", d["pool"], "claude")
+
+# -- the owner's reserves, as a setting -------------------------------------------------
+check("defaults with nothing stored", budget.settings(), budget.RESERVE_DEFAULTS)
+check("a reserve changes", budget.update_settings({"codex": {"start": 0.4}})["codex"],
+      {"start": 0.4, "ceiling": 0.70})
+for bad in ({"codex": {"start": 1.5}}, {"gemini": {"start": 0.5}},
+            {"codex": {"start": 0.8}}, {"codex": {"floor": 0.1}}, {}):
+    try:
+        budget.update_settings(bad)
+        check(f"refused: {bad}", "accepted", "refused")
+    except budget.BudgetError:
+        check(f"refused: {bad}", "refused", "refused")
+check("null goes back to the default",
+      budget.update_settings({"codex": {"start": None}})["codex"]["start"], 0.50)
+
+# -- the launcher's side -------------------------------------------------------------------
+job = load("engineer_job_under_test_budget", AGENTS / "bin" / "engineer-job")
+(TMP / "projects" / "webapp.json").write_text(json.dumps({
+    "name": "webapp", "repo": "someone/webapp", "checkout": str(TMP / "webapp")}))
+webapp = eng.projects()["webapp"]
+meta = {"pool": "", "title": "T", "briefed_by": "iris", "involvement": "go",
+        "max_minutes": None, "body": "---\ntitle: T\n---\n\nDo the thing.\n",
+        "exclude_pools": "", "limit_continuation": 0, "tier": "hard", "size": "",
+        "houshcode": "", "thread": "t-1", "caller": "conversation"}
+check("no pin by default", job.pinned_pool(webapp, meta), (None, ""))
+check("a brief's pool pins", job.pinned_pool(webapp, {**meta, "pool": "codex"})[0], "codex")
+check("a brief's provider pins by its page id",
+      job.pinned_pool(webapp, {**meta, "pool": "claude-code"})[0], "claude")
+settings_file = Path(os.environ["LOAM_HOST_SETTINGS"])
+stored = json.loads(settings_file.read_text())
+stored["engineers"] = {"projects": {"webapp": {"provider": "codex", "set_by": "iris"}}}
+settings_file.write_text(json.dumps(stored))
+check("an agent's stored provider does not pin", job.pinned_pool(webapp, meta), (None, ""))
+check("...it is a preference", job.budget_hints(webapp)[0], "codex")
+stored["engineers"] = {"projects": {"webapp": {"provider": "codex", "set_by": "owner",
+                                               "houshcode": False}}}
+settings_file.write_text(json.dumps(stored))
+check("the owner's own stored provider pins", job.pinned_pool(webapp, meta)[0], "codex")
+check("houshcode: false on the row forbids it", job.budget_hints(webapp)[2], False)
+
+check("the tier is never lowered on a quota error",
+      job.quota_fallback(webapp, "codex", {"tier": "hard", "model": "m"})[0], None)
+for said, want in (("You’ve hit your usage limit. Upgrade to Pro", True),
+                   ("Claude AI usage limit reached|1797160800", True),
+                   ("RESOURCE_EXHAUSTED: quota", True),
+                   ("fatal: not a git repository", False)):
+    run = type("R", (), {"failed": said})()
+    check(f"limit read from codex: {said[:34]!r}",
+          job.hit_limit("exited 1", run, None, None, {}, 1), want)
+check("a Claude envelope's limit",
+      job.hit_limit("exited 1 (subtype=error)", None, None, None,
+                    {"result": "You've hit your limit · resets 5pm", "is_error": True}, 1),
+      True)
+check("a completed job is never a limit",
+      job.hit_limit("completed", type("R", (), {"failed": "usage limit"})(), None, None,
+                    {}, 0), False)
+
+webapp.jobs.mkdir(parents=True, exist_ok=True)
+tree_record = {"pool": "codex"}
+dispatch = job.plan_limit_dispatch(webapp, "20261213-095000-aaaaaaaa", meta, tree_record,
+                                   "codex", "gpt-6.2-sol", tree_alive=True)
+child = job.paths(webapp, dispatch["job_id"])
+head = job.read_brief_meta(child)
+check("a limit continuation is dispatched", (dispatch["count"], dispatch["excluded"]),
+      (1, ["codex"]))
+check("...continuing the job in its tree, without the spent pool",
+      (head["continue_job"], head["exclude_pools"], head["limit_continuation"],
+       head["tier"]), ("20261213-095000-aaaaaaaa", "codex", 1, "hard"))
+check("...with the same brief body", "Do the thing." in head["body"], True)
+check("...and the receipt says so",
+      "Continued after the usage limit" in job.dispatch_text(dispatch), True)
+again = job.plan_limit_dispatch(webapp, dispatch["job_id"], head, {"pool": "claude"},
+                                "claude", "x", tree_alive=True)
+check("a second limit leaves out both pools",
+      job.read_brief_meta(job.paths(webapp, again["job_id"]))["exclude_pools"],
+      "claude,codex")
+check("the chain ends after three",
+      job.plan_limit_dispatch(webapp, "j", {**meta, "limit_continuation": 3}, None,
+                              "codex", None, tree_alive=True)["ended"], True)
+check("no tree, no continuation",
+      job.plan_limit_dispatch(webapp, "j", meta, None, "codex", None, tree_alive=False),
+      None)
+row_text = job.budget_row({"reason": "Claude for a hard job | x", "warnings": ["w"],
+                           "pin_why": "", "excluded": ["codex"]})
+check("the receipt's budget row: reason, warnings, exclusions, no table breaks",
+      ("\\|" in row_text, "**warning: w**" in row_text, "codex" in row_text),
+      (True, True, True))
+os.environ["LOAM_BUDGET"] = "off"
+check("LOAM_BUDGET=off turns it off", job.budget_on(), False)
+os.environ["LOAM_BUDGET"] = "on"
+check("LOAM_BUDGET=on turns it on in a test", job.budget_on(), True)
+os.environ.pop("LOAM_BUDGET")
+check("a test's scratch install keeps its fixtures", job.budget_on(), False)
+
+print(f"\n{'FAILED: ' + str(fails) if fails else 'all passed'}")
+sys.exit(1 if fails else 0)

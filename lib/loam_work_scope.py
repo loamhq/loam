@@ -32,9 +32,17 @@ default, with the reason said.
 An agent can run on a work-only source only through a supported transport.
 OpenCode's Houshcode backends are ordinary API providers. The second
 Claude Code source is not: its launcher rewrites the client's own request
-metadata to get past the gateway's refusal of non-interactive runs, so it
-stays what it was, a chat's own pick in a thread's model menu, and is never
-an agent's work model, a job's model or anything chosen automatically.
+metadata to get past the gateway's refusal of non-interactive runs, so in
+chats it stays what it was, a chat's own pick in a thread's model menu, and
+is never an agent's work model or anything a chat is given automatically.
+
+**Engineer jobs are the exception** (the owner, 2026-12-13: «انجینیرها
+مجازن سراغ هوش کد برن به صورت دیفالت. مگر اینکه من نهی کنم.» — engineers
+may use Houshcode by default unless he forbids it). The budgeter
+(lib/loam_budget.py) may run any engineer job on a Houshcode pool, Claude
+included through the same launcher, unless the brief (`houshcode: no`) or
+the engineer's setting (`houshcode: false`) forbids it; a work job looks
+there first. Personal chats, wakes, crons and the reviewer are unchanged.
 
 This module reads Loam's catalogs and thread records; it starts nothing.
 """

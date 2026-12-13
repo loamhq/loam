@@ -102,11 +102,13 @@ member the thread sets no model for runs on in a work thread; when its source
 stops listing it the agent's default runs and the pickers say why. Only
 Houshcode's OpenCode models can be an agent's work model: its Claude models
 reach the gateway only through a launcher that rewrites the client's request
-metadata, so they stay a chat's own pick and nothing chooses them for you. An
-engineer job is work only when the thread in its brief is marked work by its own
-record; then it runs on the briefing agent's work model if that runs on the
-job's runtime, and otherwise a work-only tier or model is passed over for the
-runtime's own and the receipt says so. A work-only model's turn is not handed
+metadata, so in chats they stay a chat's own pick and nothing chooses them for
+you. Engineer jobs are the exception (the owner, 2026-12-13: engineers may use
+Houshcode by default unless he forbids it): the budgeter may run any engineer
+job on a Houshcode pool, Claude included, through the same launcher, which
+never registers a device of its own. Work (a brief from a thread marked work)
+makes Houshcode the first place it looks; personal chats, wakes, crons and the
+reviewer stay off it. A work-only model's turn is not handed
 another lane's failed-run notice. An explicit choice in
 Settings › Agents or a thread's Providers & models (or Thread details) stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
@@ -488,12 +490,27 @@ install has one for Loam (project `Loam`). Work on Loam's web app alone
 is a brief to `Loam` with `scope: "app"`, which any agent may send: the
 engineer then changes only the `app/` folder, without the server's admin
 rights, runs the app's tests, and a deploy restarts the app alone; work
-that also touches the server is a `Loam` brief with no scope. Each engineer, Loam's
-included, runs its next job on the provider, model and tiers set in
-Settings › Agents. An unset engineer uses the connected providers, with
-project engineers preferring ChatGPT when it is connected. An existing
-project record can pin a runtime. A running job or a continuation keeps
-its provider. The engineer's role and scope are in Loam files under
+that also touches the server is a `Loam` brief with no scope. **Which
+provider and model a job runs on is the budgeter's** (`loam budget`,
+`GET /v1/budget`; since 2026-12-13): the brief's tier names the class of
+model and is never lowered to save quota; among the pools that have a model
+of that class and are connected (official Claude, ChatGPT through Codex,
+Gemini through Antigravity, and Houshcode's Claude, GPT and open-model pools),
+it picks by the live meters, paced against each window's clock (a pool
+ahead of its pace drops back; unused room close to its reset is used
+first), and keeps the owner's reserves: ChatGPT is not used once its
+five-hour window is at 50% nor pushed past 70%, official Claude not past
+85%/95% (settings `budget.codex`, `budget.claude`). It does not stack two
+hard jobs on one pool, treats a stale or missing meter as unknown rather
+than empty, and may use Houshcode for any engineer job unless the brief
+(`houshcode: no`) or the engineer's setting (`engineer.houshcode` false)
+forbids it. A brief may pin a pool (`pool: codex`, `claude`, ...), and a
+provider the owner set by hand in Settings › Agents pins it too; a provider
+an agent set is only a preference. Either way the receipt's `budget` row
+says what was chosen and why, with a warning when a pin breaks a reserve. A
+job that stops on a usage limit lands nothing and is continued by the
+launcher in its own tree on another pool, up to three times. A running job
+or an ordinary continuation keeps its provider. The engineer's role and scope are in Loam files under
 `System/engineer/` (`role.md`, `projects/loam.md`) — or `<projects>/Loam/engineer/`
 on installs with a custom `vault.projects` layout: the owner's to read and
 change, and an update never overwrites a change of theirs. A job that changes

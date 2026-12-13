@@ -126,6 +126,9 @@ own `thread.*` rows cover the same things.
 | `engineer.tiers.quick` | An engineer's quick-tier model: small, mechanical, well-specified jobs (2026-11-15); unset runs on `engineer.model` | PATCH /api/engineers/{engineer} | persona, conversation only | no |
 | `engineer.tiers.standard` | An engineer's standard-tier model: most jobs, and a brief that names no tier | PATCH /api/engineers/{engineer} | persona, conversation only | no |
 | `engineer.tiers.hard` | An engineer's hard-tier model: design-heavy work, subtle bugs, wide refactors | PATCH /api/engineers/{engineer} | persona, conversation only | no |
+| `engineer.houshcode` | Whether an engineer's jobs may run on Houshcode (2026-12-13): `false` keeps them off it; null, the default, lets the budgeter use it | PATCH /api/engineers/{engineer} | persona, conversation only | no |
+| `budget.codex` | The owner's reserve on ChatGPT (Codex) for Loam's own work (2026-12-13, `lib/loam_budget.py`): `start` (default 0.50), the five-hour share at which the budgeter stops starting work there, and `ceiling` (0.70), the share it never plans to push it past | PATCH /api/budget | persona, conversation only | no |
+| `budget.claude` | The owner's reserve on official Claude, the same two numbers (defaults 0.85 and 0.95) | PATCH /api/budget | persona, conversation only | no |
 | `system.persona` | Which agent hears when something in Loam needs attention: the problems that are no one agent's, as the input of a run (2026-11-19); null is the first agent | PATCH /api/system/persona | persona, conversation only | no |
 | `system.auto_update` | Update Loam automatically overnight while idle (2026-12-02); `true` (default) or `false`. Manual check and update always remain available. | PATCH /api/update | persona, conversation only | no |
 | `reviewer.schedule` | When the nightly reviewer runs | PATCH /api/system/reviewer | persona, conversation only | no |

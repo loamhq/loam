@@ -1828,6 +1828,35 @@ class Server:
             await writer.drain()
             return
 
+        # The model budgeter (lib/loam_budget.py, 2026-12-13): which pool and
+        # model for a piece of work by live usage, every pool's pacing, and
+        # the owner's reserves. GET reads; PATCH changes a reserve.
+        if parts == ["v1", "budget"] and method in ("GET", "PATCH"):
+            import loam_budget  # noqa: PLC0415
+            nocache = "Cache-Control: no-store\r\n"
+            try:
+                if method == "PATCH":
+                    by = author(payload)
+                    body = {"reserves": await asyncio.to_thread(
+                        loam_budget.update_settings, payload)}
+                    print(f"budget: reserves {sorted(k for k in payload if k != 'by')} "
+                          f"by {by or lc.OWNER_ID}", file=sys.stderr, flush=True)
+                else:
+                    await asyncio.to_thread(self.usage.on_fetch)
+                    body = await asyncio.to_thread(
+                        loam_budget.choose, params.get("tier") or "standard",
+                        work=truthy(params.get("work")),
+                        size=params.get("size") or None,
+                        lane=params.get("lane") or "engineer",
+                        houshcode=not truthy(params.get("no_houshcode")),
+                        pin=params.get("pin") or None)
+                    body["reserves"] = await asyncio.to_thread(loam_budget.settings)
+                writer.write(response(200, body, nocache))
+            except loam_budget.BudgetError as exc:
+                writer.write(response(exc.status, {"error": str(exc)}, nocache))
+            await writer.drain()
+            return
+
         # Agent, engineer and reviewer profile routes
         if (len(parts) == 3 and parts[:2] == ["v1", "agents"]) or \
                 parts[:2] == ["v1", "engineers"] or \

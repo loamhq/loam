@@ -13,6 +13,11 @@ import importlib.machinery
 import importlib.util
 import json
 import sys
+
+# The tier-down quota retry is off by default since 2026-12-13 (the tier is
+# never lowered to save quota; bin/engineer-job `quota_fallback`). These
+# checks exercise the mechanism, kept behind its switch.
+__import__("os").environ["LOAM_TIER_DOWN_RETRY"] = "1"
 from pathlib import Path
 from unittest.mock import patch
 

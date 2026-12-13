@@ -211,7 +211,17 @@ mcp = MCPServer("loam-engineer")
         "The receipt says whether it landed. One that did not (a conflict "
         "with another job's work, failing tests) keeps its branch and comes "
         "back with the brief that resolves it — send that with "
-        "`continue_job`."
+        "`continue_job`.\n"
+        "\n"
+        "**Which provider runs it is the budgeter's.** The tier names the "
+        "class of model; the budgeter picks the pool by live usage and the "
+        f"owner's reserves (`loam budget --tier ...` shows its choice). Pass "
+        f"`pool` (claude, codex, antigravity, houshcode-claude, houshcode-gpt, "
+        f"houshcode-open) only when {lc.OWNER_NAME} asked for that pool; "
+        f"`houshcode: false` when they forbid Houshcode for this job; `size` "
+        "(small, medium, large) when the work is far from its tier's usual "
+        "size. A job that runs out of quota is continued on another pool by "
+        "itself."
     ),
     # No explicit input_schema: this MCP build derives one from the
     # annotations below, and a default makes a parameter optional the way
@@ -231,6 +241,8 @@ mcp = MCPServer("loam-engineer")
     # model" on a continuation (lib/loam_engineer.py, "Three tiers").
     # `scope` (2026-11-19) defaults to "", the whole project; "app" on Loam
     # is its app-only workflow (lib/loam_engineer.py, `brief_target`).
+    # `pool`, `size` and `houshcode` (2026-12-13) are the budgeter's
+    # (lib/loam_budget.py): left out, it chooses the pool by live usage.
 )
 async def brief(
     project: str,
@@ -242,6 +254,9 @@ async def brief(
     deploy: bool | None = None,
     tier: str = "",
     scope: str = "",
+    pool: str = "",
+    size: str = "",
+    houshcode: bool | None = None,
 ) -> dict[str, Any]:
     # Awaited, never blocked on: see the docstring. The launcher returns
     # once the job is launched or queued.
@@ -257,6 +272,9 @@ async def brief(
             "deploy": deploy,
             "tier": tier,
             "scope": scope,
+            "pool": pool,
+            "size": size,
+            "houshcode": houshcode,
         }).encode("utf-8"),
     )
     stdout = raw_out.decode("utf-8", errors="replace")

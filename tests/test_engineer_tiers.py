@@ -13,6 +13,11 @@ import json
 import os
 import shutil
 import sys
+
+# The tier-down quota retry is off by default since 2026-12-13 (the tier is
+# never lowered to save quota; bin/engineer-job `quota_fallback`). These
+# checks exercise the mechanism, kept behind its switch.
+os.environ["LOAM_TIER_DOWN_RETRY"] = "1"
 import tempfile
 from pathlib import Path
 
@@ -165,8 +170,13 @@ try:
     check("a refusal writes nothing", stored["projects"]["webapp"]["tiers"], {"hard": "gpt-c"})
     profile.update_engineer("webapp", {"provider": "antigravity"}, fake_check)
     stored = json.loads(Path(os.environ["LOAM_HOST_SETTINGS"]).read_text())["engineers"]
+    # `set_by` since 2026-12-13: the owner's own provider pins the budgeter.
     check("a provider change drops its tiers",
-          stored["projects"]["webapp"], {"provider": "antigravity"})
+          stored["projects"]["webapp"], {"provider": "antigravity", "set_by": "owner"})
+    profile.update_engineer("webapp", {"provider": "antigravity", "by": "iris"}, fake_check)
+    stored = json.loads(Path(os.environ["LOAM_HOST_SETTINGS"]).read_text())["engineers"]
+    check("an agent's provider is recorded as theirs, not a pin",
+          stored["projects"]["webapp"].get("set_by"), "iris")
     profile.update_engineer("webapp", {"provider": "codex",
                                        "tiers": {"hard": "gpt-c"}}, fake_check)
     profile.update_engineer("webapp", {"provider": None}, fake_check)

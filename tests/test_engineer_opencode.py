@@ -16,6 +16,11 @@ import signal
 import sqlite3
 import subprocess
 import sys
+
+# The tier-down quota retry is off by default since 2026-12-13 (the tier is
+# never lowered to save quota; bin/engineer-job `quota_fallback`). These
+# checks exercise the mechanism, kept behind its switch.
+os.environ["LOAM_TIER_DOWN_RETRY"] = "1"
 import tempfile
 import threading
 import time

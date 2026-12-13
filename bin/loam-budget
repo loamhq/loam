@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Which provider and model for a piece of work, by live usage, and why.
+
+  loam budget [--tier quick|standard|hard] [--size small|medium|large]
+              [--work] [--lane engineer|chat|subagent|wake] [--no-houshcode]
+              [--pin POOL] [--no-refresh] [--json]
+
+Reads the meters the broker and Token use keep (asking the broker to read
+them again first, at most once a minute), paces every pool against its
+clock and the owner's reserves, and prints the choice with a one-line
+reason and every pool's pacing (lib/loam_budget.py). It starts nothing.
+Ask it before choosing a model for a brief or a subagent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import loam_budget as budget  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="loam budget", description=__doc__.split("\n")[0])
+    ap.add_argument("--tier", choices=budget.TIERS, default="standard")
+    ap.add_argument("--size", choices=budget.SIZES)
+    ap.add_argument("--work", action="store_true",
+                    help="the work is the owner's employer's (Houshcode first)")
+    ap.add_argument("--lane", choices=budget.LANES, default="engineer",
+                    help="who will run it: only an engineer job may use Houshcode "
+                         "for work that is not --work")
+    ap.add_argument("--no-houshcode", action="store_true")
+    ap.add_argument("--pin", help="a pool to use anyway, warned about if it is over")
+    ap.add_argument("--no-refresh", action="store_true",
+                    help="read the meters as they are, without asking the broker")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    if not args.no_refresh:
+        budget.refresh()
+    decision = budget.choose(args.tier, work=args.work, size=args.size,
+                             lane=args.lane, houshcode=not args.no_houshcode,
+                             pin=args.pin)
+    if args.json:
+        print(json.dumps(decision, indent=2, ensure_ascii=False))
+    else:
+        print(budget.text(decision))
+    return 0 if decision["pool"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
