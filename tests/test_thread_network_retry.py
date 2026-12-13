@@ -226,11 +226,16 @@ async def check_turn(label, scripts, *, provider="opencode", mark=None, detail=N
 
 
 async def main():
+    # OpenCode 1.19.6 reports a reset with Bun's developer hint appended.
+    bun = RESET + ". For more information, pass `verbose: true` in the second argument to fetch()"
+    assert engine_mod._network_turn_error("opencode", None, bun, None, None) == RESET + ".", \
+        engine_mod._network_turn_error("opencode", None, bun, None, None)
+    print("PASS Bun's fetch hint is left out of the network failure text")
     await check_turn("Network recovery through a worker restart", ["partial network", "success"],
                      recover=True, attempts=2)
     with patch.object(engine_mod, "NETWORK_RETRY_WINDOW_S", .09):
         await check_turn("Network failure after backoff and the final retry", ["network"] * 50,
-                         mark="network_error", detail="Loam already retried")
+                         mark="network_error", detail="Loam had already retried this turn")
     await check_turn("Claude Code connection error recovers", ["network", "success"],
                      provider="claude-code", attempts=2)
     await check_turn("Accepted prompt_async emits an error without idle",

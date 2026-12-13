@@ -726,6 +726,12 @@ def classify_turn_failure(
     return {"kind": kind, "text": text, "error": raw, "extra": extra}
 
 
+# Bun's fetch appends this to every connection error OpenCode reports. It
+# speaks to a developer, not to the owner reading a turn mark.
+_FETCH_HINT_RE = re.compile(r"\s*For more information, pass `verbose: true` in the second "
+                            r"argument to fetch\(\)\.?")
+
+
 def _network_turn_error(engine, result, provider_error, retry_error, rate_limit):
     if engine not in NETWORK_ENGINES or _usage_indicates_limit(rate_limit):
         return None
@@ -733,11 +739,21 @@ def _network_turn_error(engine, result, provider_error, retry_error, rate_limit)
     if _AUTH_ERROR_RE.search(raw) or _LIMIT_ERROR_RE.search(raw) or opencode.is_account_error(raw):
         return None
     if opencode.is_network_error(raw):
-        return raw
+        return _FETCH_HINT_RE.sub("", raw).strip()
     if raw in ("provider error", "error_during_execution") \
             and retry_error and opencode.is_network_error(retry_error):
-        return retry_error
+        return _FETCH_HINT_RE.sub("", retry_error).strip()
     return None
+
+
+def _network_failed_text(retry: dict, error: str) -> str:
+    """The final mark: that the network failed, that Loam retried, for how long."""
+    began = retry["deadline"] - NETWORK_RETRY_WINDOW_S
+    minutes = max(1, round((time.time() - began) / 60))
+    tries = retry["attempt"]
+    return (f"The network failed, and Loam had already retried this turn {tries} "
+            f"time{'s' if tries != 1 else ''} over about {minutes} minute"
+            f"{'s' if minutes != 1 else ''}. {error}")
 
 
 def quiet_turn(turn: "Turn") -> bool:
@@ -3375,8 +3391,8 @@ class ThreadEngine:
                                      watch=False)
             self._retry_network(turn, {**(kept or {}), "seq": turn.cursor, "through": seen},
                                 network_error, network_retry_at)
-            if (turn.dispatch or {}).get("network_retry", {}).get("final"):
-                raw = f"The network failed after Loam already retried. {network_error}"
+            if (retry := (turn.dispatch or {}).get("network_retry") or {}).get("final"):
+                raw = _network_failed_text(retry, network_error)
                 failure = classify_turn_failure(
                     turn.persona, engine, provider_error=raw,
                     message_id=_turn_message_id(turn.reason),

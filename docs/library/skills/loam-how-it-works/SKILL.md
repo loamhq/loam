@@ -219,13 +219,17 @@ to the host closes admission and proceeds only when sessions and queued
 turns are idle. During a brief outage the app keeps submitted messages in this browser and delivers them
 in order when the service returns.
 
-OpenCode and Claude Code retry temporary network failures on the same thread
-input with increasing waits over about five minutes. If the outage continues,
-Loam waits 30 seconds and tries the turn once more in the same conversation.
-The original message stays in the thread once. If the final attempt fails on
-the network, the turn mark says that Loam already retried. OpenCode stops
-immediately on account, quota and sign-in errors. Claude Code keeps its own
-request retry policy, and Loam retries a failed turn only for network errors.
+A temporary network failure (a reset or closed connection, a timeout, a DNS
+failure, a 502, 503 or 504) does not end a turn. The provider retries the
+request first: OpenCode about five times over roughly a minute, Claude Code
+under its own policy. If the provider gives up, Loam tries the same turn
+again in the same conversation after 5, 10, 20, 40 and 60 seconds, until five
+minutes have passed since the first failure, keeping any work already done.
+It then waits 30 more seconds and tries once more. While it waits, the thread
+shows "Network interrupted. Retrying shortly." The owner's message stays in
+the thread once. Only if that last try also fails does the turn mark appear,
+saying that the network failed and that Loam had already retried. Account,
+quota and sign-in errors are never retried this way; they stop at once.
 
 While an agent is working on a reply — including when a ChatGPT (Codex) agent spawns
 helper sub-agents — the chat shows its live step progress in the reply slot

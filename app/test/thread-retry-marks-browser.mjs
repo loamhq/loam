@@ -13,7 +13,7 @@ const fixtures = [
     kind: 'network_error',
     summary: 'The network failed while Sprout was replying.',
     note: 'Loam already retried this turn.',
-    error: 'The network failed after Loam already retried. ECONNRESET',
+    error: 'The network failed, and Loam had already retried this turn 4 times over about 7 minutes. ECONNRESET',
     retryable: true,
   },
   {
