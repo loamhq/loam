@@ -4489,3 +4489,16 @@ listener for immediate notification in an open page.
 - **Inline mode is switched off by the bot** (`BOT_SETTINGS.supports_inline_queries = INLINE_ON = False`, `SETTINGS_VERSION` 2). Confirmed live at 15:49:49: `setMySettings` took it and `getMe` then said `supports_inline_queries: false` (`/status` `inline_mode: false`). With inline off a client sends `@bot …` as a plain message. The inline code is kept dormant and its tests run with `ew.INLINE_ON = True`; to bring it back flip `INLINE_ON` and bump `SETTINGS_VERSION`.
 - **One mention, one answer.** In a group the bot is in, the bot and his account both see his `@bot` message. The account leaves any chat in `state.groups` to the bot. A group the bot is in but has never heard from is registered only by that same message's update, which can arrive after the account's, so an account call by the bot's name in a `group` chat waits up to `BOT_CLAIM_WAIT_S` (6 s) for the group to appear before taking it. Basic-group message ids differ per account, so matching by message id would not work; matching by chat does. `guest_message` is ignored while the account is live (guest mode is refused on this bot anyway: no collectible username).
 - **A plain forward in the bot chat used to reach Iris as if he had written it** (no marker at all). `forwarded_from()` in `telegram_core.py` now names the sender and says it is not his words. Business contacts' forwards still go to the **Ask Iris** button (`private_hook`). Several messages forwarded at once still make one turn each.
+
+- **A second source's 403 is not a sign-in (2026-12-14).** Houshcode's Claude
+  answers "Claude isn't available for you right now. Please contact your
+  administrator." (403) when its pool refuses an account. The words match the
+  sign-in regex, so the card said "Sign in again". `classify_turn_failure`
+  takes the turn's `model`; a refusal on an id under the second source's prefix
+  is kind `provider_refused` (mark carries `refused_by`), drawn by
+  `failedTurnInfo`, and `_say_refused` also writes a system line in the thread.
+  The official Claude's 403 stays `signin`. A work thread's member with a
+  pinned engine/model skips the agent's work model by design
+  (`work_scope.route`); a pin to a Houshcode Claude alias therefore stays on it
+  and is not auto-retried elsewhere. A passed-over work model is now a thread
+  line too, not only a log line. Test: `tests/test_work_refusal.py`.

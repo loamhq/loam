@@ -346,6 +346,17 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   const retryable = Boolean(message.retryable && message.persona && !isBackground)
   const reach = provider ? `${agent} couldn’t reach ${provider}.` : `${agent} couldn’t reach their AI provider.`
 
+  if (explicitKind === 'provider_refused') {
+    // A second source's own refusal (Houshcode, an admin-managed gateway): the
+    // login is fine, so the sign-in card would send the owner the wrong way.
+    const by = message.refused_by ?? provider ?? 'The provider'
+    return {
+      kind: 'provider_refused', agent, engine, provider: by, raw,
+      summary: `${by} refused ${agent}’s request.`,
+      note: `Its administrator manages access, so signing in again won’t help. ${hasOtherProvider ? 'Choose another model for this chat.' : 'Check Settings › Connections.'}`,
+      action: hasOtherProvider ? 'model' : 'providers', canSwitchModel: hasOtherProvider, retryable,
+    }
+  }
   if (explicitKind === 'signin' || (!explicitKind && AUTH_ERROR_RE.test(raw))) {
     return { kind: 'signin', agent, engine, provider, raw, summary: `${reach} Sign in again in Settings › Connections.`, note: null, action: 'providers', canSwitchModel: false, retryable }
   }
