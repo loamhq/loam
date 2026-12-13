@@ -1842,7 +1842,7 @@ class Server:
                     print(f"budget: reserves {sorted(k for k in payload if k != 'by')} "
                           f"by {by or lc.OWNER_ID}", file=sys.stderr, flush=True)
                 else:
-                    await asyncio.to_thread(self.usage.on_fetch)
+                    await asyncio.to_thread(self.broker.usage.on_fetch)
                     body = await asyncio.to_thread(
                         loam_budget.choose, params.get("tier") or "standard",
                         work=truthy(params.get("work")),
