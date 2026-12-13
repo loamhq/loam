@@ -4441,3 +4441,30 @@ listener for immediate notification in an open page.
 - **Reading a chat without marking it read:** `GET /v1/threads/<id>?seen=0`; `first_unseen_message_id` is the first countable message above the seen mark (None: all read), so "read in Loam" is `id < first_unseen`. The list row's `last {at, author, text}` changes with every message and is a cheap "did this chat move" signal; `last.at` alone has one-second resolution.
 - **His messages from Telegram** carry `submission_id` `tg-…` on the record; from the app, a UUID. That is how the plugin tells an answer to his Telegram message from anything else.
 - **Proof without reading his chat:** the plugin's loopback `GET /recent` lists line 1, buttons, topic and sound of the last 30 messages it dressed. `python3 tests/samples.py` prints one of each kind against the fakes. A test chat for a live check: `POST /v1/threads` without `persona` (no agent runs), `bin/thread post <id> … --by iris`, then `DELETE`.
+
+## 2026-12-13 — thread turns and network drops (measured, OpenCode 1.19.6)
+
+- **OpenCode's own retry on a TCP reset**: with a loopback provider that sends
+  RST on every request, `session.status` `retry` attempts 1–5 arrive with waits
+  of about 2, 4, 10, 20 and 30 s (two AI SDK requests per attempt), then
+  OpenCode gives up by itself at about 70 s with `session.error`
+  `APIError` "Cannot connect to API: ECONNRESET … For more information, pass
+  `verbose: true` …" (`isRetryable: true`) and goes idle. So Loam's 75 s
+  native-retry watchdog (`NATIVE_RETRY_TIMEOUT_S`) is normally a backstop;
+  OpenCode ends first. The old `attempt >= 4` abort in `is_terminal_retry`
+  cut this at about 15 s; now only account/quota/auth words abort.
+- **The whole path end to end, at production timings** (a permanent outage):
+  first failure at +75 s, Loam turn retries after 5, 10, 20 s, the fourth
+  try is the final one after `deadline + 30 s`, the mark lands at ~+400 s.
+  Five provider prompts with dispatch IDs `<input>-1`, `-network-1` … `-4`;
+  the owner's message is in the thread once. A 100 s outage recovers on the
+  first Loam retry.
+- **Drill recipe** (no paid calls): a fake chat-completions server that sets
+  `SO_LINGER (1, 0)` and closes = a real RST; an `@ai-sdk/openai-compatible`
+  provider in `OPENCODE_CONFIG_CONTENT` pointed at it (bundled, no npm fetch
+  under `--pure`); the real `ThreadEngine` + `OpenCodeSession` with
+  `opencode.env`/`login_state`/`write_instructions` patched; the sealed env
+  from `tests/run-all`'s `sealed_env()` written to an EnvironmentFile and run
+  under `systemd-run --user` so its lines land in the journal.
+- The official-Claude "disconnects" of 11–12 Dec were sign-in losses, not
+  transport errors; sign-in errors are deliberately not network-retried.
