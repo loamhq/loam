@@ -4502,3 +4502,8 @@ listener for immediate notification in an open page.
   (`work_scope.route`); a pin to a Houshcode Claude alias therefore stays on it
   and is not auto-retried elsewhere. A passed-over work model is now a thread
   line too, not only a log line. Test: `tests/test_work_refusal.py`.
+## Telegram 1.9.0: on-demand, read-only context (2026-12-14)
+
+- `telegram_read` lives in the installed Telegram plugin and reaches the live account through the same request gate as account calls. The result is capped after accounting for JSON formatting. Read requests have their own flood cooldown, and account revocation notices belong to the account monitor.
+- In Telethon 1.46, combining `search` and `reply_to` in `get_messages` dispatches to `GetReplies` and ignores the search text. Topic search uses `messages.SearchRequest` with `top_msg_id`. Topic history continues to use `GetReplies`.
+- The plugin serves its MCP backend on loopback. To verify the live read path, use the installed MCP tool and filter output in memory to counts and IDs before printing. The plugin server is a transient unit. Restart it with `bin/plugin-servers restart telegram`.
