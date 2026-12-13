@@ -202,7 +202,7 @@ async def wait_until(pred, timeout=3.0):
 
 async def main():
     os.chdir(TMP)  # keep Unix socket path short
-    sock_dir = TMP / "private"
+    sock_dir = Path("private")
     sock_dir.mkdir(mode=0o700, exist_ok=True)
     sock_path = sock_dir / "host.sock"
 
