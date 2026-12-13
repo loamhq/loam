@@ -2853,6 +2853,16 @@ class ThreadEngine:
                 if getattr(self.broker, "stopping", False):
                     turn.settle = False
                     return None
+                # The thread can be deleted, its member removed, or its work
+                # scope changed while the durable turn waits to retry.
+                try:
+                    meta, _, _ = threads.read(turn.thread_id)
+                except threads.ThreadError as exc:
+                    if exc.status == 404:
+                        return None
+                    raise
+                if turn.persona not in meta["members"]:
+                    return None
                 refused = work_scope.refusal(engine, model, work=work_scope.verified_work(meta))
                 if refused:
                     self.mark(turn.thread_id, turn.persona, refused)
