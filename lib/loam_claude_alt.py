@@ -234,9 +234,14 @@ def _serves(st: dict, parts: tuple[str, str]) -> bool:
 # --------------------------------------------------------------------------
 
 HEALTH_FILE = "claude-alt-health.json"
-OK_TTL_S = 20 * 60        # a model that answered is believed this long
-REFUSED_TTL_S = 4 * 60    # a refusal is believed briefly: it comes and goes
-BUSY_RETRY_S = 90         # after a "too many sessions" answer, wait before asking again
+OK_TTL_S = 30 * 60        # a model that answered is believed this long
+REFUSED_TTL_S = 10 * 60   # a refusal is believed briefly: it comes and goes
+BUSY_RETRY_S = 120        # after a "too many sessions" answer, wait before asking again
+# Every run, refused ones too, holds one of the seat's six session slots for
+# five minutes, and real chats and jobs need those slots: a check asks at
+# most this many aliases at a time, and not again within PROBE_SPACING_S.
+MAX_PROBES = 2
+PROBE_SPACING_S = 60
 CHECK_TIMEOUT_S = 75.0
 CHECK_PROMPT = "Reply with just: ok"
 
@@ -396,6 +401,19 @@ def probe_model(alias: str) -> tuple[str, str | None]:
     return (found or "error"), (said[:300] or f"exited {done.returncode}")
 
 
+def _probed_lately(now: float | None = None) -> bool:
+    at = _read_health().get("_probe_at")
+    now = time.time() if now is None else now
+    return isinstance(at, (int, float)) and 0 <= now - at < PROBE_SPACING_S
+
+
+def _mark_probe() -> None:
+    with _health_lock:
+        data = _read_health()
+        data["_probe_at"] = time.time()
+        _write_health(data)
+
+
 def check(models=None, *, force: bool = False, now: float | None = None) -> dict:
     """Make sure what is known of each model is current: ask the gateway about
     every listed alias (or those named) whose answer is missing or has
@@ -412,6 +430,7 @@ def check(models=None, *, force: bool = False, now: float | None = None) -> dict
         if not _checking.acquire(blocking=False):
             return {a: health(a) for a in wanted}
         try:
+            asked = 0
             for alias in wanted:
                 found = health(alias, now)
                 stale = force or not found["fresh"]
@@ -420,6 +439,10 @@ def check(models=None, *, force: bool = False, now: float | None = None) -> dict
                 if stale and recent:
                     break  # the seat said it was full a moment ago, for every alias
                 if stale:
+                    if asked >= MAX_PROBES or (asked == 0 and _probed_lately(now)):
+                        break
+                    asked += 1
+                    _mark_probe()
                     state, detail = probe_model(alias)
                     if state in ("ok", "refused", "busy"):
                         record(alias, state, detail)

@@ -97,7 +97,12 @@ check("an ordinary answer is neither", alt.verdict_of("ok"), None)
 reset()
 say(opus="ok", sonnet="403", haiku="ok", fable="403")
 found = alt.check()
-check("check asks each alias once", sorted(calls()), ["fable", "haiku", "opus", "sonnet"])
+check("one check asks at most two aliases (every run holds one of the seat's six slots)",
+      calls(), ["opus", "sonnet"])
+check("and not again within the spacing", (alt.check(), calls())[1], ["opus", "sonnet"])
+alt.PROBE_SPACING_S = 0
+found = alt.check()
+check("the next check asks the rest, each once", sorted(calls()), ["fable", "haiku", "opus", "sonnet"])
 check("an answering model is ok", found["opus"]["state"], "ok")
 check("a refused model is refused", found["sonnet"]["state"], "refused")
 check("listed() is True for an answering one", alt.listed("hooshcode/opus"), True)
@@ -123,7 +128,7 @@ check("a fresh answer is not asked again", len(calls()), before)
 alt.record("hooshcode/sonnet", "refused", now=time.time() - alt.REFUSED_TTL_S - 5)
 check("a refusal expires and is no longer believed", alt.refused("hooshcode/sonnet"), None)
 say(sonnet="ok")
-alt.check()
+alt.check(["hooshcode/sonnet"])
 check("an expired refusal is asked again, and now answers", alt.listed("hooshcode/sonnet"), True)
 
 # -- busy is not a refusal ----------------------------------------------------
