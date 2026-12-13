@@ -152,6 +152,10 @@ Hello starts pinned and can be unpinned.
 
 Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Gemini uses a smaller viewing copy for large videos while providers without video viewing (Claude, ChatGPT and OpenCode) receive the original file path.
 
+OpenCode receives a freshly encoded viewing copy of JPEG and PNG attachments.
+The original file stays attached. If an image cannot be included, Loam gives
+OpenCode the text and the file path and shows which image was left out.
+
 When an agent adds a local image to a thread with `![caption](path)` — from
 the vault, a workspace, `/tmp`, or the browser tool's shared output folder
 (`/var/lib/loam/browser`) — Loam saves a copy in the vault's attachments
@@ -219,15 +223,9 @@ OpenCode and Claude Code retry temporary network failures on the same thread
 input with increasing waits over about five minutes. If the outage continues,
 Loam waits 30 seconds and tries the turn once more in the same conversation.
 The original message stays in the thread once. If the final attempt fails on
-the network, the turn mark says that Loam already retried. Account, quota and
-sign-in errors still end the turn as soon as the provider reports them.
-
-An OpenCode prompt error closes the turn and shows the provider's reason so
-queued messages can run. If OpenCode sends no turn events for ten minutes,
-Loam ends the stalled attempt. Time spent waiting for permission or an answer
-to a question is excluded. Loam prepares inline JPEG attachments for
-OpenCode, preserving their orientation and scaling them to fit within
-2,000 pixels per side. The uploaded original stays available in Files.
+the network, the turn mark says that Loam already retried. OpenCode stops
+immediately on account, quota and sign-in errors. Claude Code keeps its own
+request retry policy, and Loam retries a failed turn only for network errors.
 
 While an agent is working on a reply — including when a ChatGPT (Codex) agent spawns
 helper sub-agents — the chat shows its live step progress in the reply slot
@@ -244,6 +242,13 @@ and waking empty follow-up turns. Background work that genuinely outlives a
 turn (such as Claude background tasks or long-running ChatGPT root calls)
 still shows in the thread header, and a quiet notification turn with no
 words posts nothing and shows nothing.
+
+OpenCode has one minute to accept a submitted turn and five minutes to make
+progress once it starts. A visible question or approval can wait for an
+answer. On failure, the thread shows the reason and queued messages can run.
+The failure notice offers details and a retry
+action where available. Starting a retry or a queued turn keeps the notice
+visible until the agent replies, a later failure replaces it, or you dismiss it.
 
 Each member keeps its own view of a thread. Reply turns are for the reply.
 After 30 quiet minutes, or sooner when a resident session is due to leave

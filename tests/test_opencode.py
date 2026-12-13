@@ -24,6 +24,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import base64
 import http.server
 import io
 import json
@@ -31,12 +32,15 @@ import os
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 AGENTS = Path(__file__).resolve().parent.parent
 TMP = Path(tempfile.mkdtemp(prefix="loam-opencode-test-"))
@@ -76,6 +80,7 @@ import loam_opencode as oc  # noqa: E402
 import loam_opencode_wake as oc_wake  # noqa: E402
 import loam_pins as pins  # noqa: E402
 import loam_provider_defaults as pdef  # noqa: E402
+from loam_provider_session import OpenCodeSession  # noqa: E402
 import loam_questions as qfmt  # noqa: E402
 
 FAILS: list[str] = []
@@ -561,6 +566,76 @@ oc_pin = pins.OpenCode()
 check("loam_pins.OpenCode pin & version_of work cleanly",
       (oc_pin.name, oc_pin.pin, oc_pin.version_of(FAKE_OC)),
       ("opencode", "1.19.6", "1.19.6"))
+
+
+# -- Interactive image prompts and quiet async failures ----------------------
+
+async def test_interactive():
+    session = OpenCodeSession(ws.name, model="fake/model")
+    session.proc = SimpleNamespace(returncode=None, pid=None)
+    session.state = "running"
+    session.thread_id = "ses_root"
+    session._oc = oc.Translator(session.id, session.thread_id)
+    session._request = AsyncMock(return_value={})
+    session.stop = AsyncMock()
+    photo = ws / "photo.jpg"
+    photo.write_bytes(b"corrupt")
+    attachment = {"name": photo.name, "path": str(photo), "type": "image/jpeg",
+                  "size": photo.stat().st_size}
+    stub_part = {"type": "file", "filename": photo.name, "mime": "image/jpeg",
+                 "url": "data:image/jpeg;base64,AAAA"}
+    decode_error = {"type": "session.error", "properties": {"sessionID": session.thread_id,
+                    "error": {"name": "UnknownError", "data": {
+                        "message": "ImageDecodeError: Image could not be decoded\n    at Image.normalize"}}}}
+
+    with patch.object(oc, "inline_image", return_value=stub_part):
+        await session.send_message("Look at this.", [attachment])
+    await session._handle_sse(decode_error)
+    posts = [call.kwargs["body"] for call in session._request.await_args_list
+             if call.args[0] == "POST"]
+    check("failed image admission retries once with text and a notice",
+          ([len(p["parts"]) for p in posts],
+           "photo.jpg" in posts[1]["parts"][0]["text"],
+           session._turn_active), ([2, 1], True, True))
+    check("omission is journaled for the thread",
+          sum(event["type"] == "broker.attachment_omitted" for event in session.replay(0)), 1)
+    await session._handle_sse(decode_error)
+    check("a second error ends the turn without waiting for idle",
+          (session._turn_active, session.turns[-1]["subtype"],
+           sum(call.args[0] == "POST" for call in session._request.await_args_list)),
+          (False, "error_during_execution", 2))
+
+    await session.send_message("Try the corrupt file.", [attachment])
+    body = session._request.await_args.kwargs["body"]
+    check("a locally unreadable file is left out and explained",
+          (len(body["parts"]), "photo.jpg" in body["parts"][0]["text"],
+           "continued without" in body["parts"][0]["text"]), (1, True, True))
+    await session._handle_sse(decode_error)
+
+    session.ACCEPT_TIMEOUT_S = .02
+    await session.send_message("Hello?")
+    await session._handle_sse({"type": "server.heartbeat"})
+    await asyncio.sleep(.06)
+    check("a silent async prompt fails and the process is retired",
+          (session._turn_active, session.turns[-1]["subtype"], session.stop.await_count),
+          (False, "error_during_execution", 1))
+
+
+asyncio.run(test_interactive())
+
+if shutil.which("ffmpeg"):
+    photo = TMP / "tall.jpg"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:size=400x2500",
+         "-frames:v", "1", "-threads", "1", str(photo)], check=True,
+    )
+    incomplete = photo.read_bytes()[:-2]
+    photo.write_bytes(incomplete)
+    repaired = oc.inline_image({"name": photo.name, "path": str(photo), "type": "image/jpeg"})
+    output = base64.b64decode(repaired["url"].split(",", 1)[1]) if repaired else b""
+    check("a tall JPEG missing its end marker becomes a complete viewing copy",
+          (output.startswith(b"\xff\xd8"), output.endswith(b"\xff\xd9"),
+           photo.read_bytes() == incomplete), (True, True, True))
 
 
 # -- 9. Wake adapter against mock HTTP+SSE OpenCode server --------------------

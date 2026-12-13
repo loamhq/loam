@@ -200,7 +200,9 @@ export function applyThreadEvent(open, e) {
     }
   }
   if (e.type === 'turn.started') {
-    if (open.marks?.length) open.marks = open.marks.filter((m) => m.persona !== e.persona)
+    if (open.marks?.length) open.marks = open.marks.filter((m) =>
+      m.persona !== e.persona ||
+      ['provider_error', 'network_error', 'attachment_error', 'limit', 'signin'].includes(m.kind))
     open.liveReplies.delete(e.persona)
     open.turns = [...(open.turns ?? []).filter((t) => t.persona !== e.persona), e]
     open.activeTurns.add(e.persona)

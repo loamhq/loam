@@ -285,11 +285,13 @@ async def main():
         await srv.route("POST", f"/v1/threads/{tid}/retry",
                         {}, {"persona": "ada", "message": msg["id"]}, w_retry)
         r_status, _ = w_retry.json()
+        check("retry keeps the current failure visible until the agent replies",
+              eng.marks_for(tid), [m])
         await wait_idle(eng, tid, "ada")
         _, msgs_after, _ = threads.read(tid)
         last_sess = list(broker.sessions.values())[-1]
         check("POST /v1/threads/<id>/retry returns 200", r_status, 200)
-        check("retry cleared the mark", eng.marks_for(tid), [])
+        check("successful reply clears the mark", eng.marks_for(tid), [])
         check("retry posted no duplicate owner message and produced Ada's reply",
               [(x["author"], x["text"]) for x in msgs_after],
               [(msgs_after[0]["author"], "Hi Ada, can you help me plan this week?"),

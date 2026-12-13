@@ -23,9 +23,9 @@ IMAGE_ERROR = "ImageDecodeError: Image could not be decoded"
 
 
 class FakeOpenCode(ps.OpenCodeSession):
-    NO_EVENT_TIMEOUT_S = .09
-    ERROR_IDLE_GRACE_S = .015
-    WATCHDOG_CHECK_S = .005
+    ACCEPT_TIMEOUT_S = .09
+    QUIET_TIMEOUT_S = .12
+    ERROR_GRACE_S = .015
 
     def __init__(self, agent, model, scripts):
         super().__init__(agent, model=model)
@@ -36,6 +36,7 @@ class FakeOpenCode(ps.OpenCodeSession):
         self.scripts = scripts
         self.prompts = []
         self.aborts = 0
+        self.stops = 0
         self._sse_queue = asyncio.Queue()
         self.stdout_task = asyncio.create_task(self._pump_sse())
 
@@ -49,9 +50,14 @@ class FakeOpenCode(ps.OpenCodeSession):
         outcome = self.scripts.pop(0)
         if outcome == "http error":
             raise ps.BrokerError(502, "OpenCode rejected the submitted prompt")
+        if outcome == "transport error":
+            raise ps.BrokerError(502, RESET, {"transport": True})
         if outcome == "silent":
             self.frame("server.heartbeat", sessionID=None)
             self.frame("session.status", sessionID="ses_other", status={"type": "busy"})
+            return
+        if outcome == "stalled":
+            self.frame("session.status", status={"type": "busy"})
             return
         if outcome == "quota":
             self.frame("session.status", status={"type": "retry", "attempt": 1,
@@ -85,6 +91,10 @@ class FakeOpenCode(ps.OpenCodeSession):
         return 200, True
 
     async def _reap(self):
+        self.state = "exited"
+
+    async def stop(self, reason=None):
+        self.stops += 1
         self.state = "exited"
 
 
@@ -129,7 +139,10 @@ class FakeBroker:
     async def start_session(self, agent, sid=None, resume=False, provider=None,
                             model=None, effort=None):
         if sid:
-            return self.load(sid)
+            session = self.load(sid)
+            session.state = "running"
+            session._stop_requested = False
+            return session
         factory = FakeOpenCode if provider == "opencode" else FakeClaude
         session = factory(agent, model, self.scripts)
         self.sessions[session.id] = session
@@ -160,7 +173,7 @@ async def until(predicate, timeout=3):
 
 
 async def check_turn(label, scripts, *, provider="opencode", mark=None, detail=None,
-                     queue=False, recover=False, aborts=None, attempts=None):
+                     queue=False, recover=False, aborts=None, stops=None, attempts=None):
     broker = FakeBroker(scripts)
     eng = worker(broker)
     thread = threads.create("ada", label)["id"]
@@ -195,6 +208,8 @@ async def check_turn(label, scripts, *, provider="opencode", mark=None, detail=N
             assert replies == ["Fixture reply."] and not eng.marks_for(thread), replies
         if aborts is not None:
             assert session.aborts == aborts, session.aborts
+        if stops is not None:
+            assert session.stops == stops, session.stops
         if attempts is not None:
             assert len(session.prompts) == attempts, len(session.prompts)
         receipts = [e["dispatch_id"] for e in session.replay(0)
@@ -220,11 +235,16 @@ async def main():
                      provider="claude-code", attempts=2)
     await check_turn("Accepted prompt_async emits an error without idle",
                      ["image error", "success"], mark="attachment_error",
-                     detail=IMAGE_ERROR, queue=True, aborts=1, attempts=2)
+                     detail=IMAGE_ERROR, queue=True, aborts=0, attempts=2)
     await check_turn("Rejected prompt_async ends immediately", ["http error"],
                      mark="provider_error", detail="rejected the submitted prompt", attempts=1)
-    await check_turn("Silent OpenCode is aborted and the queue resumes", ["silent", "success"],
-                     mark="provider_error", detail="no turn events", queue=True, aborts=1, attempts=2)
+    await check_turn("A lost prompt response is retried after its old process retires",
+                     ["transport error", "success"], attempts=2, stops=1)
+    await check_turn("Silent OpenCode retires its process and the queue resumes", ["silent", "success"],
+                     mark="provider_error", detail="did not accept the message", queue=True,
+                     stops=1, attempts=2)
+    await check_turn("Admitted OpenCode turns have a separate progress deadline", ["stalled"],
+                     mark="provider_error", detail="stopped making progress", stops=1, attempts=1)
     await check_turn("Account failure takes precedence over HTTP 503", ["quota"],
                      mark="limit", detail="insufficient_quota", aborts=1, attempts=1)
 
