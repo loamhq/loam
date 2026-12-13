@@ -1,0 +1,155 @@
+{
+ "pools": [
+  {
+   "pool": "claude",
+   "label": "Claude",
+   "requests_7d": 8155,
+   "units_7d": 177279929,
+   "units_used": 164510971,
+   "units_limit": 350000000,
+   "resets_at": "2026-12-14T17:54:00+03:30",
+   "week_source": "account",
+   "windows": [
+    {
+     "id": "session",
+     "label": "5-hour session",
+     "window_mins": 300,
+     "used": 0.40625,
+     "available_now": 0.59375,
+     "resets_at": "2026-12-13T14:20:00Z",
+     "short_of_share": true,
+     "share": {
+      "window": "5_minutes",
+      "unit": "requests",
+      "limit": 200,
+      "used": 0.09
+     }
+    },
+    {
+     "id": "week",
+     "label": "weekly",
+     "window_mins": 10080,
+     "used": 0.47003134571428573,
+     "units_used": 164510971.0,
+     "units_limit": 350000000.0,
+     "resets_at": "2026-12-14T17:54:00+03:30"
+    }
+   ],
+   "rate": [
+    {
+     "id": "requests_per_minute",
+     "label": "requests per minute",
+     "window_mins": 1,
+     "used_n": 0,
+     "limit": 60,
+     "used": 0.0,
+     "resets_at": "2026-12-13T15:34:00+03:30"
+    },
+    {
+     "id": "requests_per_5_minutes",
+     "label": "requests per 5 minutes",
+     "window_mins": 5,
+     "used_n": 18,
+     "limit": 200,
+     "used": 0.09,
+     "resets_at": "2026-12-13T15:35:00+03:30"
+    }
+   ],
+   "windows_read": true
+  },
+  {
+   "pool": "codex",
+   "label": "GPT",
+   "requests_7d": 3651,
+   "units_7d": 77163305,
+   "units_used": 3041564,
+   "units_limit": 100000000,
+   "resets_at": "2026-12-19T00:00:00+03:30",
+   "week_source": "calendar",
+   "windows": [
+    {
+     "id": "week",
+     "label": "weekly",
+     "window_mins": 10080,
+     "used": 0.03041564,
+     "units_used": 3041564.0,
+     "units_limit": 100000000.0,
+     "resets_at": "2026-12-19T00:00:00+03:30"
+    }
+   ],
+   "rate": [
+    {
+     "id": "requests_per_minute",
+     "label": "requests per minute",
+     "window_mins": 1,
+     "used_n": 0,
+     "limit": 40,
+     "used": 0.0,
+     "resets_at": "2026-12-13T15:34:00+03:30"
+    },
+    {
+     "id": "requests_per_5_minutes",
+     "label": "requests per 5 minutes",
+     "window_mins": 5,
+     "used_n": 0,
+     "limit": 200,
+     "used": 0.0,
+     "resets_at": "2026-12-13T15:35:00+03:30"
+    }
+   ],
+   "windows_read": true
+  },
+  {
+   "pool": "opensource",
+   "label": "Open models",
+   "requests_7d": 4210,
+   "units_7d": 78008595,
+   "units_used": 7955011,
+   "units_limit": 70000000,
+   "resets_at": "2026-12-19T00:00:00+03:30",
+   "week_source": "calendar",
+   "windows": [
+    {
+     "id": "day",
+     "label": "daily",
+     "window_mins": 1440,
+     "used": 0.0740689,
+     "units_used": 1481378.0,
+     "units_limit": 20000000.0,
+     "resets_at": "2026-12-14T00:00:00+03:30"
+    },
+    {
+     "id": "week",
+     "label": "weekly",
+     "window_mins": 10080,
+     "used": 0.11364301428571429,
+     "units_used": 7955011.0,
+     "units_limit": 70000000.0,
+     "resets_at": "2026-12-19T00:00:00+03:30"
+    }
+   ],
+   "rate": [
+    {
+     "id": "requests_per_minute",
+     "label": "requests per minute",
+     "window_mins": 1,
+     "used_n": 0,
+     "limit": 20,
+     "used": 0.0,
+     "resets_at": "2026-12-13T15:34:00+03:30"
+    },
+    {
+     "id": "requests_per_5_minutes",
+     "label": "requests per 5 minutes",
+     "window_mins": 5,
+     "used_n": 0,
+     "limit": 100,
+     "used": 0.0,
+     "resets_at": "2026-12-13T15:35:00+03:30"
+    }
+   ],
+   "windows_read": true
+  }
+ ],
+ "seen_at": "2026-12-13T12:03:02Z"
+}

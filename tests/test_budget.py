@@ -284,6 +284,148 @@ check("Houshcode's account pool as a weekly share",
 d = choose("hard", meters=meters, connected=ONLY("claude", "codex"), now=1797159000.0)
 check("the real files of that morning choose Claude over Codex", d["pool"], "claude")
 
+# -- Houshcode's short windows (2026-12-13) ------------------------------------------
+# Token use's file as the plugin writes it from the dashboard's real answers of
+# 2026-12-13 ~12:03Z (?pool=claude, codex, opensource; user and history
+# removed): Claude's seat has a five-hour session (40.6%) besides the week
+# (47.0%), open models a daily window, and every pool request limits.
+REAL = AGENTS / "fixtures" / "budget" / "houshcode-account-2026-12-13.json"
+AT = budget._epoch("2026-12-13T12:05:00Z")
+meters = budget.read_meters(TMP / "no-broker", REAL)
+check("the real reading: Houshcode Claude's seat session and week",
+      [(w["name"], round(w["used"], 3), w["span"]) for w in meters["houshcode-claude"]["windows"]],
+      [("five_hour", 0.406, 18000.0), ("seven_day", 0.47, 604800.0)])
+check("...open models' daily window and week",
+      [(w["name"], round(w["used"], 3), w["span"]) for w in meters["houshcode-open"]["windows"]],
+      [("day", 0.074, 86400.0), ("seven_day", 0.114, 604800.0)])
+check("...GPT has no seat window: its session is the 5-minute request share",
+      [w["name"] for w in meters["houshcode-gpt"]["windows"]], ["seven_day"])
+check("...request limits kept apart, as a rate",
+      [(r["name"], r["used_n"], r["limit"]) for r in meters["houshcode-claude"]["rate"]],
+      [("requests_per_minute", 0, 60), ("requests_per_5_minutes", 18, 200)])
+HC_ONLY = ONLY("claude", "houshcode-claude")
+d = choose("standard", meters=meters, connected=ONLY("houshcode-claude"), now=AT)
+check("the real reading paces Houshcode Claude on both windows",
+      [(w["name"], w["elapsed"] is not None) for w in row(d, "houshcode-claude")["windows"]],
+      [("five_hour", True), ("seven_day", True)])
+check("...and the reason names the 5h session", "5h 41%" in d["reason"], True)
+check("...the text shows it and the request rate",
+      ("5h" in budget.text(d), "req/min 0/60" in budget.text(d)), (True, True))
+
+
+def with_session(used, week=None, resets_at=None):
+    data = json.loads(REAL.read_text())
+    for p in data["pools"]:
+        if p["pool"] == "claude":
+            for w in p["windows"]:
+                if w["id"] == "session":
+                    w["used"] = used
+                    if resets_at:
+                        w["resets_at"] = resets_at
+                if w["id"] == "week" and week is not None:
+                    w["used"] = week
+    f = TMP / f"hc-{used}-{week}.json"
+    f.write_text(json.dumps(data))
+    return budget.read_meters(TMP / "no-broker", f)
+
+
+official = {"source": "fixture", "seen_at": AT - 60, "windows": [
+    {"name": "five_hour", "used": 0.30, "resets_at": AT + 2.5 * H, "span": 5 * H},
+    {"name": "seven_day", "used": 0.30, "resets_at": AT + 84 * H, "span": 168 * H}]}
+for week in (None, 0.05):
+    m = {**with_session(0.95, week), "claude": official}
+    d = choose("standard", meters=m, connected=HC_ONLY, now=AT)
+    check(f"session at 0.95 skips Houshcode Claude (week {week or 0.47})",
+          (d["pool"], row(d, "houshcode-claude")["hard"][:1]),
+          ("claude", ["5h near full (95%, resets 2026-12-13T14:20:00Z)"]))
+d = choose("quick", meters=with_session(0.95, 0.05), connected=ONLY("houshcode-claude"), now=AT)
+check("...even when it is the only pool: nothing is chosen", d["pool"], None)
+d = choose("standard", meters=with_session(0.50), connected=ONLY("houshcode-claude"), now=AT)
+check("a session at 0.50 still takes a job", d["pool"], "houshcode-claude")
+d = choose("standard", meters=with_session(0.95, resets_at="2026-12-13T12:00:00Z"),
+           connected=ONLY("houshcode-claude"), now=AT)
+check("a session that refilled since its reading is unknown, not near full",
+      (d["pool"], row(d, "houshcode-claude")["hard"]), ("houshcode-claude", []))
+data = json.loads(REAL.read_text())
+for p in data["pools"]:
+    if p["pool"] == "opensource":
+        p["windows"][0]["used"] = 0.93
+(TMP / "hc-open.json").write_text(json.dumps(data))
+d = choose("quick", meters=budget.read_meters(TMP / "no-broker", TMP / "hc-open.json"),
+           connected=ONLY("houshcode-open"), now=AT)
+check("open models' daily window at 0.93 takes no job",
+      (d["pool"], row(d, "houshcode-open")["hard"][0].split(" (")[0]), (None, "day near full"))
+
+# Request limits throttle parallel work; they are not quota.
+five = [{"job": f"j{i}", "pool": "houshcode-claude", "tier": "quick", "size": "small"}
+        for i in range(5)]
+d = choose("quick", meters=meters, connected=ONLY("houshcode-claude", "houshcode-gpt"),
+           running=five, now=AT)
+check("five jobs fill Houshcode Claude's 60 requests a minute (12 each)",
+      (row(d, "houshcode-claude")["max_parallel"], d["pool"]), (5, "houshcode-gpt"))
+check("...said as a request limit, softly",
+      row(d, "houshcode-claude")["soft"][-1].startswith("5 jobs already at its request limit"),
+      True)
+d = choose("quick", meters=meters, connected=ONLY("houshcode-claude"), running=five[:4], now=AT)
+check("four may share it", d["pool"], "houshcode-claude")
+data = json.loads(REAL.read_text())
+for p in data["pools"]:
+    if p["pool"] == "claude":
+        p["rate"][1].update(used_n=170, resets_at="2026-12-13T12:08:00Z")
+(TMP / "hc-busy.json").write_text(json.dumps(data))
+busy_m = budget.read_meters(TMP / "no-broker", TMP / "hc-busy.json")
+d = choose("quick", meters=busy_m, connected=ONLY("houshcode-claude", "houshcode-gpt"), now=AT)
+check("a current 5-minute window at 170/200 is busy: another pool is taken",
+      (d["pool"], row(d, "houshcode-claude")["soft"]), ("houshcode-gpt", ["req/5min busy (170/200)"]))
+check("...and the rate never scores: same score without it",
+      row(d, "houshcode-claude")["score"],
+      row(choose("quick", meters=meters, connected=ONLY("houshcode-claude", "houshcode-gpt"),
+                 now=AT), "houshcode-claude")["score"])
+d = choose("quick", meters=busy_m, connected=ONLY("houshcode-claude", "houshcode-gpt"),
+           now=budget._epoch("2026-12-13T12:09:00Z"))
+check("once that window has reset, it is not busy", row(d, "houshcode-claude")["soft"], [])
+
+# -- the overview Token use shows ---------------------------------------------------
+jobs = TMP / "overview-jobs"
+for name, extra in (("20261213-100000-aaaaaaaa", None),
+                    ("20261213-110000-bbbbbbbb", {"pool": "houshcode-claude",
+                                                  "model": "hooshcode/opus", "tier": "standard",
+                                                  "reason": "Houshcode · Claude for a standard job",
+                                                  "warnings": []})):
+    d_ = jobs / name
+    d_.mkdir(parents=True)
+    (d_ / "brief.md").write_text(f"---\nproject: Loam\ntitle: Job {name[-8:]}\n"
+                                 f"briefed_by: iris\n---\n\nbody\n")
+    (d_ / "runtime").write_text("codex\n")
+    (d_ / "engine.json").write_text(json.dumps({"engine": "codex", "model": "gpt-6.2-sol"}))
+    if extra:
+        (d_ / "budget.json").write_text(json.dumps(extra))
+    else:
+        (d_ / "result.json").write_text(json.dumps({"ok": True, "outcome": "completed"}))
+recent = budget.recent_jobs(5, {"Loam": jobs}, now=AT)
+check("recent jobs: newest first, with the pool each ran on and why",
+      [(j["title"], j["pool"], j["state"]) for j in recent],
+      [("Job bbbbbbbb", "houshcode-claude", "ended"), ("Job aaaaaaaa", "codex", "completed")])
+check("...a job without a budgeter record says how it ran",
+      recent[1]["reason"], "no budgeter record: ran on codex with gpt-6.2-sol")
+o = budget.overview(now=AT, meters=meters, running=[], connected=ONLY("houshcode-claude",
+                                                                      "houshcode-open"),
+                    reserves=budget.RESERVE_DEFAULTS, observed=[],
+                    listed=lambda pool, model: True, roots={"Loam": jobs})
+check("overview: a pick per tier, each with its reason",
+      {t: (v["pool"], bool(v["reason"])) for t, v in o["picks"].items()},
+      {"quick": ("houshcode-open", True), "standard": ("houshcode-claude", True),
+       "hard": ("houshcode-claude", True)})
+hc_row = next(p for p in o["pools"] if p["pool"] == "houshcode-claude")
+check("...every pool's windows with used, elapsed and reset",
+      [(w["name"], w["used"], w["resets_at"]) for w in hc_row["windows"]],
+      [("five_hour", 0.4062, "2026-12-13T14:20:00Z"), ("seven_day", 0.47, "2026-12-14T14:24:00Z")])
+check("...its request limits and parallel cap", (len(hc_row["rate"]), hc_row["max_parallel"]),
+      (2, 5))
+check("...a pool not connected says so",
+      next(p for p in o["pools"] if p["pool"] == "codex")["connected"], False)
+check("...and the recent jobs", len(o["recent"]), 2)
+
 # -- the owner's reserves, as a setting -------------------------------------------------
 check("defaults with nothing stored", budget.settings(), budget.RESERVE_DEFAULTS)
 check("a reserve changes", budget.update_settings({"codex": {"start": 0.4}})["codex"],
