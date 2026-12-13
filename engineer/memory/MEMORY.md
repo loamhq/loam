@@ -4489,3 +4489,18 @@ listener for immediate notification in an open page.
 - **Inline mode is switched off by the bot** (`BOT_SETTINGS.supports_inline_queries = INLINE_ON = False`, `SETTINGS_VERSION` 2). Confirmed live at 15:49:49: `setMySettings` took it and `getMe` then said `supports_inline_queries: false` (`/status` `inline_mode: false`). With inline off a client sends `@bot …` as a plain message. The inline code is kept dormant and its tests run with `ew.INLINE_ON = True`; to bring it back flip `INLINE_ON` and bump `SETTINGS_VERSION`.
 - **One mention, one answer.** In a group the bot is in, the bot and his account both see his `@bot` message. The account leaves any chat in `state.groups` to the bot. A group the bot is in but has never heard from is registered only by that same message's update, which can arrive after the account's, so an account call by the bot's name in a `group` chat waits up to `BOT_CLAIM_WAIT_S` (6 s) for the group to appear before taking it. Basic-group message ids differ per account, so matching by message id would not work; matching by chat does. `guest_message` is ignored while the account is live (guest mode is refused on this bot anyway: no collectible username).
 - **A plain forward in the bot chat used to reach Iris as if he had written it** (no marker at all). `forwarded_from()` in `telegram_core.py` now names the sender and says it is not his words. Business contacts' forwards still go to the **Ask Iris** button (`private_hook`). Several messages forwarded at once still make one turn each.
+
+## Houshcode Claude: 403 and 429 are the seat's, not a model's (2026-12-14)
+
+- **The 403 "Claude isn't available for you right now" is intermittent and
+  seat-wide.** One alias probed every ~20 s answered ok, 429, 403, 429...; on
+  different minutes every one of opus, sonnet, haiku, fable has answered and
+  refused. Do not read one probe as "that model is not entitled".
+- **429 "6 Claude Code sessions working at once" is the seat's cap.** Every
+  run counts for five minutes after its last message, refused runs included,
+  and chats and engineer jobs share it. A probe burst starves real work: probe
+  at most two aliases at a time, spaced (`lib/loam_claude_alt.py`, `check`).
+- **A bare `opencode run -m hooshcode…` fails (`UnknownError`) by design:** the
+  keys and provider config come from `loam_opencode.env()`. With that env, all
+  ten Houshcode OpenCode models answer, via `opencode run` and via
+  `loam_opencode_job.run` (`opencode serve`). Probe with `stdin=DEVNULL` or it hangs.
