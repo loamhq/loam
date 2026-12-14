@@ -570,6 +570,10 @@ function parseList(lines, start) {
     // A marker further in belongs to the item above, and one further out, or of
     // the other kind, is a different list.
     if (!marker || marker.ordered !== first.ordered || marker.indent !== first.indent) break
+    // After a blank line a numbered item that is not the next number is the
+    // start of a list of its own: `1. yes`, a blank line, `3. no` is an answer
+    // to question 3, and the composer's field draws it as one.
+    if (at > i && first.ordered && marker.start !== first.start + items.length) break
     if (at > i) loose = true
     i = at
 

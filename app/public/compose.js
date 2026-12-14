@@ -35,6 +35,18 @@ import { mediaFrom } from './attach.js'
 const BULLET = /^\s*([-*])\s+(.*)$/
 const NUMBER = /^\s*(\d+)[.)]\s+(.*)$/
 const mentionText = (md) => md.match(/(?<![\w@])@[\p{L}\p{N}_-]+/gu) ?? []
+// The first number an `<ol>` draws, as the `start` it carries.
+const startOf = (ol) => {
+  const raw = ol.getAttribute?.('start')
+  const n = raw === null || raw === undefined || raw === '' ? NaN : Number(raw)
+  return Number.isInteger(n) && n >= 0 && n < 1e9 ? n : 1
+}
+// A `<br>` is a soft line only with something either side of it.
+const softBreak = (br) => {
+  const sibs = Array.from(br.parentNode?.childNodes ?? [])
+  const at = sibs.indexOf(br)
+  return at > 0 && at < sibs.length - 1
+}
 const inlineMark = (tag) => tag === 'strong' || tag === 'b' ? '**' : tag === 'code' ? '`' : ''
 
 // ------------------------------------------------------------- reading a line
@@ -47,6 +59,43 @@ export function lineKind(line) {
   const number = NUMBER.exec(line)
   if (number) return { kind: 'number', n: Number(number[1]), body: number[2], marker: line.length - number[2].length }
   return { kind: 'text', body: line, marker: 0 }
+}
+
+// Every line of a draft, read the way `markdown.js` reads a list, so the field
+// and the sent bubble cannot disagree about which line is what:
+//   - an item of a numbered run counts up from the run's first number, whatever
+//     the later items were typed as; a run is the items back to back;
+//   - a line of plain text directly under an item is that item's own soft line
+//     (`cont`), the way a wrapped sentence is in markdown;
+//   - a blank line or a paragraph ends the run, and an item after a blank line
+//     starts a run with its own number: `1. a`, blank, `3. b` keeps its 3.
+// Each record: `kind` (bullet, number, cont, text), `body`, `marker` (width of
+// the mark), `n` (the number an item is drawn with), `first` (starts a run),
+// `owner` (the item a `cont` line belongs to).
+function listLines(md) {
+  const out = []
+  let run = null, inItem = false, owner = null
+  for (const line of String(md ?? '').split('\n')) {
+    const k = lineKind(line)
+    if (k.kind === 'bullet' || k.kind === 'number') {
+      const follows = inItem && run && run.kind === k.kind
+      const n = k.kind === 'number' ? (follows ? run.n + 1 : k.n) : 0
+      const rec = { ...k, n, first: !follows }
+      run = { kind: k.kind, n }
+      inItem = true
+      owner = rec
+      out.push(rec)
+    } else if (line.trim() === '') {
+      inItem = false
+      out.push({ ...k })
+    } else if (inItem) {
+      out.push({ kind: 'cont', body: line, marker: 0, owner })
+    } else {
+      run = null
+      out.push({ ...k })
+    }
+  }
+  return out
 }
 
 // The inline marks, left to right, flat. There is no nesting: a backtick inside
@@ -135,19 +184,27 @@ function inlineNodes(text, paintMention) {
 // and the unit Enter splits.
 export function nodesFor(md, paintMention) {
   const out = []
-  let run = null
-  for (const line of String(md ?? '').split('\n')) {
-    const { kind, body } = lineKind(line)
+  let run = null, item = null
+  for (const line of listLines(md)) {
+    const { kind, body } = line
     if (kind === 'bullet' || kind === 'number') {
       const wanted = kind === 'bullet' ? 'ul' : 'ol'
-      if (!run || tagOf(run) !== wanted) {
+      if (!run || line.first || tagOf(run) !== wanted) {
         run = document.createElement(wanted)
+        if (kind === 'number' && line.n !== 1) run.setAttribute('start', String(line.n))
         out.push(run)
       }
-      run.appendChild(lineNode('li', body, paintMention))
+      item = lineNode('li', body, paintMention)
+      run.appendChild(item)
       continue
     }
-    run = null
+    if (kind === 'cont' && item) {
+      // A soft line: the same item, one `<br>` further on.
+      item.appendChild(document.createElement('br'))
+      for (const kid of inlineNodes(body, paintMention)) item.appendChild(kid)
+      continue
+    }
+    run = item = null
     out.push(lineNode('div', body, paintMention))
   }
   return out
@@ -228,6 +285,8 @@ export function readField(el, point = null) {
       const tag = tagOf(child)
       if (tag === 'br') {
         at(child)
+        // Inside an item a `<br>` between two pieces of text is a soft line.
+        if (node.__item && softBreak(child)) { md += '\n'; text += '\n' }
         continue
       }
       const wrap = inlineMark(tag)
@@ -269,11 +328,14 @@ export function readField(el, point = null) {
     const tag = tagOf(child)
     if (tag === 'ul' || tag === 'ol') {
       let n = 0
+      const first = tag === 'ol' ? startOf(child) : 1
       for (const item of child.childNodes ?? []) {
         if (item.nodeType !== 1) continue
         at(child, n)
         n += 1
-        line(item, tag === 'ul' ? '- ' : `${n}. `)
+        item.__item = true
+        line(item, tag === 'ul' ? '- ' : `${first + n - 1}. `)
+        item.__item = undefined
       }
       at(child, n)
       continue
@@ -308,13 +370,21 @@ export function enterAt(md, caret) {
   const at = Math.max(0, Math.min(Number(caret) || 0, text.length))
   const start = text.slice(0, at).lastIndexOf('\n') + 1
   const end = text.indexOf('\n', at) === -1 ? text.length : text.indexOf('\n', at)
-  const line = lineKind(text.slice(start, end))
+  const lines = listLines(text)
+  const index = text.slice(0, at).split('\n').length - 1
+  const here = lines[index]
+  // A soft line is part of its item, and Enter on it starts the next item.
+  const item = here.kind === 'cont' ? here.owner : here
 
-  if (line.kind === 'bullet' || line.kind === 'number') {
-    if (line.body.trim() === '') {
+  if (item.kind === 'bullet' || item.kind === 'number') {
+    if (here === item && item.body.trim() === '') {
+      // Leaving the list. The blank line that follows an item is what keeps the
+      // next thing typed out of it: a line right under an item is that item's.
+      const under = index > 0 && ['bullet', 'number', 'cont'].includes(lines[index - 1].kind)
+      if (under) return { md: `${text.slice(0, start)}\n${text.slice(end)}`, caret: start + 1 }
       return { md: `${text.slice(0, start)}${text.slice(end)}`, caret: start }
     }
-    const marker = line.kind === 'bullet' ? `${line.mark} ` : `${line.n + 1}. `
+    const marker = item.kind === 'bullet' ? `${item.mark} ` : `${item.n + 1}. `
     return { md: `${text.slice(0, at)}\n${marker}${text.slice(at)}`, caret: at + 1 + marker.length }
   }
   return { md: `${text.slice(0, at)}\n${text.slice(at)}`, caret: at + 1 }
@@ -361,6 +431,24 @@ function contains(el, node) {
   return false
 }
 
+// The field's lines, one per markdown line: a block, or a run of an item's
+// children between its soft `<br>`s.
+function segments(el) {
+  const out = []
+  for (const node of Array.from(el.childNodes)) {
+    if (!/^(ul|ol)$/.test(tagOf(node))) { out.push({ node, from: 0, to: node.childNodes?.length ?? 0 }); continue }
+    for (const li of Array.from(node.childNodes)) {
+      const kids = Array.from(li.childNodes)
+      let from = 0
+      kids.forEach((kid, c) => {
+        if (tagOf(kid) === 'br' && softBreak(kid)) { out.push({ node: li, from, to: c }); from = c + 1 }
+      })
+      out.push({ node: li, from, to: kids.length })
+    }
+  }
+  return out
+}
+
 // Find the line and then walk its drawn nodes, accounting for hidden marks on
 // both sides: the end of a bold run and just after it look the same but typing
 // at those two positions must behave differently.
@@ -369,13 +457,15 @@ function placeCaret(el, md, caret) {
   if (!selection || !document.createRange) return
   const at = Math.max(0, Math.min(caret, md.length))
   const before = md.slice(0, at).split('\n')
-  const lines = Array.from(el.childNodes).flatMap(node => /^(ul|ol)$/.test(tagOf(node)) ? Array.from(node.childNodes) : [node])
-  const line = lines[before.length - 1] ?? el
+  const lines = segments(el)
+  const line = lines[before.length - 1] ?? { node: el, from: 0, to: el.childNodes.length }
   const start = at - before.at(-1).length
   const end = md.indexOf('\n', start)
   let left = Math.max(0, at - start - lineKind(md.slice(start, end === -1 ? md.length : end)).marker)
-  let node = line, offset = 0
-  for (const child of line.childNodes) {
+  let node = line.node, offset = line.from
+  const kids = Array.from(line.node.childNodes ?? [])
+  for (let c = line.from; c < line.to; c += 1) {
+    const child = kids[c]
     if (tagOf(child) === 'br') break
     const wrap = inlineMark(tagOf(child)).length
     const text = child.nodeType === 3 ? child : child.firstChild
@@ -387,7 +477,7 @@ function placeCaret(el, md, caret) {
       break
     }
     left -= length + 2 * wrap
-    offset += 1
+    offset = c + 1
   }
   const range = document.createRange()
   range.setStart(node, offset)
@@ -641,7 +731,17 @@ export function normalise(el) {
   }
   const mentions = mentionText(read.md)
   const painted = el.__mentions ?? ''
-  const formatted = read.text !== renderedText(read.md)
+  const formatted = read.text !== renderedText(read.md) || underItem(el)
   if (formatted || mentions.join('|') !== painted) drawMarkdown(el, read.md, read.caret)
   return formatted || mentions.length > (painted ? painted.split('|').length : 0)
+}
+
+// A line of text typed straight under a list, on the blank line Shift+Enter or
+// leaving the list made, is that item's own soft line (see `listLines`); the
+// field draws it inside the item so the list does not break around it.
+function underItem(el) {
+  const kids = Array.from(el.childNodes)
+  return kids.some((kid, i) => i > 0 && /^(ul|ol)$/.test(tagOf(kids[i - 1]))
+    && !/^(ul|ol)$/.test(tagOf(kid)) && (kid.textContent ?? kid.nodeValue ?? '') !== ''
+    && (kid.nodeType === 3 || tagOf(kid) === 'div'))
 }

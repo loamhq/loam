@@ -94,14 +94,16 @@ test('`1. ` is a numbered item, and the numbers are the list’s own', () => {
   const el = field('1. first\n2. second\n3. third')
   assert.equal(drawn(el), 'ol(li("first"),li("second"),li("third"))')
   // The `<ol>` draws its own numbers, so they are not text in the field — and
-  // they are read back out as the positions they are, whatever was typed.
+  // they are read back out as the positions they are: a run keeps its first
+  // number and counts up from it, whatever the later items were typed as.
   assert.equal(renderedText('1. first\n2. second'), 'first\nsecond')
-  assert.equal(readField(field('5. first\n5. second')).md, '1. first\n2. second')
+  assert.equal(readField(field('5. first\n5. second')).md, '5. first\n6. second')
 })
 
 test('a bullet run and a numbered run are two lists, not one', () => {
   assert.equal(drawn(field('- a\n1. b')), 'ul(li("a")) ol(li("b"))')
-  assert.equal(drawn(field('- a\nplain\n- b')), 'ul(li("a")) div.ln("plain") ul(li("b"))')
+  assert.equal(drawn(field('- a\nplain\n- b')), 'ul(li("a",br(),"plain"),li("b"))')
+  assert.equal(drawn(field('- a\n\nplain\n- b')), 'ul(li("a")) div.ln(br()) div.ln("plain") ul(li("b"))')
 })
 
 test('bold and code render once they close, and not before', () => {
@@ -153,10 +155,12 @@ test('Enter inside a list continues it, and Enter on an empty item ends it', () 
   assert.deepEqual(enterAt('1. first', 8), { md: '1. first\n2. ', caret: 12 })
   assert.deepEqual(enterAt('1. a\n2. b', 9), { md: '1. a\n2. b\n3. ', caret: 13 })
 
-  // An item with nothing in it is the way out: the item becomes a line of plain
-  // text, and the list above it is left alone.
-  assert.deepEqual(enterAt('- milk\n- ', 9), { md: '- milk\n', caret: 7 })
-  assert.deepEqual(enterAt('1. a\n2. ', 8), { md: '1. a\n', caret: 5 })
+  // An item with nothing in it is the way out: the item becomes a blank line of
+  // plain text and the caret a line below it, so what is typed next is a
+  // paragraph and not (as a line right under an item is) part of the item.
+  assert.deepEqual(enterAt('- milk\n- ', 9), { md: '- milk\n\n', caret: 8 })
+  assert.deepEqual(enterAt('1. a\n2. ', 8), { md: '1. a\n\n', caret: 6 })
+  assert.deepEqual(enterAt('- ', 2), { md: '', caret: 0 })
 
   // Outside a list, Enter is a new line, which is what it has always been.
   assert.deepEqual(enterAt('a thought', 9), { md: 'a thought\n', caret: 10 })
@@ -499,7 +503,7 @@ test('exiting a numbered Persian list with Enter places the caret inside the tra
     assert.equal(placed.node, el.firstChild.childNodes[1])
     assert.equal(placed.offset, 0)
 
-    // Second Enter ends the list into a trailing empty <div class="ln"><br></div>
+    // and places the caret inside the second blank div (the first keeps the next paragraph out of the item).
     // and places the caret inside that div (not on the root field).
     globalThis.getSelection = () => ({
       focusNode: placed.node,
@@ -508,19 +512,119 @@ test('exiting a numbered Persian list with Enter places the caret inside the tra
       addRange(range) { placed = range.start },
     })
     el.fire('keydown', { key: 'Enter', preventDefault() {} })
-    assert.equal(el.value, '1. سلام world\n')
-    assert.equal(drawn(el), 'ol(li("سلام world")) div.ln(br())')
-    assert.equal(placed.node, el.childNodes[1])
+    assert.equal(el.value, '1. سلام world\n\n')
+    assert.equal(drawn(el), 'ol(li("سلام world")) div.ln(br()) div.ln(br())')
+    assert.equal(placed.node, el.childNodes[2])
     assert.equal(placed.offset, 0)
     assert.equal(el.getAttribute('dir'), 'rtl', 'manual dir override on field is preserved')
     assert.doesNotMatch(el.value, /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/, 'no directional control characters in field value')
 
-    // List followed by non-empty text places caret at start of the text line.
+    // Text right under an item is the item's own soft line; the caret lands
+    // at the start of it, after the `<br>`.
     setMarkdown(el, '1. a\nb', 5)
-    assert.equal(placed.node, el.childNodes[1].firstChild)
+    assert.equal(placed.node, el.firstChild.firstChild.childNodes[2])
+    // And after a blank line it is a paragraph of its own.
+    setMarkdown(el, '1. a\n\nb', 6)
+    assert.equal(placed.node, el.childNodes[2].firstChild)
     assert.equal(placed.offset, 0)
   } finally {
     document.createRange = prevCreateRange
     globalThis.getSelection = prevGetSelection
   }
+})
+
+// ------------------------------------------- numbered lists keep their numbers
+
+// field → md → the bubble's own renderer: what is sent, and what it draws.
+const sent = (md) => readField(field(md)).md
+const bubble = (md) => markdown(md).map(shape).join(' ')
+
+test('a numbered run keeps its first number, and what is typed is what is sent', () => {
+  for (const md of ['3. do it', '2025. was good', '2. yes\n3. no', '1. a\n\nnote\n2. b', '1. a\nmore\n2. b', '1. a\n\n3. c', '- a\n2. b']) {
+    assert.equal(sent(md), md, JSON.stringify(md))
+  }
+  // Items inside one run count up from its first number.
+  assert.equal(sent('2. yes\n4. no'), '2. yes\n3. no')
+  assert.equal(field('3. do it').firstChild.getAttribute('start'), '3')
+  assert.equal(field('1. a').firstChild.getAttribute('start'), null)
+})
+
+test('field and bubble draw the same numbers (round trip field → md → markdown.js)', () => {
+  const numbers = (nodes) => nodes.filter((n) => n.tag === 'ol')
+    .flatMap((n) => Array.from({ length: n.childNodes.length }, (_, i) => Number(n.getAttribute('start') ?? 1) + i))
+  for (const md of ['3. do it', '2. yes\n3. no', '1. a\n\nnote\n2. b', '1. a\nmore\n2. b', '1. yes\n\n3. no', '1. a\n\n2. b', '5. a\n\n\n7. b']) {
+    // The field may split one list around a blank line; its numbers are the bubble's.
+    assert.deepEqual(numbers(Array.from(field(md).childNodes)), numbers(markdown(sent(md))), JSON.stringify(md))
+  }
+  assert.equal(bubble('3. do it'), 'ol(li("do it"))')
+  assert.equal(markdown('1. yes\n\n3. no').filter((n) => n.tag === 'ol').length, 2, 'a gap in the numbers after a blank line is a new list')
+  assert.equal(markdown('1. a\n\n2. b').filter((n) => n.tag === 'ol').length, 1, 'consecutive numbers across a blank line stay one list')
+})
+
+test('Enter in the middle of a list adds the next number, and what follows is not renumbered by the edit', () => {
+  assert.deepEqual(enterAt('1. a\n2. b\n3. c', 4), { md: '1. a\n2. \n2. b\n3. c', caret: 8 })
+  // The field draws the run in order, so the saved text is in order too.
+  assert.equal(sent('1. a\n2. \n2. b\n3. c'), '1. a\n2. \n3. b\n4. c')
+  // A run that began at 3 continues from 3.
+  assert.deepEqual(enterAt('3. a\n4. b', 4), { md: '3. a\n4. \n4. b', caret: 8 })
+  assert.deepEqual(enterAt('3. a', 4), { md: '3. a\n4. ', caret: 8 })
+  // Enter on an item's soft line starts the next item.
+  assert.deepEqual(enterAt('3. a\nmore', 9), { md: '3. a\nmore\n4. ', caret: 13 })
+})
+
+test('Shift+Enter inside an item is a soft line of the same item', () => {
+  // What the key does: a newline at the caret.
+  const next = insertAt('1. ab\n2. c', 4, '\n')
+  assert.equal(next.md, '1. a\nb\n2. c')
+  const soft = field(next.md)
+  assert.equal(drawn(soft), 'ol(li("a",br(),"b"),li("c"))')
+  assert.equal(readField(soft).md, next.md, 'one item, two lines, and the numbers below are untouched')
+  assert.equal(bubble(next.md), 'ol(li("a",br(),"b"),li("c"))')
+  // The caret in the soft line is placed in it and read back from it.
+  let placed = null
+  const prev = [document.createRange, globalThis.getSelection]
+  document.createRange = () => ({ setStart(node, offset) { this.start = { node, offset } }, collapse() {} })
+  globalThis.getSelection = () => ({ removeAllRanges() {}, addRange(range) { placed = range.start } })
+  try {
+    setMarkdown(soft, next.md, 5)
+    assert.equal(readField(soft, placed).caret, 5)
+    assert.equal(placed.node.nodeValue, 'b')
+  } finally { [document.createRange, globalThis.getSelection] = prev }
+})
+
+test('a line typed under the end of an item joins the item rather than breaking the list', () => {
+  const el = field('1. a\n')
+  assert.equal(drawn(el), 'ol(li("a")) div.ln(br())')
+  const line = el.childNodes[1]
+  line.removeChild(line.childNodes[0])
+  line.appendChild(document.createTextNode('x'))
+  assert.equal(normalise(el), true, 'the field redraws the line inside the item')
+  assert.equal(drawn(el), 'ol(li("a",br(),"x"))')
+  assert.equal(readField(el).md, '1. a\nx')
+})
+
+test('Backspace at an item start joins the previous item as a soft line', () => {
+  const md = '1. a\n2. b\n3. c'
+  const out = backspaceAt(md, 8)
+  assert.deepEqual(out, { md: '1. a\nb\n3. c', caret: 5 })
+  // `b` is now a soft line of item 1, so `c` is honestly the list's second item
+  // — and the bubble says the same.
+  assert.equal(sent(out.md), '1. a\nb\n2. c')
+  assert.equal(bubble(out.md), 'ol(li("a",br(),"b"),li("c"))')
+})
+
+test('leaving a list with Enter on an empty item keeps what is typed next out of the item', () => {
+  const out = enterAt('1. a\n2. ', 8)
+  assert.equal(out.md, '1. a\n\n')
+  assert.equal(bubble(`${out.md}next`), 'ol(li("a")) p("next")')
+  // In the middle of a list the items after keep the numbers they have.
+  assert.equal(sent(enterAt('1. a\n2. \n3. c', 8).md), '1. a\n\n\n3. c')
+})
+
+test('a pasted numbered list keeps its numbers, and Persian items stay lists', () => {
+  const pasted = insertAt('', 0, '3. one\n4. two\n5. three').md
+  assert.equal(sent(pasted), pasted)
+  const fa = '2. سلام\n3. دنیا'
+  assert.equal(sent(fa), fa)
+  assert.equal(drawn(field(fa)), 'ol(li("سلام"),li("دنیا"))')
 })
