@@ -4614,3 +4614,11 @@ listener for immediate notification in an open page.
 - **Clicks inside a framed plugin** time out or miss (the app's zoom); click from `frame.evaluate`.
 - **The `plain` look (and the default tokens) are greyscale**: `--danger/--warning/--success` are greys. A state shown by colour alone vanishes there; keep a word beside every dot.
 - **The Write tool cannot write job scratch** (`/tmp/loam-job-*`): the boundary hook allows only the checkout, vault, agents, plugins and state. Keep scripts in the project; Bash may still write scratch.
+
+## 2026-12-14 — Health v3 (the status-page look)
+
+- **The app shows a plugin frame at CSS zoom 0.9 on a 390 px phone**: the frame's inner width reads 433 px. To crop a 2x phone shot by an element's rect: `px = (frame_top + rect_y * 0.9) * 2` (frame top ≈ 57.6 px under the app's header). `plugins/health/tests/capture.mjs` with `RECTS=1` prints the rects.
+- **Hourly bars align to the local clock** (`sources.TZ`, Tehran +03:30, so not to UTC hours): `shape.hours` ends with the hour under way. The page labels them from the browser's clock; a viewer in another half-hour zone would see titles off by 30 min, the bars themselves are right.
+- **`--paper-card` and `--paper-page` are close in Latte light**: a surface needs its hairline border to read as one; a state-tinted banner is `color-mix(state 15%, --paper-card)` with a 32% border, which also holds in the greyscale `plain` look because the icon's shape (check / triangle / cross / ring) carries the state.
+- **A staged state for a shot**: `CALM=1` in the capture rewrites only the verdict of `/api/health` in the browser; label any image made that way as simulated.
+- **The Telegram row's Details print raw paths and `[Errno 2]`**: `sources` puts the bot's own words into `detail` unscrubbed (`plain_error` is applied to `line` only). Seen 14 Dec, left alone (the brief kept sources unchanged).
