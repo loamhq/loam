@@ -90,35 +90,33 @@ Loam's own engineer works to:
   ```sh
   git rebase --signoff --exec 'git commit --amend --no-edit --trailer "Contributor-agreement: CLA-1.0 $(git config user.name) <$(git config user.email)>"' origin/main
   ```
-- **From a running Loam install:** when the owner has connected GitHub
-  (**Settings › Connections › GitHub**), the install's engineer prepares the
-  one change on a clean branch from the running release, checks messages,
-  paths and added lines for personal details (stopping without rewriting code
-  if anything private appears), runs the tests, and saves an unsigned preview
-  with `loam report pr`. The owner reviews every word — description, full diff,
-  removal list, fork notice, the plain-language agreement sentence with
-  **Read the agreement** ([CLA.md](CLA.md)) one tap away, and the exact
-  `Signed-off-by:` and `Contributor-agreement: CLA-1.0` lines in **Details** —
-  on Loam's ready card (`` ```card report=<ID> ``). Only on their tap or direct
-  yes does Loam author each commit under their GitHub identity and add both
-  trailers, fork `loamhq/loam` into their account if needed, push the branch
-  under their personal connection, and open the pull request in their own
-  GitHub account's name (never a bot's). When the upstream contribution app's
-  public client ID is configured (`feedback.pr_app_client_id`, or once shipped
-  as the default), the first **Send** walks the owner through a one-time GitHub
-  Device Flow code right inside the card (**Allow once on GitHub** — granting
-  only opening pull requests and pull-request replies to Loam in their name,
-  with no client secret on the install), then opens the pull request
-  automatically; every later **Send** (and review reply on `--update N`) opens
-  or posts straight away, re-asking only if the permission expires or is
-  revoked. Whenever direct opening is unavailable (unconfigured, cancelled,
-  offline, or refused by GitHub with HTTP 403/404), the signed-off branch stays
-  pushed on the owner's fork and the card hands a one-click prefilled GitHub
-  compare button (**Finish on GitHub**), after which Loam discovers and follows
-  the pull request automatically. Without GitHub connected, the card
-  offers to connect GitHub, and `loam report bug --patch` sends a scrubbed fix
-  inside a bug report through the relay (see
-  `docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md`).
+- **From a running Loam install:** your agents do the git work and show you an
+  approval card in chat before anything leaves your server:
+  1. Connect GitHub in **Settings › Connections › GitHub** (if you haven't
+     already).
+  2. Ask your agent to offer the fix to Loam. Your install's engineer puts that
+     one change on a clean branch from the running release, checks it for
+     personal details (stopping if any appear), runs the tests, and prepares an
+     unsigned preview (`loam report pr`).
+  3. Review the card in chat — what it says, what changes, what was taken out,
+     and the contributor agreement ([CLA.md](CLA.md), readable right inside the
+     card, with the exact `Signed-off-by:` and `Contributor-agreement: CLA-1.0`
+     lines in **Details**). Nothing is signed or pushed until you tap **Send**.
+  4. Tap **Send**. Loam signs the commits in your name, makes a copy of Loam
+     under your GitHub account the first time, and pushes the branch.
+  5. **The first time only:** the card shows a short code (**Allow once on
+     GitHub**) so GitHub lets Loam open pull requests to Loam under your own
+     name (never a bot's) and nothing else. Enter the code on GitHub and Loam
+     opens the pull request on its own. Every later **Send** (and any reply on
+     an update) goes straight through unless that permission expires or is
+     removed.
+  6. If you cancel that step or GitHub refuses it, your branch is already saved
+     — tap **Finish on GitHub** on the card to open it there, and Loam follows
+     it from then on.
+
+  Without GitHub connected, the card offers to connect it, or your agent can
+  send a scrubbed fix inside a bug report (`loam report bug --patch`, see
+  [docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md](docs/library/skills/loam-filing-a-bug-or-feature/SKILL.md)).
 
 ## What happens next
 
@@ -159,10 +157,7 @@ agent on a person's behalf):
 The automated check verifies both lines on pull requests (commits authored by
 the project owner, the maintainers' install engineer, or the repository bot on
 maintainer pull requests are exempt; commits landing on a Loam install's own
-local `main` branch need neither trailer). If you sent a pull request from
-Loam 0.2.54 before the contributor agreement was added, update Loam and offer
-the change again, or add the `Contributor-agreement:` trailer by hand with the
-command above.
+local `main` branch need neither trailer).
 
 Participation in this repository follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 

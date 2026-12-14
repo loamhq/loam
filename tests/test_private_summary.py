@@ -33,18 +33,22 @@ elif "fork" in args:
     assert args[args.index("fork")+1] == "codex-parent"
     assert sys.stdin.read() == "private prompt"
     Path(args[args.index("--output-last-message")+1]).write_text("Codex handoff")
-elif "run" in args and "--pure" in args:
+elif "run" in args and "--standalone" in args:
+    assert "--archived" in args and "--pure" not in args and "--dir" not in args
     assert os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG") == "1"
     assert "PWD" not in os.environ
     cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
-    assert cfg.get("permission") == "deny"
+    assert cfg.get("default_agent") == "loam-persona"
+    assert "loam-persona" in (cfg.get("agents") or {})
+    assert cfg.get("permissions") == [{"action": "*", "resource": "*", "effect": "deny"}]
+    assert {"action": "mcp.use", "resource": "*", "effect": "deny"} in (cfg.get("policies") or [])
     if "--fork" in args:
         assert args[args.index("--session")+1] == "ses_oc_parent"
-        assert Path(args[args.index("--dir")+1]) == Path(os.environ["SUMMARY_EXPECT_WORKSPACE"])
+        assert Path(os.getcwd()) == Path(os.environ["SUMMARY_EXPECT_WORKSPACE"])
         assert cfg.get("instructions") == [os.environ["SUMMARY_EXPECT_INSTR"]]
     else:
         assert "--session" not in args
-        assert Path(args[args.index("--dir")+1]) != Path(os.environ["SUMMARY_EXPECT_WORKSPACE"])
+        assert Path(os.getcwd()) != Path(os.environ["SUMMARY_EXPECT_WORKSPACE"])
     assert args[-1] == "private prompt"
     print(json.dumps({"type":"step_start","part":{"type":"step-start"}}))
     print(json.dumps({"type":"text","part":{"type":"text","text":"OpenCode handoff"}}))

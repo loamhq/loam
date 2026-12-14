@@ -173,7 +173,7 @@ def main() -> int:
           repr(alpha_agy_env))
 
     oc_doc = json.loads((ada_ws / ".opencode" / "opencode.json").read_text(encoding="utf-8"))
-    alpha_oc_env = oc_doc["mcp"]["alpha"]["environment"]
+    alpha_oc_env = oc_doc["mcp"]["servers"]["alpha"]["environment"]
     check("OpenCode config exposes LOAM_PLUGIN_CARDS_URL and never freezes LOAM_THREAD_ID/LOAM_WAKE",
           alpha_oc_env.get("LOAM_PLUGIN_CARDS_URL") == pservers.cards_url("alpha")
           and "LOAM_THREAD_ID" not in alpha_oc_env
@@ -248,7 +248,7 @@ def main() -> int:
         # Patch Codex JSON-RPC handshake and OpenCode HTTP/SSE handshake on classes
         orig_codex_req = psess.CodexSession.request
         orig_codex_not = psess.CodexSession.notify
-        orig_oc_http = psess.OpenCodeSession._http
+        orig_oc_http_sync = psess.OpenCodeSession._http_sync
         orig_oc_sse = psess.OpenCodeSession._sse_reader_thread
 
         async def fake_codex_req(self, method, params=None):
@@ -261,19 +261,23 @@ def main() -> int:
         async def fake_codex_not(self, method, params=None):
             return None
 
-        async def fake_oc_http(self, method, path, body=None, timeout=10.0):
-            if path == "/global/health":
-                return 200, {"healthy": True}
-            if path == "/session" and method == "POST":
-                return 200, {"id": f"oc-sess-{self.id[:6]}"}
-            return 200, {}
+        def fake_oc_http_sync(self, method, path, body=None, timeout=10.0):
+            if path == "/api/info":
+                return 200, {"data": {"version": "2.5.1"}}
+            if path == "/api/agent":
+                return 200, {"data": [{"id": psess.opencode.PERSONA_AGENT}]}
+            if path == "/api/mcp":
+                return 200, {"data": []}
+            if path == "/api/session" and method == "POST":
+                return 200, {"data": {"id": f"oc-sess-{self.id[:6]}"}}
+            return 200, {"data": {}}
 
         def fake_oc_sse(self, loop, queue, stop_ev, ready_ev):
             loop.call_soon_threadsafe(ready_ev.set)
 
         psess.CodexSession.request = fake_codex_req
         psess.CodexSession.notify = fake_codex_not
-        psess.OpenCodeSession._http = fake_oc_http
+        psess.OpenCodeSession._http_sync = fake_oc_http_sync
         psess.OpenCodeSession._sse_reader_thread = fake_oc_sse
 
         try:
@@ -334,7 +338,7 @@ def main() -> int:
             psess.opencode.write_instructions = orig_oc_instr
             psess.CodexSession.request = orig_codex_req
             psess.CodexSession.notify = orig_codex_not
-            psess.OpenCodeSession._http = orig_oc_http
+            psess.OpenCodeSession._http_sync = orig_oc_http_sync
             psess.OpenCodeSession._sse_reader_thread = orig_oc_sse
 
     asyncio.run(test_provider_env_and_switching())

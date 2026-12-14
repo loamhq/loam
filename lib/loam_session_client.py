@@ -16,6 +16,7 @@ class RemoteSession:
         self.pump = None
         self.events = []
         self.closed = False
+        self._last_context = None
         self.apply(view)
         self.seq = self.record["record_seq"]
 
@@ -37,6 +38,7 @@ class RemoteSession:
 
     def update_record(self, record):
         self.record = record
+        self._last_context = None
         if "status" in record:
             self._status = record["status"]
         for key in ("agent", "model", "provider", "effort", "state", "turns", "thread_id",
@@ -172,6 +174,10 @@ class RemoteSession:
         if live:
             if event["type"] == "broker.session":
                 self.update_record(event)
+            elif event["type"] == "result" and event.get("parent_tool_use_id") is None:
+                ctx = event.get("context")
+                if isinstance(ctx, dict) and isinstance(ctx.get("used"), int):
+                    self._last_context = {"used": ctx["used"], "window": ctx.get("window")}
             elif event["type"] == "broker.background_tasks":
                 self.background_tasks = event["tasks"]
             elif event["type"] == "broker.permission_request":

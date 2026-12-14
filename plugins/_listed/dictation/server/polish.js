@@ -249,7 +249,9 @@ export async function polishTranscript(polisher, raw, style, terms) {
   try {
     text = unwrap(await polisher.polish(raw, chosen, terms))
   } catch (e) {
-    return { text: raw, style: chosen, ran: false, why: e instanceof PolishError ? e.why : WHY_UNREADABLE }
+    const out = { text: raw, style: chosen, ran: false, why: e instanceof PolishError ? e.why : WHY_UNREADABLE }
+    if (e?.healthMiss) out.healthMiss = true
+    return out
   }
   const why = guard(raw, text, chosen, terms)
   return why ? { text: raw, style: chosen, ran: false, why } : { text, style: chosen, ran: true }

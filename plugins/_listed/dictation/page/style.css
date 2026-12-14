@@ -177,5 +177,79 @@
 }
 .dictation-suggestion .iconbtn { flex: none; width: 34px; height: 38px; }
 .editor > .dictation-suggestion { margin-inline: 16px; }
+
+.dictation-slow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0 0 8px;
+  padding: 10px 10px 10px 13px;
+  border: 1px solid var(--paper-rule);
+  border-radius: 14px;
+  background: var(--paper-pane);
+  color: var(--paper-ink-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.pane .dictation-slow { background: var(--paper-page); }
+.editor > .dictation-slow {
+  margin: 0 auto 8px;
+  width: calc(100% - 32px);
+  max-width: 760px;
+}
+.dictation-slow-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.dictation-slow-copy {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  text-wrap: pretty;
+}
+.dictation-slow-copy strong {
+  color: var(--paper-ink);
+  font-weight: 600;
+}
+.dictation-slow-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  margin: -4px -4px 0 0;
+  background: transparent;
+  color: var(--paper-ink-3);
+}
+@media (hover: hover) {
+  .dictation-slow-close:hover {
+    background: var(--latte-hover);
+    color: var(--latte-foam-ink);
+  }
+}
+.dictation-slow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 16px;
+}
+.dictation-slow-action {
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 4px 0;
+  min-height: 28px;
+  cursor: pointer;
+  text-align: left;
+}
+.dictation-slow-note {
+  margin: -2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--paper-ink-3);
+}
 .dictation-terms > .pillbtn { align-self: flex-start; }
 .plugin-preferences:has(.dictation-browser-mode) ~ .plugin-keys { display: none; }
