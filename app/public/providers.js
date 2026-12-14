@@ -201,6 +201,7 @@ function antigravityGroups(provider) {
           name: parsed.baseName || parsed.baseId,
           isVariant: true,
           variants: new Map(),
+          variantsRefused: new Map(),
           order: [],
           default: false,
         }
@@ -211,6 +212,7 @@ function antigravityGroups(provider) {
       }
       if (!group.variants.has(parsed.level)) {
         group.variants.set(parsed.level, entry.id)
+        group.variantsRefused.set(parsed.level, entry.refused ?? null)
         group.order.push(parsed.level)
       }
       if (entry.default) group.default = true
@@ -225,6 +227,9 @@ function antigravityGroups(provider) {
   for (const group of groups) {
     if (!group.isVariant) continue
     group.efforts = [...group.variants.keys()].sort((a, b) => levelRank(a) - levelRank(b))
+    if (group.efforts.length && group.efforts.every((lvl) => Boolean(group.variantsRefused.get(lvl)))) {
+      group.refused = group.variantsRefused.get(group.efforts[0])
+    }
     group.defaultLevel = group.variants.has('high')
       ? 'high'
       : group.variants.has('medium')
@@ -301,6 +306,7 @@ export function modelChoicesOf(provider) {
     if (group.source) item.source = group.source
     if (group.backend) item.backend = group.backend
     if (group.default) item.default = true
+    if (group.refused) item.refused = group.refused
     if (group.isVariant) {
       item.isVariant = true
       item.efforts = group.efforts
@@ -360,7 +366,12 @@ export function effortsOf(provider, model = null) {
   if (provider.id === 'antigravity' && typeof model === 'string' && model !== '') {
     const catalog = antigravityGroups(provider)
     const group = catalog?.byConcrete.get(model) ?? catalog?.byBase.get(model)
-    if (group?.isVariant) return choicesOf(group.efforts)
+    if (group?.isVariant) {
+      return group.efforts.map((lvl) => {
+        const refused = group.variantsRefused?.get(lvl)
+        return refused ? { id: lvl, name: lvl, refused } : { id: lvl, name: lvl }
+      })
+    }
     if (group && !group.isVariant) return []
     if (!group) {
       const parsed = parseModelEffort(model)

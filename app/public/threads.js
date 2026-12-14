@@ -2483,9 +2483,15 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       const work = workSourceOf(catalog)
       options = [
         { id: '', name: agentDefaultName({ ...member, model: null, engine_override: null }), clearsSource: true },
-        ...work.models.map((m) => ({ ...m, reason: m.refused ? `Refused by ${WORK_SOURCE_NAME} (403) · try again in a few minutes` : m.via, disabled: !o.thread.work || Boolean(m.refused) })),
+        ...work.models.map((m) => ({
+          ...m,
+          reason: !o.thread.work
+            ? 'Work threads only · mark this thread as work in its details'
+            : m.refused ? `Refused by ${WORK_SOURCE_NAME} (403) · try again in a few minutes` : m.via,
+          disabled: !o.thread.work || Boolean(m.refused),
+        })),
       ]
-      if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: member.model, reason: 'Saved model · not listed now', disabled: true })
+      if (member.model && !options.some((m) => m.id === member.model)) options.push({ id: member.model, name: modelName(member), reason: !o.thread.work ? 'Work threads only · not listed now' : 'Saved model · not listed now', disabled: true })
     } else if (field === 'model') {
       const listed = modelChoicesOf(prov)
       const multiSource = new Set(listed.map((m) => m.source).filter(Boolean)).size > 1
@@ -2493,10 +2499,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       // under their name, as OpenCode's backends do.
       options = [
         { id: '', name: 'Agent’s default' },
-        ...listed.map((m) => ({
-          ...m,
-          reason: m.source && (multiSource || prov?.id === 'opencode' || prov?.id === 'claude-code') ? m.source : undefined,
-        })),
+        ...listed.map((m) => {
+          const src = m.source && (multiSource || prov?.id === 'opencode' || prov?.id === 'claude-code') ? m.source : null
+          return {
+            ...m,
+            reason: m.refused || src || undefined,
+            disabled: Boolean(m.refused),
+          }
+        }),
       ]
       const savedBase = baseModelId(prov, member.model)
       if (savedBase && !options.some((m) => m.id === savedBase)) options.push({ id: savedBase, name: modelName(member), reason: 'Saved model' })
@@ -2504,18 +2514,26 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       const listed = memberEfforts(member)
       options = [
         { id: '', name: defaultEffortLabel(member) },
-        ...listed,
+        ...listed.map((e) => ({
+          ...e,
+          reason: e.refused || undefined,
+          disabled: Boolean(e.refused),
+        })),
       ]
       if (member.effort && !options.some((e) => e.id === member.effort)) options.push({ id: member.effort, name: member.effort, reason: 'Saved level' })
     }
     const selected = field === 'engine' ? (onWorkSource(member) ? WORK_SOURCE : engineOverride(member)) : field === 'model' ? baseModelId(prov, member.model) : member[field]
     const close = () => { o.choice = null; o.configurationFocus = label; redraw() }
+    const optionTitle = (option) => {
+      const base = field === 'model' && !option.isVariant && !option.runtime ? modelTooltip(prov, option.id) : option.name
+      return option.disabled && option.reason && !base.includes(option.reason) ? `${base} · ${option.reason}` : base
+    }
     return menuSurface(h('div', { class: 'tt-configuration-options', id: elementId(`tt-${field}-${member.persona}-options`), role: 'listbox' }, ...options.map((option) => settingsRow({ title: option.name, sub: option.reason,
         lead: field === 'engine' ? providerMark(option.id, 18, option.workSource ? 'H' : null) : null,
         right: (option.id ?? '') === (selected ?? '') ? icon.check(16) : null,
         onclick: async () => {
+          if (option.disabled) return
           o.choice = null
-          if (option.disabled) { if (st.open === o) { o.configurationFocus = label; redraw() } return }
           if (field === 'engine' && option.workSource) {
             // A source, not a runtime: its model menu opens, and nothing is
             // saved until one of its models is chosen.
@@ -2570,8 +2588,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           }
           if (st.open === o) { o.configurationFocus = label; redraw() }
         }, props: { class: `setrow${(option.id ?? '') === (selected ?? '') ? ' on' : ''}`, role: 'option',
-          'aria-selected': String((option.id ?? '') === (selected ?? '')), 'aria-disabled': String(Boolean(option.disabled)), tabindex: '-1', 'data-value': option.id ?? '', disabled: option.disabled,
-          title: field === 'model' && !option.isVariant && !option.runtime ? modelTooltip(prov, option.id) : option.name } }))),
+          'aria-selected': String((option.id ?? '') === (selected ?? '')), 'aria-disabled': String(Boolean(option.disabled)), 'aria-description': option.disabled && option.reason ? option.reason : null, tabindex: '-1', 'data-value': option.id ?? '', disabled: option.disabled,
+          title: optionTitle(option) } }))),
       { title: label, close, heading: false, anchored: true, initialFocus: 'selected', width: 320,
         anchor: `[id=${JSON.stringify(elementId(`tt-${field}-${member.persona}`))}]` })
   }

@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createThreads } from '../public/threads.js'
-import { modelChoicesOf, workModelsOf, workSourceOf, isWorkPick, WORK_SOURCE } from '../public/providers.js'
+import { modelChoicesOf, effortsOf, workModelsOf, workSourceOf, isWorkPick, WORK_SOURCE } from '../public/providers.js'
 import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
 
@@ -166,4 +166,61 @@ test('Work or personal: an empty thread is marked at once; one with messages ask
   said.click(chip(said, 'Personal')); await said.threads.st.open.patchTail
   assert.deepEqual(said.calls.at(-1).body, { scope: 'personal' })
   said.threads.pause()
+})
+
+test('composer model picker: personal thread disables Houshcode models with policy reason, and regular refused models stay disabled with reason', async () => {
+  const providers = structuredClone(PROVIDERS)
+  providers[0].models.push({ id: 'sonnet', name: 'Sonnet', refused: 'Refused by upstream (403)' })
+  providers.push({ id: 'antigravity', name: 'Gemini', connected: true, models: [
+    { id: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)', refused: 'Refused (403)' },
+    { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', refused: 'Refused (403)' },
+    { id: 'gemini-4-lite-low', name: 'Gemini 4 Lite (Low)', refused: 'Refused (403)' },
+    { id: 'gemini-4-lite-high', name: 'Gemini 4 Lite (High)' },
+  ] })
+  assert.equal(modelChoicesOf(providers[3]).find((m) => m.id === 'gemini-4-neon')?.refused, 'Refused (403)')
+  assert.equal(modelChoicesOf(providers[3]).find((m) => m.id === 'gemini-4-lite')?.refused, undefined)
+  assert.equal(effortsOf(providers[3], 'gemini-4-lite').find((e) => e.id === 'low')?.refused, 'Refused (403)')
+
+  installDom(); globalThis.innerWidth = 390
+  const record = { id: 'one', title: 'Personal chat', default: 'sprout', scope: 'personal', scope_by: 'owner', work: false,
+    members: [{ persona: 'sprout', engine: 'opencode', engine_override: 'opencode', model: 'hooshcode/glm-5.3', work_model: null }] }
+  const calls = []
+  const compose = { field: () => document.createElement('div'), render: ({ modelControl }) => modelControl, dragProps: () => ({}) }
+  const threads = createThreads({ redraw() {}, agents: () => [{ id: 'sprout', name: 'Sprout' }], providers: () => providers,
+    compose, nav: () => null, api: async (m, r, body) => { calls.push(body); return structuredClone(record) } })
+  threads.st.manage = false
+  threads.st.open = { thread: structuredClone(record), messages: [], typing: new Set(), permissions: new Map(), configuration: { returnLabel: 'Providers & models' } }
+  const view = () => threads.view(false)
+  const control = (label) => all(view(), 'modelbtn').find((n) => n.getAttribute('aria-label') === label)
+  const rows = () => all(find(view(), 'tt-configuration-options'), 'setrow')
+  const row = (value) => rows().find((n) => n.getAttribute('data-value') === value)
+
+  control('Provider for Sprout').fire('click')
+  const workProvider = row(WORK_SOURCE)
+  assert.equal(workProvider.hasAttribute('disabled'), true)
+  assert.equal(workProvider.getAttribute('aria-disabled'), 'true')
+  assert.match(text(workProvider), /Work threads only/)
+  workProvider.fire('click')
+  assert.ok(find(view(), 'tt-configuration-options'), 'clicking disabled option keeps menu open')
+
+  control('Model for Sprout').fire('click')
+  const glm = row('hooshcode/glm-5.3')
+  assert.equal(glm.hasAttribute('disabled'), true)
+  assert.equal(glm.getAttribute('aria-disabled'), 'true')
+  assert.match(text(glm), /Work threads only/)
+  assert.match(glm.getAttribute('aria-description') || '', /Work threads only/)
+  glm.fire('click')
+  assert.deepEqual(calls, [], 'disabled model in personal thread saves nothing')
+
+  // Regular provider model with refused is also disabled in the composer picker.
+  threads.st.open.thread.members[0] = { persona: 'sprout', engine: 'claude-code', engine_override: null, model: null, work_model: null }
+  threads.st.open.choice = null
+  control('Model for Sprout').fire('click')
+  const sonnet = row('sonnet')
+  assert.equal(sonnet.hasAttribute('disabled'), true)
+  assert.equal(sonnet.getAttribute('aria-disabled'), 'true')
+  assert.match(text(sonnet), /Refused by upstream \(403\)/)
+  sonnet.fire('click')
+  assert.deepEqual(calls, [], 'refused regular model saves nothing')
+  threads.pause()
 })
