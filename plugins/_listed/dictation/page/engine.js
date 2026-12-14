@@ -11,7 +11,7 @@ const PROCESSING_COPY = Object.freeze({
 })
 // Mounted once. Cross-module state and operations are explicit host services.
 export function mount(host, { segmentedControl }) {
-const { screenKeeper, feel, playTone, recordMaxMs, recorderType, RECORD_BITS_PER_SECOND, recordPhase, pushLevel, levelOf, dictationVocabulary, vaultTerms, cleanTerm, mergeAt, LEVEL_BARS, clock, RECORD_MINUTES_MIN, RECORD_MINUTES_MAX, readField, caretPoint, setMarkdown, fetch, h, icon, longAgo } = host
+const { screenKeeper, feel, playTone, recordMaxMs, recorderType, RECORD_BITS_PER_SECOND, recordPhase, pushLevel, levelOf, takeWasFlat, dictationVocabulary, vaultTerms, cleanTerm, mergeAt, LEVEL_BARS, clock, RECORD_MINUTES_MIN, RECORD_MINUTES_MAX, readField, caretPoint, setMarkdown, fetch, h, icon, longAgo } = host
 
 function processingStyle(take) {
   return dictationStyle(take?.style ?? host.state.dictation?.style)
@@ -55,7 +55,13 @@ function processingStyle(take) {
 // The browser's own speech input, where there is one. It is wired rather than
 // drawn: a mic that opens nothing would be a button that lies. A browser
 // without it gets no mic at all, which is the honest empty state.
-const Recogniser = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition ?? null
+function recogniserCtor() {
+  return globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition ?? null
+}
+
+function canLive() {
+  return Boolean(recogniserCtor())
+}
 
 let recogniser = null
 
@@ -112,6 +118,7 @@ function caretOf(field) {
 }
 
 function startLive(target) {
+  const Recogniser = recogniserCtor()
   if (!Recogniser || host.state.rec) return
   const field = takeField(target)
   const here = new Recogniser()
@@ -215,10 +222,11 @@ function canRecord() {
 }
 
 function dictationMode() {
-  if (host.provider?.() === 'browser') return Recogniser ? 'browser' : null
-  if (host.state.dictation.mode === 'browser' && Recogniser) return 'browser'
+  const hasLive = canLive()
+  if (host.provider?.() === 'browser') return hasLive ? 'browser' : null
+  if (host.state.dictation.mode === 'browser' && hasLive) return 'browser'
   if (canRecord()) return 'record'
-  if (Recogniser) return 'browser'
+  if (hasLive) return 'browser'
   return null
 }
 
@@ -262,7 +270,7 @@ async function startRecording(target) {
   // The cap is read at the press and kept with the take, so a change in
   // Settings while it records is the next take's and not this one's.
   const maxMs = recordMaxMs(host.state.dictation.maxMinutes)
-  const take = { mode: 'record', provider: host.provider?.(), phase: 'recording', target, caret, started: Date.now(), elapsed: 0, maxMs, levels: [], audio: null, retried: false, capture: {} }
+  const take = { mode: 'record', provider: host.provider?.(), phase: 'recording', target, caret, started: Date.now(), elapsed: 0, maxMs, levels: [], meter: { samples: 0, peak: 0 }, audio: null, retried: false, capture: {} }
   host.state.rec = take
   host.captureStarted()
   audioSessionType('play-and-record')
@@ -306,6 +314,7 @@ async function startRecording(target) {
     const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext
     if (Context) {
       here.context = new Context()
+      here.context.resume?.()?.catch?.(() => {})
       here.source = here.context.createMediaStreamSource(stream)
       here.analyser = here.context.createAnalyser()
       here.analyser.fftSize = 512
@@ -360,11 +369,13 @@ function tickRecording(here) {
   const elapsed = Date.now() - here.started
   const phase = recordPhase(elapsed, host.state.rec.maxMs)
   let level = 0
-  if (here.analyser) {
+  let meter = host.state.rec.meter
+  if (here.analyser && here.context?.state !== 'suspended') {
     here.analyser.getByteTimeDomainData(here.bytes)
     level = levelOf(here.bytes)
+    meter = { samples: (meter?.samples ?? 0) + 1, peak: Math.max(meter?.peak ?? 0, level) }
   }
-  host.state.rec = { ...host.state.rec, elapsed, levels: pushLevel(host.state.rec.levels, level) }
+  host.state.rec = { ...host.state.rec, elapsed, levels: pushLevel(host.state.rec.levels, level), meter }
   if (phase === 'closing' && !here.warned) {
     here.warned = true
     sense('closing', here)
@@ -450,8 +461,7 @@ async function transcribeTake() {
   let words = null
   let failed = null
   let needsKey = false
-  let fallback = null
-  let polish = null
+  let slowKey = null
   try {
     const form = new FormData()
     form.append('audio', take.audio, 'take')
@@ -462,8 +472,7 @@ async function transcribeTake() {
     const body = await res.json().catch(() => null)
     if (res.ok) {
       words = String(body?.text ?? '').trim()
-      fallback = body?.fallback ?? null
-      polish = body?.polish ?? null
+      slowKey = body?.slowKey ?? null
     }
     // The server's own answer for a take with nothing said in it.
     else if (res.status === 422) words = ''
@@ -487,14 +496,15 @@ async function transcribeTake() {
     }
     restoreField(take)
   } else if (words === '') {
-    say(TAKE_EMPTY, { act: 'again', label: 'Try again', target: take.target })
+    const empty = typeof takeWasFlat === 'function' && takeWasFlat(take.meter) ? TAKE_SILENT : TAKE_EMPTY
+    say(empty, { act: 'again', label: 'Try again', target: take.target })
     restoreField(take)
   } else {
     land(take, words)
-    // When the server fell back to verbatim transcription (or skipped the
-    // OpenAI cleanup pass), the words still land and a quiet line notes it.
-    if (fallback || (polish && polish.ran === false)) {
-      host.state.takeNotice = { text: 'Used a simpler transcription.', detail: fallback?.why ?? polish?.why ?? null, offer: null, quiet: true }
+    // One-off misses stay quiet; when the server reports a repeated slow-key
+    // pattern on Clean or Rewrite, surface one dismissible message above the draft.
+    if (style === 'clean' || style === 'rewrite') {
+      host.slowKeyReported?.(slowKey, take.target)
     }
   }
 }
@@ -502,6 +512,8 @@ async function transcribeTake() {
 const TAKE_FAILED = 'Couldn’t transcribe that take'
 
 const TAKE_EMPTY = 'Heard no words'
+
+const TAKE_SILENT = 'Your microphone picked up no sound'
 
 const NO_TERMS_NOTE = 'No terms note yet'
 
@@ -712,7 +724,7 @@ function pressMic(target = 'draft') {
   if (host.state.rec) return
   hush()
   if (host.provider && !host.provider()) return say('Checking the speech provider. Try the microphone again in a moment.')
-  if (host.provider?.() === 'browser' && !Recogniser) return say('Browser speech recognition is unavailable here. Add a free Gemini key to record.', { act: 'guide', label: 'Add free key' })
+  if (host.provider?.() === 'browser' && !canLive()) return say('Browser speech recognition is unavailable here. Add a free Gemini key to record.', { act: 'guide', label: 'Add free key' })
   if (dictationMode() === 'record') {
     // The note is asked for now, while the person speaks, and waited on only
     // when the take is ready to go. Live has no terms to give: the browser's
@@ -1083,7 +1095,8 @@ function settingsDictation({ back = true } = {}) {
   const d = host.state.dictation
   const mode = dictationMode()
   const browserOnly = host.provider?.() === 'browser'
-  const can = { record: !browserOnly && canRecord(), browser: Boolean(Recogniser) }
+  const hasLive = canLive()
+  const can = { record: !browserOnly && canRecord(), browser: hasLive }
   const chosen = MODES.find((m) => m.id === (mode ?? d.mode))
   const minutes = d.maxMinutes
   const mics = host.state.mics
@@ -1106,7 +1119,7 @@ function settingsDictation({ back = true } = {}) {
       { class: `card${mode === 'browser' ? ' dictation-browser-mode' : ''}`, key: 'dictation-mode' },
       h('div', { class: 'kicker', text: 'Mode' }),
       segmentedControl({ label: 'Dictation mode', options: MODES.map(m => ({ ...m, disabled: !can[m.id] })), value: browserOnly ? 'browser' : d.mode, choose: id => setDictation({ mode: id }) }),
-      h('div', { class: 'note', text: browserOnly && !Recogniser ? 'Add a free Gemini key to use Record first on this device.' : chosen.note }),
+      h('div', { class: 'note', text: browserOnly && !hasLive ? 'Add a free Gemini key to use Record first on this device.' : chosen.note }),
       // The choice stands, and says when this browser cannot honour it.
       !browserOnly && mode !== null && mode !== d.mode
         ? h('div', { class: 'note warn', text: `This browser cannot do that, so the mic uses ${mode === 'record' ? 'Record first' : 'As you speak'}.` })
@@ -1180,7 +1193,8 @@ function settingsDictation({ back = true } = {}) {
 }
 return Object.defineProperties({}, {
     dispose: { value: () => globalThis.navigator?.mediaDevices?.removeEventListener?.('devicechange', devicesChanged) },
-    Recogniser: { enumerable: true, get: () => Recogniser },
+    Recogniser: { enumerable: true, get: () => recogniserCtor() },
+    canLive: { enumerable: true, get: () => canLive },
     recogniser: { enumerable: true, get: () => recogniser, set: value => { recogniser = value } },
     liveHeard: { enumerable: true, get: () => liveHeard },
     liveWords: { enumerable: true, get: () => liveWords },

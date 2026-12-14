@@ -121,17 +121,23 @@ check("no Houshcode model beats an official one as default",
       oc.choose_default_model(st["models"]), None)
 
 overlay = oc._runtime_config_overlay()
-check("overlay enables both custom providers", sorted(overlay["enabled_providers"]), ["hooshcode", "hooshcode-gpt"])
-prov = overlay["provider"]
-check("GLM uses the Anthropic wire at /v1", (prov["hooshcode"]["npm"], prov["hooshcode"]["options"]["baseURL"].endswith("/v1")),
-      ("@ai-sdk/anthropic", True))
+check("overlay enables both custom providers",
+      sorted(r["resource"] for r in overlay["policies"]
+             if r["action"] == "provider.use" and r["effect"] == "allow"),
+      ["hooshcode", "hooshcode-gpt"])
+prov = overlay["providers"]
+check("GLM uses the Anthropic wire at /v1",
+      (prov["hooshcode"]["package"], prov["hooshcode"]["settings"]["baseURL"].endswith("/v1")),
+      ("@opencode/ai/providers/anthropic-compatible", True))
 check("GPT uses the Responses wire with the actor header",
-      (prov["hooshcode-gpt"]["npm"], prov["hooshcode-gpt"]["options"]["baseURL"].endswith("/backend-api/codex"),
-       prov["hooshcode-gpt"]["options"]["headers"]),
-      ("@ai-sdk/openai", True, {"x-openai-actor-authorization": "enabled"}))
+      (prov["hooshcode-gpt"]["package"], prov["hooshcode-gpt"]["settings"]["baseURL"].endswith("/backend-api/codex"),
+       prov["hooshcode-gpt"]["headers"]),
+      ("@opencode/ai/providers/openai-compatible/responses", True,
+       {"x-openai-actor-authorization": "enabled"}))
 gpt = prov["hooshcode-gpt"]["models"]["gpt-6.2-sol"]
-check("GPT chat models are configured to keep images on the Responses wire",
-      (gpt["attachment"], gpt["modalities"]["input"]), (True, ["text", "image"]))
+check("GPT chat models keep images and reasoning levels on the Responses wire",
+      (gpt["capabilities"]["input"], gpt["capabilities"]["reasoning"]["effort"]),
+      (["text", "image"], ["low", "high"]))
 check("the overlay never holds a token", OPEN in json.dumps(overlay) or CODEX in json.dumps(overlay), False)
 e = oc.env(base={})
 check("tokens reach the child only as environment",

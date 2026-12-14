@@ -466,6 +466,155 @@ async def main():
           (True, True, True, True))
     await hk.close()
 
+    # -- RemoteSession result context before broker.session snapshot --------------
+    # On the split broker/host path, `result` carries `context` before the
+    # follow-up `broker.session` snapshot updates `turns`. Without reading
+    # `result["context"]`, an over-threshold turn schedules a 10-minute idle
+    # timer instead of an immediate handoff, and the next turn rotates onto a
+    # fresh session with no summary.
+    from loam_session_client import RemoteSession
+    engine.handoffs = hk = Summaries(engine)
+    rview = {
+        "incarnation": "inc-1",
+        "permissions": [],
+        "background": {"tasks": []},
+        "behind": False,
+        "busy": None,
+        "running_model": "claude-test",
+        "task_times": {},
+        "steers": True,
+        "last_activity": time.time(),
+        "pid": 1234,
+        "record": {
+            "session_id": "remote-rot-1",
+            "record_seq": 10,
+            "status": "idle",
+            "live": True,
+            "agent": "ada",
+            "model": "claude-test",
+            "provider": "claude-code",
+            "effort": None,
+            "state": "running",
+            "turns": [{"context": {"used": 147_282, "window": 1_000_000}}],
+            "thread_id": None,
+            "loam_thread_id": tid,
+            "cli_session_id": "remote-rot-1",
+            "last_event_at": None,
+            "title": "Test",
+        },
+    }
+    remote = RemoteSession(None, rview)
+    check("RemoteSession reads prior turn context before live result",
+          engine_mod.session_context(remote), {"used": 147_282, "window": 1_000_000})
+    # A replayed (live=False) older result must not clobber the view's turns.
+    remote.event({"type": "result", "parent_tool_use_id": None, "seq": 9,
+                  "context": {"used": 99_000, "window": 1_000_000}}, live=False)
+    check("replayed result does not override view turns context",
+          engine_mod.session_context(remote), {"used": 147_282, "window": 1_000_000})
+    # A live top-level result updates context immediately, before broker.session.
+    remote.event({"type": "result", "parent_tool_use_id": None, "seq": 11,
+                  "context": {"used": 154_834, "window": 1_000_000}}, live=True)
+    check("live result context is visible before broker.session arrives",
+          engine_mod.session_context(remote), {"used": 154_834, "window": 1_000_000})
+    due_rot = engine.summary_due(engine_mod.Turn(tid, "ada", 0, "rot-check"), remote)
+    check("over-threshold RemoteSession result schedules immediate handoff",
+          due_rot <= time.time(), True)
+    # Once the authoritative broker.session arrives, turns takes over cleanly.
+    remote.event({
+        **rview["record"],
+        "type": "broker.session",
+        "turns": [{"context": {"used": 147_282, "window": 1_000_000}},
+                  {"context": {"used": 60_000, "window": 1_000_000}}],
+    }, live=True)
+    check("broker.session snapshot supersedes temporary live result context",
+          engine_mod.session_context(remote), {"used": 60_000, "window": 1_000_000})
+    await hk.close()
+
+    # -- end-to-end: empty or missing engines across all four providers -----------
+    # A thread whose frontmatter has `engines: {}` or omits `engines` resolves
+    # each member's default provider, stores it in sessions.json, triggers a
+    # private handoff, and on an over-threshold turn hands that summary to the
+    # rotated fresh session.
+    engine.handoffs = hk = Summaries(engine)
+    saved_handoffs = []
+
+    async def ok_private_summary(sid, prompt):
+        saved_handoffs.append((sid, prompt))
+        return f"Handoff from {sid}"
+
+    fake.private_summary = ok_private_summary
+    providers = ("claude-code", "codex", "antigravity", "opencode")
+    for idx, prov in enumerate(providers):
+        _, created = await call(server, "POST", "/v1/threads", {
+            "title": f"Default engine {prov}",
+            "members": ["ada", "iris"],
+            "default": "ada",
+        })
+        pt = created["id"]
+        if idx % 2 == 1:
+            # Strip the `engines:` line entirely from frontmatter to test missing key.
+            rp = threads.record_path(pt)
+            raw = rp.read_text("utf-8")
+            rp.write_text("\n".join(l for l in raw.splitlines()
+                                    if not l.startswith("engines:")) + "\n", "utf-8")
+            threads.clear_cache()
+        meta_p, _, _ = threads.read(pt)
+        check(f"{prov}: thread has empty engines map", meta_p["engines"], {})
+        default_choice = {"provider": prov, "model": None, "effort": None}
+        with patch.object(threads, "persona_defaults", return_value=default_choice):
+            await call(server, "POST", f"/v1/threads/{pt}/messages",
+                       {"text": "@ada @iris hello default engine"})
+            await settle(server, pt)
+        for member in ("ada", "iris"):
+            srow = threads.session_for(pt, member)
+            check(f"{prov}/{member}: resolved engine and summary_due saved",
+                  (srow.get("engine"), "summary_due" in srow), (prov, True))
+            hk.expedite((pt, member))
+        await asyncio.sleep(.05)
+        hstate = threads.load_state("handoffs.json").get(pt, {})
+        check(f"{prov}: private handoff saved for every member",
+              sorted(hstate.keys()), ["ada", "iris"])
+
+    # End-to-end rotation race: a turn whose `result` carries over-threshold
+    # `context` (before `turns` is updated) must persist that context and run
+    # its private summary before the next turn rotates to a fresh session.
+    _, rot_t = await call(server, "POST", "/v1/threads", {"persona": "iris"})
+    rtid = rot_t["id"]
+    with patch.object(threads, "persona_defaults",
+                      return_value={"provider": "claude-code", "model": None, "effort": None}):
+        await call(server, "POST", f"/v1/threads/{rtid}/messages", {"text": "turn 1"})
+        await settle(server, rtid)
+        rsess = fake.sessions[threads.session_for(rtid, "iris")["session_id"]]
+        rsess.turns = [{"context": {"used": 147_282, "window": 1_000_000}}]
+        rsess.last_activity = time.time()
+        # Deliver result carrying over-threshold context without updating `turns` first
+        # (matching the split broker/host frame order where `result` precedes `broker.session`).
+        rsess.script = [
+            text("turn 2 answer"),
+            {**result(1), "context": {"used": 154_834, "window": 1_000_000}},
+        ]
+        await call(server, "POST", f"/v1/threads/{rtid}/messages", {"text": "turn 2"})
+        await settle(server, rtid)
+        await asyncio.sleep(.05)
+        kept_after = threads.session_for(rtid, "iris")
+        check("result context persisted in sessions.json before broker.session",
+              kept_after.get("context"), {"used": 154_834, "window": 1_000_000})
+        h_rot = threads.load_state("handoffs.json").get(rtid, {}).get("iris", {})
+        check("over-threshold turn ran immediate handoff before rotation",
+              h_rot.get("text"), f"Handoff from {rsess.id}")
+        # Now the host's broker.session catches up in the live registry; the
+        # next turn rotates and must receive that saved handoff in <your-summary>.
+        rsess.turns.append({"context": {"used": 154_834, "window": 1_000_000}})
+        await call(server, "POST", f"/v1/threads/{rtid}/messages", {"text": "turn 3"})
+        await settle(server, rtid)
+        fresh_rot = fake.sessions[threads.session_for(rtid, "iris")["session_id"]]
+        check("rotated fresh session opened with the saved handoff",
+              (fresh_rot.id != rsess.id,
+               f"Handoff from {rsess.id}" in fresh_rot.prompts[0],
+               "You have no summary of this thread yet." in fresh_rot.prompts[0]),
+              (True, True, False))
+    await hk.close()
+
     # -- the broker never writes into a persona workspace ------------------------
     after_tree = tree(labs)
     check("the broker wrote nothing into a persona workspace",

@@ -25,7 +25,6 @@ IMAGE_ERROR = "ImageDecodeError: Image could not be decoded"
 class FakeOpenCode(ps.OpenCodeSession):
     ACCEPT_TIMEOUT_S = .09
     QUIET_TIMEOUT_S = .12
-    ERROR_GRACE_S = .015
 
     def __init__(self, agent, model, scripts):
         super().__init__(agent, model=model)
@@ -40,12 +39,14 @@ class FakeOpenCode(ps.OpenCodeSession):
         self._sse_queue = asyncio.Queue()
         self.stdout_task = asyncio.create_task(self._pump_sse())
 
-    def frame(self, kind, **properties):
+    def frame(self, kind, **data):
         self._sse_queue.put_nowait(
-            {"type": kind, "properties": {"sessionID": self.thread_id, **properties}})
+            {"type": kind, "data": {"sessionID": self.thread_id, **data}})
 
     async def _request(self, method, path, body=None, timeout=None):
-        assert (method, path) == ("POST", f"/session/{self.thread_id}/prompt_async")
+        if (method, path) == ("POST", f"/api/session/{self.thread_id}/model"):
+            return
+        assert (method, path) == ("POST", f"/api/session/{self.thread_id}/prompt")
         self.prompts.append(body)
         outcome = self.scripts.pop(0)
         if outcome == "http error":
@@ -54,39 +55,34 @@ class FakeOpenCode(ps.OpenCodeSession):
             raise ps.BrokerError(502, RESET, {"transport": True})
         if outcome == "silent":
             self.frame("server.heartbeat", sessionID=None)
-            self.frame("session.status", sessionID="ses_other", status={"type": "busy"})
+            self.frame("session.execution.started", sessionID="ses_other")
             return
+        self.frame("session.execution.started")
         if outcome == "stalled":
-            self.frame("session.status", status={"type": "busy"})
             return
         if outcome == "quota":
-            self.frame("session.status", status={"type": "retry", "attempt": 1,
-                                               "message": "insufficient_quota HTTP 503"})
+            self.frame("session.retry.scheduled", attempt=1,
+                       error={"type": "provider.quota", "message": "insufficient_quota HTTP 503"})
             return
         if outcome == "image error":
-            self.frame("session.error", error={"name": "UnknownError", "data": {"message": IMAGE_ERROR}})
+            self.frame("session.execution.failed",
+                       error={"type": "unknown", "message": IMAGE_ERROR})
             return
         if outcome in ("network", "partial network"):
             if outcome == "partial network":
-                self.frame("message.updated", info={"id": "msg_partial", "role": "assistant",
-                                                   "sessionID": self.thread_id})
-                self.frame("message.part.updated", part={"id": "part_partial",
-                           "messageID": "msg_partial", "type": "text", "text": "Partial draft.",
-                           "time": {"start": 1, "end": 2}})
+                self.frame("session.text.ended", assistantMessageID="msg_partial",
+                           text="Partial draft.")
             for attempt in range(1, 6):
-                self.frame("session.status", status={"type": "retry", "attempt": attempt,
-                                                   "message": RESET})
-            self.frame("session.error", error={"name": "APIError", "data": {"message": RESET}})
+                self.frame("session.retry.scheduled", attempt=attempt,
+                           error={"type": "network.error", "message": RESET})
+            self.frame("session.execution.failed", error={"type": "network.error", "message": RESET})
         else:
-            self.frame("message.updated", info={"id": "msg_fixture", "role": "assistant",
-                                               "sessionID": self.thread_id})
-            self.frame("message.part.updated", part={"id": f"part_{len(self.prompts)}",
-                       "messageID": "msg_fixture", "type": "text", "text": "Fixture reply.",
-                       "time": {"start": 1, "end": 2}})
-        self.frame("session.status", status={"type": "idle"})
+            self.frame("session.text.ended", assistantMessageID="msg_fixture",
+                       text="Fixture reply.")
+            self.frame("session.execution.succeeded")
 
     async def _http(self, method, path, body=None, timeout=None):
-        assert (method, path) == ("POST", f"/session/{self.thread_id}/abort")
+        assert (method, path) == ("POST", f"/api/session/{self.thread_id}/interrupt")
         self.aborts += 1
         return 200, True
 
@@ -162,7 +158,7 @@ async def noop(*args):
 def worker(broker):
     eng = engine_mod.ThreadEngine(broker)
     eng.detect_scope = eng._memory_pins = noop
-    eng.summary_due = lambda *_: None
+    eng.summary_due = lambda *_, **__: None
     return eng
 
 
@@ -184,6 +180,7 @@ async def check_turn(label, scripts, *, provider="opencode", mark=None, detail=N
     publish = eng.publish
     eng.publish = lambda tid, event: (events.append(event), publish(tid, event))
     if queue:
+        await until(lambda: any(s.prompts for s in broker.sessions.values()))
         eng.post_person(thread, "Queued request.")
     try:
         if recover:
@@ -238,10 +235,10 @@ async def main():
                          mark="network_error", detail="Loam had already retried this turn")
     await check_turn("Claude Code connection error recovers", ["network", "success"],
                      provider="claude-code", attempts=2)
-    await check_turn("Accepted prompt_async emits an error without idle",
+    await check_turn("Accepted OpenCode prompt closes on an execution failure",
                      ["image error", "success"], mark="attachment_error",
                      detail=IMAGE_ERROR, queue=True, aborts=0, attempts=2)
-    await check_turn("Rejected prompt_async ends immediately", ["http error"],
+    await check_turn("Rejected OpenCode prompt ends immediately", ["http error"],
                      mark="provider_error", detail="rejected the submitted prompt", attempts=1)
     await check_turn("A lost prompt response is retried after its old process retires",
                      ["transport error", "success"], attempts=2, stops=1)

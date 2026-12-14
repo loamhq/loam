@@ -266,7 +266,8 @@ for raw in sys.stdin:
 
 
 def start_fake_opencode_script() -> Path:
-    """Fake `opencode serve` emitting a delayed trailing `session.idle` after Turn 1's `session.status: idle`."""
+    """Fake OpenCode 2.x `opencode serve` emitting a delayed trailing `session.idle`
+    after Turn 1's `session.execution.succeeded`."""
     return write_executable(
         TMP / "fake-opencode",
         f"""#!{sys.executable}
@@ -297,13 +298,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.startswith("/global/health"):
-            self._json(200, {{"healthy": True}})
+        route = self.path.split("?", 1)[0]
+        if route == "/api/info":
+            self._json(200, {{"data": {{"version": "2.5.1"}}}})
             return
-        if self.path.startswith("/session/"):
-            self._json(200, {{"id": "ses_oc_1"}})
+        if route == "/api/agent":
+            self._json(200, {{"data": [{{"id": "loam-persona"}}]}})
             return
-        if self.path.startswith("/event"):
+        if route == "/api/mcp":
+            self._json(200, {{"data": []}})
+            return
+        if route == "/api/session/active":
+            self._json(200, {{"data": {{}}}})
+            return
+        if route.startswith("/api/session/"):
+            self._json(200, {{"data": {{"id": "ses_oc_1"}}}})
+            return
+        if route == "/api/event":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -332,38 +343,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
         route = self.path.split("?", 1)[0]
         n = int(self.headers.get("Content-Length") or "0")
         body = json.loads(self.rfile.read(n) or b"{{}}")
-        if route == "/session":
-            self._json(200, {{"id": "ses_oc_1"}})
+        if route == "/api/session":
+            self._json(200, {{"data": {{"id": "ses_oc_1"}}}})
             return
-        if route.endswith("/prompt_async"):
+        if route.endswith("/prompt"):
+            if body.get("resume") is False:
+                self._json(200, {{"data": {{"id": "inb_steer"}}}})
+                return
             turn_count += 1
             num = turn_count
-            parts = body.get("parts") or []
-            prompt = " ".join(p.get("text", "") for p in parts if isinstance(p, dict))
-            self._json(204, {{}})
+            self._json(200, {{"data": {{"id": f"msg_{{num}}"}}}})
             def run():
                 sid = "ses_oc_1"
                 if num == 1:
-                    push({{"type": "session.status", "properties": {{"sessionID": sid, "status": {{"type": "busy"}}}}}})
-                    push({{"type": "message.updated", "properties": {{"info": {{"id": "m1", "sessionID": sid, "role": "assistant", "providerID": "opencode-go", "modelID": "glm-5"}}}}}})
-                    push({{"type": "message.part.updated", "properties": {{"part": {{"id": "p1", "sessionID": sid, "messageID": "m1", "type": "text", "text": "NO_REPLY", "time": {{"start": 1, "end": 2}}}}}}}})
-                    push({{"type": "message.part.updated", "properties": {{"part": {{"id": "s1", "sessionID": sid, "messageID": "m1", "type": "step-finish", "cost": 0, "tokens": {{"input": 10, "output": 2}}}}}}}})
-                    push({{"type": "session.status", "properties": {{"sessionID": sid, "status": {{"type": "idle"}}}}}})
-                    # Emit the trailing session.idle AFTER a tiny pause so it lands right as Turn 2 starts!
+                    push({{"type": "session.execution.started", "data": {{"sessionID": sid}}}})
+                    push({{"type": "session.step.started", "data": {{"sessionID": sid, "assistantMessageID": "m1", "model": {{"providerID": "opencode-go", "id": "glm-5"}}}}}})
+                    push({{"type": "session.text.ended", "data": {{"sessionID": sid, "assistantMessageID": "m1", "ordinal": 0, "text": "NO_REPLY"}}}})
+                    push({{"type": "session.step.ended", "data": {{"sessionID": sid, "assistantMessageID": "m1", "finish": "stop", "cost": 0, "tokens": {{"input": 10, "output": 2, "reasoning": 0, "cache": {{"read": 0, "write": 0}}}}}}}})
+                    push({{"type": "session.execution.succeeded", "data": {{"sessionID": sid}}}})
+                    # Emit a trailing session.idle AFTER a tiny pause so it lands right as Turn 2 starts!
                     time.sleep(0.05)
-                    push({{"type": "session.idle", "properties": {{"sessionID": sid}}}})
+                    push({{"type": "session.idle", "data": {{"sessionID": sid}}}})
                 else:
                     # Wait past Turn 1's trailing session.idle, then emit Turn 2's reply.
                     time.sleep(0.10)
-                    push({{"type": "session.status", "properties": {{"sessionID": sid, "status": {{"type": "busy"}}}}}})
-                    push({{"type": "message.updated", "properties": {{"info": {{"id": "m2", "sessionID": sid, "role": "assistant", "providerID": "opencode-go", "modelID": "glm-5"}}}}}})
-                    push({{"type": "message.part.updated", "properties": {{"part": {{"id": "p2", "sessionID": sid, "messageID": "m2", "type": "text", "text": "OpenCode turn 2 ok", "time": {{"start": 1, "end": 2}}}}}}}})
-                    push({{"type": "message.part.updated", "properties": {{"part": {{"id": "s2", "sessionID": sid, "messageID": "m2", "type": "step-finish", "cost": 0, "tokens": {{"input": 10, "output": 5}}}}}}}})
-                    push({{"type": "session.status", "properties": {{"sessionID": sid, "status": {{"type": "idle"}}}}}})
-                    push({{"type": "session.idle", "properties": {{"sessionID": sid}}}})
+                    push({{"type": "session.execution.started", "data": {{"sessionID": sid}}}})
+                    push({{"type": "session.step.started", "data": {{"sessionID": sid, "assistantMessageID": "m2", "model": {{"providerID": "opencode-go", "id": "glm-5"}}}}}})
+                    push({{"type": "session.text.ended", "data": {{"sessionID": sid, "assistantMessageID": "m2", "ordinal": 0, "text": "OpenCode turn 2 ok"}}}})
+                    push({{"type": "session.step.ended", "data": {{"sessionID": sid, "assistantMessageID": "m2", "finish": "stop", "cost": 0, "tokens": {{"input": 10, "output": 5, "reasoning": 0, "cache": {{"read": 0, "write": 0}}}}}}}})
+                    push({{"type": "session.execution.succeeded", "data": {{"sessionID": sid}}}})
+                    push({{"type": "session.idle", "data": {{"sessionID": sid}}}})
             threading.Thread(target=run, daemon=True).start()
             return
-        self._json(200, {{}})
+        self._json(200, {{"data": {{}}}})
+
+    def do_DELETE(self):
+        self.send_response(204)
+        self.end_headers()
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
 server.serve_forever()

@@ -134,11 +134,14 @@ the Loam release: Antigravity (Gemini) loads rendered `trigger: always_on` rule
 parts under `.agents/rules/loam-persona-*.md` (split below its 24 KB per-file
 rule cap and refreshed before every turn, including resumed conversations) and
 reads `.agents/skills/` with the shared skill shelves passed via `--add-dir`;
-OpenCode loads rendered instructions and MCP servers through
-`.opencode/opencode.json` and shared plus personal skills through
-`.agents/skills/`. Persona runs on OpenCode use a custom neutral persona agent
-prompt in `.opencode/opencode.json` (replacing OpenCode's built-in coding
-prompt), while engineer jobs keep OpenCode's coding prompt.
+OpenCode loads rendered instructions and directly callable MCP servers through
+`.opencode/opencode.json` (with built-in automations and built-in media/browser
+tools turned off) and shared plus personal skills through `.agents/skills/`.
+Persona runs on OpenCode use a custom neutral persona agent prompt in
+`.opencode/opencode.json` (replacing OpenCode's built-in coding prompt),
+support mid-turn steering when the owner sends a follow-up while a turn is
+running, and migrate existing sessions automatically on upgrade; engineer jobs
+keep OpenCode's coding prompt.
 
 **Threads.** The owner talks with agents in threads. Loam writes each
 thread's record into the vault as it happens (never edit one). A message
@@ -164,7 +167,8 @@ Hello starts pinned and can be unpinned.
 
 Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Gemini uses a smaller viewing copy for large videos while providers without video viewing (Claude, ChatGPT and OpenCode) receive the original file path.
 
-OpenCode receives a freshly encoded viewing copy of JPEG and PNG attachments.
+OpenCode 2 receives a freshly encoded viewing copy of JPEG and PNG attachments,
+including images sent as follow-ups during a turn.
 The original file stays attached. If an image cannot be included, Loam gives
 OpenCode the text and the file path and shows which image was left out.
 
@@ -217,7 +221,7 @@ place clears both over SSE (`card.updated`). See `loam-inline-cards`.
 
 **Dictation and Read aloud.** These Market plugins work without a key in browsers that support speech recognition or speech synthesis, respectively. With a server key, they select Google first and OpenAI second. A provider error stays with that provider. Each plugin’s settings show the active provider. The Gemini key guide walks through creating, checking and saving a shared key. Dictation can suggest it once after a take that used browser recognition. Record first and Style, spoken Briefs and generated table descriptions need a server key.
 
-From Dictation 1.3.0, Record first runs a single Gemini Flash pass on Google (falling back automatically to `gemini-3.5-transcribe` verbatim if Flash is slow, errs, or replies instead of transcribing) and shows **Style** (*As I said it*, *Clean* [default], *Rewrite*; migrating earlier *Off*/*Light*/*Full* Polish settings automatically), the recording limit, microphone selection and Names and terms. On OpenAI, *As I said it* returns `gpt-transcribe` directly while *Clean* and *Rewrite* add a guarded text pass. Create or open the terms note in Files from that card. Add one name or term per line. Record first reads it fresh for each take and sends the terms with the recording in the request body. As you speak uses browser recognition and keeps your Record first preferences for when you switch back.
+From Dictation 1.3.0, Record first runs a single Gemini Flash pass on Google (falling back automatically to `gemini-3.5-transcribe` verbatim if Flash is slow, errs, or replies instead of transcribing — and from 1.3.2, hedging after one miss and cooling down after repeated misses so slow keys do not wait take after take; from 1.3.3, one-off fallbacks land quietly while repeated slow or refused cleanup on Clean or Rewrite — Google or OpenAI — shows one dismissible slow-key message above the draft that stays closed across devices until the key changes, with choices to keep going as is, open the key in Settings, or switch to Live where supported) and shows **Style** (*As I said it*, *Clean* [default], *Rewrite*; migrating earlier *Off*/*Light*/*Full* Polish settings automatically), the recording limit, microphone selection and Names and terms. On OpenAI, *As I said it* returns `gpt-transcribe` directly while *Clean* and *Rewrite* add a guarded text pass with the same repeated-miss cooldown. Create or open the terms note in Files from that card. Add one name or term per line. Record first reads it fresh for each take and sends the terms with the recording in the request body. As you speak uses browser recognition and keeps your Record first preferences for when you switch back.
 
 The session host runs the provider and records its
 output as it arrives. The thread worker turns that output into the reply the
@@ -233,8 +237,9 @@ in order when the service returns.
 
 A temporary network failure (a reset or closed connection, a timeout, a DNS
 failure, a 502, 503 or 504) does not end a turn. The provider retries the
-request first: OpenCode about five times over roughly a minute, Claude Code
-under its own policy. If the provider gives up, Loam tries the same turn
+request first. Loam gives OpenCode's native retries up to 75 seconds after the
+first retry starts. Claude Code uses its own retry policy. If the provider
+gives up, Loam tries the same turn
 again in the same conversation after 5, 10, 20, 40 and 60 seconds, until five
 minutes have passed since the first failure, keeping any work already done.
 It then waits 30 more seconds and tries once more. While it waits, the thread
@@ -255,9 +260,9 @@ is never shown as spoken messages. A ChatGPT agent's helpers stay part of the op
 they appear as `Agent` steps with their sub-steps nested beneath them, and
 the reply waits until every helper has finished rather than landing early
 and waking empty follow-up turns. Background work that genuinely outlives a
-turn (such as Claude background tasks or long-running ChatGPT root calls)
-still shows in the thread header, and a quiet notification turn with no
-words posts nothing and shows nothing.
+turn (such as Claude background tasks, OpenCode background subagents, or
+long-running ChatGPT root calls) still shows in the thread header, and a quiet
+notification turn with no words posts nothing and shows nothing.
 
 OpenCode has one minute to accept a submitted turn and five minutes to make
 progress once it starts. A visible question or approval can wait for an
@@ -594,8 +599,8 @@ or stop it through the returned handle. Antigravity, Claude Code and OpenCode
 detach a still-running foreground command after about ten minutes through
 `engineer-bash` and keep its full output in job scratch (Antigravity also
 streams output under a background task ID during those ten minutes, then hands
-back the detached handle so waiting never stalls; OpenCode raises its bash tool
-timeout past that ten-minute handoff). Codex uses resumable
+back the detached handle so waiting never stalls; OpenCode 2.x also moves
+long-running shell commands to background instead of killing them). Codex uses resumable
 `unified_exec` sessions that return a terminal handle within seconds, with its
 blocking clock-sleep tool turned off; a Codex engineer can tee a verbose build
 into scratch to keep its full log. No timer kills an engineer’s command. A
@@ -733,19 +738,22 @@ exact `Signed-off-by:` and `Contributor-agreement: CLA-1.0` lines, `CLA 1.0`,
 agent never agrees for a person; fast-forward updates use `Updates #N` through
 a fresh card). Forking and pushing use the owner's personal GitHub App; opening
 the pull request (and posting optional `--reply` comments on `Updates #N`) runs
-under the owner's own GitHub account (never a bot's) via a covering org app or
-a one-time GitHub Device Flow user-to-server grant
-(`feedback.pr_app_client_id`, holding no client secret on the install, tokens
-stored in `<state>/github/integration.json` mode `0600` and auto-refreshed).
+under the owner's own GitHub account (never a bot's) via a covering org app or,
+on by default for `loamhq/loam` with no configuration needed, a one-time GitHub
+Device Flow user-to-server grant to Loam's public `loam-contributions` app
+(`DEFAULT_PR_APP_CLIENT_ID`, holding no client secret on the install, tokens
+stored in `<state>/github/integration.json` mode `0600` and auto-refreshed;
+set `feedback.pr_app_client_id = ""` to disable, and custom `feedback.repo`
+forks stay compare-only unless they configure their own).
 The first time (or if that permission expires or is revoked), the card saves
 the pushed branch and shows **Allow once on GitHub** (a short code for
 `github.com/login/device`), then opens the pull request automatically and turns
 into **Sent to Loam's makers** (**See it on GitHub**); subsequent sends skip
-the code step. Whenever direct opening is unavailable (unconfigured, cancelled,
-offline, or HTTP 403/404), the signed-off branch stays on the owner's fork and
-the card falls back to **One more step on GitHub** (**Finish on GitHub**),
-discovering the opened pull request automatically when the owner returns to
-Loam. Without GitHub connected, the card
+the code step. Whenever direct opening is disabled, cancelled, offline, or
+refused by GitHub (HTTP 403/404), the signed-off branch stays on the owner's
+fork and the card falls back to **One more step on GitHub** (**Finish on
+GitHub**), discovering the opened pull request automatically when the owner
+returns to Loam. Without GitHub connected, the card
 offers **Connect GitHub** and `loam report bug --patch` via the relay still
 works (`loam-filing-a-bug-or-feature`).
 

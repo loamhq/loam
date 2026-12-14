@@ -36,7 +36,8 @@ import loam_pr_contribution as prc  # noqa: E402
 import loam_report_delivery as delivery  # noqa: E402
 import loam_threads as threads  # noqa: E402
 
-CLIENT_ID = "Iv23liFakePrApp00001"
+EXPECTED_DEFAULT_CLIENT_ID = "Iv23li6d7dszJaz5k6hw"
+CLIENT_ID = prc.DEFAULT_PR_APP_CLIENT_ID
 PERSONAL_TOKEN = "ghu_personal_app_token_0001"
 ADA_ID = 2048123
 ADA_LOGIN = "ada-sample"
@@ -384,12 +385,13 @@ def main() -> int:
 
         cfg_overrides: dict[str, object] = {
             "feedback.repo": "loamhq/loam",
-            "feedback.pr_app_client_id": CLIENT_ID,
+            "feedback.pr_app_client_id": None,
         }
 
         def patched_get(key: str, default=None):
             if key in cfg_overrides:
-                return cfg_overrides[key]
+                val = cfg_overrides[key]
+                return default if val is None else val
             return orig_get(key, default)
 
         try:
@@ -408,21 +410,40 @@ def main() -> int:
             seed_personal_github(clock())
 
             # ---------------------------------------------------------------
-            # 1. Config contract for feedback.pr_app_client_id
+            # 1. Config contract for real shipped DEFAULT_PR_APP_CLIENT_ID
+            #    and feedback.pr_app_client_id overrides
             # ---------------------------------------------------------------
-            check("upstream_pr_app_client_id returns configured client ID",
-                  prc.upstream_pr_app_client_id("loamhq/loam") == CLIENT_ID)
+            check("shipped DEFAULT_PR_APP_CLIENT_ID is the public loam-contributions client ID",
+                  prc.DEFAULT_PR_APP_CLIENT_ID == EXPECTED_DEFAULT_CLIENT_ID
+                  and CLIENT_ID == EXPECTED_DEFAULT_CLIENT_ID,
+                  repr(prc.DEFAULT_PR_APP_CLIENT_ID))
+            check("stock install (loamhq/loam, no feedback.pr_app_client_id) enables Device Flow by default",
+                  prc.upstream_pr_app_client_id("loamhq/loam") == EXPECTED_DEFAULT_CLIENT_ID
+                  and prc.upstream_pr_app_client_id() == EXPECTED_DEFAULT_CLIENT_ID
+                  and prc.upstream_grant_state("loamhq/loam", ADA_LOGIN) == {
+                      "client_id": EXPECTED_DEFAULT_CLIENT_ID,
+                      "configured": True,
+                      "has_org_app": False,
+                      "has_user_grant": False,
+                      "grant_expired": False,
+                      "ready": False,
+                  },
+                  repr(prc.upstream_grant_state("loamhq/loam", ADA_LOGIN)))
             cfg_overrides["feedback.pr_app_client_id"] = ""
-            prc.DEFAULT_PR_APP_CLIENT_ID = CLIENT_ID
             check("explicit empty feedback.pr_app_client_id disables Device Flow",
-                  prc.upstream_pr_app_client_id("loamhq/loam") is None)
-            cfg_overrides.pop("feedback.pr_app_client_id", None)
-            check("DEFAULT_PR_APP_CLIENT_ID applies only to loamhq/loam",
-                  prc.upstream_pr_app_client_id("loamhq/loam") == CLIENT_ID
-                  and prc.upstream_pr_app_client_id("other/loam") is None)
-            prc.DEFAULT_PR_APP_CLIENT_ID = ""
-            check("stock empty DEFAULT_PR_APP_CLIENT_ID stays off until app is created",
-                  prc.upstream_pr_app_client_id("loamhq/loam") is None)
+                  prc.upstream_pr_app_client_id("loamhq/loam") is None
+                  and prc.upstream_grant_state("loamhq/loam", ADA_LOGIN)["configured"] is False)
+            cfg_overrides["feedback.pr_app_client_id"] = None
+            cfg_overrides["feedback.repo"] = "other/loam"
+            check("custom feedback.repo stays compare-only unless it configures its own client ID",
+                  prc.upstream_pr_app_client_id("other/loam") is None
+                  and prc.upstream_pr_app_client_id() is None
+                  and prc.upstream_grant_state("other/loam", ADA_LOGIN)["configured"] is False)
+            cfg_overrides["feedback.pr_app_client_id"] = "Iv23liCustomFork0001"
+            check("custom feedback.repo can opt in with its own feedback.pr_app_client_id",
+                  prc.upstream_pr_app_client_id("other/loam") == "Iv23liCustomFork0001"
+                  and prc.upstream_pr_app_client_id() == "Iv23liCustomFork0001")
+            cfg_overrides["feedback.repo"] = "loamhq/loam"
             cfg_overrides["feedback.pr_app_client_id"] = "bad id with spaces"
             bad_raised = False
             try:
@@ -430,7 +451,31 @@ def main() -> int:
             except ValueError:
                 bad_raised = True
             check("invalid feedback.pr_app_client_id format rejected", bad_raised)
-            cfg_overrides["feedback.pr_app_client_id"] = CLIENT_ID
+            # Leave feedback.pr_app_client_id unset (None) so the full suite below
+            # exercises the real stock DEFAULT_PR_APP_CLIENT_ID end-to-end.
+            cfg_overrides["feedback.pr_app_client_id"] = None
+
+            # 1b. End-to-end Send with feedback.pr_app_client_id = "" stays compare-only
+            #     without starting Device Flow or touching /login/device/code
+            cfg_overrides["feedback.pr_app_client_id"] = ""
+            c_off = make_commit(src, "disabled.py", "OFF = True\n", "Disabled Device Flow check")
+            p_off = delivery.save(prc.prepare(
+                title="Disabled Device Flow check",
+                body="Verifies explicit empty feedback.pr_app_client_id stays compare-only.",
+                commits=[c_off],
+                repo_dir=src,
+                names=[], paths=[], domain=None,
+            ), topic="report:df-disabled")
+            res_off = delivery.send_pr(p_off["id"], True, names=[], paths=[], domain=None)
+            dc_after_off = [c for c in fake.calls if c[1] == "/login/device/code"]
+            check("Send with feedback.pr_app_client_id='' skips Device Flow and returns compare URL",
+                  res_off["state"] == "pushed"
+                  and res_off["grant_required"] is False
+                  and res_off.get("device_grant") is None
+                  and bool(res_off.get("compare_url"))
+                  and len(dc_after_off) == 0,
+                  repr((res_off, dc_after_off)))
+            cfg_overrides["feedback.pr_app_client_id"] = None
 
             # ---------------------------------------------------------------
             # 2. First-time Send -> pushes branch -> starts Device Flow ->
@@ -627,6 +672,18 @@ def main() -> int:
                   and pol_wrong["expected_login"] == ADA_LOGIN
                   and CLIENT_ID not in (gh.load().get("user_grants") or {}),
                   repr(pol_wrong))
+
+            # Bot-typed actor is rejected and never stored or used to open PRs
+            g_bot = delivery.start_pr_grant(p4["id"], force_new=True, reason="revoked")
+            bot_pair = fake.mint_grant_pair("loam-contributions[bot]", user_type="Bot")
+            fake.poll_queues[f"dc_secret_server_only_{fake.device_seq:04d}"] = [bot_pair]
+            fake_clock[0] += 5
+            pol_bot = delivery.poll_pr_grant(p4["id"], g_bot["device_grant"]["flow_id"])
+            check("bot actor authorization is rejected (invalid_actor) and NOT stored",
+                  pol_bot["grant_status"] == "error"
+                  and pol_bot.get("error_code") == "invalid_actor"
+                  and CLIENT_ID not in (gh.load().get("user_grants") or {}),
+                  repr(pol_bot))
 
             # Start fresh code -> test expired_token -> start fresh -> test access_denied
             g_exp = delivery.start_pr_grant(p4["id"], force_new=True, reason="revoked")
@@ -907,6 +964,19 @@ def main() -> int:
             gh.forget_account(ADA_LOGIN)
             check("forget_account(personal) removes integration store including user_grants",
                   not gh.STORE_PATH.exists() or not gh.load().get("user_grants"))
+
+            inst_token_calls = [c for c in fake.calls if "/access_tokens" in c[1]]
+            check("no installation or bot token ever requested or used to open a PR or reply",
+                  len(inst_token_calls) == 0
+                  and all(
+                      pr["user"]["type"] == "User" and not pr["user"]["login"].endswith("[bot]")
+                      for pr in fake.prs.values()
+                  )
+                  and all(
+                      cm["user"]["type"] == "User" and not cm["user"]["login"].endswith("[bot]")
+                      for cm in fake.comments
+                  ),
+                  repr((inst_token_calls, fake.prs, fake.comments)))
 
         finally:
             gh.STORE_DIR, gh.STORE_PATH, gh.LOCK_PATH, gh.CHECKED_PATH, gh.API, gh.WEB, gh.now = orig_gh

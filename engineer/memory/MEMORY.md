@@ -4047,9 +4047,13 @@ listener for immediate notification in an open page.
   `client_secret`, and returns HTTP `400` (`device_flow_disabled`) from
   `POST /login/device/code` when Device Flow is off. Non-member cross-fork
   `POST /pulls` via a GitHub App user access token remains to be proven with a
-  non-org-member GitHub account once the dedicated public app is registered
-  (set `feedback.pr_app_client_id` in `loam.toml` to test, then populate
-  `DEFAULT_PR_APP_CLIENT_ID`). `lib/loam_github_app.py` stores server-side
+  non-org-member GitHub account. On 2026-12-09 the dedicated public
+  `loam-contributions` app (`id: 6145165`, `pull_requests: write` +
+  `metadata: read`, Device Flow enabled, no client secret) was registered under
+  `loamhq` and wired into `DEFAULT_PR_APP_CLIENT_ID` (`Iv23li6d7dszJaz5k6hw`),
+  turning one-time Device Flow on by default for stock `loamhq/loam` installs
+  while keeping `feedback.pr_app_client_id = ""` and custom `feedback.repo`
+  forks compare-only. `lib/loam_github_app.py` stores server-side
   `device_flows` (`device_code` never leaves the host; `next_poll_at` paces
   multi-tab polling) and `user_grants[<client_id>]` in `integration.json`
   (`0600`), verifies `GET /user` login matches the connected owner (rejecting
@@ -4084,7 +4088,68 @@ listener for immediate notification in an open page.
   1.19.6 (`permission: "allow"`, plus `OpenCodeSession` workspace auto-reply on
   `permission.asked`) allow workspace-internal deletes without pausing.
 
+## OpenCode 2.x upgrade (`opencode 2.5.1`, 2026-12-09)
 
+- **V2 REST/SSE protocol (`lib/loam_opencode.py`, `lib/loam_provider_session.py`, `lib/loam_opencode_wake.py`, `lib/loam_opencode_job.py`):**
+  OpenCode 2.x replaced the 1.x server surface with `/api/info`, `/api/event`,
+  `/api/session/{id}/prompt`, `/api/session/{id}/model`, `/api/session/{id}/agent`,
+  `/api/session/{id}/interrupt`, `/api/session/{id}/move` (stable, replacing 1.x's direct
+  SQLite `directory` rewrite for worktree continuation), `/api/session/{id}/fork`,
+  `/api/permission/{id}/reply` (`decision`), `/api/form/{id}/reply` (`answer`),
+  `/api/experimental/job`, and `/api/model`. Requests pass the workspace in the
+  `x-opencode-directory` header rather than `?directory=`, `--pure` is removed, Basic auth
+  uses `OPENCODE_PASSWORD` (was `OPENCODE_SERVER_PASSWORD`), and
+  `OPENCODE_DISABLE_FILEWATCHER=1` replaces retired 1.x env vars.
+- **Async location boot and async V1→V2 SQLite migration:** `opencode serve` opens
+  `/api/info` before workspace MCP servers finish connecting and before a 1.x
+  `opencode.db` finishes migrating V1 `session`/`message`/`part` rows into `session_v2`.
+  Poll `/api/mcp` until all configured servers settle (`wait_location_ready_sync`, whose
+  response is `{"data": [{"name": ..., "status": {"status": "connected"}}]}`), and when
+  resuming a 1.x session ID that 404s on `/api/session/{id}` while present in SQLite's
+  `session` table, wait on `/api/info`'s `migration.inProgress` (`wait_v1_migration_sync`).
+  2.x keeps V1 tables untouched, so rolling the binary back to 1.19.6 still opens a
+  2.5.1-migrated `opencode.db`.
+- **Direct MCPs, `policies` vs `permissions`, and boundary holds:** 2.x defaults MCP
+  servers to `codemode` (a single meta-tool). Loam configures `codemode: false,
+  protocol: "legacy"` with `timeout: {startup, catalog}` (leaving `execution` at 2.x's 12 h
+  default) so tools remain directly callable under `<sanitized_prefix>_<tool>`. V2
+  `tool.use` policies hard-deny at execution time while `permissions` hide tools from the
+  advertised schema; setting both on built-in `generate_image`, `generate_video`, and
+  `browser` blocks and hides the built-ins without affecting Loam's `browser_*` or
+  `images_*` MCP tools. Setting `automations: false`, `update: "disable"`,
+  `share: "disabled"`, and `snapshots: false` holds Loam's boundary defaults.
+- **`loam_private_summary` with `OPENCODE_DISABLE_PROJECT_CONFIG=1`:** Forking a persona
+  session via `opencode run --standalone --format json --archived` inherits
+  `agent: "loam-persona"` from SQLite. With project config disabled, `OPENCODE_CONFIG_CONTENT`
+  must declare `default_agent: "loam-persona"` and `agents["loam-persona"]` (prompt +
+  deny-all permissions + `mcp.use: deny`) or 2.x exits 1 with `Agent not found: "loam-persona"`.
+- **Models cache, steering, and background subagents:** 2.x moved models.dev metadata from
+  `models.json` into SQLite `kv` (`models-dev:%:catalog`, base64+gzip);
+  `_opencode_models_cache()` reads SQLite first with V1 fallback. `OpenCodeSession` now sets
+  `STEERS = True` (`delivery: "steer", resume: false`, with an `/api/session/active` +
+  `DELETE /inbox/{id}` race check so an arrived steer never hangs silently after a turn
+  finishes) and tracks native background subagents via `experimental.job.updated` and
+  automatic follow-up turn wakeups (`session.execution.started`).
+- **Small-plan memory and boot (1.19.6 vs 2.5.1, measured live):** The static binary grows
+  +55.8 MB on disk (205.8 MB → 261.6 MB), while a 4-MCP persona server drops 88 MB total
+  RSS post-session (605.1 MB → 517.1 MB; peak HWM 542.8 MB → 458.0 MB) and boots 8× faster
+  (19.79 s → 2.45 s).
+- **`bin/provider-pin test` config serialization:** `tests/run-all`'s `toml_value()` now
+  serializes nested dicts as TOML inline tables so `bin/provider-pin`'s `pinned_config()`
+  round-trips `[keys.providers.*]` `fields = [{...}]` cleanly, and `cmd_test()` sets
+  `LOAM_TEST_INSTALL_CONFIG=1` for its `--live` parity runs.
+
+## 2026-12-11 — split broker/host `result` arrives before `broker.session`
+
+- **`RemoteSession.turns` lags a turn behind `result`:** `Session._handle` emits `result`
+  (carrying `event["context"]`) before calling `save()` and `broadcast_snapshot()`
+  (`broker.session`). `ThreadEngine.run_turn` exits its watch loop on `result`, so reading
+  only `session.turns` at turn end saw the *previous* turn's token count — persisting stale
+  context in `sessions.json` and missing `over_threshold()` for the immediate rotation
+  handoff. `RemoteSession.event` now records live top-level `result["context"]` in
+  `_last_context` (cleared by `update_record` once `broker.session` catches up), and
+  `Reply`/`run_turn` pass `result["context"]` directly into `session_context()`,
+  `summary_due()`, and `remember_session()`.
 
 
 
@@ -4622,3 +4687,10 @@ listener for immediate notification in an open page.
 - **`--paper-card` and `--paper-page` are close in Latte light**: a surface needs its hairline border to read as one; a state-tinted banner is `color-mix(state 15%, --paper-card)` with a 32% border, which also holds in the greyscale `plain` look because the icon's shape (check / triangle / cross / ring) carries the state.
 - **A staged state for a shot**: `CALM=1` in the capture rewrites only the verdict of `/api/health` in the browser; label any image made that way as simulated.
 - **The Telegram row's Details print raw paths and `[Errno 2]`**: `sources` puts the bot's own words into `detail` unscrubbed (`plain_error` is applied to `line` only). Seen 14 Dec, left alone (the brief kept sources unchanged).
+
+## 2026-12-15 — merging 0.2.57 into an install with local provider changes
+
+- OpenCode 2.5.1 accepts prompt files as `{uri, name}` and reports turn admission and outcomes on `session.execution.*`. Keep image repair before submission and allow a text-only retry only after an explicit HTTP image validation rejection. An execution failure can follow a persisted or delivered inbox item. Replaying it at the transport layer could duplicate the prompt.
+- Root `session.retry.scheduled` carries the structured provider error. Allow native network retries in interactive turns, keep a bounded watchdog, and journal the first retry for the thread's durable backoff. The V2 completion events supersede the V1 idle bookkeeping. Tools, child sessions and steering still use the V2 event and inbox contracts.
+- A synthetic OpenCode text request may precede the answer to generate the OpenCode session title. When testing image delivery against a loopback provider, examine the answer request as well as the title request. OpenCode 2.5.1 carries the repaired JPEG in the answer request.
+- Work-only custom providers use V2 `providers`, `policies`, native adapter packages, and `env` for the credentials. Anthropic Messages and OpenAI Responses keep their separate endpoints. The thread's scope still controls both new prompts and mid-turn additions.

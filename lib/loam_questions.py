@@ -280,8 +280,40 @@ def to_elicitation(params: dict, answers: dict[str, list[str]]) -> dict:
 
 
 def from_opencode(params: dict) -> list[dict] | None:
-    """OpenCode ``question.asked`` properties as Loam questions."""
-    raw = params.get("questions") if isinstance(params, dict) else None
+    """OpenCode V2 ``form.created`` ``Form.Info`` (``fields``) — or legacy V1
+    ``question.asked`` (``questions``) — as Loam questions."""
+    if not isinstance(params, dict):
+        return None
+    fields = params.get("fields")
+    if isinstance(fields, list) and fields:
+        questions = []
+        for fld in fields:
+            if not isinstance(fld, dict) or fld.get("hidden") is True:
+                continue
+            key = fld.get("key")
+            ftype = fld.get("type")
+            if not isinstance(key, str) or not key or ftype == "external":
+                continue
+            header = fld.get("title") if isinstance(fld.get("title"), str) else None
+            prompt = fld.get("description") if isinstance(fld.get("description"), str) and fld.get("description") else (header or key)
+            if ftype == "boolean":
+                questions.append(_question(
+                    key, header, prompt, [_option("Yes"), _option("No")],
+                    multi=False, other=False))
+                continue
+            if ftype in ("number", "integer"):
+                questions.append(_question(key, header, prompt, [], multi=False, other=True))
+                continue
+            raw_opts = fld.get("options") if isinstance(fld.get("options"), list) else []
+            options = [_option(o.get("label") or o.get("value"), o.get("description"))
+                       for o in raw_opts
+                       if isinstance(o, dict) and isinstance(o.get("label") or o.get("value"), str)]
+            multi = ftype == "multiselect" and bool(options)
+            allow_custom = fld.get("custom") is True or not options
+            questions.append(_question(key, header, prompt, options, multi=multi, other=allow_custom))
+        return questions or None
+
+    raw = params.get("questions")
     if not isinstance(raw, list) or not raw:
         return None
     questions = []
@@ -299,8 +331,39 @@ def from_opencode(params: dict) -> list[dict] | None:
     return questions or None
 
 
-def to_opencode(questions: list[dict], answers: dict[str, list[str]]) -> dict:
-    """OpenCode ``POST /question/{requestID}/reply`` payload: answers in order
-    of the original questions array."""
-    ordered = [list(answers.get(q["id"]) or []) for q in questions]
-    return {"answers": ordered}
+def to_opencode(questions: list[dict], answers: dict[str, list[str]],
+                form: dict | None = None) -> dict:
+    """OpenCode V2 ``POST /api/session/{sessionID}/form/{formID}/reply`` payload:
+    ``{"answer": {<key>: <Form.Value>}}`` matching each field's declared type
+    and option values."""
+    fields_by_key: dict[str, dict] = {}
+    if isinstance(form, dict) and isinstance(form.get("fields"), list):
+        for fld in form["fields"]:
+            if isinstance(fld, dict) and isinstance(fld.get("key"), str):
+                fields_by_key[fld["key"]] = fld
+
+    answer: dict[str, object] = {}
+    for q in questions:
+        qid = q["id"]
+        vals = list(answers.get(qid) or [])
+        if not vals:
+            continue
+        fld = fields_by_key.get(qid)
+        ftype = fld.get("type") if isinstance(fld, dict) else ("multiselect" if q.get("multi") else "string")
+        lookup: dict[str, str] = {}
+        if isinstance(fld, dict) and isinstance(fld.get("options"), list):
+            for opt in fld["options"]:
+                if isinstance(opt, dict) and isinstance(opt.get("value"), str):
+                    lbl = opt.get("label") if isinstance(opt.get("label"), str) else opt["value"]
+                    lookup[lbl] = opt["value"]
+                    lookup[opt["value"]] = opt["value"]
+        if ftype == "multiselect":
+            answer[qid] = [lookup.get(v, v) for v in vals]
+        elif ftype == "boolean":
+            low = vals[0].strip().lower()
+            answer[qid] = low in ("yes", "true", "1")
+        elif ftype in ("integer", "number"):
+            answer[qid] = _cast({"type": ftype}, vals[0])
+        else:
+            answer[qid] = lookup.get(vals[0], vals[0])
+    return {"answer": answer}
