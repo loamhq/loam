@@ -55,6 +55,9 @@ for (const [width, phone] of [[1440, false], [390, true]]) test(`Send with the m
   await page.getByRole('log').getByText(text, { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('#draft').value === '')
   assert.deepEqual(messages(), [text, text])
+  await draft.press('Control+z')
+  await draft.press('Control+y')
+  assert.equal(await draft.evaluate(node => node.value), '', 'a sent draft cannot come back via history')
 
   // Escape keeps focus in the draft, where the send chord still works.
   const keyboardText = 'A follow-up for @scout'
