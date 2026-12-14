@@ -4598,3 +4598,10 @@ listener for immediate notification in an open page.
 - Plugin private folder is `state/plugins/private/<id>/`, not under `state/private/`. `TMPDIR` is unset in the engineer shell: `cd $TMPDIR` goes home.
 - `bin/settings set plugin.on true --target ID --by <persona>` turns a new plugin on; `bin/settings do plugin.restart` reloads a server.
 - SmsForwarder (pppscn, v3.5.0, 2026-02-14): webhook body JSON when `webParams` starts `{` and contains `[msg]`; `{{TAG}}` variables (PACKAGE_NAME, APP_NAME, TITLE, MSG, SMS, FROM, RECEIVE_TIME); rule judgement words include 正则匹配; no custom header field documented; no notification-reply feature documented.
+## 2026-12-14 — Health plugin (one page for Loam's pieces and the owner's projects)
+
+- **A plugin server cannot run `bin/loam-status`**: it re-execs under `sudo -n`, and plugin units set `NoNewPrivileges=yes`. The Install and Name lines read root-only files (`/var/lib/loam`). The Health plugin loads the script as a module (`SourceFileLoader`) and calls its helpers for the parts that need no root. `bin/loam-budget --json`, `bin/plugin-servers status` and `bin/loam-update status --json` all work as the install's user.
+- **A plugin server's memory limit counts the Loam tools it spawns.** Four Python subprocesses at once OOM-killed a 192M unit; it now runs two at a time under 384M (peak ~225M).
+- **Telegram send path for a plugin:** `POST 127.0.0.1:<telegram port>/send {"text","kind":"notice"}`, loopback only. Ports are in `<state>/plugins/ports.json` (`ports` is the gateway's, `backend_ports` the plugin's own).
+- **Live-app screenshots of an app plugin:** on `127.0.0.1:8081` `/x/` is 404; in Playwright route `/x/*` to `127.0.0.1:8933` as Caddy does. Opening the app takes ~9 s there.
+- **Which sources already alert** (so Health shows but never re-alerts): Promises (pools, failed jobs, sign-in), Landings, Loam's own check (`check.json`, tells Iris).
