@@ -7,6 +7,13 @@ have never met.
 - **No dependencies, no build.** The app is Node's standard library
   (`package.json` has no dependencies), served from `src/server.js`, with
   the page in `public/`. `npm test` runs `test/` and `tools/*.test.js`.
+- **Composer undo belongs to the rich field** (`public/compose.js`). The DOM
+  can be rebuilt at any edit, so the two history stacks hold Markdown and caret
+  offsets. A formatting trigger is its own edit. Use `setMarkdown` for an edit
+  to the current draft (mention, dictation), and assign `.value` to load or
+  clear a draft and discard both stacks. Accepted sends clear both composer
+  views; rejected sends keep their draft. Undo and redo call the field's normal
+  change callback so the restored draft is saved like a typed one.
 - **Outside taps** dismiss on the completed click. The shared menu controller
   pairs each popover with a hit target in the browser’s top layer so embedded
   documents and parent menus are covered too. See the [gesture checks and
