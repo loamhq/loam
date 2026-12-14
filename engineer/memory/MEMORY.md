@@ -4622,3 +4622,8 @@ listener for immediate notification in an open page.
 - **`--paper-card` and `--paper-page` are close in Latte light**: a surface needs its hairline border to read as one; a state-tinted banner is `color-mix(state 15%, --paper-card)` with a 32% border, which also holds in the greyscale `plain` look because the icon's shape (check / triangle / cross / ring) carries the state.
 - **A staged state for a shot**: `CALM=1` in the capture rewrites only the verdict of `/api/health` in the browser; label any image made that way as simulated.
 - **The Telegram row's Details print raw paths and `[Errno 2]`**: `sources` puts the bot's own words into `detail` unscrubbed (`plain_error` is applied to `line` only). Seen 14 Dec, left alone (the brief kept sources unchanged).
+
+## 2026-12-15 — more than one door holder
+
+- **The door has several holders, addressed by id.** `/s/<token>` still goes to the first holder by id; `/s/<plugin-id>/<token>` goes to that holder alone (gateway.json `door_holders`). An id is at most 31 characters, a token at least 32, so the two forms cannot be confused. No Caddy change (`handle /s/*` already covers it). `tests/test_door_holders.py`.
+- **`tests/run-all` with no arguments runs all 259 tests** (about ten minutes); `python3 tests/run-all test_x.py` runs one. A test run by hand refuses to load the live config.
