@@ -110,12 +110,15 @@ def _services_from_state(interface: str | None = None) -> list[dict]:
     return [dict(s) for s in svcs if isinstance(s, dict) and s.get("interface") == interface]
 
 DOOR_PATH = re.compile(r"^/s/([A-Za-z0-9_-]{32,64})(/[^?#]*)?(\?[^#]*)?$")
+# A second holder is addressed by its own id: `/s/<plugin-id>/<token>…`. An id is
+# at most 31 characters, a token at least 32, so the two forms never overlap.
+DOOR_PATH_ID = re.compile(r"^/s/([a-z0-9][a-z0-9-]{0,30})/([A-Za-z0-9_-]{32,64})(/[^?#]*)?(\?[^#]*)?$")
 DOOR_METHODS = {"GET", "HEAD", "POST", "PATCH", "DELETE"}
 DOOR_HEADERS = {"host", "content-type", "content-length", "accept", "accept-language",
                 "user-agent", "x-loam-share", "x-loam-agent-name", "x-forwarded-for",
                 "origin", "range"}
 DOOR_BODY_MAX = 2 * 1024 * 1024
-_owner_cache = {"at": 0.0, "pid": None}
+_owner_cache = {"at": 0.0, "pid": None, "holders": []}
 
 HEAD_MAX = 64 * 1024
 PATH = re.compile(r"^/x/([a-z][a-z0-9-]*)(/[^?#]*)?(\?.*)?$")
@@ -823,11 +826,20 @@ def door_owner() -> str | None:
         try:
             owner = _load_gateway_state().get("door_owner")
             _owner_cache["pid"] = owner if isinstance(owner, str) else None
+            held = _load_gateway_state().get("door_holders")
+            _owner_cache["holders"] = [h for h in held if isinstance(h, str)] if isinstance(held, list) else []
         except Exception as exc:  # noqa: BLE001 -- no owner is a closed door
             print(f"plugin-gateway: door owner: {exc!r}", file=sys.stderr, flush=True)
             _owner_cache["pid"] = None
+            _owner_cache["holders"] = []
         _owner_cache["at"] = now
     return _owner_cache["pid"]
+
+
+def door_holders() -> list[str]:
+    """Every plugin holding the door (the first by id answers the bare `/s/<token>`)."""
+    door_owner()
+    return list(_owner_cache["holders"])
 
 
 def door_headers(lines: list[str]) -> list[str] | None:
@@ -878,11 +890,16 @@ async def door(
         except ValueError:
             writer.write(answer(400, "Bad Request", "not an HTTP request"))
             return
-        m = DOOR_PATH.match(target)
-        if not m or method not in DOOR_METHODS:
+        mid = DOOR_PATH_ID.match(target)
+        m = None if mid else DOOR_PATH.match(target)
+        if not (mid or m) or method not in DOOR_METHODS:
             writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
             return
-        pid = door_owner()
+        if mid:
+            # Addressed by plugin id: only that holder, never the first one.
+            pid = mid.group(1) if mid.group(1) in door_holders() else None
+        else:
+            pid = door_owner()
         if not pid:
             writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
             return
@@ -891,9 +908,14 @@ async def door(
             writer.write(answer(413, "Payload Too Large", "that request is not taken here",
                                 "X-Robots-Tag: noindex\r\n"))
             return
-        token, rest, query = m.group(1), m.group(2) or "/", m.group(3) or ""
+        if mid:
+            token, rest, query = mid.group(2), mid.group(3) or "/", mid.group(4) or ""
+            prefix = f"/s/{pid}/{token}"
+        else:
+            token, rest, query = m.group(1), m.group(2) or "/", m.group(3) or ""
+            prefix = f"/s/{token}"
         length = next((int(h.split(":", 1)[1]) for h in headers if h.lower().startswith("content-length:")), 0)
-        headers += ["X-Loam-Door: 1", f"X-Forwarded-Prefix: /s/{token}", "Connection: close"]
+        headers += ["X-Loam-Door: 1", f"X-Forwarded-Prefix: {prefix}", "Connection: close"]
         up_head = f"{method} /door/{token}{rest}{query} {version}\r\n" + "\r\n".join(headers) + "\r\n\r\n"
         body = await reader.readexactly(length) if length else b""
         try:

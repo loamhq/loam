@@ -648,7 +648,7 @@ wake automatically on the first request that needs them:
   ten quiet minutes once nothing needs them. Saved files in `/var/lib/loam/browser` remain on
   disk.
 - **Plugin servers.** Server plugins sleep by default until their first
-  request arrives on `/x/<id>/`, the unauthenticated share door `/s/<token>`,
+  request arrives on `/x/<id>/`, the unauthenticated share door (`/s/<token>`, or `/s/<plugin-id>/<token>` for any plugin that declares `web.door`),
   or their loopback `LOAM_PLUGIN_URL`, and go back to sleep after ten quiet
   minutes with no active request, stream, or WebSocket in flight. Plugins that
   need to stay running continuously declare `server.always_on: true` (and

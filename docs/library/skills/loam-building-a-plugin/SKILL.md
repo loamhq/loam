@@ -78,7 +78,7 @@ What it does and how to use it.
 
 `kind: theme` needs `theme.css`; an `app` is a server plugin that also has
 a row in Apps. A server plugin sleeps by default until the first request
-arrives on `/x/<id>/`, the share door `/s/<token>`, or its loopback
+arrives on `/x/<id>/`, the share door (`/s/<token>`, or `/s/<plugin-id>/<token>` for any holder), or its loopback
 `$LOAM_PLUGIN_URL`, and sleeps again after ten quiet minutes with no active
 request, stream or WebSocket in flight. Bind the port given in `PORT` /
 `LOAM_PLUGIN_PORT` and persist durable state to `$LOAM_PLUGIN_DATA` or

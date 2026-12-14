@@ -162,12 +162,20 @@ def write_gateway_state(
     want: dict[str, dict],
     door_owner: str | None,
     services: list[dict] | None = None,
+    door_holders: list[str] | None = None,
 ) -> dict:
     """Persist lightweight gateway routing/wake/discovery state so bin/plugin-gateway
     never needs to import PyYAML or loam_plugins into its resident heap."""
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
     doc: dict = {"wanted": want, "door_owner": door_owner}
+    if door_holders is None:
+        try:
+            import loam_contributions  # noqa: PLC0415
+            door_holders = loam_contributions.door_holders() if door_owner else []
+        except Exception:  # noqa: BLE001 -- the owner alone is still a door
+            door_holders = [door_owner] if door_owner else []
+    doc["door_holders"] = list(door_holders)
     if services is not None:
         doc["services"] = list(services)
     tmp = gateway_state_path().with_suffix(".tmp")
@@ -358,7 +366,11 @@ def refresh_gateway_state() -> dict:
         services = loam_contributions.services_for()
     except Exception:
         services = []
-    return write_gateway_state(want, owner, services=services)
+    try:
+        holders = loam_contributions.door_holders()
+    except Exception:
+        holders = None
+    return write_gateway_state(want, owner, services=services, door_holders=holders)
 
 
 def notify_gateway() -> None:

@@ -702,6 +702,13 @@ def door_owner(plugins: list[dict] | None = None) -> str | None:
     return None
 
 
+def door_holders(plugins: list[dict] | None = None) -> list[str]:
+    """Every enabled plugin that supplies web.door, by id. The first answers the bare
+    ``/s/<token>``; each answers ``/s/<id>/<token>``."""
+    return [p["id"] for p in sorted(active() if plugins is None else plugins, key=lambda p: p["id"])
+            if p["contributes"].get("web.door")]
+
+
 def services_for(interface: str | None = None, *, plugins: list[dict] | None = None,
                  ports: dict[str, int] | None = None) -> list[dict]:
     """Enabled plugins declaring ``contributes.plugin.service`` (optionally

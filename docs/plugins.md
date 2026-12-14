@@ -1588,8 +1588,12 @@ carry one; until then it stays a design.
 The one path of the app's host that does not meet the owner's login:
 `/s/*`. It exists for share links (`sharing`: an outside person opens a
 shared file by a password-protected link) and is general: **a plugin opts in with
-`contributes: web.door: [{why: …}]`**, and the first plugin in force by id
-that has one holds it. The `why` is shown in the plugin's declaration before
+`contributes: web.door: [{why: …}]`**. Several plugins may hold the door (2026-12-15):
+the first in force by id answers the bare `/s/<token>` (as before), and **every**
+holder answers `/s/<plugin-id>/<token>`, which reaches that plugin alone, so
+the gateway never guesses and one holder's address never reaches another's
+routes (an id is at most 31 characters, a token at least 32, so the forms
+never overlap; a plugin that is not a holder is a 404). The `why` is shown in the plugin's declaration before
 it is installed (`open_web`), because it is the plugin's reach onto the
 open web.
 
@@ -1598,8 +1602,9 @@ open web.
   port, `PLUGIN_DOOR_PORT` (8936), with no `import gate`. A `handle /path` is
   ordered ahead of every other handle on the host, so nothing else changes
   order. `/robots.txt` on the same hosts answers `Disallow: /`.
-- **The gateway** (bin/plugin-gateway, `door`) answers only `/s/<token>…`
-  (32 to 64 of `A-Z a-z 0-9 _ -`) and only for the door's holder, as
+- **The gateway** (bin/plugin-gateway, `door`) answers only `/s/<token>…` or
+  `/s/<plugin-id>/<token>…` (token 32 to 64 of `A-Z a-z 0-9 _ -`) and only for a
+  holder (`door_holders` in gateway.json), as
   `/door/<token>…` on the plugin's own port with `X-Loam-Door: 1`. It passes
   an allowlist of headers: `Host`, `Content-Type`, `Content-Length`,
   `Accept`, `Accept-Language`, `User-Agent`, `Origin`, `Range`,
