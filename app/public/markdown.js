@@ -570,10 +570,6 @@ function parseList(lines, start) {
     // A marker further in belongs to the item above, and one further out, or of
     // the other kind, is a different list.
     if (!marker || marker.ordered !== first.ordered || marker.indent !== first.indent) break
-    // After a blank line a numbered item that is not the next number is the
-    // start of a list of its own: `1. yes`, a blank line, `3. no` is an answer
-    // to question 3, and the composer's field draws it as one.
-    if (at > i && first.ordered && marker.start !== first.start + items.length) break
     if (at > i) loose = true
     i = at
 
@@ -607,6 +603,7 @@ function parseList(lines, start) {
     }
     const blocks = parseBlocks(body)
     if (task) blocks.task = task[1] !== ' '
+    blocks.number = marker.start
     items.push(blocks)
   }
 
@@ -1195,7 +1192,10 @@ function renderBlock(block, copy = null) {
       return h(
         block.ordered ? 'ol' : 'ul',
         block.ordered && block.start !== 1 ? { start: block.start } : {},
-        ...block.items.map((item) => renderItem(item, block.loose, copy)),
+        // An item numbered other than the previous one plus 1 carries its own
+        // number, so `2.`, `4.` is drawn 2, 4; a stock list stays a plain `<ol>`.
+        ...block.items.map((item, i) => renderItem(item, block.loose, copy,
+          block.ordered && i > 0 && item.number !== block.items[i - 1].number + 1 ? item.number : null)),
       )
     default:
       return null
@@ -1205,7 +1205,7 @@ function renderBlock(block, copy = null) {
 // A tight item's words sit straight in the `li`, even where a nested list or a
 // code block follows them — a paragraph there would put a line of air under
 // every bullet. A loose list asked for that air and gets it.
-function renderItem(blocks, loose, copy = null) {
+function renderItem(blocks, loose, copy = null, value = null) {
   const out = []
   let task = null
   if (blocks.task !== undefined) {
@@ -1229,8 +1229,9 @@ function renderItem(blocks, loose, copy = null) {
     if (!loose && block.type === 'paragraph') out.push(...renderInline(block.children))
     else out.push(...renderBlocks([block], copy))
   }
-  if (!task) return h('li', {}, ...out)
-  return h('li', { class: `task${blocks.task ? ' done' : ''}` }, task, h('span', { class: 'md-taskbody' }, ...out))
+  const own = value === null ? {} : { value }
+  if (!task) return h('li', own, ...out)
+  return h('li', { ...own, class: `task${blocks.task ? ' done' : ''}` }, task, h('span', { class: 'md-taskbody' }, ...out))
 }
 
 // Obsidian's callout kinds, by the colour family each is drawn in; its aliases

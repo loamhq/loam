@@ -94,10 +94,9 @@ test('`1. ` is a numbered item, and the numbers are the list’s own', () => {
   const el = field('1. first\n2. second\n3. third')
   assert.equal(drawn(el), 'ol(li("first"),li("second"),li("third"))')
   // The `<ol>` draws its own numbers, so they are not text in the field — and
-  // they are read back out as the positions they are: a run keeps its first
-  // number and counts up from it, whatever the later items were typed as.
+  // they are read back out as the numbers they were typed with.
   assert.equal(renderedText('1. first\n2. second'), 'first\nsecond')
-  assert.equal(readField(field('5. first\n5. second')).md, '5. first\n6. second')
+  assert.equal(readField(field('5. first\n5. second')).md, '5. first\n5. second')
 })
 
 test('a bullet run and a numbered run are two lists, not one', () => {
@@ -543,30 +542,37 @@ test('a numbered run keeps its first number, and what is typed is what is sent',
   for (const md of ['3. do it', '2025. was good', '2. yes\n3. no', '1. a\n\nnote\n2. b', '1. a\nmore\n2. b', '1. a\n\n3. c', '- a\n2. b']) {
     assert.equal(sent(md), md, JSON.stringify(md))
   }
-  // Items inside one run count up from its first number.
-  assert.equal(sent('2. yes\n4. no'), '2. yes\n3. no')
+  // Every typed number is kept, skipped ones too.
+  assert.equal(sent('2. yes\n4. no'), '2. yes\n4. no')
+  assert.equal(sent('1. a\n3. b\n7. c'), '1. a\n3. b\n7. c')
+  assert.equal(drawn(field('1. a\n3. b\n7. c')), 'ol(li("a"),li("b"),li("c"))')
+  assert.equal(field('1. a\n3. b\n7. c').firstChild.childNodes[1].getAttribute('value'), '3')
+  assert.equal(field('1. a\n2. b').firstChild.childNodes[1].getAttribute('value'), null)
+  assert.equal(bubble('1. a\n3. b\n7. c'), 'ol(li("a"),li("b"),li("c"))')
+  const lis = markdown('1. a\n3. b\n4. c\n7. d')[0].childNodes.map((li) => li.getAttribute('value'))
+  assert.deepEqual(lis, [null, '3', null, '7'], 'only a skipped number carries a value; a stock list is a plain ol')
   assert.equal(field('3. do it').firstChild.getAttribute('start'), '3')
   assert.equal(field('1. a').firstChild.getAttribute('start'), null)
 })
 
 test('field and bubble draw the same numbers (round trip field → md → markdown.js)', () => {
-  const numbers = (nodes) => nodes.filter((n) => n.tag === 'ol')
-    .flatMap((n) => Array.from({ length: n.childNodes.length }, (_, i) => Number(n.getAttribute('start') ?? 1) + i))
-  for (const md of ['3. do it', '2. yes\n3. no', '1. a\n\nnote\n2. b', '1. a\nmore\n2. b', '1. yes\n\n3. no', '1. a\n\n2. b', '5. a\n\n\n7. b']) {
-    // The field may split one list around a blank line; its numbers are the bubble's.
+  const numbers = (nodes) => nodes.filter((n) => n.tag === 'ol').flatMap((ol) => {
+    let at = Number(ol.getAttribute('start') ?? 1) - 1
+    return ol.childNodes.map((li) => { at = Number(li.getAttribute('value') ?? at + 1); return at })
+  })
+  for (const md of ['3. do it', '2. yes\n4. no', '1. a\n3. b\n7. c', '1. a\n\nnote\n2. b', '1. a\nmore\n5. b', '1. yes\n\n3. no', '1. a\n\n2. b', '5. a\n\n\n7. b']) {
+    assert.equal(sent(md), md.replace(/\n\n\n/, '\n\n\n'), JSON.stringify(md))
     assert.deepEqual(numbers(Array.from(field(md).childNodes)), numbers(markdown(sent(md))), JSON.stringify(md))
   }
   assert.equal(bubble('3. do it'), 'ol(li("do it"))')
-  assert.equal(markdown('1. yes\n\n3. no').filter((n) => n.tag === 'ol').length, 2, 'a gap in the numbers after a blank line is a new list')
-  assert.equal(markdown('1. a\n\n2. b').filter((n) => n.tag === 'ol').length, 1, 'consecutive numbers across a blank line stay one list')
 })
 
-test('Enter in the middle of a list adds the next number, and what follows is not renumbered by the edit', () => {
-  assert.deepEqual(enterAt('1. a\n2. b\n3. c', 4), { md: '1. a\n2. \n2. b\n3. c', caret: 8 })
-  // The field draws the run in order, so the saved text is in order too.
-  assert.equal(sent('1. a\n2. \n2. b\n3. c'), '1. a\n2. \n3. b\n4. c')
-  // A run that began at 3 continues from 3.
-  assert.deepEqual(enterAt('3. a\n4. b', 4), { md: '3. a\n4. \n4. b', caret: 8 })
+test('Enter in the middle of a list adds the number above plus 1 and moves up only the unbroken count after it', () => {
+  assert.deepEqual(enterAt('1. a\n2. b\n3. c', 4), { md: '1. a\n2. \n3. b\n4. c', caret: 8 })
+  // A number he skipped to stays as typed, and so does everything after it.
+  assert.deepEqual(enterAt('1. a\n2. b\n5. c', 4), { md: '1. a\n2. \n3. b\n5. c', caret: 8 })
+  assert.deepEqual(enterAt('1. a\n3. b\n4. c', 4), { md: '1. a\n2. \n3. b\n4. c', caret: 8 })
+  assert.deepEqual(enterAt('3. a\n4. b', 4), { md: '3. a\n4. \n5. b', caret: 8 })
   assert.deepEqual(enterAt('3. a', 4), { md: '3. a\n4. ', caret: 8 })
   // Enter on an item's soft line starts the next item.
   assert.deepEqual(enterAt('3. a\nmore', 9), { md: '3. a\nmore\n4. ', caret: 13 })
@@ -607,9 +613,8 @@ test('Backspace at an item start joins the previous item as a soft line', () => 
   const md = '1. a\n2. b\n3. c'
   const out = backspaceAt(md, 8)
   assert.deepEqual(out, { md: '1. a\nb\n3. c', caret: 5 })
-  // `b` is now a soft line of item 1, so `c` is honestly the list's second item
-  // — and the bubble says the same.
-  assert.equal(sent(out.md), '1. a\nb\n2. c')
+  // `b` is now a soft line of item 1; `c` keeps the 3 it was typed with.
+  assert.equal(sent(out.md), '1. a\nb\n3. c')
   assert.equal(bubble(out.md), 'ol(li("a",br(),"b"),li("c"))')
 })
 

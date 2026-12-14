@@ -41,6 +41,12 @@ const startOf = (ol) => {
   const n = raw === null || raw === undefined || raw === '' ? NaN : Number(raw)
   return Number.isInteger(n) && n >= 0 && n < 1e9 ? n : 1
 }
+// The number an `<li>` is drawn with: its own `value`, else the given one.
+const valueOf = (li, fallback) => {
+  const raw = li.getAttribute?.('value')
+  const n = raw === null || raw === undefined || raw === '' ? NaN : Number(raw)
+  return Number.isInteger(n) && n >= 0 && n < 1e9 ? n : fallback
+}
 // A `<br>` is a soft line only with something either side of it.
 const softBreak = (br) => {
   const sibs = Array.from(br.parentNode?.childNodes ?? [])
@@ -63,12 +69,11 @@ export function lineKind(line) {
 
 // Every line of a draft, read the way `markdown.js` reads a list, so the field
 // and the sent bubble cannot disagree about which line is what:
-//   - an item of a numbered run counts up from the run's first number, whatever
-//     the later items were typed as; a run is the items back to back;
+//   - an item keeps the number it was typed with; a run is the items back to
+//     back, and an item the field made itself (Enter) is the one above plus 1;
 //   - a line of plain text directly under an item is that item's own soft line
 //     (`cont`), the way a wrapped sentence is in markdown;
-//   - a blank line or a paragraph ends the run, and an item after a blank line
-//     starts a run with its own number: `1. a`, blank, `3. b` keeps its 3.
+//   - a blank line or a paragraph ends the run.
 // Each record: `kind` (bullet, number, cont, text), `body`, `marker` (width of
 // the mark), `n` (the number an item is drawn with), `first` (starts a run),
 // `owner` (the item a `cont` line belongs to).
@@ -79,7 +84,7 @@ function listLines(md) {
     const k = lineKind(line)
     if (k.kind === 'bullet' || k.kind === 'number') {
       const follows = inItem && run && run.kind === k.kind
-      const n = k.kind === 'number' ? (follows ? run.n + 1 : k.n) : 0
+      const n = k.kind === 'number' ? k.n : 0
       const rec = { ...k, n, first: !follows }
       run = { kind: k.kind, n }
       inItem = true
@@ -184,7 +189,7 @@ function inlineNodes(text, paintMention) {
 // and the unit Enter splits.
 export function nodesFor(md, paintMention) {
   const out = []
-  let run = null, item = null
+  let run = null, item = null, prevN = 0
   for (const line of listLines(md)) {
     const { kind, body } = line
     if (kind === 'bullet' || kind === 'number') {
@@ -195,6 +200,9 @@ export function nodesFor(md, paintMention) {
         out.push(run)
       }
       item = lineNode('li', body, paintMention)
+      // A number that is not the previous one plus 1 is the person's own.
+      if (kind === 'number' && !(run.childNodes.length === 0 || line.n === prevN + 1)) item.setAttribute('value', String(line.n))
+      if (kind === 'number') prevN = line.n
       run.appendChild(item)
       continue
     }
@@ -327,14 +335,15 @@ export function readField(el, point = null) {
     if (child.nodeType !== 1) continue
     const tag = tagOf(child)
     if (tag === 'ul' || tag === 'ol') {
-      let n = 0
+      let n = 0, number = null
       const first = tag === 'ol' ? startOf(child) : 1
       for (const item of child.childNodes ?? []) {
         if (item.nodeType !== 1) continue
         at(child, n)
         n += 1
         item.__item = true
-        line(item, tag === 'ul' ? '- ' : `${first + n - 1}. `)
+        if (tag === 'ol') number = valueOf(item, number === null ? first : number + 1)
+        line(item, tag === 'ul' ? '- ' : `${number}. `)
         item.__item = undefined
       }
       at(child, n)
@@ -385,7 +394,23 @@ export function enterAt(md, caret) {
       return { md: `${text.slice(0, start)}${text.slice(end)}`, caret: start }
     }
     const marker = item.kind === 'bullet' ? `${item.mark} ` : `${item.n + 1}. `
-    return { md: `${text.slice(0, at)}\n${marker}${text.slice(at)}`, caret: at + 1 + marker.length }
+    let md = `${text.slice(0, at)}\n${marker}${text.slice(at)}`
+    if (item.kind === 'number') {
+      // The new item is the one above plus 1. The items after it that were
+      // counting on from the one above move up with it, as far as that unbroken
+      // count goes; the first number the person skipped to, and all after it,
+      // stay as typed.
+      const rows = md.split('\n')
+      let expect = item.n + 1
+      for (let r = index + 1; r < lines.length; r += 1) {
+        if (lines[r].kind === 'cont') continue
+        if (lines[r].kind !== 'number' || lines[r].n !== expect) break
+        rows[r + 1] = rows[r + 1].replace(/\d+/, String(expect + 1))
+        expect += 1
+      }
+      md = rows.join('\n')
+    }
+    return { md, caret: at + 1 + marker.length }
   }
   return { md: `${text.slice(0, at)}\n${text.slice(at)}`, caret: at + 1 }
 }

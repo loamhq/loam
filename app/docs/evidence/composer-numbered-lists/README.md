@@ -12,3 +12,7 @@ and 1280px, light and dark. The list starts at 3 in both.
 - ![sent-desktop-light](sent-desktop-light.png)
 - ![sent-phone-dark](sent-phone-dark.png)
 - ![sent-phone-light](sent-phone-light.png)
+
+A skipped number (`2. yes` / `4. no`), phone, light:
+- ![skipped-field-phone-light](skipped-field-phone-light.png)
+- ![skipped-sent-phone-light](skipped-sent-phone-light.png)

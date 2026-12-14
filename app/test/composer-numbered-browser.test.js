@@ -64,6 +64,12 @@ test('numbered lists keep the numbers typed, at a phone and a desktop width', {
     await draft.press('Control+z')
     assert.equal(await value(), '1. a\n2. b')
 
+    // A skipped number is drawn and sent as typed.
+    await set('2. yes\n4. no')
+    assert.equal(await value(), '2. yes\n4. no')
+    assert.deepEqual(await draft.evaluate(node => Array.from(node.querySelectorAll('li')).map(li => li.getAttribute('value'))), [null, '4'])
+    assert.equal(await draft.evaluate(node => node.querySelector('ol').start), 2)
+
     // Persian items stay a list, and the number is kept.
     await set('2. سلام\n3. دنیا')
     assert.deepEqual(await numbers(), [[2, 2]])
