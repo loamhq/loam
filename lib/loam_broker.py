@@ -770,6 +770,11 @@ ATTACHMENT_TYPES = {
 
     "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
 
+    # Voice notes and audio (Telegram sends a voice note as .ogg/Opus).
+    "ogg": "audio/ogg", "oga": "audio/ogg", "opus": "audio/ogg",
+    "mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac",
+    "wav": "audio/wav", "flac": "audio/flac",
+
     "pdf": "application/pdf",
     "docx": ("application/vnd.openxmlformats-officedocument"
              ".wordprocessingml.document"),
