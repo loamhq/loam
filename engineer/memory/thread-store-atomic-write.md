@@ -1,0 +1,3 @@
+# Thread store: `_write_atomic` temp names must be unique per write
+
+Found 14 Dec 2026 via the Health row "Telegram bot: reading a chat failed: a file it needed was missing". The text came from the Telegram bot's own error, `500: [Errno 2] ... '.index.json.<pid>.tmp' -> 'index.json'`: a *writer's* os.replace in the broker, not a reader hitting a rotated file. The temp name was per-pid; the broker is one multithreaded process, so two request threads saving `index.json` shared one temp file and the second replace found it already moved. Fix: temp name includes thread id and a counter, and is removed on failure (lib/loam_threads.py). Test: tests/test_thread_atomic_write.py (fails on the old code, 8 threads x 300 writes). The broker only picks the fix up when it restarts.
