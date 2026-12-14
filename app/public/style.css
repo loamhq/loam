@@ -1234,6 +1234,8 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
  * more, so a bullet lines up under the first row of text rather than sitting in
  * from it, and an item is a line of the field like any other. */
 .composer-box .draft ul, .composer-box .draft ol { margin: 2px 0; padding-inline-start: 20px; }
+.composer-box .draft ol[data-digits="fa"] { list-style-type: persian; }
+.composer-box .draft ol[data-digits="ar"] { list-style-type: arabic-indic; }
 .composer-box .draft li { margin: 0; }
 .composer-box .draft strong { font-weight: 700; }
 /* The same mono the transcript's code is in, and a tint mixed from the ink

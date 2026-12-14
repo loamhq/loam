@@ -73,6 +73,35 @@ test('numbered lists keep the numbers typed, at a phone and a desktop width', {
     // Persian items stay a list, and the number is kept.
     await set('2. سلام\n3. دنیا')
     assert.deepEqual(await numbers(), [[2, 2]])
+    // Shift+Enter at the end of an item: the next number, then out on an empty item.
+    const caretEnd = () => draft.evaluate(node => { node.focus(); const r = document.createRange(); r.selectNodeContents(node); r.collapse(false); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r) })
+    await set('7. seven')
+    await caretEnd()
+    await draft.press('Shift+Enter')
+    assert.equal(await value(), '7. seven\n8. ')
+    await draft.pressSequentially('eight')
+    await draft.press('Shift+Enter')
+    await page.screenshot({ path: process.env.COMPOSER_CAPTURE ? `${process.env.COMPOSER_CAPTURE}-${size.width}.png` : undefined })
+    assert.equal(await value(), '7. seven\n8. eight\n9. ')
+    await draft.press('Shift+Enter')
+    assert.equal(await value(), '7. seven\n8. eight\n\n')
+    // Undo right after an auto-number removes just the inserted marker.
+    await set('- milk')
+    await caretEnd()
+    await draft.press('Shift+Enter')
+    assert.equal(await value(), '- milk\n- ')
+    await draft.press('Control+z')
+    assert.equal(await value(), '- milk')
+    // Persian digits continue in Persian digits.
+    await set('۱. سلام')
+    await caretEnd()
+    await draft.press('Shift+Enter')
+    assert.equal(await value(), '۱. سلام\n۲. ')
+    // Alt+Enter is a soft line even at the end of an item.
+    await set('1. a')
+    await caretEnd()
+    await draft.press('Alt+Enter')
+    assert.equal(await value(), '1. a\n')
     await page.close()
   }
 })

@@ -32,8 +32,16 @@ import { mediaFrom } from './attach.js'
 
 // A line that is a bullet, and a line that is numbered. The space after the
 // mark is required: `-5` is a number a person typed, not a list.
-const BULLET = /^\s*([-*])\s+(.*)$/
-const NUMBER = /^\s*(\d+)[.)]\s+(.*)$/
+const BULLET = /^\s*([-*•])\s+(.*)$/
+// A number may be typed in Persian (۰-۹) or Arabic-Indic (٠-٩) digits; the list
+// goes on in the digits it was typed in.
+const DIGIT = '\\d۰-۹٠-٩'
+const NUMBER = new RegExp(`^\\s*([${DIGIT}]+)[.)]\\s+(.*)$`)
+const DIGIT_RUN = new RegExp(`[${DIGIT}]+`)
+const SETS = { fa: '۰'.codePointAt(0), ar: '٠'.codePointAt(0) }
+const digitsOf = (text) => /[۰-۹]/.test(text) ? 'fa' : /[٠-٩]/.test(text) ? 'ar' : null
+const toNumber = (text) => Number(text.replace(/[۰-۹٠-٩]/g, (d) => String(d.codePointAt(0) - (d.codePointAt(0) >= SETS.fa ? SETS.fa : SETS.ar))))
+const spell = (n, digits) => digits ? String(n).replace(/\d/g, (d) => String.fromCodePoint(SETS[digits] + Number(d))) : String(n)
 const mentionText = (md) => md.match(/(?<![\w@])@[\p{L}\p{N}_-]+/gu) ?? []
 // The first number an `<ol>` draws, as the `start` it carries.
 const startOf = (ol) => {
@@ -63,7 +71,7 @@ export function lineKind(line) {
   const bullet = BULLET.exec(line)
   if (bullet) return { kind: 'bullet', mark: bullet[1], body: bullet[2], marker: line.length - bullet[2].length }
   const number = NUMBER.exec(line)
-  if (number) return { kind: 'number', n: Number(number[1]), body: number[2], marker: line.length - number[2].length }
+  if (number) return { kind: 'number', n: toNumber(number[1]), digits: digitsOf(number[1]), body: number[2], marker: line.length - number[2].length }
   return { kind: 'text', body: line, marker: 0 }
 }
 
@@ -197,6 +205,7 @@ export function nodesFor(md, paintMention) {
       if (!run || line.first || tagOf(run) !== wanted) {
         run = document.createElement(wanted)
         if (kind === 'number' && line.n !== 1) run.setAttribute('start', String(line.n))
+        if (kind === 'number' && line.digits) run.setAttribute('data-digits', line.digits)
         out.push(run)
       }
       item = lineNode('li', body, paintMention)
@@ -343,7 +352,7 @@ export function readField(el, point = null) {
         n += 1
         item.__item = true
         if (tag === 'ol') number = valueOf(item, number === null ? first : number + 1)
-        line(item, tag === 'ul' ? '- ' : `${number}. `)
+        line(item, tag === 'ul' ? '- ' : `${spell(number, child.getAttribute?.('data-digits'))}. `)
         item.__item = undefined
       }
       at(child, n)
@@ -393,7 +402,7 @@ export function enterAt(md, caret) {
       if (under) return { md: `${text.slice(0, start)}\n${text.slice(end)}`, caret: start + 1 }
       return { md: `${text.slice(0, start)}${text.slice(end)}`, caret: start }
     }
-    const marker = item.kind === 'bullet' ? `${item.mark} ` : `${item.n + 1}. `
+    const marker = item.kind === 'bullet' ? `${item.mark} ` : `${spell(item.n + 1, item.digits)}. `
     let md = `${text.slice(0, at)}\n${marker}${text.slice(at)}`
     if (item.kind === 'number') {
       // The new item is the one above plus 1. The items after it that were
@@ -405,7 +414,7 @@ export function enterAt(md, caret) {
       for (let r = index + 1; r < lines.length; r += 1) {
         if (lines[r].kind === 'cont') continue
         if (lines[r].kind !== 'number' || lines[r].n !== expect) break
-        rows[r + 1] = rows[r + 1].replace(/\d+/, String(expect + 1))
+        rows[r + 1] = rows[r + 1].replace(DIGIT_RUN, spell(expect + 1, item.digits))
         expect += 1
       }
       md = rows.join('\n')
@@ -413,6 +422,19 @@ export function enterAt(md, caret) {
     return { md, caret: at + 1 + marker.length }
   }
   return { md: `${text.slice(0, at)}\n${text.slice(at)}`, caret: at + 1 }
+}
+
+// Shift+Enter, where Enter sends. At the end of an item (or on its soft line) it
+// does what Enter does in a list: the next item, or, on an item with nothing in
+// it, out of the list. Anywhere else in an item's text it breaks the line, a soft
+// line inside the item; and outside a list it is a plain new line.
+export function shiftEnterAt(md, caret) {
+  const text = String(md ?? '')
+  const at = Math.max(0, Math.min(Number(caret) || 0, text.length))
+  const here = listLines(text)[text.slice(0, at).split('\n').length - 1]
+  const atEnd = text[at] === undefined || text[at] === '\n'
+  if (['bullet', 'number', 'cont'].includes(here.kind) && atEnd) return enterAt(text, at)
+  return insertAt(text, at, '\n')
 }
 
 // Backspace at the start of an item's own text turns the item back into a line
@@ -668,7 +690,9 @@ export function richField(el, { sends = () => false, changed = () => {}, send = 
       const read = snapshot()
       if (read.caret === null) return
       event.preventDefault?.()
-      const next = event.shiftKey ? insertAt(read.md, read.caret, '\n') : enterAt(read.md, read.caret)
+      // Alt+Enter is always a soft line; Shift+Enter continues a list at the end of an item.
+      const next = event.altKey ? insertAt(read.md, read.caret, '\n')
+        : event.shiftKey ? shiftEnterAt(read.md, read.caret) : enterAt(read.md, read.caret)
       edit(next.md, next.caret, read)
       changed()
       return

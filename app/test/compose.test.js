@@ -37,6 +37,7 @@ const {
   enterAt,
   backspaceAt,
   insertAt,
+  shiftEnterAt,
   nodesFor,
 } = await import('../public/compose.js')
 const { markdown } = await import('../public/markdown.js')
@@ -632,4 +633,33 @@ test('a pasted numbered list keeps its numbers, and Persian items stay lists', (
   const fa = '2. سلام\n3. دنیا'
   assert.equal(sent(fa), fa)
   assert.equal(drawn(field(fa)), 'ol(li("سلام"),li("دنیا"))')
+})
+
+test('Shift+Enter continues a list at the end of an item, leaves it on an empty one, and breaks the line inside text', () => {
+  assert.deepEqual(shiftEnterAt('7. seven', 8), { md: '7. seven\n8. ', caret: 12 })
+  assert.deepEqual(shiftEnterAt('- milk', 6), { md: '- milk\n- ', caret: 9 })
+  assert.deepEqual(shiftEnterAt('* milk', 6), { md: '* milk\n* ', caret: 9 })
+  assert.deepEqual(shiftEnterAt('• milk', 6), { md: '• milk\n• ', caret: 9 })
+  // On an item's soft line it is the next item too.
+  assert.deepEqual(shiftEnterAt('1. a\nmore', 9), { md: '1. a\nmore\n2. ', caret: 13 })
+  // On an empty item the marker goes and the list ends: no dangling "3. ".
+  assert.deepEqual(shiftEnterAt('1. a\n2. b\n3. ', 14), { md: '1. a\n2. b\n\n', caret: 11 })
+  assert.deepEqual(shiftEnterAt('- ', 2), { md: '', caret: 0 })
+  // In the middle of an item's text, a soft line inside it.
+  assert.deepEqual(shiftEnterAt('1. ab\n2. c', 4), { md: '1. a\nb\n2. c', caret: 5 })
+  // Outside a list nothing changes.
+  assert.deepEqual(shiftEnterAt('a thought', 9), { md: 'a thought\n', caret: 10 })
+  assert.deepEqual(shiftEnterAt('ab', 1), { md: 'a\nb', caret: 2 })
+})
+
+test('A list typed in Persian or Arabic-Indic digits goes on in them', () => {
+  assert.deepEqual(shiftEnterAt('۱. سلام', 7), { md: '۱. سلام\n۲. ', caret: 11 })
+  assert.deepEqual(enterAt('۹. نه', 5), { md: '۹. نه\n۱۰. ', caret: 10 })
+  assert.deepEqual(enterAt('٣. x', 4), { md: '٣. x\n٤. ', caret: 8 })
+  assert.deepEqual(shiftEnterAt('۱. a\n۲. ', 8), { md: '۱. a\n\n', caret: 6 })
+  // The field draws them as a list and writes the same digits back.
+  const el = document.createElement('div')
+  setMarkdown(el, '۲. الف\n۳. ب')
+  assert.equal(el.childNodes[0].getAttribute('data-digits'), 'fa')
+  assert.equal(readField(el).md, '۲. الف\n۳. ب')
 })

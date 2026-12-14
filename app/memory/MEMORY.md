@@ -23,6 +23,12 @@ have never met.
   indent in the markdown). Leaving a list with Enter on an empty item leaves a
   blank line, or the next paragraph would join the item.
   [Captures](../docs/evidence/composer-numbered-lists/README.md).
+  Shift+Enter (`shiftEnterAt`) at the end of an item or its soft line is Enter
+  (next number, same bullet; out of the list on an empty item); in the middle of
+  an item's text it is a soft line; Alt+Enter is a soft line anywhere. Numbers
+  typed in Persian or Arabic-Indic digits continue in them (`<ol data-digits>`,
+  CSS `list-style-type`); `markdown.js` does not read those digits as a list, so
+  the sent bubble shows them as typed. [Captures](../docs/evidence/composer-shift-enter/README.md).
 - **Outside taps** dismiss on the completed click. The shared menu controller
   pairs each popover with a hit target in the browser’s top layer so embedded
   documents and parent menus are covered too. See the [gesture checks and
