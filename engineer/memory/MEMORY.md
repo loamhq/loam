@@ -4591,3 +4591,10 @@ listener for immediate notification in an open page.
 - Codex 0.170 defers MCP tools behind its own tool search: a turn with the 86-tool Google server cost 19.6k input tokens, so the ~22k-token tool list is not paid each turn there; Claude Code lists all 86 in its init. Running `codex exec` by hand needs `CODEX_HOME=<state>/broker/codex` (not `<state>/codex`), `--ephemeral --ignore-user-config`, and no `OPENAI_API_KEY`.
 - `bin/settings set … --by` must name a persona; `engineer` is refused.
 - A pending card's `loam.send('/x/<id>/…')` is fetched by the owner's own page (same origin, through the gateway, so the plugin sees `X-Forwarded-Prefix`); returning `{resolved: true, card}` after resolving through `LOAM_PLUGIN_CARDS_URL` lets the app fold the card without a second `/respond`.
+
+## 2026-12-14: phone-bridge plugin (the owner's plugins folder, not Loam's checkout)
+- The share door (`web.door`) has ONE holder, chosen by id: Foodprint holds it now, so Sharing's `/s/` links are already displaced. A phone app cannot sign in, so `/x/<id>/…` (behind the login, 303 to auth) is unreachable by it. Any plugin that takes inbound webhooks from outside needs the door or an Authelia bypass: both are the owner's yes. phone-bridge answers `/door/<token>` but does not declare `web.door`.
+- `_data/<id>/` of the plugins repo is committed by the 15-minute autocommit unless listed in `plugins/.gitignore`; phone-bridge's is listed.
+- Plugin private folder is `state/plugins/private/<id>/`, not under `state/private/`. `TMPDIR` is unset in the engineer shell: `cd $TMPDIR` goes home.
+- `bin/settings set plugin.on true --target ID --by <persona>` turns a new plugin on; `bin/settings do plugin.restart` reloads a server.
+- SmsForwarder (pppscn, v3.5.0, 2026-02-14): webhook body JSON when `webParams` starts `{` and contains `[msg]`; `{{TAG}}` variables (PACKAGE_NAME, APP_NAME, TITLE, MSG, SMS, FROM, RECEIVE_TIME); rule judgement words include 正则匹配; no custom header field documented; no notification-reply feature documented.
