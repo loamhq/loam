@@ -14,6 +14,14 @@ have never met.
   clear a draft and discard both stacks. Accepted sends clear both composer
   views; rejected sends keep their draft. Undo and redo call the field's normal
   change callback so the restored draft is saved like a typed one.
+- **Composer lists follow `markdown.js`** (`listLines` in `public/compose.js`).
+  A numbered run keeps its first number (`<ol start>`) and counts up from it; a
+  text line directly under an item is that item's soft line (`<br>` in the
+  `<li>`, no indent in the markdown); an item after a blank line keeps its own
+  number. `markdown.js` ends a list at a blank line when the next number is not
+  the following one, so field and bubble agree. Leaving a list with Enter on an
+  empty item leaves a blank line, or the next paragraph would join the item.
+  [Captures](../docs/evidence/composer-numbered-lists/README.md).
 - **Outside taps** dismiss on the completed click. The shared menu controller
   pairs each popover with a hit target in the browser’s top layer so embedded
   documents and parent menus are covered too. See the [gesture checks and
