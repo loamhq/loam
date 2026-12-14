@@ -159,7 +159,7 @@ export function toggleTask(text, n, checked) {
       fence = opens
       continue
     }
-    const m = /^(\s*(?:>\s?)*(?:[-*+]|\d{1,9}[.)])\s+\[)([ xX])(\](?=\s|$))/.exec(line)
+    const m = /^(\s*(?:>\s?)*(?:[-*+]|[0-9۰-۹٠-٩]{1,9}[.)])\s+\[)([ xX])(\](?=\s|$))/.exec(line)
     if (!m) continue
     if (seen++ !== n) continue
     if ((m[2] !== ' ') === checked) return null
@@ -538,14 +538,24 @@ function isRule(line) {
 // A list marker, and how far in the item's own content starts. `-foo` is not a
 // marker and neither is `*emphasis*`: a marker is followed by a space or by the
 // end of the line.
+// Persian (U+06F0) and Arabic-Indic (U+0660) digits are numbers like any
+// other; the list is drawn in the script it was typed in.
+function numberOf(run) {
+  return Number(run.replace(/[\u06F0-\u06F9\u0660-\u0669]/g, (c) => c.charCodeAt(0) & 15))
+}
+function digitsOf(run) {
+  return /[\u06F0-\u06F9]/.test(run) ? 'fa' : /[\u0660-\u0669]/.test(run) ? 'ar' : null
+}
+
 function bulletAt(line) {
-  const m = /^(\s*)(?:([-*+])|(\d{1,9})([.)]))(\s+|$)/.exec(line)
+  const m = /^(\s*)(?:([-*+])|([0-9۰-۹٠-٩]{1,9})([.)]))(\s+|$)/.exec(line)
   if (!m) return null
   if (isRule(line)) return null
   return {
     indent: m[1].length,
     ordered: m[3] !== undefined,
-    start: m[3] === undefined ? 1 : Number(m[3]),
+    start: m[3] === undefined ? 1 : numberOf(m[3]),
+    digits: m[3] === undefined ? null : digitsOf(m[3]),
     width: m[0].length,
   }
 }
@@ -607,7 +617,7 @@ function parseList(lines, start) {
     items.push(blocks)
   }
 
-  return [{ type: 'list', ordered: first.ordered, start: first.start, items, loose }, i]
+  return [{ type: 'list', ordered: first.ordered, start: first.start, digits: first.digits, items, loose }, i]
 }
 
 // ----------------------------------------------------------------- the tables
@@ -1191,7 +1201,7 @@ function renderBlock(block, copy = null) {
     case 'list':
       return h(
         block.ordered ? 'ol' : 'ul',
-        block.ordered && block.start !== 1 ? { start: block.start } : {},
+        { ...(block.ordered && block.start !== 1 ? { start: block.start } : {}), ...(block.digits ? { 'data-digits': block.digits, dir: 'auto' } : {}) },
         // An item numbered other than the previous one plus 1 carries its own
         // number, so `2.`, `4.` is drawn 2, 4; a stock list stays a plain `<ol>`.
         ...block.items.map((item, i) => renderItem(item, block.loose, copy,

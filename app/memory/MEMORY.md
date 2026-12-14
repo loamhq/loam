@@ -547,3 +547,9 @@ have never met.
   `test/composer-disabled-models-browser.mjs`,
   `test/composer-bidi-list-browser.mjs`, and
   `docs/evidence/composer-disabled-models/README.md`.
+
+- Messages draw lists numbered in Persian (U+06F0–9) or Arabic-Indic (U+0660–9)
+  digits as ordered lists, same rule as ASCII (digit run, `.`/`)`, space, at
+  line start). `markdown.js` `bulletAt` reads the number; the `ol` carries
+  `data-digits="fa|ar"` (CSS `list-style-type: persian|arabic-indic`) and
+  `dir="auto"`. Sent text is untouched. Test: `test/markdown.test.js`.

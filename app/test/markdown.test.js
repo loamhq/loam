@@ -120,7 +120,7 @@ test('no reply, however it is written, can produce anything but these nodes', ()
     '|', '---', ':--', '--:', '| a |',
   ]
   const ALLOWED = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'code', 'ul', 'ol', 'li', 'blockquote', 'hr', 'a', 'strong', 'em', 'del', 'br', 'div', 'table', 'thead', 'tbody', 'tr', 'th', 'td'])
-  const ATTRS = new Set(['class', 'href', 'target', 'rel', 'data-col', 'data-wrap', 'data-nowrap'])
+  const ATTRS = new Set(['class', 'href', 'target', 'rel', 'data-col', 'data-wrap', 'data-nowrap', 'data-digits', 'dir'])
 
   let seed = 20260918
   const next = (n) => {
@@ -223,6 +223,17 @@ test('lists, ordered and not, and one inside another', () => {
   assert.equal(draw('3. three\n4. four'), 'ol[start=3](li("three"),li("four"))')
   assert.equal(draw('- one\n  - deeper\n- two'), 'ul(li("one",ul(li("deeper"))),li("two"))')
   assert.equal(draw('- a **bold** item'), 'ul(li("a ",strong("bold")," item"))')
+})
+
+test('Persian and Arabic-Indic numbered lines are an ordered list, drawn in their own digits', () => {
+  assert.equal(draw('۱. یک\n۲. دو'), 'ol[data-digits=fa dir=auto](li("یک"),li("دو"))')
+  assert.equal(draw('١. واحد\n٢. اثنان'), 'ol[data-digits=ar dir=auto](li("واحد"),li("اثنان"))')
+  assert.equal(draw('۳) سه\n۴) چهار'), 'ol[start=3 data-digits=fa dir=auto](li("سه"),li("چهار"))')
+  // A skipped number keeps its value, as it does in ASCII.
+  assert.equal(draw('۱. یک\n۳. سه'), 'ol[data-digits=fa dir=auto](li("یک"),li[value=3]("سه"))')
+  // A decimal in a sentence, or a digit run with no space after the dot, is prose.
+  assert.equal(draw('قیمت ۱۲۳.۵ است'), 'p("قیمت ۱۲۳.۵ است")')
+  assert.equal(draw('۱۲۳.۵ است'), 'p("۱۲۳.۵ است")')
 })
 
 test('a list with air in it keeps the air, and stays one list', () => {

@@ -663,6 +663,9 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .md h5 { font-size: var(--md-h5-size, 15px); }
 .md h6 { font-size: var(--md-h6-size, 15px); color: var(--paper-ink-3); }
 .md ul, .md ol { margin: var(--md-list-top, 4px) 0 var(--md-list-bottom, 8px); padding-left: var(--md-list-indent, 21px); }
+.md ol[data-digits="fa"] { list-style-type: persian; }
+.md ol[data-digits="ar"] { list-style-type: arabic-indic; }
+.md ol[dir] { padding-left: 0; padding-inline-start: var(--md-list-indent, 21px); }
 .md li { margin: var(--md-li-gap, 3px) 0; }
 .md li > ul, .md li > ol { margin: var(--md-li-gap, 3px) 0 0; }
 .md li > p { margin: 0 0 var(--md-li-p-gap, 4px); }
