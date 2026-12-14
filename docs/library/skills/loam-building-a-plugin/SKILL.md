@@ -122,6 +122,17 @@ memory per chat before a tool is ever called. Defer heavy per-call imports
 under ~10 MB, and run slow tool calls in a worker thread so `ping` and
 concurrent calls do not block each other.
 
+**A connector to an outside account** (2026-12-14, the owner's `google`
+plugin): one server holds the sign-in (secrets in `$LOAM_PLUGIN_PRIVATE`,
+never Yours) and the tool list; each conversation's `agent.tool` is a thin
+standard-library client of it on `LOAM_PLUGIN_URL` (a bare loopback socket
+keeps it near 6 MB PSS). Anything that goes out in the owner's name becomes
+a pending card through `$LOAM_PLUGIN_CARDS_URL`, whose buttons `loam.send`
+to the plugin's own `/x/<id>/…` route; the server runs the action only for a
+request carrying `X-Forwarded-Prefix` (the owner's signed-in page; the
+agents' loopback calls never carry it), then resolves the card with `resume`
+so the agent wakes with the outcome.
+
 **How it introduces itself.** `description:` is its promise, one plain line
 about what someone gets from it; `screenshots:` are up to six pictures of it
 at work in its folder (`{src, src_dark, caption}`); a theme's `palette:`
