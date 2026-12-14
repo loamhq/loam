@@ -559,13 +559,19 @@ async def main():
         result(1),
     ]]
     await call(server, "POST", f"/v1/threads/{tid_steer}/messages", {"text": "First quick note"})
-    await asyncio.sleep(0.05)
+    key = (tid_steer, "ada")
+    async with asyncio.timeout(4):
+        while not ((steer_sess := server.threads.turn_sessions.get(key))
+                   and steer_sess.prompts and steer_sess.status() == "working"
+                   and key in server.threads.turn_watch):
+            await asyncio.sleep(0.01)
     # Send 2nd message while turn 1 is still working -> gets steered!
     await call(server, "POST", f"/v1/threads/{tid_steer}/messages", {"text": "And one more detail"})
-    await asyncio.sleep(0.05)
+    async with asyncio.timeout(4):
+        while not steer_sess.steers:
+            await asyncio.sleep(0.01)
     steer_gate.set()
     await settle(server, tid_steer)
-    steer_sess = fake.sessions[threads.session_for(tid_steer, "ada")["session_id"]]
     check("steered 2nd owner message carries auto-title instruction and renames thread",
           (any(threads.AUTO_TITLE_INSTRUCTION in s for s in steer_sess.steers),
            threads.read(tid_steer)[0]["title"],

@@ -1667,7 +1667,7 @@ def unwrap_data(payload):
     return payload
 
 
-def error_details(err) -> tuple[str, str]:
+def error_details(err, *, include_status: bool = False) -> tuple[str, str]:
     """Extract ``(error_type, error_message)`` from an OpenCode 2.x
     ``Session.StructuredError`` (or V1 error dict / string)."""
     if isinstance(err, str):
@@ -1682,7 +1682,11 @@ def error_details(err) -> tuple[str, str]:
     body = resp.get("body") if isinstance(resp, dict) else None
     if not msg and isinstance(body, str) and body.strip():
         msg = body.strip()[:300]
-    return (err_type, str(msg or err_type or "").strip())
+    message = str(msg or err_type or "").strip()
+    status = err.get("status")
+    if include_status and type(status) is int:
+        message = f"HTTP {status}: {message}" if message else f"HTTP {status}"
+    return err_type, message
 
 
 def model_ref(model: str | None, *, variant: str | None = None) -> dict | None:
@@ -2478,7 +2482,7 @@ class Translator:
                 if isinstance(step_cost, (int, float)) and not isinstance(step_cost, bool):
                     self._cost_total += float(step_cost)
             if kind == "session.step.failed" and is_root:
-                err_type, err_msg = error_details(data.get("error"))
+                err_type, err_msg = error_details(data.get("error"), include_status=True)
                 if "abort" in err_type.lower() or "interrupt" in err_type.lower():
                     self._aborted = True
                 elif err_msg:
@@ -2494,7 +2498,7 @@ class Translator:
 
         if kind == "session.execution.failed":
             if is_root:
-                err_type, err_msg = error_details(data.get("error"))
+                err_type, err_msg = error_details(data.get("error"), include_status=True)
                 if "abort" in err_type.lower() or "interrupt" in err_type.lower():
                     return self.finish(interrupted=True)
                 return self.finish(error=err_msg or "OpenCode turn failed")
@@ -2595,6 +2599,8 @@ def is_terminal_retry(payload: dict | None, *, account_only: bool = False) -> st
     else:
         return None
     if status in (401, 403) or is_account_error(f"{err_type} {msg}"):
+        if account_only and status in (401, 403):
+            return error_details(err, include_status=True)[1]
         return msg or "Provider quota or authentication error"
     attempt = payload.get("attempt")
     if not account_only and isinstance(attempt, int) and attempt >= 4:

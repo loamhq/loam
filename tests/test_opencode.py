@@ -677,6 +677,14 @@ async def test_interactive():
            sum(call.args[1].endswith("/prompt") for call in session._request.await_args_list)),
           (False, "error_during_execution", 2))
 
+    await session.send_message("Check structured failures.")
+    await session._handle_sse({"type": "session.execution.failed", "data": {
+        "sessionID": session.thread_id, "error": {
+            "type": "provider.api-error", "message": "Request rejected", "status": 403}}})
+    last_result = [event for event in session.replay(0) if event["type"] == "result"][-1]
+    check("structured provider failures expose the status to Loam's account classifier",
+          last_result["result"], "HTTP 403: Request rejected")
+
     await session.send_message("Try the corrupt file.", [attachment])
     body = session._request.await_args.kwargs["body"]
     check("a locally unreadable file is left out and explained",
