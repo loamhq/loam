@@ -505,3 +505,23 @@ have never met.
   per-line **Copy**, `CLA 1.0 · DCO 1.1 · AGPL-3.0-only`, and a GitHub link).
   Stale pre-CLA previews set `agreement_changed: true` and block **Send**
   until the owner gets a fresh card.
+- **Composer model picker disabled & refused rows and RTL list carets**
+  (`public/threads.js`, `public/threads.css`, `public/providers.js`,
+  `public/compose.js`, `public/style.css`): `button-tiers.css` styles
+  `.tt-configuration-options .setrow.on` at `(0,4,0)` specificity, so disabled
+  options in `.tt-configuration-options` require `:root .tt-configuration-options
+  .setrow:is(:disabled,[aria-disabled="true"])` (`(0,5,0)` with `.on`) to stay
+  muted (`--paper-ink-3`, `opacity: .52`) without hover/active fills.
+  `threads.js` guards `if (option.disabled) return` before closing `o.choice`,
+  applies `m.refused` across both work-source and regular `model`/`effort`
+  menus (`modelChoicesOf()`/`effortsOf()` in `providers.js` preserve `refused`
+  on Antigravity models/variants), and surfaces policy/refusal reasons in
+  `.setrow-sub`, `aria-description`, and `title`. In `compose.js`, `placeCaret()`
+  counts the `\n` after a list (`ol`/`ul`) whose `nextSibling` exists so
+  exiting a list lands inside `<div class="ln"><br></div>` instead of on the
+  root field, and `.composer-box .draft :is(ul, ol)` uses
+  `padding-inline-start: 20px` so RTL lists match LTR indentation. See
+  `test/work-source.test.js`, `test/compose.test.js`,
+  `test/composer-disabled-models-browser.mjs`,
+  `test/composer-bidi-list-browser.mjs`, and
+  `docs/evidence/composer-disabled-models/README.md`.

@@ -485,3 +485,59 @@ test('placing the caret at the end of a trailing blank line lands inside that em
     globalThis.getSelection = prevGetSelection
   }
 })
+
+test('exiting a numbered Persian list with Enter places the caret inside the trailing empty line and injects no bidi control chars', () => {
+  const prevCreateRange = document.createRange
+  const prevGetSelection = globalThis.getSelection
+  let placed = null
+  document.createRange = () => ({
+    start: null,
+    setStart(node, offset) { this.start = { node, offset } },
+    selectNodeContents(node) { this.start = { node, offset: -1 } },
+    collapse() {},
+  })
+  globalThis.getSelection = () => ({
+    removeAllRanges() {},
+    addRange(range) { placed = range.start },
+  })
+  try {
+    const el = richField(document.createElement('div'), {})
+    el.setAttribute('dir', 'rtl')
+    el.value = '1. سلام world'
+    const firstText = el.firstChild.firstChild.firstChild
+    globalThis.getSelection = () => ({
+      focusNode: firstText,
+      focusOffset: 10,
+      removeAllRanges() {},
+      addRange(range) { placed = range.start },
+    })
+    el.fire('keydown', { key: 'Enter', preventDefault() {} })
+    assert.equal(el.value, '1. سلام world\n2. ')
+    assert.equal(placed.node, el.firstChild.childNodes[1])
+    assert.equal(placed.offset, 0)
+
+    // Second Enter ends the list into a trailing empty <div class="ln"><br></div>
+    // and places the caret inside that div (not on the root field).
+    globalThis.getSelection = () => ({
+      focusNode: placed.node,
+      focusOffset: placed.offset,
+      removeAllRanges() {},
+      addRange(range) { placed = range.start },
+    })
+    el.fire('keydown', { key: 'Enter', preventDefault() {} })
+    assert.equal(el.value, '1. سلام world\n')
+    assert.equal(drawn(el), 'ol(li("سلام world")) div.ln(br())')
+    assert.equal(placed.node, el.childNodes[1])
+    assert.equal(placed.offset, 0)
+    assert.equal(el.getAttribute('dir'), 'rtl', 'manual dir override on field is preserved')
+    assert.doesNotMatch(el.value, /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/, 'no directional control characters in field value')
+
+    // List followed by non-empty text places caret at start of the text line.
+    setMarkdown(el, '1. a\nb', 5)
+    assert.equal(placed.node, el.childNodes[1].firstChild)
+    assert.equal(placed.offset, 0)
+  } finally {
+    document.createRange = prevCreateRange
+    globalThis.getSelection = prevGetSelection
+  }
+})
