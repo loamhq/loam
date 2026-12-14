@@ -3,13 +3,13 @@
 
   loam budget [--tier quick|standard|hard] [--size small|medium|large]
               [--work] [--lane engineer|chat|subagent|wake] [--no-houshcode]
-              [--pin POOL] [--no-refresh] [--json]
+              [--pin POOL] [--no-refresh] [--probe [POOL]] [--json]
 
 Reads the meters the broker and Token use keep (asking the broker to read
 them again first, at most once a minute), paces every pool against its
 clock and the owner's reserves, and prints the choice with a one-line
-reason and every pool's pacing (lib/loam_budget.py). It starts nothing.
-Ask it before choosing a model for a brief or a subagent.
+reason and every pool's pacing (lib/loam_budget.py). It starts nothing unless
+``--probe`` is given. Ask it before choosing a model for a brief or a subagent.
 """
 
 from __future__ import annotations
@@ -37,16 +37,58 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pin", help="a pool to use anyway, warned about if it is over")
     ap.add_argument("--no-refresh", action="store_true",
                     help="read the meters as they are, without asking the broker")
+    ap.add_argument("--probe", nargs="?", const="ALL", metavar="POOL",
+                    help="probe POOL (or any held-out pools where safe) before deciding")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.probe is not None and args.probe != "ALL" and args.probe not in budget.BY_ID:
+        print(f"unknown pool {args.probe!r}; known: {', '.join(budget.BY_ID)}",
+              file=sys.stderr)
+        return 2
     if not args.no_refresh:
         budget.refresh()
+    probed = []
+    if args.probe is not None:
+        if args.probe != "ALL":
+            probed.append(budget.probe_pool(args.probe))
+        else:
+            import time as _time  # noqa: PLC0415
+            now = _time.time()
+            holds = budget._refusal_holds(
+                budget._read_refusals(now), budget._read_pool_health(), now)
+            if holds:
+                meters = budget.read_meters()
+                reserves = budget.settings()
+                connected = budget.available()
+                for pid in holds:
+                    pool = budget.BY_ID.get(pid)
+                    if not pool:
+                        continue
+                    if pool.houshcode and args.no_houshcode:
+                        continue
+                    if not connected.get(pid, (False, None))[0]:
+                        continue
+                    if budget._inside_reserve(pid, meters.get(pid), reserves, now):
+                        continue
+                    probed.append(budget.probe_pool(pid, now=now))
+            elif not args.no_houshcode:
+                health = budget.refresh_health(True, now=now)
+                probed.append({"pool": "houshcode-claude",
+                               "ok": any(v.get("state") == "ok" for v in health.values()),
+                               "state": "checked",
+                               "detail": ", ".join(f"{k}={v.get('state')}"
+                                                   for k, v in sorted(health.items()))})
     decision = budget.choose(args.tier, work=args.work, size=args.size,
                              lane=args.lane, houshcode=not args.no_houshcode,
                              pin=args.pin)
     if args.json:
+        if args.probe is not None:
+            decision["probe"] = probed
         print(json.dumps(decision, indent=2, ensure_ascii=False))
     else:
+        for p in probed:
+            detail = f" ({p['detail']})" if p.get("detail") else ""
+            print(f"Probe {p['pool']}: {'ok' if p.get('ok') else p.get('state', 'failed')}{detail}")
         print(budget.text(decision))
     return 0 if decision["pool"] else 1
 

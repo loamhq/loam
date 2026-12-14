@@ -562,7 +562,10 @@ each pool's windows (used against elapsed, and when each resets), the pick
 for each tier with its reason, and the last engineer jobs with the pool
 each ran on and why. It does not stack two
 hard jobs on one pool, treats a stale or missing meter as unknown rather
-than empty, and may use Houshcode for any engineer job unless the brief
+than empty, holds out any pool with two refusals within an hour until a
+probe passes (`state/budget/pool-health.json`, refreshed on a ten-minute
+cooldown before launch or via `loam budget --probe [POOL]`), and may use
+Houshcode for any engineer job unless the brief
 (`houshcode: no`) or the engineer's setting (`engineer.houshcode` false)
 forbids it. A brief may pin a pool (`pool: codex`, `claude`, ...), and a
 provider the owner set by hand in Settings › Agents pins it too; a provider

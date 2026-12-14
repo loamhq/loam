@@ -50,6 +50,9 @@ elif says == "403":
 elif says == "429":
     print(json.dumps({"is_error": True, "api_error_status": 429, "subtype": "success",
         "result": "API Error: Server is temporarily limiting requests (not your usage limit) · You already have 6 Claude Code sessions working at once, the most allowed."}))
+elif says == "error":
+    sys.stderr.write("gateway 502 bad gateway\\n")
+    sys.exit(1)
 ''' % (TMP / "cfg", CALLS, SCRIPT))
 LAUNCHER.chmod(0o755)
 lc.CLAUDE_ALT_BIN = str(LAUNCHER)
@@ -186,6 +189,76 @@ alt.record("hooshcode/opus", "refused", R403)
 check("with both refused the pool is not chosen", decide("quick")["pool"], None)
 check("refresh_health asks only the tiers' aliases",
       sorted(budget.refresh_health().keys()), ["opus", "sonnet"])
+
+# -- refusal hold + 10-minute cooldown probing via refresh_health --------------
+import loam_config as lc_mod  # noqa: E402
+lc_mod.LOGS.mkdir(parents=True, exist_ok=True)
+eng_log = lc_mod.LOGS / "engineer.jsonl"
+ph_path = budget._pool_health_path()
+reset()
+alt.PROBE_SPACING_S = 0
+ph_path.unlink(missing_ok=True)
+eng_log.unlink(missing_ok=True)
+
+# 1. Non-ok probe verdicts (refused/busy/error) keep pool held and mirror to pool-health.json
+t_base = time.time() - 3600
+say(opus="403", sonnet="ok")
+alt.record("hooshcode/sonnet", "ok", now=t_base + 1800)  # older ok on sonnet
+eng_log.write_text("\n".join(json.dumps(r) for r in (
+    {"finished": budget._iso(t_base), "ok": False, "usage_limit": True,
+     "budget_pool": "houshcode-claude", "runtime": "claude", "model": "hooshcode/opus"},
+    {"finished": budget._iso(t_base + 1800), "ok": False, "usage_limit": True,
+     "budget_pool": "houshcode-claude", "runtime": "claude", "model": "hooshcode/opus"},
+)) + "\n", encoding="utf-8")
+
+# Within 10-min cooldown -> refresh_health must NOT probe
+CALLS.unlink(missing_ok=True)
+budget.refresh_health(now=t_base + 1800 + 300)
+check("within 10-min cooldown refresh_health does not probe", calls(), [])
+
+# After 10-min cooldown -> probes opus even though sonnet had an older ok
+alt.record("hooshcode/opus", "ok", now=t_base + 1900)  # even an older ok on opus
+budget.refresh_health(now=t_base + 1800 + 605)
+check("after 10-min cooldown refresh_health force-probes opus", calls(), ["opus"])
+check("refused probe records ok=False in pool-health.json",
+      budget._read_pool_health().get("houshcode-claude", {}).get("last_probe_ok"), False)
+check("pool stays held after refused probe",
+      budget.choose("standard", now=t_base + 1800 + 606, meters=meters, running=[],
+                    connected=ONLY, reserves=budget.RESERVE_DEFAULTS, observed=[])["pool"],
+      None)
+
+# Busy probe keeps it held and updates cooldown
+say(opus="429")
+CALLS.unlink(missing_ok=True)
+budget.refresh_health(now=t_base + 1800 + 1210)
+check("busy probe updates last_probe_ok=False",
+      (calls(), budget._read_pool_health().get("houshcode-claude", {}).get("last_probe_ok")),
+      (["opus"], False))
+
+# Error probe also keeps it held and updates cooldown
+say(opus="error")
+CALLS.unlink(missing_ok=True)
+budget.refresh_health(now=t_base + 1800 + 1820)
+check("error probe updates last_probe_ok=False and keeps held",
+      (calls(), budget._read_pool_health().get("houshcode-claude", {}).get("last_probe_ok"),
+       budget.choose("standard", now=t_base + 1800 + 1821, meters=meters, running=[],
+                     connected=ONLY, reserves=budget.RESERVE_DEFAULTS, observed=[])["pool"]),
+      (["opus"], False, None))
+
+# Passing probe clears the hold
+say(opus="ok")
+CALLS.unlink(missing_ok=True)
+budget.refresh_health(now=t_base + 1800 + 2430)
+check("passing probe records ok=True in pool-health.json",
+      (calls(), budget._read_pool_health().get("houshcode-claude", {}).get("last_probe_ok")),
+      (["opus"], True))
+check("pool is unblocked once opus probe passes",
+      budget.choose("standard", now=t_base + 1800 + 2435, meters=meters, running=[],
+                    connected=ONLY, reserves=budget.RESERVE_DEFAULTS, observed=[])["pool"],
+      "houshcode-claude")
+
+eng_log.unlink(missing_ok=True)
+ph_path.unlink(missing_ok=True)
 
 # -- an engineer job that meets the 403 is continued like a quota stop --------
 loader = importlib.machinery.SourceFileLoader("engineer_job", str(AGENTS / "bin" / "engineer-job"))

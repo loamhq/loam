@@ -549,5 +549,252 @@ check("LOAM_BUDGET=on turns it on in a test", job.budget_on(), True)
 os.environ.pop("LOAM_BUDGET")
 check("a test's scratch install keeps its fixtures", job.budget_on(), False)
 
+# -- pool refusal hold (14 Dec 2026 replay & probe clearing) -------------------
+DEC14 = [
+    # 22:47 -> 23:06Z houshcode-claude usage_limit (2 in 1h)
+    {"ts": "2026-12-13T22:47:06Z", "finished": "2026-12-13T23:06:39Z", "ok": False,
+     "usage_limit": True, "budget_pool": "houshcode-claude", "runtime": "claude",
+     "model": "hooshcode/opus"},
+    {"ts": "2026-12-13T23:06:47Z", "finished": "2026-12-13T23:06:52Z", "ok": False,
+     "usage_limit": True, "budget_pool": "houshcode-claude", "runtime": "claude",
+     "model": "hooshcode/opus"},
+    # 23:08Z -> 23:09Z houshcode-gpt account_refused (2 in 1h, resolved via runtime/model)
+    {"ts": "2026-12-13T23:07:06Z", "finished": "2026-12-13T23:08:00Z", "ok": False,
+     "stage": "account_refused", "usage_limit": True, "runtime": "opencode",
+     "resolved_model": "hooshcode-gpt/gpt-6.2-sol"},
+    {"ts": "2026-12-13T23:06:46Z", "finished": "2026-12-13T23:09:00Z", "ok": False,
+     "stage": "account_refused", "usage_limit": None, "runtime": "opencode",
+     "model": "hooshcode-gpt/gpt-6.2-sol"},
+    # 00:13:16Z and 01:03:20Z: 50 min apart
+    {"ts": "2026-12-14T00:13:11Z", "finished": "2026-12-14T00:13:16Z", "ok": False,
+     "usage_limit": True, "budget_pool": "houshcode-claude", "runtime": "claude",
+     "model": "hooshcode/opus"},
+    # Regular failure without stage=account_refused or usage_limit=True is ignored
+    {"ts": "2026-12-14T00:13:21Z", "finished": "2026-12-14T00:14:09Z", "ok": False,
+     "stage": None, "usage_limit": None, "budget_pool": "houshcode-gpt", "runtime": "opencode",
+     "model": "hooshcode-gpt/gpt-6.2-sol"},
+    {"ts": "2026-12-14T01:03:15Z", "finished": "2026-12-14T01:03:20Z", "ok": False,
+     "usage_limit": True, "budget_pool": "houshcode-claude", "runtime": "claude",
+     "model": "hooshcode/opus"},
+    # Regular job succeeding on houshcode-claude does NOT clear the hold
+    {"ts": "2026-12-14T01:19:33Z", "finished": "2026-12-14T01:54:27Z", "ok": True,
+     "budget_pool": "houshcode-claude", "runtime": "claude", "model": "hooshcode/opus"},
+    # New refusal within 1h of 01:03:20Z
+    {"ts": "2026-12-14T01:56:10Z", "finished": "2026-12-14T01:56:15Z", "ok": False,
+     "usage_limit": True, "budget_pool": "houshcode-claude", "runtime": "claude",
+     "model": "hooshcode/opus"},
+]
+
+T0 = budget._epoch("2026-12-14T00:00:00Z")
+M14 = {
+    "houshcode-claude": {"source": "fixture", "seen_at": T0 + 1800,
+                         "windows": [{"name": "five_hour", "used": 0.05, "resets_at": T0 + 3.5 * H, "span": 5 * H},
+                                     {"name": "seven_day", "used": 0.10, "resets_at": T0 + 50 * H, "span": 168 * H}]},
+    "houshcode-gpt": {"source": "fixture", "seen_at": T0 + 1800,
+                      "windows": [{"name": "seven_day", "used": 0.10, "resets_at": T0 + 50 * H, "span": 168 * H}]},
+    "claude": {"source": "fixture", "seen_at": T0 + 1800,
+               "windows": [{"name": "five_hour", "used": 0.25, "resets_at": T0 + 4 * H, "span": 5 * H},
+                           {"name": "seven_day", "used": 0.25, "resets_at": T0 + 140 * H, "span": 168 * H}]},
+    "antigravity": {"source": "fixture", "seen_at": T0 + 1800,
+                    "windows": [{"name": "five_hour", "used": 0.25, "resets_at": T0 + 4 * H, "span": 5 * H},
+                                {"name": "seven_day", "used": 0.25, "resets_at": T0 + 140 * H, "span": 168 * H}]},
+}
+# Single refusal alone does not block
+d = choose("standard", now=budget._epoch("2026-12-13T23:06:40Z"), meters=M14,
+           connected=ONLY("houshcode-claude", "claude"), refusals=DEC14[:1], pool_health={})
+check("one refusal alone does not block houshcode-claude", d["pool"], "houshcode-claude")
+
+# 2 refusals within 1h block houshcode-claude
+d = choose("standard", now=budget._epoch("2026-12-13T23:07:00Z"), meters=M14,
+           connected=ONLY("houshcode-claude", "claude"), refusals=DEC14, pool_health={})
+check("two refusals within 1h hold out houshcode-claude", d["pool"], "claude")
+check("...and hard reason includes count and UTC ISO timestamp",
+      ("refused 2× in 1h" in row(d, "houshcode-claude")["hard"][0],
+       "2026-12-13T23:06:52Z" in row(d, "houshcode-claude")["hard"][0]), (True, True))
+
+# houshcode-gpt's account_refused x2 also blocks houshcode-gpt
+d = choose("standard", now=budget._epoch("2026-12-13T23:10:00Z"), meters=M14,
+           connected=ONLY("houshcode-claude", "houshcode-gpt", "claude"), refusals=DEC14,
+           pool_health={})
+check("two account_refused on houshcode-gpt also hold out houshcode-gpt", d["pool"], "claude")
+check("...reason cites 2026-12-13T23:09:00Z",
+      "2026-12-13T23:09:00Z" in row(d, "houshcode-gpt")["hard"][0], True)
+
+# 00:13:16Z + 01:03:20Z -> at 01:40Z (37 min later) houshcode-claude MUST still be blocked
+# even if a probe passed earlier at 00:00Z and a regular job succeeded in between.
+at_0510 = budget._epoch("2026-12-14T01:40:00Z")
+M14_0510 = {k: {**v, "seen_at": at_0510 - 60} for k, v in M14.items()}
+d = choose("standard", now=at_0510, meters=M14_0510,
+           connected=ONLY("houshcode-claude", "claude"),
+           refusals=DEC14[4:],
+           pool_health={"houshcode-claude": {"last_probe_at": budget._epoch("2026-12-14T01:20:00Z"),
+                                             "last_probe_ok": False}})
+check("00:13Z + 01:03Z -> still blocked at 01:40Z after failed probe",
+      d["pool"], "claude")
+check("...hard reason carries 2026-12-14T01:03:20Z for localTimes()",
+      "2026-12-14T01:03:20Z" in row(d, "houshcode-claude")["hard"][0], True)
+
+# Regular job ok=True at 01:54:27Z without a passing probe keeps it blocked
+at_0155 = budget._epoch("2026-12-14T01:55:00Z")
+M14_0155 = {k: {**v, "seen_at": at_0155 - 60} for k, v in M14.items()}
+d = choose("standard", now=at_0155, meters=M14_0155,
+           connected=ONLY("houshcode-claude", "claude"),
+           refusals=DEC14[4:8], pool_health={})
+check("regular job ok=True without passing probe does not clear the hold", d["pool"], "claude")
+
+# Passing probe after 01:03:20Z unblocks it
+d = choose("standard", now=at_0155, meters=M14_0155,
+           connected=ONLY("houshcode-claude", "claude"),
+           refusals=DEC14[4:8],
+           pool_health={"houshcode-claude": {"probe_ok_at": budget._epoch("2026-12-14T01:45:00Z"),
+                                             "last_probe_at": budget._epoch("2026-12-14T01:45:00Z"),
+                                             "last_probe_ok": True}})
+check("passing probe after latest refusal unblocks houshcode-claude", d["pool"], "houshcode-claude")
+
+# New refusal at 01:56:15Z (53 min after 01:03:20Z <= 1h) immediately re-blocks it
+at_0157 = budget._epoch("2026-12-14T01:57:00Z")
+M14_0157 = {k: {**v, "seen_at": at_0157 - 60} for k, v in M14.items()}
+d = choose("standard", now=at_0157, meters=M14_0157,
+           connected=ONLY("houshcode-claude", "claude"),
+           refusals=DEC14[4:],
+           pool_health={"houshcode-claude": {"probe_ok_at": budget._epoch("2026-12-14T01:45:00Z"),
+                                             "last_probe_at": budget._epoch("2026-12-14T01:45:00Z"),
+                                             "last_probe_ok": True}})
+check("new refusal within 1h of an earlier one immediately re-holds it", d["pool"], "claude")
+
+# Single refusal >1h after cleared refusals does NOT re-hold
+at_0230 = budget._epoch("2026-12-14T02:30:00Z")
+M14_0230 = {k: {**v, "seen_at": at_0230 - 60} for k, v in M14.items()}
+late_single = DEC14[4:7] + [{"ts": "2026-12-14T02:20:00Z", "finished": "2026-12-14T02:20:05Z",
+                             "ok": False, "usage_limit": True, "budget_pool": "houshcode-claude",
+                             "runtime": "claude", "model": "hooshcode/opus"}]
+d = choose("standard", now=at_0230, meters=M14_0230,
+           connected=ONLY("houshcode-claude", "claude"),
+           refusals=late_single,
+           pool_health={"houshcode-claude": {"probe_ok_at": budget._epoch("2026-12-14T01:45:00Z"),
+                                             "last_probe_at": budget._epoch("2026-12-14T01:45:00Z"),
+                                             "last_probe_ok": True}})
+check("single refusal >1h after earlier cleared refusals does not re-hold",
+      d["pool"], "houshcode-claude")
+
+# overview() exposes the refusal hold in pools -> passed_over and picks -> reason
+ov = budget.overview(now=at_0510, meters=M14_0510, running=[],
+                     connected=ONLY("houshcode-claude", "claude"),
+                     reserves=budget.RESERVE_DEFAULTS, observed=[],
+                     listed=lambda p, m: True, roots={},
+                     refusals=DEC14[4:], pool_health={})
+hc_ov = next(p for p in ov["pools"] if p["pool"] == "houshcode-claude")
+check("overview() exposes refusal hold in passed_over for Token use",
+      any("2026-12-14T01:03:20Z" in s and "waiting for a passing probe" in s
+          for s in hc_ov["passed_over"]), True)
+check("overview() pick reason explains why houshcode-claude was skipped",
+      "Houshcode · Claude: refused 2× in 1h" in ov["picks"]["standard"]["reason"], True)
+
+# Reading directly from lc.LOGS / "engineer.jsonl" and STORE / "pool-health.json"
+import loam_config as lc  # noqa: E402
+lc.LOGS.mkdir(parents=True, exist_ok=True)
+eng_log = lc.LOGS / "engineer.jsonl"
+eng_log.write_text("\n".join(json.dumps(r) for r in DEC14[4:]) + "\n", encoding="utf-8")
+d = budget.choose("standard", now=at_0510, meters=M14_0510, running=[],
+                  connected=ONLY("houshcode-claude", "claude"),
+                  reserves=budget.RESERVE_DEFAULTS, observed=[],
+                  listed=lambda p, m: True)
+check("choose() reads refusals directly from logs/engineer.jsonl", d["pool"], "claude")
+budget.record_probe("houshcode-claude", False, "opus: refused", now=at_0510 - 60)
+d = budget.choose("standard", now=at_0510, meters=M14_0510, running=[],
+                  connected=ONLY("houshcode-claude", "claude"),
+                  reserves=budget.RESERVE_DEFAULTS, observed=[],
+                  listed=lambda p, m: True)
+check("failed record_probe keeps pool held in pool-health.json", d["pool"], "claude")
+budget.record_probe("houshcode-claude", True, "opus: ok", now=at_0510 - 10)
+d = budget.choose("standard", now=at_0510, meters=M14_0510, running=[],
+                  connected=ONLY("houshcode-claude", "claude"),
+                  reserves=budget.RESERVE_DEFAULTS, observed=[],
+                  listed=lambda p, m: True)
+check("passing record_probe in pool-health.json clears the hold", d["pool"], "houshcode-claude")
+eng_log.unlink(missing_ok=True)
+budget._pool_health_path().unlink(missing_ok=True)
+
+# Cooldown-gated refresh_health() never probes Codex when inside its reserve,
+# and probes safe blocked pools after 10-min cooldown.
+probed_calls = []
+def fake_runner(pool_id, model):
+    probed_calls.append((pool_id, model))
+    return "ok", None
+
+codex_refusals = [
+    {"finished": budget._iso(at_0510 - 1800), "ok": False, "usage_limit": True,
+     "budget_pool": "codex", "runtime": "codex", "model": "gpt-6.2-sol"},
+    {"finished": budget._iso(at_0510 - 900), "ok": False, "usage_limit": True,
+     "budget_pool": "codex", "runtime": "codex", "model": "gpt-6.2-sol"},
+]
+codex_reserve_meters = {"codex": {"source": "fixture", "seen_at": at_0510 - 60,
+                                  "windows": [{"name": "five_hour", "used": 0.60,
+                                               "resets_at": at_0510 + 3 * H, "span": 5 * H}]}}
+probe_store = TMP / "probe-store"
+budget.refresh_health(False, now=at_0510, store=probe_store, refusals=codex_refusals,
+                      pool_health={}, meters=codex_reserve_meters,
+                      reserves=budget.RESERVE_DEFAULTS, connected=ONLY("codex"),
+                      runner=fake_runner)
+check("refresh_health never touches Codex when inside its reserve", probed_calls, [])
+
+gpt_refusals = DEC14[2:4]
+t_gpt_cool = budget._epoch("2026-12-13T23:15:00Z")  # 6 min after 23:09Z (< 10 min)
+budget.refresh_health(True, now=t_gpt_cool, store=probe_store, refusals=gpt_refusals,
+                      pool_health={}, meters=M14, reserves=budget.RESERVE_DEFAULTS,
+                      connected=ONLY("houshcode-gpt"), runner=fake_runner)
+check("refresh_health respects 10-min cooldown before probing blocked pool", probed_calls, [])
+t_gpt_ready = budget._epoch("2026-12-13T23:20:00Z")  # 11 min after 23:09Z (>= 10 min)
+budget.refresh_health(True, now=t_gpt_ready, store=probe_store, refusals=gpt_refusals,
+                      pool_health={}, meters=M14, reserves=budget.RESERVE_DEFAULTS,
+                      connected=ONLY("houshcode-gpt"), runner=fake_runner)
+check("refresh_health probes safe blocked pool once cooldown elapses",
+      probed_calls, [("houshcode-gpt", "hooshcode-gpt/gpt-6.2-sol")])
+check("...and records the passing probe in pool-health.json",
+      budget._read_pool_health(probe_store).get("houshcode-gpt", {}).get("last_probe_ok"), True)
+
+# bin/loam-budget CLI: default is read-only; --probe invokes probe_pool
+cli = load("loam_budget_cli", AGENTS / "bin" / "loam-budget")
+cli_probed = []
+orig_probe_pool = budget.probe_pool
+orig_avail, orig_meters = budget.available, budget.read_meters
+budget.probe_pool = lambda pid, **kw: cli_probed.append(pid) or {"pool": pid, "ok": True, "state": "ok", "detail": None}
+budget.available = lambda: ONLY("claude")
+budget.read_meters = lambda *a, **k: {"claude": M14["claude"]}
+try:
+    import io, contextlib  # noqa: E401
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc_ro = cli.main(["--no-refresh", "--json"])
+    check("loam budget default is read-only (no probe)", (rc_ro, cli_probed), (0, []))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc_pr = cli.main(["--no-refresh", "--probe", "houshcode-gpt", "--json"])
+    out_json = json.loads(buf.getvalue())
+    check("loam budget --probe POOL probes that pool and includes result in json",
+          (rc_pr, cli_probed, [p["pool"] for p in out_json.get("probe") or []]),
+          (0, ["houshcode-gpt"], ["houshcode-gpt"]))
+finally:
+    budget.probe_pool = orig_probe_pool
+    budget.available = orig_avail
+    budget.read_meters = orig_meters
+
+# engineer-job: verify houshcode_refused / model_stopped / account_refused produce
+# usage_limit=True or stage="account_refused"
+R403_HC = ("Failed to authenticate. API Error: 403 Claude isn't available for you "
+           "right now. Please contact your administrator.")
+check("engineer-job: houshcode_refused hits usage_limit",
+      job.hit_limit("exited 1 (subtype=success)", None, None, None,
+                    {"is_error": True, "result": R403_HC}, 1), True)
+os.environ["LOAM_FALLBACK"] = "on"
+check("engineer-job: model_stopped catches provider_refused -> sets limit",
+      job.model_stopped("exited 1", None, None,
+                        type("OC", (), {"failed": R403_HC, "auth_error": True})(), {}, 1),
+      "the provider refused the model")
+os.environ.pop("LOAM_FALLBACK", None)
+oc_refused = type("OC", (), {"quota": False, "auth_error": True, "account_refused": True,
+                             "failed": "401 unauthorized"})()
+check("engineer-job: oc_run.account_refused marks stage=account_refused even when not quota",
+      (oc_refused is not None and oc_refused.account_refused), True)
+
 print(f"\n{'FAILED: ' + str(fails) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)

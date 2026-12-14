@@ -32,6 +32,9 @@ GPT and open models through OpenCode (``houshcode-gpt``,
    (0.50) nor when the work would plausibly push it past ``codex.ceiling``
    (0.70), because the owner chats with it himself; official Claude likewise
    at ``claude.start`` / ``claude.ceiling`` (0.85 / 0.95), for claude.ai.
+   A pool with ``REFUSAL_LIMIT`` refusals within ``REFUSAL_WINDOW_S`` of
+   each other is also held out until ``pool-health.json`` records a passing
+   probe after the latest refusal.
 3. *Soft exclusions.* A hard job is not stacked on a pool already running
    one; work that would take a window past 100% is not started there; a pool
    whose request limits are busy (a fresh request window at ``RATE_BUSY`` or
@@ -61,16 +64,22 @@ alone took 36% of a Plus five-hour window and 6% of the week) and replaced
 by the median of the last observations once three clean ones exist
 (``observe``, written by the launcher at a job's end).
 
-Stdlib only, and nothing here starts a model. ``read_meters``,
-``available`` and ``running_jobs`` read files and ask CLIs for their login
-state; every one of them may be replaced by a test's fixture.
+Stdlib only; ``choose`` and ``overview`` start no model. ``read_meters``,
+``available``, ``running_jobs``, ``refusals`` and ``pool_health`` read files
+and ask CLIs for their login state; every one of them may be replaced by a
+test's fixture. ``refresh_health`` and ``probe_pool`` run lightweight checks
+before launches or when explicitly asked (``loam budget --probe``).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import statistics
+import subprocess
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -90,6 +99,14 @@ FULL = 0.98
 # within its first minutes when the window does.
 NEAR_FULL = 0.90
 SHORT_WINDOW_S = 86400
+# Pool-level refusal hold: 2+ refusals within an hour hold a pool out until
+# a probe passes after the latest refusal.
+REFUSAL_WINDOW_S = 3600
+REFUSAL_LIMIT = 2
+REFUSAL_LOOKBACK_S = 24 * 3600
+PROBE_COOLDOWN_S = 10 * 60
+PROBE_TIMEOUT_S = 45.0
+POOL_HEALTH_FILE = "pool-health.json"
 # Request limits (Houshcode's per-minute and per-five-minute): a fresh window
 # at this share is busy, and one job is counted at this many requests a
 # minute at its peak (2026-12-13: one engineer job on Houshcode Claude made
@@ -570,20 +587,413 @@ def _unlisted_why(pool: Pool, model: str) -> str:
     return f"{model} is not listed now"
 
 
-def refresh_health(houshcode: bool = True) -> dict:
-    """Ask Houshcode's Claude gateway whether the models the tiers would pick
-    on it answer, for those whose last answer is missing or stale (one short
-    run each; lib/loam_claude_alt.py keeps the answers). Called by a launch
-    that is about to choose, not by anything that only looks. Never raises."""
-    if not houshcode:
-        return {}
+_probe_lock = threading.Lock()
+_REFUSAL_TAIL_BYTES = 512 * 1024
+
+
+def _pool_health_path(store: Path | None = None) -> Path:
+    return Path(store or STORE) / POOL_HEALTH_FILE
+
+
+def _read_pool_health(store: Path | None = None) -> dict:
+    return _load(_pool_health_path(store)) or {}
+
+
+def record_probe(pool_id: str, ok: bool, detail: str | None = None,
+                 now: float | None = None, store: Path | None = None) -> dict:
+    """Record a pool probe outcome in ``STORE / "pool-health.json"`` atomically."""
+    at = time.time() if now is None else float(now)
+    path = _pool_health_path(store)
+    with _probe_lock:
+        data = _load(path) or {}
+        row = dict(data.get(pool_id) or {}) if isinstance(data.get(pool_id), dict) else {}
+        row["last_probe_at"] = at
+        row["last_probe_ok"] = bool(ok)
+        if ok:
+            row["probe_ok_at"] = at
+        if detail is not None:
+            row["detail"] = str(detail)[:300]
+        elif ok:
+            row.pop("detail", None)
+        data[pool_id] = row
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".pool-health", dir=path.parent)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    return row
+
+
+def _is_refusal_row(row: dict) -> bool:
+    return (isinstance(row, dict)
+            and row.get("ok") is not True
+            and (row.get("stage") == "account_refused" or row.get("usage_limit") is True))
+
+
+def _refusal_pool(row: dict) -> str | None:
+    pool = row.get("budget_pool") or row.get("pool")
+    if pool:
+        return pool
+    return pool_of(row.get("runtime"), row.get("resolved_model") or row.get("model"))
+
+
+def _read_refusals(now: float | None = None, log_path: Path | None = None) -> list[dict]:
+    """Read refusal entries from ``logs/engineer.jsonl`` within the lookback window."""
+    at = time.time() if now is None else float(now)
+    cutoff = at - REFUSAL_LOOKBACK_S
+    path = Path(log_path or (lc.LOGS / "engineer.jsonl"))
     try:
-        import loam_claude_alt as claude_alt  # noqa: PLC0415
-        pool = BY_ID["houshcode-claude"]
-        aliases = sorted({m[0] for m in pool.models.values() if m})
-        return claude_alt.check(aliases)
-    except Exception:  # noqa: BLE001
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > _REFUSAL_TAIL_BYTES:
+                fh.seek(size - _REFUSAL_TAIL_BYTES)
+                fh.readline()
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    out = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or not _is_refusal_row(row):
+            continue
+        ts = _epoch(row.get("finished") or row.get("ts") or row.get("at"))
+        if ts is None or ts < cutoff or ts > at:
+            continue
+        out.append(row)
+    return out
+
+
+def _refusal_holds(refusals: list | None, pool_health: dict | None,
+                   now: float) -> dict[str, dict]:
+    """Return ``{pool_id: {"count", "last_at", "why"}}`` for every pool held out
+    by repeated refusals with no passing probe recorded after."""
+    if not refusals:
         return {}
+    cutoff = now - REFUSAL_LOOKBACK_S
+    by_pool: dict[str, list[float]] = {}
+    for row in refusals:
+        if not _is_refusal_row(row):
+            continue
+        pool_id = _refusal_pool(row)
+        if not pool_id:
+            continue
+        ts = _epoch(row.get("finished") or row.get("ts") or row.get("at"))
+        if ts is None or ts < cutoff or ts > now:
+            continue
+        by_pool.setdefault(pool_id, []).append(ts)
+
+    holds: dict[str, dict] = {}
+    health = pool_health if isinstance(pool_health, dict) else {}
+    for pool_id, times in by_pool.items():
+        times.sort()
+        if len(times) < REFUSAL_LIMIT:
+            continue
+        prow = health.get(pool_id) if isinstance(health.get(pool_id), dict) else {}
+        probe_ok_at = _epoch(prow.get("probe_ok_at"))
+        trigger_idx = None
+        for idx in range(REFUSAL_LIMIT - 1, len(times)):
+            if probe_ok_at is not None and times[idx] <= probe_ok_at:
+                continue
+            if times[idx] - times[idx - REFUSAL_LIMIT + 1] <= REFUSAL_WINDOW_S:
+                trigger_idx = idx
+        if trigger_idx is None:
+            continue
+        anchor = times[trigger_idx]
+        count = sum(1 for t in times if anchor - REFUSAL_WINDOW_S <= t <= anchor)
+        last_at = times[-1]
+        holds[pool_id] = {
+            "count": count,
+            "last_at": last_at,
+            "why": f"refused {count}× in 1h (last {_iso(last_at)}); waiting for a passing probe",
+        }
+    return holds
+
+
+def _inside_reserve(pool_id: str, meter: dict | None, reserves: dict, now: float) -> bool:
+    reserve = reserves.get(pool_id)
+    if not reserve or not meter:
+        return False
+    a = assess(meter, now)
+    five = next((w for w in a["windows"] if w["name"] == "five_hour"), None)
+    if five is None or five["reset_since"]:
+        return False
+    return five["used"] >= reserve["start"]
+
+
+def _probe_claude_alt(model: str, *, now: float | None = None) -> tuple[str, str | None]:
+    import loam_claude_alt as claude_alt  # noqa: PLC0415
+    st = claude_alt.status()
+    if not st.get("ready"):
+        return "error", st.get("reason") or "launcher is not ready"
+    alias = claude_alt.split(model)[1] if "/" in model else model
+    state, detail = claude_alt.probe_model(alias)
+    if state in ("ok", "refused", "busy"):
+        claude_alt.record(alias, state, detail, now=now)
+    return state, detail
+
+
+def _probe_opencode(model: str) -> tuple[str, str | None]:
+    import loam_opencode as opencode  # noqa: PLC0415
+    prefix = model.split("/", 1)[0].lower() if "/" in model else ""
+    if prefix not in ("hooshcode", "hooshcode-gpt", "houshcode", "houshcode-gpt"):
+        return "error", f"refusing to probe non-Houshcode OpenCode model {model!r}"
+    if not shutil.which(opencode.OPENCODE):
+        return "error", "opencode is not installed"
+    state = opencode.login_state()
+    if prefix not in (state.get("opencode_providers") or []):
+        return "error", state.get("reason") or f"{prefix} is not connected"
+    try:
+        with tempfile.TemporaryDirectory(prefix="loam-pool-probe-") as cwd:
+            argv = [opencode.OPENCODE, "run", "--pure", "--format", "json",
+                    "--dir", cwd, "--model", model, "Reply with just: ok"]
+            oc_env = opencode.env(extra_config={"permission": "deny"})
+            oc_env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+            oc_env.pop("PWD", None)
+            done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                  timeout=PROBE_TIMEOUT_S, cwd=cwd, env=oc_env,
+                                  stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "error", f"the probe did not run ({type(exc).__name__})"
+    err_msg = None
+    saw_text = False
+    for raw in (done.stdout or "").splitlines():
+        raw = raw.strip()
+        if not raw or not raw.startswith("{"):
+            continue
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("type")
+        if kind == "text":
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            if isinstance(part.get("text"), str) and part["text"].strip():
+                saw_text = True
+        elif kind == "error":
+            err = ev.get("error")
+            if isinstance(err, dict):
+                data = err.get("data") if isinstance(err.get("data"), dict) else {}
+                err_msg = data.get("message") or err.get("message") or err.get("name")
+            elif isinstance(err, str):
+                err_msg = err
+            err_msg = err_msg or "opencode error"
+    if done.returncode == 0 and not err_msg and saw_text:
+        return "ok", None
+    detail = err_msg or (done.stderr or "").strip()[-300:] or f"exited {done.returncode}"
+    return ("refused" if err_msg else "error"), str(detail)[:300]
+
+
+def _probe_claude_official(model: str) -> tuple[str, str | None]:
+    import loam_provider_defaults as defaults  # noqa: PLC0415
+    ok, why = defaults.available("claude-code")
+    if not ok:
+        return "error", why or "not connected"
+    try:
+        with tempfile.TemporaryDirectory(prefix="loam-pool-probe-") as cwd:
+            argv = [str(lc.CLAUDE_BIN), "-p", "Reply with just: ok", "--model", model,
+                    "--output-format", "json", "--max-turns", "1", "--tools", "",
+                    "--strict-mcp-config", "--no-session-persistence"]
+            env = {**os.environ, "DISABLE_AUTOUPDATER": "1"}
+            done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                  timeout=PROBE_TIMEOUT_S, cwd=cwd, env=env,
+                                  stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "error", f"the probe did not run ({type(exc).__name__})"
+    line = next((ln for ln in reversed((done.stdout or "").splitlines())
+                 if ln.startswith("{")), None)
+    try:
+        body = json.loads(line) if line else {}
+    except ValueError:
+        body = {}
+    if body and not body.get("is_error") and done.returncode == 0:
+        return "ok", None
+    said = body.get("result") if isinstance(body.get("result"), str) else ""
+    detail = said or (done.stderr or "").strip()[-300:] or f"exited {done.returncode}"
+    return "error", str(detail)[:300]
+
+
+def _probe_codex(model: str) -> tuple[str, str | None]:
+    import loam_codex as codex  # noqa: PLC0415
+    import loam_provider_defaults as defaults  # noqa: PLC0415
+    ok, why = defaults.available("codex")
+    if not ok:
+        return "error", why or "not connected"
+    try:
+        with tempfile.TemporaryDirectory(prefix="loam-pool-probe-") as cwd:
+            ans = Path(cwd) / "answer"
+            argv = [codex.CODEX, "exec", "--skip-git-repo-check", "--ignore-user-config",
+                    "--ephemeral", "--sandbox", "read-only", "--disable", "hooks",
+                    "--disable", "shell_tool", "--disable", "unified_exec",
+                    "--cd", cwd, "--output-last-message", str(ans), "-m", model, "-"]
+            done = subprocess.run(argv, input="Reply with just: ok", capture_output=True,
+                                  text=True, errors="replace", timeout=PROBE_TIMEOUT_S,
+                                  cwd=cwd, env=codex.env())
+            if done.returncode == 0 and ans.is_file() and ans.read_text(encoding="utf-8").strip():
+                return "ok", None
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "error", f"the probe did not run ({type(exc).__name__})"
+    detail = (done.stderr or done.stdout or "").strip()[-300:] or f"exited {done.returncode}"
+    return "error", detail
+
+
+def _probe_antigravity(model: str) -> tuple[str, str | None]:
+    import loam_antigravity as agy  # noqa: PLC0415
+    import loam_provider_defaults as defaults  # noqa: PLC0415
+    ok, why = defaults.available("antigravity")
+    if not ok:
+        return "error", why or "not connected"
+    denied = ["command(*)", "mcp(*)", "write_file(*)", "read_file(*)",
+              "read_url(*)", "execute_url(*)"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="loam-pool-probe-") as cwd:
+            argv = [agy.AGY, "--print=Reply with just: ok", "--output-format", "json",
+                    "--mode", "plan", "--sandbox",
+                    "--settings", json.dumps({"permissions": {"deny": denied}}),
+                    "--disable-slash-commands", "--model", model]
+            done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                                  timeout=PROBE_TIMEOUT_S, cwd=cwd, env=agy.env(),
+                                  stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "error", f"the probe did not run ({type(exc).__name__})"
+    line = next((ln for ln in reversed((done.stdout or "").splitlines())
+                 if ln.startswith("{")), None)
+    try:
+        body = json.loads(line) if line else {}
+    except ValueError:
+        body = {}
+    if done.returncode == 0 and body.get("status") == "SUCCESS":
+        return "ok", None
+    detail = ((body.get("response") if isinstance(body.get("response"), str) else "")
+              or (done.stderr or "").strip()[-300:] or f"exited {done.returncode}")
+    return "error", str(detail)[:300]
+
+
+def probe_pool(pool_id: str, *, now: float | None = None,
+               store: Path | None = None, runner=None) -> dict:
+    """Run one lightweight probe for ``pool_id``, record the outcome in
+    ``STORE / "pool-health.json"``, and return ``{"pool", "ok", "state",
+    "detail", "at"}``. Never spends paid keys."""
+    at = time.time() if now is None else float(now)
+    pool = BY_ID.get(pool_id)
+    if pool is None:
+        return {"pool": pool_id, "ok": False, "state": "error",
+                "detail": f"unknown pool {pool_id!r}", "at": _iso(at)}
+    if pool_id == "houshcode-claude":
+        model = (pool.models.get("standard") or ("hooshcode/opus", None))[0]
+    else:
+        spec = pool.models.get("quick") or next(iter(pool.models.values()), None)
+        model = spec[0] if spec else None
+    if not model:
+        return {"pool": pool_id, "ok": False, "state": "error",
+                "detail": "pool has no model to probe", "at": _iso(at)}
+    if runner is not None:
+        state, detail = runner(pool_id, model)
+    elif pool_id == "houshcode-claude":
+        state, detail = _probe_claude_alt(model, now=at)
+    elif pool.runtime == "opencode":
+        state, detail = _probe_opencode(model)
+    elif pool_id == "claude":
+        state, detail = _probe_claude_official(model)
+    elif pool_id == "codex":
+        state, detail = _probe_codex(model)
+    elif pool_id == "antigravity":
+        state, detail = _probe_antigravity(model)
+    else:
+        state, detail = "error", f"no prober for {pool_id!r}"
+    ok = state == "ok"
+    rec_detail = (f"{model}: ok" if ok
+                  else f"{model}: {state}" + (f" ({detail})" if detail else ""))
+    record_probe(pool_id, ok, detail=rec_detail, now=at, store=store)
+    return {"pool": pool_id, "ok": ok, "state": state, "detail": detail,
+            "at": _iso(at)}
+
+
+def refresh_health(houshcode: bool = True, *, now: float | None = None,
+                   store: Path | None = None, refusals: list | None = None,
+                   pool_health: dict | None = None, meters: dict | None = None,
+                   reserves: dict | None = None, connected: dict | None = None,
+                   runner=None) -> dict:
+    """Refresh health before choosing for an engineer job.
+
+    For ``houshcode-claude``, asks Houshcode's Claude gateway about the tier
+    aliases when missing or stale, or forces a probe of ``opus`` when held out
+    by repeated refusals and ``PROBE_COOLDOWN_S`` has elapsed; every probe
+    verdict is recorded in ``pool-health.json``. Other held-out pools whose
+    cooldown has elapsed are also probed when safe (never spending paid keys
+    and never touching a pool inside its reserve). Never raises."""
+    at = time.time() if now is None else float(now)
+    try:
+        refusals = _read_refusals(at) if refusals is None else refusals
+        pool_health = _read_pool_health(store) if pool_health is None else pool_health
+        holds = _refusal_holds(refusals, pool_health, at)
+    except Exception:  # noqa: BLE001
+        holds, pool_health = {}, {}
+
+    out: dict = {}
+    if houshcode:
+        try:
+            import loam_claude_alt as claude_alt  # noqa: PLC0415
+            pool = BY_ID["houshcode-claude"]
+            aliases = sorted({m[0] for m in pool.models.values() if m})
+
+            def on_probe(alias: str, state: str, detail: str | None) -> None:
+                rec_detail = (f"{alias}: ok" if state == "ok"
+                              else f"{alias}: {state}" + (f" ({detail})" if detail else ""))
+                record_probe("houshcode-claude", state == "ok",
+                             detail=rec_detail, now=at, store=store)
+
+            hc_hold = holds.get("houshcode-claude")
+            if hc_hold:
+                last_probe = _epoch((pool_health.get("houshcode-claude") or {}).get("last_probe_at"))
+                last_event = max(hc_hold["last_at"], last_probe or 0.0)
+                if at - last_event >= PROBE_COOLDOWN_S:
+                    std_model = (pool.models.get("standard") or ("hooshcode/opus", None))[0]
+                    std_alias = claude_alt.split(std_model)[1] if "/" in std_model else std_model
+                    if runner is not None:
+                        probe_pool("houshcode-claude", now=at, store=store, runner=runner)
+                    else:
+                        claude_alt.check([std_alias], force=True, now=at, on_probe=on_probe)
+                out = {a: claude_alt.health(a, now=at) for a in aliases}
+            else:
+                out = claude_alt.check(aliases, now=at, on_probe=on_probe)
+        except Exception:  # noqa: BLE001
+            out = {}
+
+    other_holds = [pid for pid in holds if pid != "houshcode-claude" and pid in BY_ID]
+    if other_holds:
+        try:
+            connected = available() if connected is None else connected
+            meters = read_meters() if meters is None else meters
+            reserves = settings() if reserves is None else reserves
+        except Exception:  # noqa: BLE001
+            return out
+        for pid in other_holds:
+            try:
+                pool = BY_ID[pid]
+                if pool.houshcode and not houshcode:
+                    continue
+                if not connected.get(pid, (False, None))[0]:
+                    continue
+                if _inside_reserve(pid, meters.get(pid), reserves, at):
+                    continue
+                last_probe = _epoch((pool_health.get(pid) or {}).get("last_probe_at"))
+                last_event = max(holds[pid]["last_at"], last_probe or 0.0)
+                if at - last_event < PROBE_COOLDOWN_S:
+                    continue
+                probe_pool(pid, now=at, store=store, runner=runner)
+            except Exception:  # noqa: BLE001
+                continue
+    return out
 
 
 def available() -> dict:
@@ -744,7 +1154,8 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
            now: float | None = None, meters: dict | None = None,
            running: list | None = None, connected: dict | None = None,
            reserves: dict | None = None, observed: list | None = None,
-           listed=None) -> dict:
+           listed=None, refusals: list | None = None,
+           pool_health: dict | None = None) -> dict:
     """The pool and model for one piece of work, and why, as a dict:
     ``pool``, ``runtime``, ``provider``, ``model``, ``effort``, ``tier``,
     ``size``, ``reason`` (one line), ``pinned``, ``warnings`` and ``pools``
@@ -763,6 +1174,9 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
     reserves = settings() if reserves is None else reserves
     observed = _observations() if observed is None else observed
     listed = _listed if listed is None else listed
+    refusals = _read_refusals(now) if refusals is None else refusals
+    pool_health = _read_pool_health() if pool_health is None else pool_health
+    holds = _refusal_holds(refusals, pool_health, now)
     pin = PROVIDER_POOL.get(pin, pin) if pin else None
     houshcode_ok = houshcode and (lane == "engineer" or work)
 
@@ -837,8 +1251,13 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
                         f"{size} job ≈ {_pct(after)} > {_pct(reserve['ceiling'])}")
         if model is None:
             row["hard"].insert(0, f"no {tier}-class model")
-        elif not listed(pool, model[0]):
-            row["hard"].insert(0, _unlisted_why(pool, model[0]))
+            if pool.id in holds:
+                row["hard"].append(holds[pool.id]["why"])
+        else:
+            if not listed(pool, model[0]):
+                row["hard"].insert(0, _unlisted_why(pool, model[0]))
+            if pool.id in holds:
+                row["hard"].insert(0, holds[pool.id]["why"])
         ok, why = connected.get(pool.id, (False, "unknown pool"))
         if not ok:
             row["hard"].insert(0, f"not connected ({why or 'no login'})")
@@ -1087,13 +1506,18 @@ def overview(now: float | None = None, recent: int = 5, **inputs) -> dict:
     now = time.time() if now is None else now
     shared = {"meters": inputs.get("meters"), "running": inputs.get("running"),
               "connected": inputs.get("connected"), "reserves": inputs.get("reserves"),
-              "observed": inputs.get("observed")}
+              "observed": inputs.get("observed"),
+              "refusals": inputs.get("refusals"),
+              "pool_health": inputs.get("pool_health")}
     shared["meters"] = read_meters() if shared["meters"] is None else shared["meters"]
     shared["running"] = (running_jobs(now=now) if shared["running"] is None
                          else shared["running"])
     shared["connected"] = available() if shared["connected"] is None else shared["connected"]
     shared["reserves"] = settings() if shared["reserves"] is None else shared["reserves"]
     shared["observed"] = _observations() if shared["observed"] is None else shared["observed"]
+    shared["refusals"] = _read_refusals(now) if shared["refusals"] is None else shared["refusals"]
+    shared["pool_health"] = (_read_pool_health() if shared["pool_health"] is None
+                             else shared["pool_health"])
     listed = inputs.get("listed")
     picks, decisions = {}, {}
     for tier in TIERS:

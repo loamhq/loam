@@ -407,14 +407,15 @@ def _probed_lately(now: float | None = None) -> bool:
     return isinstance(at, (int, float)) and 0 <= now - at < PROBE_SPACING_S
 
 
-def _mark_probe() -> None:
+def _mark_probe(now: float | None = None) -> None:
     with _health_lock:
         data = _read_health()
-        data["_probe_at"] = time.time()
+        data["_probe_at"] = time.time() if now is None else now
         _write_health(data)
 
 
-def check(models=None, *, force: bool = False, now: float | None = None) -> dict:
+def check(models=None, *, force: bool = False, now: float | None = None,
+          on_probe=None) -> dict:
     """Make sure what is known of each model is current: ask the gateway about
     every listed alias (or those named) whose answer is missing or has
     expired, one at a time, and stop when the seat says it is busy. At most
@@ -428,7 +429,7 @@ def check(models=None, *, force: bool = False, now: float | None = None) -> dict
         wanted = [split(m)[1] if "/" in str(m) else m for m in models] if models \
             else [m["id"] for m in st["models"]]
         if not _checking.acquire(blocking=False):
-            return {a: health(a) for a in wanted}
+            return {a: health(a, now) for a in wanted}
         try:
             asked = 0
             for alias in wanted:
@@ -442,15 +443,20 @@ def check(models=None, *, force: bool = False, now: float | None = None) -> dict
                     if asked >= MAX_PROBES or (asked == 0 and _probed_lately(now)):
                         break
                     asked += 1
-                    _mark_probe()
+                    _mark_probe(now)
                     state, detail = probe_model(alias)
                     if state in ("ok", "refused", "busy"):
-                        record(alias, state, detail)
+                        record(alias, state, detail, now=now)
+                    if on_probe is not None:
+                        try:
+                            on_probe(alias, state, detail)
+                        except Exception:  # noqa: BLE001
+                            pass
                     if state == "busy":
                         break  # the seat is full; asking more adds to it
         finally:
             _checking.release()
-        return {a: health(a) for a in wanted}
+        return {a: health(a, now) for a in wanted}
     except Exception:  # noqa: BLE001 - a health check never takes its caller down
         return out
 
