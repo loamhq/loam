@@ -4553,3 +4553,12 @@ listener for immediate notification in an open page.
 - Tests: `tests/test_model_fallback.py` (choice per kind, scope, reserve, engine
   end to end), `tests/test_lane_fallback.py` (wake, delivery), `test_review.py`
   `falls_back`, `test_budget.py` `model_stopped`.
+
+## Telegram 1.10.0: telegram_catchup, «چی از دست دادم؟» (2026-12-14)
+
+- Lives in the plugin (`/home/loam/plugins/telegram/server/tg_catchup.py`), reads through `_aread`, so `READ_METHODS` is the write guard; two new reading methods in `tg_mtproto`: `catchup_dialogs` (iter_dialogs + mute/archive/pinned/contact/unread mentions/read boundary) and `mine` (`messages.search` with `from_id=InputPeerSelf`, `limit=1`; its `count` is "how often he writes" without reading any text).
+- `_acall` takes `_flood_max` now: a caller with a deadline never sleeps through a flood wait longer than its time left. Per-call `timeout=` goes through to `TelethonAccount._run`.
+- Telethon's `Dialog.archived` is `folder_id is not None`; the archive is folder 1, so test `folder_id == 1`. `iter_dialogs()` without a folder returns archived chats too. Telegram's own `Message.mentioned` flag covers both @mentions and replies to his messages; `_norm` now carries it.
+- Measured live on his account (2026-12-14, 150 chats scanned: 58 channels, 29 archived, 26 muted with unread): the first catch-up took 22.9 s because it counted his messages in ~12 chats (one paced call each, ~1.2 s with the 1 s gate); warm runs took 5.5-9.2 s. That is why the count cache lasts 3 days (live outgoing events top it up).
+- A private chat has no t.me message link: the candidate carries `t.me/<username>` (`link_opens: chat`) or `tg://openmessage?user_id=…&message_id=…`. Not yet checked whether Telegram makes `tg://openmessage` clickable inside a bot message.
+- A live probe sets the plugin's "since I last asked" cursor (`<private>/telegram/catchup.json` `last_asked`). Remove that key afterwards, or his first "since I last asked" counts from the probe.
