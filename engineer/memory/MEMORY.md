@@ -4605,3 +4605,12 @@ listener for immediate notification in an open page.
 - **Telegram send path for a plugin:** `POST 127.0.0.1:<telegram port>/send {"text","kind":"notice"}`, loopback only. Ports are in `<state>/plugins/ports.json` (`ports` is the gateway's, `backend_ports` the plugin's own).
 - **Live-app screenshots of an app plugin:** on `127.0.0.1:8081` `/x/` is 404; in Playwright route `/x/*` to `127.0.0.1:8933` as Caddy does. Opening the app takes ~9 s there.
 - **Which sources already alert** (so Health shows but never re-alerts): Promises (pools, failed jobs, sign-in), Landings, Loam's own check (`check.json`, tells Iris).
+
+## 2026-12-14 — Health v2 (design pass: verdict, whose move, folding)
+
+- **The shape lives in the plugin's `server/shape.py`** (pure; `tests/test_shape.py`): problems sharing a row's `cause` fold into one incident; a cause-less problem whose name or reason names a cause is an echo and folds in. Pools take their cause from the name before " · " (`loam budget` has no provider field). Alerts never read the shape: `name` and `reason` on alertable rows are what Telegram says, so page-only wording goes in `short`, `line`, `title`, `who`, `choice`.
+- **Opening an app plugin in the live app**: `/apps?url=%2Fx%2F<id>%2F` on `127.0.0.1:8081`. Screenshots: `plugins/health/tests/capture.mjs` (routes `/x/*` to the gateway, answers every non-GET itself).
+- **Forcing a theme in a shot**: the app boots its look from `window.__loamAppearance` written into its HTML (`theme-boot.js`), not from `GET /api/settings/appearance`; rewriting that response does nothing. An init script with a setter on `__loamAppearance` works.
+- **Clicks inside a framed plugin** time out or miss (the app's zoom); click from `frame.evaluate`.
+- **The `plain` look (and the default tokens) are greyscale**: `--danger/--warning/--success` are greys. A state shown by colour alone vanishes there; keep a word beside every dot.
+- **The Write tool cannot write job scratch** (`/tmp/loam-job-*`): the boundary hook allows only the checkout, vault, agents, plugins and state. Keep scripts in the project; Bash may still write scratch.
