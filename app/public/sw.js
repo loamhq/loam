@@ -6,7 +6,6 @@ const SW_VERSION = 'loam-sw-4'
 const shell = typeof LOAM_SHELL === 'undefined' ? null : LOAM_SHELL
 const SHELL_CACHE = 'loam-shell:'
 const cacheName = shell && SHELL_CACHE + shell.id
-const appearance = [['/appearance-state.js', 'javascript'], ['/themes.css', 'text/css']]
 const SHARE_ACTION = '/_share'
 const SHARE_DB_NAME = 'loam-share-v1'
 const SHARE_DB_STORE = 'pending'
@@ -16,32 +15,31 @@ function usable(response, type) {
   return response.ok && !response.redirected && response.headers.get('content-type')?.includes(type)
 }
 
-async function getAppearance(cache) {
-  const responses = await Promise.all(appearance.map(([path]) => fetch(path, { cache: 'no-cache', redirect: 'error' })))
-  if (!responses.every((res, i) => usable(res, appearance[i][1]))) throw new Error('Loam appearance is unavailable')
-  await Promise.all(responses.map((res, i) => cache.put(appearance[i][0], res)))
+async function fetchShell() {
+  const page = await fetch('/?loam-shell=1', { cache: 'no-cache', redirect: 'error' })
+  if (!usable(page, 'text/html') || page.headers.get('x-loam-shell') !== shell.id) throw new Error('Loam release changed')
+  return page
 }
 
-async function installShell() {
+async function saveShell({ installing = false } = {}) {
+  const page = await fetchShell()
+  // A rollback can install a release whose cache is still present. Reopen it
+  // at the end of Cache Storage's order, after the release it is replacing.
+  if (installing) await caches.delete(cacheName)
   const cache = await caches.open(cacheName)
-  try {
-    const page = await fetch('/', { cache: 'no-cache', redirect: 'error' })
-    if (!usable(page, 'text/html') || page.headers.get('x-loam-shell') !== shell.id) throw new Error('Loam release changed')
-    await Promise.all([
-      getAppearance(cache),
-      cache.addAll(shell.assets.map(path => new Request(new URL(path, self.location.origin), { cache: 'force-cache', redirect: 'error' }))),
-    ])
-    await cache.put('/', page)
-  } catch (error) {
-    await caches.delete(cacheName)
-    throw error
-  }
+  const previous = await cache.match('/')
+  if (!previous) await cache.addAll(shell.assets.map(path => new Request(new URL(path, self.location.origin), { cache: 'force-cache', redirect: 'error' })))
+  // Publish the page only after its versioned assets are all available.
+  if (page.headers.get('etag') !== previous?.headers.get('etag')) await cache.put('/', page)
 }
 
-self.addEventListener('install', (event) => event.waitUntil((async () => {
-  if (shell) await installShell()
-  await self.skipWaiting()
-})()))
+self.addEventListener('install', (event) => {
+  self.skipWaiting()
+  if (shell) event.waitUntil((async () => {
+    try { await saveShell({ installing: true }) }
+    catch (error) { await caches.delete(cacheName); throw error }
+  })())
+})
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
   if (shell) {
     // Already-open pages can still import a module from the preceding release.
@@ -51,22 +49,36 @@ self.addEventListener('activate', (event) => event.waitUntil((async () => {
   await self.clients.claim()
 })()))
 
-let refreshingAppearance
-function refreshAppearance(cache) {
-  refreshingAppearance ??= getAppearance(cache).catch(() => {}).finally(() => { refreshingAppearance = null })
-  return refreshingAppearance
-}
+let refreshingShell
 
-function shellNavigation(event) {
-  const cached = caches.open(cacheName).then(async cache => ({ cache, page: await cache.match('/') })).catch(() => ({}))
-  event.respondWith(cached.then(({ page }) => page ?? fetch(event.request)))
-  event.waitUntil(cached.then(({ cache, page }) => page && refreshAppearance(cache)))
+async function shellNavigation(request) {
+  try {
+    // Chromium can keep the prior controller for a tab even after the next
+    // worker has finished installing. The complete document can go live on
+    // the next navigation without asking that tab to reload or close.
+    const names = await caches.keys()
+    for (const name of names.reverse()) {
+      if (!name.startsWith(SHELL_CACHE)) continue
+      const page = await caches.match('/', { cacheName: name })
+      if (page) return page
+    }
+  } catch { /* A refused cache does not prevent an online launch. */ }
+  return fetch(request)
 }
 
 async function shellAsset(request, current) {
+  // Immutable assets already in the browser's HTTP cache can be delivered
+  // without reading their second copy. only-if-cached cannot go to the host.
+  if (current) {
+    try {
+      const response = await fetch(request, { mode: 'same-origin', cache: 'only-if-cached' })
+      if (response.ok) return response
+    } catch { /* A cache miss or airplane mode falls through to the saved set. */ }
+  }
   try {
-    const cached = current ? await (await caches.open(cacheName)).match(request)
-      : await caches.match(request)
+    // Two releases can have identical asset URLs (an HTML-only update).
+    const preferred = current && await caches.match(request, { cacheName })
+    const cached = preferred || await caches.match(request)
     if (cached) return cached
   } catch { /* Unavailable local storage leaves normal network loading. */ }
   return fetch(request)
@@ -345,14 +357,24 @@ self.addEventListener('fetch', (event) => {
   if (request.method === 'POST' && url.pathname === SHARE_ACTION) {
     event.respondWith(handleShare(request))
   } else if (shell && request.method === 'GET') {
-    if (request.mode === 'navigate' && !url.searchParams.has('loam-signin') &&
+    if (request.mode === 'navigate' && !url.searchParams.has('loam-signin') && !url.searchParams.has('loam-shell') &&
         (url.pathname === '/' || url.pathname === '/index.html' || /^\/threads\/[^/]+\/?$/.test(url.pathname))) {
-      shellNavigation(event)
-    } else if (!url.search && (/^\/static\/[\w-]+\/.+\.(js|css|woff2)$/.test(url.pathname) ||
-        appearance.some(([path]) => path === url.pathname))) {
-      event.respondWith(shellAsset(request, !url.pathname.startsWith('/static/') || url.pathname.startsWith(shell.prefix)))
+      event.respondWith(shellNavigation(request))
+    } else if (!url.search && /^\/static\/[\w-]+\/.+\.(js|css|woff2)$/.test(url.pathname)) {
+      event.respondWith(shellAsset(request, url.pathname.startsWith(shell.prefix)))
     }
   }
+})
+
+self.addEventListener('message', (event) => {
+  if (!shell || event.data?.type !== 'loam:refresh-shell') return
+  if (!refreshingShell || event.data.afterSave) {
+    const refresh = Promise.resolve(refreshingShell).then(() => saveShell()).catch(() => {}).finally(() => {
+      if (refreshingShell === refresh) refreshingShell = null
+    })
+    refreshingShell = refresh
+  }
+  event.waitUntil(refreshingShell)
 })
 
 // ------------------------------------------------------------------ web push

@@ -29,7 +29,9 @@ const TYPES = new Map(Object.entries({
 
 const compress = promisify(gzip)
 const digest = bytes => createHash('sha256').update(bytes).digest('base64url')
+const cspHash = text => `'sha256-${createHash('sha256').update(text).digest('base64')}'`
 const versionedTypes = new Set(['.js', '.css', '.woff2'])
+const bootScripts = ['appearance-state.js', 'sun.js', 'size-local.js', 'theme-fonts.js', 'theme-boot.js']
 
 export function staticAsset(bytes, file) {
   return { bytes, etag: `W/"${digest(bytes)}"`, type: TYPES.get(path.extname(file).toLowerCase()) ?? 'application/octet-stream' }
@@ -82,6 +84,17 @@ async function readRelease(base) {
   }
   preload('app.js')
   const links = [...dependencies].map(name => `<link rel="modulepreload" href="${prefix}${name}" />`).join('\n    ')
+  const assets = new Set(dependencies)
+  function cacheStyle(name) {
+    if (!files.has(name) || assets.has(name)) return
+    assets.add(name)
+    if (!name.endsWith('.css')) return
+    for (const [, ref] of files.get(name).bytes.toString('utf8').matchAll(/url\(['"]?([^'"()]+)['"]?\)/g)) {
+      cacheStyle(ref.startsWith('/') ? ref.slice(1) : path.posix.join(path.posix.dirname(name), ref))
+    }
+  }
+  for (const [, name] of html.matchAll(/href="\/([^"?#]+\.(?:css|woff2))"/g)) cacheStyle(name)
+  assets.add('threads-fixture.js')
   // Plugins can import a core module by its original absolute URL. Map it to
   // the same instance the shell uses (some modules hold singleton state).
   const imports = Object.fromEntries(manifest.filter(([name]) => name.endsWith('.js'))
@@ -90,19 +103,42 @@ async function readRelease(base) {
   const shell = html.replaceAll(/\b(src|href)="\/([^"?#]+)"/g, (ref, attr, name) =>
     files.has(name) ? `${attr}="${prefix}${name}"` : ref)
     .replace('</head>', `<script type="importmap">${importMap}</script>\n    ${links}\n  </head>`)
-  const mapHash = createHash('sha256').update(importMap).digest('base64')
   const worker = await readFile(path.join(base, 'sw.js'), 'utf8')
   const id = digest(shell + '\0' + worker)
-  const release = { id, prefix, assets: manifest.map(([name]) => prefix + name) }
-  return { prefix, files, id, shell: staticAsset(Buffer.from(shell), 'index.html'), mapHash,
+  const release = { id, prefix, assets: [...assets].filter(name => files.has(name)).map(name => prefix + name) }
+  return { prefix, files, id, shell: staticAsset(Buffer.from(shell), 'index.html'), scriptHashes: [cspHash(importMap)],
     worker: staticAsset(Buffer.from(`const LOAM_SHELL = ${JSON.stringify(release)};\n${worker}`), 'sw.js') }
+}
+
+function localShell(release, { script, css }) {
+  const { files, prefix } = release
+  const source = name => files.get(name).bytes.toString('utf8')
+  const boot = [script, ...bootScripts.slice(1).map(source)].join('\n;\n')
+  const launch = source('chat-launch.js')
+  const critical = ['tokens.css', 'chat-launch.css'].map(source).join('\n')
+  // Installed styles are data in an HTML raw-text element. Escape anything
+  // that could close that element, and hash the text the HTML parser will see.
+  const theme = css.toString('utf8').replace(/\r\n?/g, '\n').replace(/<(?=\/style)/gi, '\\3c ')
+  const shell = release.shell.bytes.toString('utf8')
+    .replace(/<script src="[^"]+"><\/script>/g, tag => {
+      if (tag.includes('/appearance-state.js"')) return `<script>${boot}</script>`
+      if (bootScripts.slice(1).some(name => tag.endsWith(`/${name}"></script>`))) return ''
+      return tag
+    })
+    .replace(/<link rel="(stylesheet|modulepreload|preload)"/g, '<link data-loam-rel="$1"')
+    .replace('<link data-loam-rel="stylesheet" href="/themes.css" />', () => `<style id="loam-boot-theme">${theme}</style>`)
+    .replace(`<script type="module" src="${prefix}app.js"></script>`, () =>
+      `<div hidden data-loam-app="${prefix}app.js"></div>\n    <script>${launch}</script>`)
+    .replace('</head>', () => `<style>${critical}</style>\n  </head>`)
+  return { asset: staticAsset(Buffer.from(shell), 'index.html'), scriptHashes: [...release.scriptHashes, cspHash(boot), cspHash(launch)],
+    styleHashes: [cspHash(theme), cspHash(critical)] }
 }
 
 export function createStatic(root) {
   const base = path.resolve(root)
   const release = readRelease(base).catch(() => null)
 
-  return async function serve(req, res, pathname) {
+  return async function serve(req, res, pathname, launchAppearance) {
     if (pathname === '/' || pathname === '/index.html' || pathname === '/sw.js' || pathname.startsWith('/static/')) {
       const current = await release
       if (pathname === '/sw.js' && current) return sendAsset(req, res, current.worker)
@@ -112,11 +148,11 @@ export function createStatic(root) {
       }
       if (current) {
         res.setHeader('x-loam-shell', current.id)
+        const launch = launchAppearance && localShell(current, launchAppearance)
         const csp = res.getHeader('content-security-policy')
-        // Authorize only the generated import map, under the same self-only
-        // executable script policy. It is data, never inline application code.
-        if (csp) res.setHeader('content-security-policy', `${csp}; script-src-elem 'self' 'sha256-${current.mapHash}'`)
-        return sendAsset(req, res, current.shell)
+        if (csp) res.setHeader('content-security-policy', `${csp}; script-src-elem 'self' ${(launch?.scriptHashes ?? current.scriptHashes).join(' ')}` +
+          (launch ? `; style-src 'self' ${launch.styleHashes.join(' ')}` : ''))
+        return sendAsset(req, res, launch?.asset ?? current.shell)
       }
     }
     const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '')

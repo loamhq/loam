@@ -1706,7 +1706,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         !rows.length && !(st.wide && !st.query && !st.archived && !st.loading) ? (st.loading ? h('div', { class: 'tt-rows', role: 'status' },
           h('span', { class: 'sr-only', text: 'Opening chats…' }),
           ...Array.from({ length: 5 }, () => h('div', { class: 'srow tt-row tt-quiet', 'aria-hidden': 'true' },
-            h('div', { class: 'srow-top' }, h('span', { class: 'chat-launch-face' }), h('span', { class: 'chat-launch-placeholder' })))))
+            h('div', { class: 'srow-top' }, h('span', { class: 'tt-loading-face' }), h('span', { class: 'tt-loading-title' })))))
           : emptyState({ object: st.query ? 'search' : st.archived ? 'archive' : 'speech', title: st.query ? 'No threads match' : st.archived ? 'No archived threads' : 'Room for a new thought', body: st.query ? 'Try another word.' : st.archived ? 'Threads you archive will appear here.' : 'Pick an agent above or start a thread.' })) : null,
         st.archived && visible.length < rows.length ? button('Load more archived threads', moreArchived, { class: 'quietlink tt-archive-more' }) : null))
   }

@@ -1,15 +1,33 @@
 // A small, inert first frame while the module graph starts. The real Chats
 // view replaces it in one draw; this never routes a link or issues a request.
 ;(() => {
+  const entry = document.querySelector('[data-loam-app]')
   const url = new URL(location.href)
-  // The sign-in link deliberately bypasses the local shell. Once the portal
-  // has let this page through, restore the original address.
-  if (url.searchParams.has('loam-signin')) {
-    url.searchParams.delete('loam-signin')
-    history.replaceState(history.state, '', url)
-  }
   const workspace = history.state?.workspace
-  if (url.pathname !== '/' || url.search || url.hash || (workspace && (workspace.tab !== 'chats' || workspace.front !== 'list'))) return
+  const show = url.pathname === '/' && !url.search && !url.hash && (!workspace || (workspace.tab === 'chats' && workspace.front === 'list'))
+  let started = false
+  async function start() {
+    if (started) return
+    started = true
+    const styles = []
+    for (const link of document.querySelectorAll('[data-loam-rel]')) {
+      const rel = link.dataset.loamRel
+      if (rel === 'stylesheet') styles.push(new Promise(resolve => {
+        link.onload = link.onerror = resolve
+      }))
+      link.rel = rel
+    }
+    await Promise.all(styles)
+    const script = document.createElement('script')
+    script.type = 'module'
+    script.src = entry.dataset.loamApp
+    document.body.append(script)
+  }
+  if (!show) { start(); return }
+  // Give the local preview a frame before parsing the full app. The timer
+  // also starts a page opened in a background tab where rAF is suspended.
+  requestAnimationFrame(() => requestAnimationFrame(start))
+  setTimeout(start, 100)
   const template = document.getElementById('chat-launch')
   const view = template.content.cloneNode(true)
   const list = view.querySelector('.chat-launch-rows')
