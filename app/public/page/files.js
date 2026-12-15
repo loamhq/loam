@@ -131,10 +131,12 @@ const filesUploadChooser = h('input', {
   class: 'picker',
   type: 'file',
   multiple: true,
-  onchange: () => {
+  onchange: async () => {
     const chosen = [...(filesUploadChooser.files ?? [])]
     filesUploadChooser.value = ''
-    sheetFiles().upload(chosen)
+    const target = sheetFiles(), turn = target.st.turn
+    if (chosen.length && target.st.upload.max === null) await host.loadLimits()
+    if (target.st.turn === turn) target.upload(chosen)
   },
 })
 

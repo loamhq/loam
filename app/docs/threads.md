@@ -6,6 +6,17 @@ are archived threads; legacy addresses resolve through the import mapping.
 See [retirement and route inventory](classic-retirement.md). References below
 to Classic describe the shared visual ancestry, not an available screen.
 
+## Returning to Chats
+
+A returning browser can show the last list and the latest messages from up to
+five recently opened chats while the host catches up. These are first views
+only, used for up to a day; the host still owns the current list, messages and
+read marks. A chat not previously opened on this browser reads from the host.
+The composer accepts typing while the thread refreshes. Sending requires the
+thread to have synced, and a draft is held on this browser until accepted or
+edited away. Local text and already stored attachments survive reloads; an
+attachment that has not uploaded yet has its own upload recovery path.
+
 Each completed, repliable human or persona message has a quiet icon footer at
 every width: **Reply**, **Branch into a new thread**, **Copy**, then the existing
 read-aloud glyph when available for an agent message. The timestamp sits at

@@ -86,7 +86,7 @@ test('the page attaches after the newest loaded ID; history and snapshots cannot
   threads.st.checked = true; threads.st.threads = [row]
   try {
     await threads.open('one')
-    assert.deepEqual(reads, ['/agents/drafts?thread=one', '/threads/one?limit=12'])
+    assert.deepEqual(reads, ['/threads/one?limit=12', '/agents/drafts?thread=one'])
     assert.deepEqual(streams, ['/api/threads/one/events?after=m21'])
     assert.equal(threads.st.open.firstUnseen, 'm20', 'the GET’s zero count does not erase the landing')
     assert.equal(threads.st.open.landAt, 'm20')

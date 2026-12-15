@@ -349,6 +349,7 @@ try {
           if (kind === 'image') await capture('image-main')
           if (!baseline) {
             assert.equal(await main.locator('.fs-copylink, .fs-dl, .fs-htmlreload, .fs-htmlopen').count(), 0, `${kind} main header clean`)
+            await main.locator('.sh-sharebtn').waitFor()
             assert.equal(await main.locator('.sh-sharebtn').count(), 1, `${kind} main header has Share`)
             assert.equal(await main.locator('.fs-comments-btn').count(), 1, `${kind} main header has Comments toggle`)
             if (kind === 'pdf') {

@@ -7,6 +7,13 @@ have never met.
 - **No dependencies, no build.** The app is Node's standard library
   (`package.json` has no dependencies), served from `src/server.js`, with
   the page in `public/`. `npm test` runs `test/` and `tools/*.test.js`.
+- **Keep startup on the Chats path.** `src/static.js` gives release JS, CSS
+  and fonts a content-hashed URL; the HTML and service worker revalidate.
+  `src/server.js` prewarms the appearance snapshot once, then serves it while
+  refreshing in the background. `public/thread-local.js` holds only a short
+  first view of Chats and separate unsent drafts. A cold thread read still
+  obtains its unread context before marking seen. `public/app.js` routes and
+  draws before providers, the starter transcript or plugin activation.
 - **Composer undo belongs to the rich field** (`public/compose.js`). The DOM
   can be rebuilt at any edit, so the two history stacks hold Markdown and caret
   offsets. A formatting trigger is its own edit. Use `setMarkdown` for an edit

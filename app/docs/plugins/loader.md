@@ -14,9 +14,11 @@ visible. Effective/broken rows appear in Settings, grouped Themes/Extensions.
 Source, author/version, overrides, shipped-copy changes, local edits, warnings
 and failures remain visible. Themes use Appearance, with no second toggle.
 
-Shipped activations progress independently; Yours starts after they settle.
-Registration and stylesheet precedence also retain that layer order. Core boot does not wait to start
-its own requests/streams. Import and activation each have a 15-second startup
+Chats can be visible and editable before the first plugin catalog or page
+module arrives. Plugins that observe the page should inspect the current state
+when they activate and subscribe for later changes. Shipped activations progress
+independently; Yours starts after they settle. Registration and stylesheet
+precedence also retain that layer order. Import and activation each have a 15-second startup
 bound, and cleanup is bounded too. Plugins should register promptly and load
 long-running work asynchronously, owning cancellable resources. Failure
 releases registrations, commands, listeners and service providers, then marks
@@ -48,6 +50,11 @@ the host parser. A repaired catalog replaces the fallback on the next refresh.
 - `GET`/`HEAD /api/plugins/<id>/files/<path>`: byte relay, independently encoded
   path segments, original content type/cache policy and `nosniff`. File reads
   get 30 seconds. Other methods are refused.
+
+The shell's content-versioned URLs are for Loam's own static assets. Installed
+plugin files keep the broker's HTTP validators and do not use that release URL.
+An absolute import of a core module such as `/ui.js` resolves to the same module
+instance the shell loaded. That does not make internal exports stable API.
 
 The server adds the broker bearer. No CLI or broker credential reaches a
 plugin. Browser requests retain same-origin request checks. Module/style code

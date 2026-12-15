@@ -50,6 +50,7 @@ import { createApps, canFrame, buildAppThread, appURL, pluginAppRoot, findAppByU
 import { SETTINGS_SECTIONS, settingsHome } from './app-shape.js'
 
 import { createThreads } from './threads.js'
+import { clearLocalThreads } from './thread-local.js'
 import { threadHref, threadFromPath } from './thread-opening.js'
 import { sessionFromAddress, rememberedSession, importedThreadId } from './imported-threads.js'
 import { createRunning } from './running.js'
@@ -727,17 +728,19 @@ function loadAgents() {
 // Every provider the host knows, wired or not. A row saying "Codex — not
 // wired" is an answer; a missing row is a bug report. The sentence in `reason`
 // is the host's and is shown as given.
-async function loadProviders() {
-  try {
-    const body = await api('GET', '/providers')
+let providersRequest
+function loadProviders() {
+  return providersRequest ??= api('GET', '/providers').then(body => {
     state.providers = Array.isArray(body?.providers) ? body.providers : []
     state.providersError = ''
-  } catch (error) {
+  }).catch(error => {
     state.providersError = error.message
     state.providers = []
-  }
-  loadAgentAvailability(true)
-  schedule()
+  }).finally(() => {
+    providersRequest = null
+    loadAgentAvailability(true)
+    schedule()
+  })
 }
 
 // The one number the page has to know before it does something the host would
@@ -755,7 +758,7 @@ function loadLimits() {
     state.resumableChunkBytes = Number.isFinite(rChunk) && rChunk > 0 ? rChunk : null
     state.resumableAvailableBytes = Number.isFinite(rAvail) && rAvail >= 0 ? rAvail : null
     state.largeFileThresholdBytes = Number.isFinite(largeThr) && largeThr > 0 ? largeThr : null
-    page.files.setUploadLimits(limits)
+    for (const files of filesControllers()) files.setUploadLimits(limits)
     schedule()
   }).finally(() => { limitsRequest = null })
 }
@@ -1090,7 +1093,7 @@ function put(url, body, onProgress, { signal, method = 'POST' } = {}) {
 }
 
 document.addEventListener('click', usedControl, true)
-const onboarding = { checking: true, needed: false, hello: null }
+const onboarding = { needed: false, hello: null }
 async function continueWelcome() {
   if (!state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)) return
   page.providerSignIn.cancel()
@@ -1117,9 +1120,9 @@ function render() {
   // floating player, so it never duplicates controls already beside it.
   const beside = panels.visible() ? sidePanel.view() : null
   const content = !state.wide && section ? registry.invoke(section, 'render', { wide: false, screen: state.screen }) : null
-  const welcoming = onboarding.checking || onboarding.needed
+  const welcoming = onboarding.needed
   let screen = authExpired() ? signInAgain()
-    : welcoming ? welcomeScreen({ checking: onboarding.checking, providers: state.providers, signIn: page.providerSignIn, continueWith: continueWelcome, retry: loadProviders, error: state.providersError })
+    : welcoming ? welcomeScreen({ providers: state.providers, signIn: page.providerSignIn, continueWith: continueWelcome, retry: loadProviders, error: state.providersError })
     : state.wide ? page.desk(beside) : section?.frame === 'full' ? content : h('div', { class: 'screen plugin-screen' },
       state.mainItem?.kind === 'directory' ? null : backButton('main'), state.screen === 'item' ? renderPanel({ host: page, item: state.mainItem }) : content, state.mainItem ? null : page.nav())
   if (!state.wide && state.mainItem && !welcoming && !authExpired()) {
@@ -1478,7 +1481,7 @@ function backAction(surface, label) {
 }
 function backButton(surface, label) { return historyBackButton(backAction(surface, label)) }
 
-function restoreSurface(surface) {
+function restoreSurface(surface, { listing } = {}) {
   if (surface === 'list') return showList()
   if (surface === 'side') {
     const next = sideItem()
@@ -1494,7 +1497,7 @@ function restoreSurface(surface) {
   let fragment = url.hash.slice(1) || null
   if (fragment) { try { fragment = decodeURIComponent(fragment) } catch { /* literal legacy fragment */ } }
   panels.openMain({ ...item, push: false, list: listFromURL(url.href), returnThread: visit.data.returnThread,
-    fragment, message: url.searchParams.get('message') })
+    fragment, message: url.searchParams.get('message'), listing })
   if (item.kind === 'thread') threads.setView(url.searchParams.get('view'))
 }
 
@@ -1691,7 +1694,7 @@ configureErrorHandoff({
       serverReachable: errorTracker.serverReachable,
       brokerDown: state.brokerDown,
       connectionDown: Boolean(open?.connectionDown),
-      onboarding: Boolean(onboarding.checking || onboarding.needed),
+      onboarding: onboarding.needed,
       fixture: Boolean(threads.st.fixture),
       agentsCanRun: state.agentAvailability?.agents_can_run !== false,
       agents: agentsList,
@@ -1745,8 +1748,7 @@ pluginSettingsUI = createPluginSettings({ loader: pluginLoader, theme, host: pag
 // Files holds its own Markdown preview while a plugin that draws Markdown
 // files is still starting (plugin-loader.js, `pending`).
 files.pluginPending = (place) => pluginLoader.pending(place)
-const pluginsReady = pluginLoader.refresh()
-quickActions.refresh()
+let backgroundStarted = false
 
 
 // ------------------------------------------------------------------- wiring
@@ -1758,13 +1760,18 @@ quickActions.refresh()
 // reopen right away instead of waiting out a ping timeout on a dead socket;
 // `focus` leaves a healthy stream alone and only wakes a stale or waiting one.
 function cameBack({ resync = false } = {}) {
-  running.wake()
   if (authExpired()) return
-  loadAgentAvailability()
   fitViewport()
-  threads.tick(['threads', 'home', 'activity', 'profile'].includes(state.screen) || state.wide && state.navigator === 'chats', { resync, backoff: true })
+  if (!backgroundStarted) return
+  running.wake()
+  loadAgentAvailability()
+  threads.tick(showingChats(), { resync, backoff: true })
   sidePanel.threads.tick(panels.visible() && sidePanel.host.state.screen === 'threads', { resync, backoff: true })
   schedule()
+}
+
+function showingChats() {
+  return ['threads', 'home', 'activity', 'profile'].includes(state.screen) || state.wide && state.navigator === 'chats'
 }
 
 // The keyboard opening, the keyboard closing, the address bar collapsing, the
@@ -1876,7 +1883,7 @@ document.addEventListener('dragleave', (event) => {
   schedule()
 })
 
-window.addEventListener('pageshow', (event) => cameBack({ resync: event?.persisted !== false }))
+window.addEventListener('pageshow', (event) => { if (event.persisted) cameBack({ resync: true }) })
 window.addEventListener('online', () => {
   errorTracker.resetReachability(true)
   loadHealth()
@@ -1904,7 +1911,7 @@ const pageHeartbeat = setInterval(() => {
   running.wake()
   if (document.visibilityState !== 'hidden') {
     loadAgentAvailability()
-    threads.tick(['threads', 'home', 'activity', 'profile'].includes(state.screen) || state.wide && state.navigator === 'chats')
+    threads.tick(showingChats())
     sidePanel.threads.tick(panels.visible() && sidePanel.host.state.screen === 'threads')
     activity.tick(state.sheet?.kind === 'activity')
     if (state.screen === 'profile') { profileActivity.tick(true); profiles.refresh() }
@@ -1925,47 +1932,25 @@ async function loadOwner() {
   if (typeof value?.loam_version === 'string' && value.loam_version.trim()) state.loamVersion = value.loam_version.trim()
   syncFirstUse(value.used_controls, control => api('POST', '/owner/used-controls', { control }))
 }
-try { await loadOwner() } catch { /* Unknown owner stays unknown; focus retries the runtime. */ }
-window.addEventListener('focus', () => loadOwner().then(schedule).catch(() => {}))
-loadHealth()
-loadAttentionPersona()
-loadAgentAvailability()
-running.start()
-await prepareLanding()
 const landingURL = new URL(globalThis.location?.href ?? 'http://placeholder')
-const landingItem = itemFromURL(landingURL)
-if (landingURL.searchParams.get('threads') === 'fixture') threads.preview()
+const fixtureLanding = landingURL.searchParams.get('threads') === 'fixture'
+const plainLanding = landingURL.pathname === '/' && !landingURL.search && !landingURL.hash
+const ownerReady = loadOwner().then(schedule).catch(() => {})
+const reloadWorkspace = workspaceHistory.restored
+if (!fixtureLanding) threads.restoreListing()
+const listing = fixtureLanding ? null : threads.load({ live: false })
+await prepareLanding()
+if (fixtureLanding) threads.preview()
 else {
-  const listing = threads.load()
-  // Use the runtime's starter marker, never a browser-local setup flag. A
-  // finished hello stays put, and an explicit address keeps its destination.
-  await Promise.all([listing, loadProviders()])
-  const hello = threads.st.threads.find(row => row.hello === true)
-  if (hello) {
-    try {
-      const record = await api('GET', `/threads/${encodeURIComponent(hello.id)}?seen=0`)
-      if (untouchedHello(record)) {
-        onboarding.listOnPhone = record.messages.some(hasFirstMinuteGreeting)
-        onboarding.hello = hello.id
-        onboarding.needed = !state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)
-        if (!onboarding.needed && (isWide() || !onboarding.listOnPhone) && !workspaceHistory.restored && landingURL.pathname === '/' && !landingURL.search && !landingURL.hash) await threads.open(hello.id)
-      }
-    } catch { /* An unavailable starter leaves ordinary Chats accessible. */ }
-  }
   if (globalThis.location?.href) {
     showList({ focus: false })
-    if (workspaceHistory.current('main')) restoreSurface('main')
+    if (workspaceHistory.current('main')) restoreSurface('main', { listing })
   }
   if (!workspaceHistory.current('main')) {
-    const session = sessionFromAddress(landingURL) ?? (!onboarding.hello && !parseFilesPath(landingURL.pathname) ? lastClassicSession : null)
+    const session = sessionFromAddress(landingURL)
     if (session) openImportedSession(session)
   }
 }
-onboarding.checking = false
-activity.load()
-loadLimits()
-loadAgents()
-page.loadGithub()
 // Back from GitHub, at one of the two paths it was told to send the browser to.
 page.githubReturn()
 
@@ -2025,17 +2010,10 @@ function openNotificationTarget(data) {
 
 coreScope.events.on('card.updated', e => pendingCards.applyEvent(e))
 coreScope.events.on('update.whats_new', e => whatsNew.applyEvent(e))
-pendingCards.load({ quiet: true })
-whatsNew.load({ quiet: true })
-
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js')
-    .then(() => notifications.initPresence(activeVisibleThreads))
-    .catch(() => {})
-}
 
 window.addEventListener('loam:signin', () => {
   clearInterval(pageHeartbeat); clearInterval(loginHeartbeat)
+  clearLocalThreads()
   notifications.stopPresence()
   running.stop(); threads.pause(); sidePanel.threads.pause(); registry.emit('page.leaving', {}); pluginLoader.dispose()
   schedule()
@@ -2043,12 +2021,17 @@ window.addEventListener('loam:signin', () => {
 
 // App size uses the host preference rather than the browser's own zoom.
 document.addEventListener('keydown', (event) => theme.key(event, theme.kind === 'desktop'))
-window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); whatsNew.load({ quiet: true }); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
+window.addEventListener('focus', () => {
+  if (!backgroundStarted) return
+  loadOwner().then(schedule).catch(() => {})
+  theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); whatsNew.load({ quiet: true }); notifications.syncPresence(activeVisibleThreads())
+  if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent()
+})
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     theme.save()
     notifications.syncPresence([], { keepalive: true })
-  } else {
+  } else if (backgroundStarted) {
     theme.refresh()
     whatsNew.load({ quiet: true })
     notifications.syncPresence(activeVisibleThreads(), { force: true })
@@ -2078,5 +2061,60 @@ navigator.serviceWorker?.addEventListener?.('message', (event) => {
   if (typeof id === 'string') openImportedSession(id)
 })
 
-// Core boot and healthy plugins progress while another package is loading.
-await pluginsReady
+function stillAtLanding() {
+  return plainLanding && !authExpired() && state.navigator === 'chats' && !state.mainItem && !state.sheet && !threads.st.query
+}
+
+async function checkStarter(body) {
+  if (!body || !stillAtLanding()) return
+  const hello = body.threads.find(row => row.hello === true)
+  // An ordinary chat already exists. Don't read the starter transcript or
+  // let it override this visit. Older installs may still have both.
+  if (hello && !body.threads.some(row => !row.hello && !row.pin_first)) {
+    try {
+      const record = await api('GET', `/threads/${encodeURIComponent(hello.id)}?seen=0`, undefined, { quiet: true })
+      if (untouchedHello(record) && stillAtLanding()) {
+        await loadProviders()
+        if (!stillAtLanding()) return
+        onboarding.hello = hello.id
+        onboarding.listOnPhone = record.messages.some(hasFirstMinuteGreeting)
+        onboarding.needed = !state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)
+        if (!onboarding.needed && (isWide() || !onboarding.listOnPhone) && !reloadWorkspace) await threads.open(hello.id)
+        schedule()
+        return
+      }
+    } catch { /* An unavailable starter leaves ordinary Chats accessible. */ }
+  }
+  if (!reloadWorkspace && lastClassicSession && stillAtLanding()) openImportedSession(lastClassicSession)
+}
+
+// Give the first draw and a quick tap their own turn. On an empty browser,
+// also let the list request go first, with a deadline for plugins on a slow host.
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+if (plainLanding && !threads.st.threads.length) await Promise.race([listing, wait(1500)])
+await wait(plainLanding ? 450 : 0)
+if (!authExpired()) {
+  backgroundStarted = true
+  const pluginsReady = pluginLoader.refresh()
+  const limitsReady = loadLimits()
+  quickActions.refresh()
+  loadHealth()
+  if (globalThis.__loamAppearance?.available === false) theme.refresh()
+  loadAttentionPersona()
+  loadAgents()
+  running.start()
+  loadProviders()
+  page.loadGithub()
+  pendingCards.load({ quiet: true })
+  whatsNew.load({ quiet: true })
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js')
+      .then(() => notifications.initPresence(activeVisibleThreads))
+      .catch(() => {})
+  }
+  const listReady = listing?.then(body => {
+    threads.tick(showingChats())
+    return checkStarter(body)
+  })
+  await Promise.all([ownerReady, pluginsReady, limitsReady, listReady])
+}

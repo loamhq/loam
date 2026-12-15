@@ -1,6 +1,7 @@
 import { firstThreadLesson } from './first-use.js'
 import { sendRequest, threadOutbox } from './thread-outbox.js'
 import { createAgentDrafts } from './agent-drafts.js'
+import { readLocalListing, keepLocalListing, readLocalTail, keepLocalTail, forgetLocalTail, readLocalDraft, keepLocalDraft } from './thread-local.js'
 import { owner, isOwner } from './owner.js'
 import { createCoreRegistry } from './core-registrations.js'
 import { formatDateTime, formatCalendarDate } from './time.js'
@@ -226,6 +227,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         if (++check.absent === 2) {
           cancelRemoval(id)
           visits.delete(id)
+          if (!st.fixture) forgetLocalTail(id)
           st.threads = st.threads.filter((t) => t.id !== id)
           listingRequest++
           if (st.open?.thread.id === id) {
@@ -347,6 +349,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       st.threads = body.threads.sort(compareThreads); runtimeAgents = body.agents
       recordFaceSlots(body.agents)
       st.listRetryAt = 0; st.listSnapshot = true; st.listLive = true; st.available = true; st.checked = true
+      if (!st.fixture && !sidePanel) keepLocalListing(body)
       const current = st.open && body.threads.find((t) => t.id === st.open.thread.id)
       if (current) { st.open.summaryBarrier = null; updateRow(current) }
     } else if (e.type === 'thread.changed' && e.summary) updateRow(e.summary)
@@ -388,25 +391,42 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     listLink.start().catch(() => {})
   }
   function refreshList() { if (!st.listLive) return load({ quiet: true }) }
-  async function load({ quiet = false } = {}) {
-    const ticket = ++listingRequest
+  function restoreListing() {
+    const body = readLocalListing()
+    if (!body) return
+    st.threads = body.threads; runtimeAgents = body.agents; recordFaceSlots(body.agents)
+  }
+  let listFlight, listTicket
+  function load({ quiet = false, live = true } = {}) {
+    if (listFlight && listTicket === listingRequest) return listFlight
+    const ticket = listTicket = ++listingRequest
     st.loading = true
-    try {
-      const body = readThreadList(await transport('GET', '/threads?archived=1'))
-      if (ticket !== listingRequest) return
-      for (const row of body.threads) cancelRemoval(row.id)
-      if (Array.isArray(body.agents)) { runtimeAgents = body.agents; recordFaceSlots(body.agents) }
-      st.threads = body.threads.sort(compareThreads); st.available = true; st.error = ''; ensureList()
-      // A list request can predate a PATCH; it never overwrites the open record.
-    } catch (error) {
-      if (ticket !== listingRequest) return
-      if (!quiet) st.error = error.message
-    } finally { st.checked = true; st.loading = false; st.refreshed = Date.now(); redraw() }
+    listFlight = (async () => {
+      try {
+        const body = readThreadList(await transport('GET', '/threads?archived=1'))
+        if (ticket !== listingRequest) return
+        for (const row of body.threads) cancelRemoval(row.id)
+        runtimeAgents = body.agents; recordFaceSlots(body.agents)
+        st.threads = body.threads.sort(compareThreads); st.available = true; st.error = ''
+        if (!st.fixture && !sidePanel) keepLocalListing(body)
+        // A list request can predate a PATCH; it never overwrites the open record.
+        if (live) ensureList()
+        return body
+      } catch (error) {
+        if (ticket === listingRequest && !quiet && !st.threads.length) st.error = error.message
+      } finally {
+        if (listTicket === ticket) {
+          listFlight = null; st.checked = true; st.loading = false; st.refreshed = Date.now(); redraw()
+        }
+      }
+    })()
+    return listFlight
   }
   async function preview() {
     close(); stopList()
     const { createThreadFixture } = await import('./threads-fixture.js')
     const f = createThreadFixture()
+    listingRequest++
     transport = f.api; fixtureStream = f.subscribe; fixtureListStream = f.subscribeList; fixtureAgents = f.agents; fixtureProviders = f.providers
     st.fixture = true; st.available = false; st.threads = []; st.error = ''; st.drafts.clear()
     visits.clear()
@@ -414,6 +434,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   function exitPreview() {
     close(); stopList(); transport = api; fixtureStream = null; fixtureListStream = null; fixtureAgents = null; fixtureProviders = null
+    listingRequest++
     st.fixture = false; st.available = false; st.threads = []; st.drafts.clear()
     visits.clear(); readingPlaces.clear()
     leave(); load()
@@ -445,7 +466,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     o.replySteps?.stop()
     o.readingObserver?.disconnect()
     o.prose?.stop()
-    saveCompose()
+    saveCompose({ persist: false })
     if (transferred === id) {
       for (const drafts of [st.drafts, visits]) drafts.delete(id)
       transferred = null
@@ -482,10 +503,12 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     close({ navigate: false }); enter({ kind: 'thread', id })
     clearReturn()
     const ticket = generation
-    const savedVisit = visits.get(id), summary = st.threads.find((t) => t.id === id)
+    const cached = !st.fixture && !visits.has(id) ? readLocalTail(id) : null
+    const summary = st.threads.find((t) => t.id === id)
+    const savedVisit = visits.get(id) ?? (cached && { ...cached, local: true, atEnd: !(summary?.unread > 0) })
     st.open = { thread: summary ?? savedVisit?.thread ?? { id, title: 'Opening…', members: [] }, messages: savedVisit?.messages.slice() ?? [], loading: !savedVisit,
       openingUnread: summary?.unread ?? savedVisit?.unread ?? 0, firstUnseen: summary ? null : savedVisit?.firstUnseen ?? null,
-      savedAnchor: savedVisit?.atEnd === false ? savedVisit.anchor : null, landing: !savedVisit,
+      savedAnchor: savedVisit?.atEnd === false ? savedVisit.anchor : null, landing: !savedVisit || Boolean(cached),
       atEnd: savedVisit ? savedVisit.atEnd : !(summary?.unread > 0), refreshing: true,
       typing: new Set(), permissions: new Map(), after: null, steps: new Map(), has_more: savedVisit?.has_more ?? false,
     }
@@ -495,12 +518,15 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     attachReplySteps(st.open)
     attachProse(o, savedVisit?.proseCache)
     attachQuotes(o)
-    o.replyTo = st.drafts.get(id)?.replyTo ?? null
-    draft.value = st.drafts.get(id)?.text ?? summary?.draft ?? ''
-    compose.restore(st.drafts.get(id)?.attachments ?? [])
+    const savedDraft = st.drafts.get(id) ?? (!st.fixture && readLocalDraft(id))
+    if (savedDraft) st.drafts.set(id, savedDraft)
+    o.replyTo = savedDraft?.replyTo ?? null
+    draft.value = savedDraft?.text ?? summary?.draft ?? cached?.thread.draft ?? ''
+    compose.restore(savedDraft?.attachments ?? [])
     redraw()
-    if (!st.fixture) agentDraftController.load(id)
+    if (cached) updateOpening(o)
     await readOpening(id, ticket, o, { savedVisit, summary, listing })
+    if (ticket === generation && !st.fixture) agentDraftController.load(id)
   }
   async function readOpening(id, ticket, o, { savedVisit, summary, listing }, attempts = 1) {
     try {
@@ -520,6 +546,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       }
       retryOpening = null
       cancelRemoval(id)
+      if (!st.fixture) keepLocalTail(body)
       const previous = o.messages, known = new Map(previous.map((m) => [m.id, m])), first = body.messages.findIndex((m) => known.has(m.id))
       // A revisit can span more than one latest page. Fill a gap in the
       // background before joining the saved history to this fresh tail.
@@ -529,7 +556,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       // before adopting the host's durable order; slicing at an overlap can
       // otherwise keep a second copy of a reply that completed later.
       const freshIds = new Set(body.messages.map((m) => m.id))
-      const retained = previous.filter((m) => !freshIds.has(m.id))
+      const retained = body.has_more || !savedVisit?.local ? previous.filter((m) => !freshIds.has(m.id)) : []
       const messages = body.messages.length ? [...retained, ...body.messages.map((fresh) => {
         const m = known.get(fresh.id)
         // A visible cached reply can finish its lazy read while this tail GET
@@ -537,7 +564,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         return { ...fresh, ...(m?.viewKey ? { viewKey: m.viewKey } : {}),
           ...(fresh.steps == null && m?.steps && fresh.text === m.text && fresh.author === m.author ? { steps: m.steps } : {}) }
       })] : []
-      Object.assign(o, body, { messages, has_more: retained.length && messages.length ? savedVisit.has_more : body.has_more,
+      Object.assign(o, body, { messages, has_more: retained.length && messages.length ? (savedVisit?.has_more ?? body.has_more) : body.has_more,
         loading: false, refreshing: false, connection: '', connectionDown: false, after: latestMessageId(body.messages, body.latest_id) })
       refreshCreationCards(messages)
       const latestOwner = messages.findLast(m => isOwner(m.author))
@@ -725,6 +752,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (e.type === 'message.done') {
       if (echoTarget && messageNumber(o.after) >= echoTarget) clearEcho()
       receivedNote(o, e.message)
+      if (wasNewMessage && !st.fixture) keepLocalTail({ ...o, messages: o.messages.filter(message => !message.streaming) })
       refreshList(); if (o.atEnd !== false) markRead(o)
       if (!st.fixture && createdAgentId(e.message)) loadAgents()
       if (!st.fixture && e.message?.kind === 'system') agentDraftController.load(o.thread.id)
@@ -742,8 +770,15 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       redraw()
     } catch { /* Keep the known turn until a later snapshot can settle it. */ }
   }
-  function saveCompose() {
-    if (st.open) st.drafts.set(st.open.thread.id, { text: draft.value, attachments: compose.files(), replyTo: st.open.replyTo })
+  function saveCompose({ persist = true } = {}) {
+    if (!st.open) return
+    const id = st.open.thread.id
+    const value = { text: draft.value, attachments: compose.files(), replyTo: st.open.replyTo }
+    // Leaving an untouched opening while its host read is pending does not
+    // count as editing (an actual edit to an empty string still does).
+    if (!persist && st.open.refreshing && !st.drafts.has(id)) return
+    st.drafts.set(id, value)
+    if (persist && !st.fixture && id !== 'new-thread') keepLocalDraft(id, value)
   }
   function transferTo(target, id) {
     const o = st.open
@@ -825,6 +860,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       if (source && !body.draft_reply) throw new Error('The runtime hasn’t opened a branch composer. Try again after it updates.')
       if (source && o.replyTo) o.replyTo = body.draft_reply
       o.thread = thread; o.creating = false; o.madeHere = true; o.ordered_submissions = thread.ordered_submissions
+      if (draft.value || st.drafts.has('new-thread')) saveCompose()
+      st.drafts.delete('new-thread')
       // Replacing `new-thread` with the real id remounts the thread key, which
       // drops focus and scroll on the kept composer field. Restore both if the
       // person hasn't moved focus elsewhere.
@@ -896,6 +933,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           ...(attachments.length ? { attachments: attachments.map(f => f.path) } : {}) }
         await outbox.add(o.thread.id, body, attachments, o.replyTo ?? null)
         st.drafts.delete(o.thread.id)
+        keepLocalDraft(o.thread.id, null)
         if (st.open === o) {
           o.replyTo = null; o.changingDraft = null; draft.value = ''; compose.clear(); st.mention = null
           agentDraftController.collapseAll()
@@ -919,7 +957,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         if (st.open === o) patch({ title: cleanTitle })
         else transport('PATCH', path(o.thread.id), { title: cleanTitle }).catch(() => {})
       }
-      if (st.drafts.get(o.thread.id)?.text.trim() === text) st.drafts.delete(o.thread.id)
+      if (st.drafts.get(o.thread.id)?.text.trim() === text) {
+        st.drafts.delete(o.thread.id)
+        if (!st.fixture) keepLocalDraft(o.thread.id, null)
+      }
       if (st.open !== o) return
       o.replyTo = null; o.changingDraft = null; draft.value = ''; compose.clear()
       applyThreadEvent(o, { type: 'message.done', message, advanceCursor: false })
@@ -2682,7 +2723,13 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const o = st.open
     if (!o || o.patching || o.creating || o.createFailed) return
     o.patching = true; o.error = ''; redraw()
-    try { await transport('DELETE', path(o.thread.id)); listingRequest++; st.threads = st.threads.filter((t) => t.id !== o.thread.id); if (st.open === o) close() }
+    try {
+      const id = o.thread.id
+      await transport('DELETE', path(id)); listingRequest++; st.threads = st.threads.filter((t) => t.id !== id)
+      if (st.open === o) close()
+      visits.delete(id); st.drafts.delete(id)
+      if (!st.fixture) { forgetLocalTail(id); keepLocalDraft(id, null) }
+    }
     catch (e) { o.error = e.status === 409 ? `Wait for ${[...o.typing][0] || o.thread.members.some((m) => m.busy || m.running) ? name([...o.typing][0] ?? o.thread.members.find((m) => m.busy || m.running).persona) : 'the current turn'} to finish, then delete.` : e.status === 405 ? 'Deleting threads needs a runtime update.' : failureSentence(e.message); o.deleteBlocked = e.status === 409 ? o.error : null }
     finally { o.patching = false; redraw() }
   }
@@ -3203,7 +3250,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       updateRow({ ...row, last: { id: message.id, author: message.author, at: message.at, text: message.text } })
     }
   }
-  return { uploadPreview, acceptExternalMessage, st, load, agentDrafts, loadAgentDrafts, refreshAgents() { runtimeAgents = null; redraw() }, preview, open, close, create, list, showArchived, row: threadRow, activityRows, activityFace: t => threadFace(t, 36), activityInfo: t => {
+  return { uploadPreview, acceptExternalMessage, st, load, restoreListing, agentDrafts, loadAgentDrafts, refreshAgents() { runtimeAgents = null; redraw() }, preview, open, close, create, list, showArchived, row: threadRow, activityRows, activityFace: t => threadFace(t, 36), activityInfo: t => {
     const state = threadSubtitle({ ...t, unread: 0 }, name, activityOptions(t))
     const groups = threadActivity(t, activityOptions(t))
     return { status: groups.asking.length ? 'Needs your input' : groups.working.length ? 'Working' : groups.waiting.length ? 'Waiting' : 'Quiet',

@@ -54,7 +54,7 @@ test('a false removed event leaves the conversation, unsent draft and live strea
   await settle()
   assert.equal(o.messages.at(-1).text, 'And still listening.')
   assert.equal(f.field.value, 'An unsent thought')
-  assert.deepEqual(f.calls, ['/threads?archived=1', '/agents/drafts?thread=one', '/threads/one?limit=12', '/threads?archived=1'])
+  assert.deepEqual(f.calls, ['/threads?archived=1', '/threads/one?limit=12', '/agents/drafts?thread=one', '/threads?archived=1'])
 })
 
 test('one empty reading during a rewrite recovers quietly, including an archived thread', async (t) => {

@@ -45,6 +45,7 @@ try {
     page.on('pageerror', error => errors.push(error.message))
     try {
       await page.goto(app.url); await page.locator('.tt-row').first().waitFor()
+      await page.waitForFunction(() => globalThis.__shapeWalk)
       await page.evaluate(() => {
         const t = __shapeWalk.threads.st.threads.find(t => t.id === 'a-quieter-week')
         t.members[0].working = true; __shapeWalk.schedule()

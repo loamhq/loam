@@ -1,6 +1,7 @@
 import { installation } from './installation.js'
 // Device preferences for the sidebar and Files.
-// Thread drafts live in the thread controller; read marks belong to the host.
+// Thread drafts live in the thread controller and thread-local.js; read marks
+// belong to the host.
 // Legacy positional keys are discarded by forgetOld(). Old draft content is
 // left untouched, with no remaining classic-session UI or storage accessors.
 
