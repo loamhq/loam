@@ -18,7 +18,10 @@ test('a returning phone can read and keep typing while the startup reads are hel
   await first.goto(app.url)
   await row(first).click()
   await first.locator('.tt-message').first().waitFor()
-  await first.waitForFunction(async () => (await import('/owner.js')).owner().id === 'you')
+  await first.evaluate(async () => (await import('/image-view.js')).openImageView([{ src: '/icon-32.png', name: 'Preview' }]))
+  await first.locator('.image-view').waitFor()
+  await first.keyboard.press('Escape')
+  await first.locator('.image-view').waitFor({ state: 'hidden' })
   await first.close()
 
   let release
@@ -26,7 +29,7 @@ test('a returning phone can read and keep typing while the startup reads are hel
   let offline = false
   await context.route('**/api/**', async route => {
     const { pathname } = new URL(route.request().url())
-    if (pathname === `/api/threads/${id}` || ['/api/providers', '/api/threads', '/api/owner'].includes(pathname)) {
+    if (pathname === `/api/threads/${id}` || ['/api/providers', '/api/threads'].includes(pathname)) {
       if (offline) return route.abort()
       await held
     }
