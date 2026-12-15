@@ -1,7 +1,7 @@
 /* Core geometry and component rules. Neutral token defaults are part of the
  * core via this import; installed themes override them after this stylesheet.
  * All hover treatments are guarded for devices with a hovering pointer. */
-@import url('/tokens.css');
+@import url('./tokens.css');
 
 :root { --mine-max: 132px; }
 

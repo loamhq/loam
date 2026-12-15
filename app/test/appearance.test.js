@@ -157,6 +157,29 @@ test('app relay authenticates both settings operations and boot, preserves host 
   assert.equal(broker.seen.filter(row => row.path === '/v1/plugins').length, 1)
 })
 
+test('boot and theme CSS share a snapshot and a saved appearance is visible on the next navigation', async t => {
+  const held = values()
+  const broker = await fakeBroker({
+    'GET /v1/plugins': (req, res) => res.end(JSON.stringify({ plugins: [] })),
+    'GET /v1/settings/appearance': (req, res) => res.end(JSON.stringify(held)),
+    'PATCH /v1/settings/appearance': (req, res, url, raw) => {
+      Object.assign(held.phone, JSON.parse(raw).phone)
+      res.end(JSON.stringify(held))
+    },
+  })
+  const app = await appAgainst(broker); t.after(closing(app, broker))
+  const [boot, sheet] = await Promise.all(['/appearance-state.js', '/themes.css'].map(path => fetch(app.url + path)))
+  assert.match(await boot.text(), /"size":125/)
+  const sheetTag = sheet.headers.get('etag')
+  assert.ok(sheetTag)
+  assert.equal((await fetch(app.url + '/themes.css', { headers: { 'if-none-match': sheetTag } })).status, 304)
+  assert.equal(broker.seen.filter(row => row.path === '/v1/plugins').length, 1)
+  const saved = await fetch(app.url + '/api/settings/appearance', { method: 'PATCH', body: JSON.stringify({ phone: { size: 85 } }) })
+  assert.equal(saved.status, 200)
+  assert.match(await (await fetch(app.url + '/appearance-state.js')).text(), /"size":85/)
+  assert.equal(broker.seen.filter(row => row.method === 'GET' && row.path === '/v1/settings/appearance').length, 1)
+})
+
 
 test('the registry handoff covers every manifest option and the UI limits', async () => {
   const registry = JSON.parse(await readFile(new URL('../docs/appearance-settings.registry.json', import.meta.url)))

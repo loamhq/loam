@@ -1,9 +1,11 @@
-// Files out of one directory. No index of directories, no traversal out of it,
-// no cache of its own beyond the browser's.
+// The shell points at a content-versioned release of its static assets. Other
+// URLs (including the service worker) revalidate on each use.
 
-import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 
 const TYPES = new Map(Object.entries({
   '.html': 'text/html; charset=utf-8',
@@ -25,36 +27,84 @@ const TYPES = new Map(Object.entries({
   '.woff2': 'font/woff2',
 }))
 
+const compress = promisify(gzip)
+const digest = bytes => createHash('sha256').update(bytes).digest('base64url')
+const versionedTypes = new Set(['.js', '.css', '.woff2'])
+
+export function staticAsset(bytes, file) {
+  return { bytes, etag: `W/"${digest(bytes)}"`, type: TYPES.get(path.extname(file).toLowerCase()) ?? 'application/octet-stream' }
+}
+
+export async function sendAsset(req, res, entry, immutable = false) {
+  const headers = { 'cache-control': immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+    etag: entry.etag, 'content-type': entry.type }
+  const compressible = entry.bytes.length >= 1024 && /^text\//.test(entry.type)
+  if (compressible) headers.vary = 'Accept-Encoding'
+  const tags = req.headers['if-none-match']?.split(',').map(tag => tag.trim().replace(/^W\//, ''))
+  if (tags?.some(tag => tag === '*' || tag === entry.etag.slice(2))) {
+    res.writeHead(304, headers); res.end(); return true
+  }
+  const encodings = req.headers['accept-encoding']?.split(',') ?? []
+  const useGzip = compressible && encodings.some(value => {
+    const [encoding, weight = 'q=1'] = value.trim().toLowerCase().split(';').map(part => part.trim())
+    return encoding === 'gzip' && Number(weight.slice(2)) > 0
+  })
+  const bytes = useGzip ? await (entry.gzip ??= compress(entry.bytes)) : entry.bytes
+  if (useGzip) headers['content-encoding'] = 'gzip'
+  res.writeHead(200, { ...headers, 'content-length': bytes.length })
+  res.end(req.method === 'HEAD' ? undefined : bytes)
+  return true
+}
+
+async function readRelease(base) {
+  const files = new Map()
+  async function walk(dir = '') {
+    for (const entry of await readdir(path.join(base, dir), { withFileTypes: true })) {
+      const name = path.posix.join(dir, entry.name)
+      if (entry.isDirectory()) await walk(name)
+      else if (entry.isFile() && versionedTypes.has(path.extname(name)) && name !== 'sw.js') {
+        files.set(name, staticAsset(await readFile(path.join(base, name)), name))
+      }
+    }
+  }
+  await walk()
+  const manifest = [...files.keys()].sort().map(name => [name, files.get(name).etag])
+  const prefix = `/static/${digest(JSON.stringify(manifest))}/`
+  const html = await readFile(path.join(base, 'index.html'), 'utf8')
+  const dependencies = new Set()
+  function preload(name) {
+    const source = files.get(name)?.bytes.toString('utf8')
+    if (!source || dependencies.has(name)) return
+    dependencies.add(name)
+    for (const [, relative] of source.matchAll(/^import\s+(?:[\w$*{},\s]+\sfrom\s+)?['"](\.[^'"\n]+\.js)['"]/gm)) {
+      preload(path.posix.join(path.posix.dirname(name), relative))
+    }
+  }
+  preload('app.js')
+  const links = [...dependencies].map(name => `<link rel="modulepreload" href="${prefix}${name}" />`).join('\n    ')
+  const shell = html.replaceAll(/\b(src|href)="\/([^"?#]+)"/g, (ref, attr, name) =>
+    files.has(name) ? `${attr}="${prefix}${name}"` : ref).replace('</head>', `${links}\n  </head>`)
+  return { prefix, files, shell: staticAsset(Buffer.from(shell), 'index.html') }
+}
+
 export function createStatic(root) {
   const base = path.resolve(root)
+  const release = readRelease(base).catch(() => null)
 
   return async function serve(req, res, pathname) {
+    if (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/static/')) {
+      const current = await release
+      if (pathname.startsWith('/static/')) {
+        const entry = current && pathname.startsWith(current.prefix) && current.files.get(decodeURIComponent(pathname.slice(current.prefix.length)))
+        return entry ? sendAsset(req, res, entry, true) : false
+      }
+      if (current) return sendAsset(req, res, current.shell)
+    }
     const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '')
     const file = path.resolve(base, rel)
     if (file !== base && !file.startsWith(base + path.sep)) return false
-
-    let info
-    try {
-      info = await stat(file)
-    } catch {
-      return false
-    }
-    if (!info.isFile()) return false
-
-    const type = TYPES.get(path.extname(file).toLowerCase()) ?? 'application/octet-stream'
-    res.writeHead(200, {
-      'content-type': type,
-      'content-length': info.size,
-      // Revalidate everything. There is no build step and no fingerprinted
-      // filename here, and a service worker cached by the browser keeps
-      // control of the page long after it was replaced.
-      'cache-control': 'no-cache',
-    })
-    if (req.method === 'HEAD') {
-      res.end()
-      return true
-    }
-    createReadStream(file).pipe(res)
-    return true
+    let bytes
+    try { bytes = await readFile(file) } catch { return false }
+    return sendAsset(req, res, staticAsset(bytes, file))
   }
 }

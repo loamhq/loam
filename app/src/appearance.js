@@ -43,17 +43,24 @@ async function faceSlotsBoot(broker) {
 }
 
 export async function appearanceBoot(broker, themes = [{ id: 'latte', name: 'Latte' }, { id: 'plain', name: 'Plain' }]) {
-  const sendKey = composerBoot(broker)
-  const faceSlots = faceSlotsBoot(broker)
-  let data
+  const [value, extras] = await Promise.all([readAppearance(broker), readAppearanceExtras(broker)])
+  return appearanceScript({ value, ...extras }, themes)
+}
+
+export async function readAppearance(broker) {
   try {
     const out = await broker.json('GET', '/v1/settings/appearance', undefined, { signal: AbortSignal.timeout(3000) })
-    if (out.status !== 200) throw new Error('Appearance settings are not available on the host yet.')
-    data = { values: appearanceValues(JSON.parse(out.body), themes), available: true, themes }
-  } catch {
-    data = { values: appearanceValues(null, themes), available: false, themes }
-  }
-  data.sendKey = await sendKey
-  const slots = await faceSlots
+    if (out.status === 200) return JSON.parse(out.body)
+  } catch { /* Keep the last good appearance when the broker doesn't answer. */ }
+  return null
+}
+
+export function appearanceScript({ value, sendKey, slots }, themes) {
+  const data = { values: appearanceValues(value, themes), available: value != null, themes, sendKey }
   return `globalThis.LOAM_FACE_SLOTS = ${JSON.stringify(slots).replace(/</g, '\\u003c')};\nglobalThis.__loamAppearance = ${JSON.stringify(data).replace(/</g, '\\u003c')};\n`
+}
+
+export async function readAppearanceExtras(broker) {
+  const [sendKey, slots] = await Promise.all([composerBoot(broker), faceSlotsBoot(broker)])
+  return { sendKey, slots }
 }

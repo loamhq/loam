@@ -13,7 +13,7 @@ test('font generator reproduces committed faces and thread-only continuous weigh
     const committed = readFileSync(new URL('fonts.css', fonts), 'utf8')
     const blocks = [...committed.matchAll(/\/\* (latin(?:-ext)?) \*\/(\s*@font-face \{[^}]*\})/g)]
     const original = blocks.filter((b) => !b[2].includes("'Thread Figtree'"))
-    const source = original.map((b) => `/* ${b[1]} */${b[2]}`.replaceAll('url(/fonts/', 'url(https://font-fixture.invalid/')).join('\n')
+    const source = original.map((b) => `/* ${b[1]} */${b[2]}`.replaceAll('url(./', 'url(https://font-fixture.invalid/')).join('\n')
     const bytes = Object.fromEntries(readdirSync(fonts).filter((n) => n.endsWith('.woff2')).map((n) => [n, readFileSync(new URL(n, fonts)).toString('base64')]))
     writeFileSync(join(dir, 'tools/fetch-fonts.mjs'), readFileSync(new URL('./fetch-fonts.js', import.meta.url)))
     writeFileSync(join(dir, 'fetch-fixture.mjs'), `

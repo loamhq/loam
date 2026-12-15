@@ -21,9 +21,9 @@ import { classifyCardUrl } from '../public/card-doc.js'
 import { createContent } from './content.js'
 import { fileLink } from './file-links.js'
 import { createBroker, BrokerNotConfigured } from './broker.js'
-import { createStatic } from './static.js'
+import { createStatic, sendAsset, staticAsset } from './static.js'
 import { createLog, requestId, loggedQuery } from './log.js'
-import { appearanceBoot } from './appearance.js'
+import { appearanceScript, readAppearance, readAppearanceExtras } from './appearance.js'
 import { loadThemes, marketThemeCSS, themeFontsCSS } from './themes.js'
 import { INSTALLATION_DEFAULTS } from '../public/installation.js'
 import { createAppMedia } from './app-media.js'
@@ -72,9 +72,9 @@ export function createApp({
   async function installedThemes() {
     try {
       const out = await broker.json('GET', '/v1/plugins', undefined, { signal: AbortSignal.timeout(3000) })
-      if (out.status !== 200) return await fallbackThemes
+      if (out.status !== 200) return null
       const body = JSON.parse(out.body)
-      if (!Array.isArray(body.plugins)) return await fallbackThemes
+      if (!Array.isArray(body.plugins)) return null
       return await loadThemes(undefined, { rows: body.plugins, readTheme: async row => {
         const response = await broker.file(`/v1/plugins/${encodeURIComponent(row.id)}/files/theme.css`, { signal: AbortSignal.timeout(5000) })
         const chunks = []; let size = 0
@@ -83,7 +83,36 @@ export function createApp({
         if (response.status !== 200) { let error; try { error = JSON.parse(text).error } catch {}; throw new Error(error || text || `Theme CSS could not be read (${response.status}).`) }
         return text
       } })
-    } catch { return await fallbackThemes }
+    } catch { return null }
+  }
+  const identities = `globalThis.LOAM_INSTALLATION=${JSON.stringify(installation).replaceAll('<', '\\u003c')};\nglobalThis.LOAM_AVATAR_VARIANTS=${JSON.stringify(config.avatarVariants ?? {}).replaceAll('<', '\\u003c')};\n`
+  let appearance, appearanceFlight, appearanceValue = null, appearanceUntil = 0, appearanceRevision = 0
+  let sendKey = null, composerRevision = 0
+  function refreshAppearance() {
+    if (appearanceFlight) return appearanceFlight
+    const revision = appearanceRevision
+    const composerAt = composerRevision
+    appearanceFlight = Promise.all([installedThemes(), readAppearance(broker), readAppearanceExtras(broker)])
+      .then(async ([themes, value, extras]) => {
+        const catalog = themes ?? appearance?.catalog ?? await fallbackThemes
+        const css = catalog === appearance?.catalog ? appearance.css : staticAsset(Buffer.from(catalog.css), 'themes.css')
+        if (value && revision === appearanceRevision) appearanceValue = value
+        if (extras.sendKey && composerAt === composerRevision) sendKey = extras.sendKey
+        appearance = { catalog, css, slots: extras.slots }
+        appearanceUntil = Date.now() + (themes && value ? 15000 : 5000)
+        return appearance
+      }).finally(() => { appearanceFlight = null })
+    return appearanceFlight
+  }
+  function appearanceSnapshot() {
+    // The first read shares the prewarm started by listen(). Once we have a
+    // snapshot, even a slow or unavailable broker cannot hold up first paint.
+    if (Date.now() >= appearanceUntil) {
+      const flight = refreshAppearance()
+      if (!appearance) return flight
+      flight.catch(() => {})
+    }
+    return appearance
   }
   async function enabledPlugins() {
     try {
@@ -169,11 +198,11 @@ export function createApp({
         return await api(req, res, url, pathname.slice('/api'.length))
       }
 
-      // Public preferences only; a fresh navigation reads the host before paint.
+      // Only public preference fields are serialized before first paint.
       if (pathname === '/appearance-state.js' && ['GET', 'HEAD'].includes(req.method)) {
-        res.setHeader('cache-control', 'no-store')
-        const identities = `globalThis.LOAM_INSTALLATION=${JSON.stringify(installation).replaceAll('<', '\\u003c')};\nglobalThis.LOAM_AVATAR_VARIANTS=${JSON.stringify(config.avatarVariants ?? {}).replaceAll('<', '\\u003c')};\n`
-        return send(res, 200, 'text/javascript; charset=utf-8', req.method === 'HEAD' ? '' : identities + await appearanceBoot(broker, (await installedThemes()).themes))
+        if (req.method === 'HEAD') return send(res, 200, 'text/javascript; charset=utf-8', '')
+        const snapshot = await appearanceSnapshot()
+        return send(res, 200, 'text/javascript; charset=utf-8', identities + appearanceScript({ slots: snapshot.slots, value: appearanceValue, sendKey }, snapshot.catalog.themes))
       }
 
       if (pathname === '/shipped-plugins.json' && ['GET', 'HEAD'].includes(req.method)) {
@@ -199,8 +228,8 @@ export function createApp({
       }
 
       if (pathname === '/themes.css' && ['GET', 'HEAD'].includes(req.method)) {
-        res.setHeader('cache-control', 'no-cache')
-        return send(res, 200, 'text/css; charset=utf-8', req.method === 'HEAD' ? '' : (await installedThemes()).css)
+        const snapshot = url.searchParams.has('plugins') ? await refreshAppearance() : await appearanceSnapshot()
+        return await sendAsset(req, res, snapshot.css)
       }
 
       // Dynamic PWA manifest: merges enabled plugins' `contributes["web.share_target"]`
@@ -1316,6 +1345,25 @@ export function createApp({
 
   async function relayJson(res, method, brokerPath, body, options) {
     const out = await broker.json(method, brokerPath, body, options)
+    if (out.status >= 200 && out.status < 300) {
+      if (method === 'PATCH' && brokerPath === '/v1/settings/appearance') {
+        const value = safeJson(out.body)
+        if (value?.phone && value.desktop) {
+          appearanceRevision++
+          appearanceValue = value
+        }
+      }
+      if (method === 'PATCH' && brokerPath === '/v1/settings/composer') {
+        const mode = safeJson(out.body)?.send_key
+        if (mode === 'enter' || mode === 'modifier') { composerRevision++; sendKey = mode }
+      }
+      if ((appearance || appearanceFlight) && method !== 'GET' && /^\/v1\/plugins(?:\/[^/?]+)?$/.test(brokerPath.split('?')[0])) {
+        // A plugin mutation may install/remove a theme. Finish that refresh
+        // before its settings UI asks for the replacement stylesheet.
+        await appearanceFlight
+        await refreshAppearance()
+      }
+    }
     noteBrokerError(res, out)
     res.writeHead(out.status, { 'content-type': out.contentType, 'cache-control': 'no-store' })
     res.end(out.body)
@@ -1363,7 +1411,7 @@ export function createApp({
     upstream.stream.pipe(res, { end: false })
   }
 
-  return { server, config }
+  return { server, config, warmAppearance: refreshAppearance }
 }
 
 
@@ -1665,8 +1713,9 @@ if (process.argv[1] && import.meta.url === `file://${path.resolve(process.argv[1
   for (const complaint of configComplaints(config)) {
     log.warn({ event: 'config', message: complaint })
   }
-  const { server } = createApp({ config, log })
+  const { server, warmAppearance } = createApp({ config, log })
   server.listen(config.port, config.host, () => {
     log.info({ event: 'listening', host: config.host, port: config.port })
+    warmAppearance().catch(() => {})
   })
 }

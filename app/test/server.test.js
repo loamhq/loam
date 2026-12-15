@@ -302,6 +302,23 @@ test('the manifest meets Chrome’s install criteria, and every icon in it is wh
   }
 })
 
+test('the shell version pins the module graph while stable URLs can be revalidated', async t => {
+  const broker = await fakeBroker()
+  const app = await appAgainst(broker); t.after(closing(app, broker))
+  const shell = await fetch(app.url + '/threads/example')
+  const html = await shell.text()
+  const appModule = html.match(/<script type="module" src="(\/static\/[^/]+\/app\.js)"/)?.[1]
+  assert.ok(appModule)
+  const imported = new URL('./thread-record.js', app.url + appModule).href
+  assert.ok(html.includes(`/static/${appModule.split('/')[2]}/thread-record.js`))
+  const module = await fetch(imported)
+  assert.equal(module.status, 200)
+  assert.match(module.headers.get('cache-control'), /private,.*immutable/)
+  const worker = await fetch(app.url + '/sw.js')
+  assert.equal(worker.headers.get('cache-control'), 'private, no-cache')
+  assert.equal((await fetch(app.url + '/sw.js', { headers: { 'if-none-match': worker.headers.get('etag') } })).status, 304)
+})
+
 test('the head links the manifest with credentials, the favicon and the home-screen icon', async (t) => {
   const broker = await fakeBroker()
   const app = await appAgainst(broker)

@@ -56,13 +56,13 @@ for (let i = 0; i < blocks.length; i += 2) {
     written.set(url, name)
     process.stdout.write(`fetch-fonts: ${name} (${bytes.length} bytes)\n`)
   }
-  out.push(`/* ${subset} */${face.replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(/fonts/${name})`).trimEnd()}`)
+  out.push(`/* ${subset} */${face.replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(./${name})`).trimEnd()}`)
   // Keep Classic's existing weight matching. Thread titles alone opt into
   // the bundled Figtree file's continuous 300–900 axis for their 500→650 glide.
   if (family === 'Figtree' && weight === '400') threadFaces.push(`/* ${subset} */${face
     .replace("font-family: 'Figtree'", "font-family: 'Thread Figtree'")
     .replace(/font-weight:\s*400/, 'font-weight: 300 900')
-    .replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(/fonts/${name})`).trimEnd()}`)
+    .replace(/url\(https:\/\/[^)]+\.woff2\)/, `url(./${name})`).trimEnd()}`)
   kept += 1
 }
 
