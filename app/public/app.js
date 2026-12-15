@@ -92,9 +92,19 @@ import { configureErrorHandoff, createErrorTracker, askAgentButton, errorBanner,
 
 const lastClassicSession = rememberedSession()
 const store = createStore()
-const theme = createTheme(undefined, { changed: () => schedule(), onSaved: () => pluginLoader?.refresh() })
+const theme = createTheme(undefined, { changed: () => schedule(), onSaved: () => {
+  refreshSavedShell(true)
+  pluginLoader?.refresh()
+} })
 theme.apply()
 
+// The sign-in link bypasses the worker. Once the portal lets the normal
+// document through, restore the address before the workspace reads it.
+const address = globalThis.location?.href && new URL(location.href)
+if (address?.searchParams.has('loam-signin')) {
+  address.searchParams.delete('loam-signin')
+  history.replaceState(history.state, '', address)
+}
 const root = document.getElementById('app')
 const menuSurfaces = createMenuSurfaces(root)
 
@@ -172,12 +182,14 @@ const WIDE = 1100
 // nothing behind the login can be fetched any more. Until 0.2.1 it was a bare
 // line and a link.
 function signInAgain() {
+  const url = new URL(globalThis.location?.href ?? 'http://placeholder/')
+  if (navigator.serviceWorker?.controller) url.searchParams.set('loam-signin', '1')
   return h('main', { class: 'signin-again', key: 'screen:signin-again' },
     h('div', { class: 'signin-again-sheet' },
       loamMark(52),
       h('h1', { class: 'display', text: 'Your session has ended' }),
       h('p', { class: 'signin-again-intro', text: 'Sign in again to carry on. Your agents kept working.' }),
-      h('a', { class: 'pillbtn primary', href: globalThis.location?.href ?? '/', text: 'Sign in again' })))
+      h('a', { class: 'pillbtn primary', href: globalThis.location?.href ? url.href : '/', text: 'Sign in again' })))
 }
 
 function isWide() {
@@ -2065,6 +2077,13 @@ function stillAtLanding() {
   return plainLanding && !authExpired() && state.navigator === 'chats' && !state.mainItem && !state.sheet && !threads.st.query
 }
 
+function refreshSavedShell(afterSave = false) {
+  navigator.serviceWorker?.getRegistration?.().then(registration => {
+    const worker = registration?.waiting ?? registration?.active
+    worker?.postMessage({ type: 'loam:refresh-shell', afterSave })
+  }).catch(() => {})
+}
+
 async function checkStarter(body) {
   if (!body || !stillAtLanding()) return
   const hello = body.threads.find(row => row.hello === true)
@@ -2108,8 +2127,16 @@ if (!authExpired()) {
   pendingCards.load({ quiet: true })
   whatsNew.load({ quiet: true })
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js')
-      .then(() => notifications.initPresence(activeVisibleThreads))
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+      .then(registration => {
+        const update = () => {
+          registration.update().catch(() => {})
+          refreshSavedShell()
+        }
+        if (registration.active) update()
+        window.addEventListener('online', update)
+        notifications.initPresence(activeVisibleThreads)
+      })
       .catch(() => {})
   }
   const listReady = listing?.then(body => {

@@ -1,0 +1,38 @@
+/* The returning document can paint this preview before it requests the main
+   styles. Match the live list's spacing and use the same appearance tokens. */
+html:has(#loam-boot-theme) { background: var(--paper-page); }
+.chat-launch, .chat-launch * { box-sizing: border-box; }
+.chat-launch {
+  position: fixed; inset: 0; display: flex; overflow: hidden;
+  margin: 0; zoom: var(--ui-scale, 1); color: var(--paper-ink); background: var(--paper-page);
+  font: 16px/1.35 var(--font-body, system-ui);
+}
+.chat-launch-rail { display: none; }
+.chat-launch-list { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-launch .home-head { display: flex; flex: none; min-height: 68px; padding: 22px 20px 4px; }
+.chat-launch .home-head .display { margin: 0; font: 750 34px/1.2 var(--font-display, system-ui); }
+.chat-launch-agents { display: flex; justify-content: space-around; padding: 22px 12px 24px; }
+.chat-launch-agents i, .chat-launch-face, .chat-launch-placeholder {
+  display: block; flex: none; background: var(--paper-hover-alpha); border-radius: var(--radius-pill, 999px);
+}
+.chat-launch-agents i { width: 56px; height: 56px; }
+.chat-launch-face { width: 52px; height: 52px; }
+.chat-launch-placeholder { width: 40%; height: 12px; }
+.chat-launch-rows { flex: 1; min-height: 0; overflow: hidden; padding: 0 10px; }
+.chat-launch .group-kicker { margin: 0; padding: 10px 10px 4px; font: 650 11px/1.4 var(--font-body, system-ui); letter-spacing: .12em; text-transform: uppercase; }
+.chat-launch .srow { padding: 14px 10px; }
+.chat-launch .srow-top { display: flex; align-items: center; gap: 14px; }
+.chat-launch .srow-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.chat-launch .nav { display: flex; justify-content: center; gap: 12px; padding: 10px 10px max(16px, env(safe-area-inset-bottom)); }
+.chat-launch .navpill, .chat-launch-settings {
+  display: flex; align-items: center; border-radius: 999px; background: var(--paper-raised);
+  padding: 4px; box-shadow: var(--shadow-1);
+}
+.chat-launch .navbtn { border-radius: 999px; padding: 12px 20px; font-size: 14px; line-height: 1.5; }
+.chat-launch .navbtn.on { background: var(--latte-foam); color: var(--latte-foam-ink); }
+.chat-launch-settings { width: 52px; }
+@media (min-width: 1100px) {
+  .chat-launch-rail { display: block; width: 72px; background: var(--paper-card); border-right: 1px solid var(--paper-rule); }
+  .chat-launch-list { flex: 0 1 360px; border-right: 1px solid var(--paper-rule); }
+  .chat-launch-list .nav { display: none; }
+}

@@ -1,19 +1,88 @@
-// Loam service worker — installability, Web Share Target relay, and Web Push.
-//
-// Deliberately no page/asset cache: this page is a window onto a session that
-// runs on the host, and a stale shell serving a stale transcript would be worse
-// than no page at all. Only POST /_share is intercepted so Android WebAPK share
-// payloads (which can arrive with Origin: null) are relayed via same-origin
-// fetch to the matching enabled plugin(s).
+// Loam service worker — the local app shell, Web Share Target, and Web Push.
+// The server prepends the release description. Broker data, plugin code and
+// /x/ door pages never go into this cache.
 
-const SW_VERSION = 'loam-sw-3'
+const SW_VERSION = 'loam-sw-4'
+const shell = typeof LOAM_SHELL === 'undefined' ? null : LOAM_SHELL
+const SHELL_CACHE = 'loam-shell:'
+const cacheName = shell && SHELL_CACHE + shell.id
 const SHARE_ACTION = '/_share'
 const SHARE_DB_NAME = 'loam-share-v1'
 const SHARE_DB_STORE = 'pending'
 const SHARE_TTL_MS = 15 * 60 * 1000
 
-self.addEventListener('install', () => self.skipWaiting())
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
+function usable(response, type) {
+  return response.ok && !response.redirected && response.headers.get('content-type')?.includes(type)
+}
+
+async function fetchShell() {
+  const page = await fetch('/?loam-shell=1', { cache: 'no-cache', redirect: 'error' })
+  if (!usable(page, 'text/html') || page.headers.get('x-loam-shell') !== shell.id) throw new Error('Loam release changed')
+  return page
+}
+
+async function saveShell({ installing = false } = {}) {
+  const page = await fetchShell()
+  // A rollback can install a release whose cache is still present. Reopen it
+  // at the end of Cache Storage's order, after the release it is replacing.
+  if (installing) await caches.delete(cacheName)
+  const cache = await caches.open(cacheName)
+  const previous = await cache.match('/')
+  if (!previous) await cache.addAll(shell.assets.map(path => new Request(new URL(path, self.location.origin), { cache: 'force-cache', redirect: 'error' })))
+  // Publish the page only after its versioned assets are all available.
+  if (page.headers.get('etag') !== previous?.headers.get('etag')) await cache.put('/', page)
+}
+
+self.addEventListener('install', (event) => {
+  self.skipWaiting()
+  if (shell) event.waitUntil((async () => {
+    try { await saveShell({ installing: true }) }
+    catch (error) { await caches.delete(cacheName); throw error }
+  })())
+})
+self.addEventListener('activate', (event) => event.waitUntil((async () => {
+  if (shell) {
+    // Already-open pages can still import a module from the preceding release.
+    const old = (await caches.keys()).filter(name => name.startsWith(SHELL_CACHE) && name !== cacheName)
+    await Promise.all(old.slice(0, -1).map(name => caches.delete(name)))
+  }
+  await self.clients.claim()
+})()))
+
+let refreshingShell
+
+async function shellNavigation(request) {
+  try {
+    // Chromium can keep the prior controller for a tab even after the next
+    // worker has finished installing. The complete document can go live on
+    // the next navigation without asking that tab to reload or close.
+    const names = await caches.keys()
+    for (const name of names.reverse()) {
+      if (!name.startsWith(SHELL_CACHE)) continue
+      const page = await caches.match('/', { cacheName: name })
+      if (page) return page
+    }
+  } catch { /* A refused cache does not prevent an online launch. */ }
+  return fetch(request)
+}
+
+async function shellAsset(request, current) {
+  // Immutable assets already in the browser's HTTP cache can be delivered
+  // without reading their second copy. only-if-cached cannot go to the host.
+  if (current) {
+    try {
+      const response = await fetch(request, { mode: 'same-origin', cache: 'only-if-cached' })
+      if (response.ok) return response
+    } catch { /* A cache miss or airplane mode falls through to the saved set. */ }
+  }
+  try {
+    // Two releases can have identical asset URLs (an HTML-only update).
+    const preferred = current && await caches.match(request, { cacheName })
+    const cached = preferred || await caches.match(request)
+    if (cached) return cached
+  } catch { /* Unavailable local storage leaves normal network loading. */ }
+  return fetch(request)
+}
 
 function safeSameOriginPath(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return false
@@ -282,15 +351,30 @@ async function handleShare(request) {
 }
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'POST') return
-  let url
-  try {
-    url = new URL(event.request.url)
-  } catch {
-    return
+  const { request } = event
+  const url = new URL(request.url)
+  if (url.origin !== self.location.origin) return
+  if (request.method === 'POST' && url.pathname === SHARE_ACTION) {
+    event.respondWith(handleShare(request))
+  } else if (shell && request.method === 'GET') {
+    if (request.mode === 'navigate' && !url.searchParams.has('loam-signin') && !url.searchParams.has('loam-shell') &&
+        (url.pathname === '/' || url.pathname === '/index.html' || /^\/threads\/[^/]+\/?$/.test(url.pathname))) {
+      event.respondWith(shellNavigation(request))
+    } else if (!url.search && /^\/static\/[\w-]+\/.+\.(js|css|woff2)$/.test(url.pathname)) {
+      event.respondWith(shellAsset(request, url.pathname.startsWith(shell.prefix)))
+    }
   }
-  if (url.origin !== self.location.origin || url.pathname !== SHARE_ACTION) return
-  event.respondWith(handleShare(event.request))
+})
+
+self.addEventListener('message', (event) => {
+  if (!shell || event.data?.type !== 'loam:refresh-shell') return
+  if (!refreshingShell || event.data.afterSave) {
+    const refresh = Promise.resolve(refreshingShell).then(() => saveShell()).catch(() => {}).finally(() => {
+      if (refreshingShell === refresh) refreshingShell = null
+    })
+    refreshingShell = refresh
+  }
+  event.waitUntil(refreshingShell)
 })
 
 // ------------------------------------------------------------------ web push

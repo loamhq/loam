@@ -267,6 +267,14 @@ export function createApp({
       }
 
       if (req.method === 'GET' || req.method === 'HEAD') {
+        if (pathname === '/' && url.searchParams.get('loam-shell') === '1') {
+          const snapshot = await appearanceSnapshot()
+          // A saved shell must not carry an old bare-Enter send shortcut.
+          const script = identities + appearanceScript({ slots: snapshot.slots, value: appearanceValue, sendKey: null }, snapshot.catalog.themes)
+          await serveStatic(req, res, '/', { script, css: snapshot.css.bytes })
+          note.static = true
+          return
+        }
         // Where GitHub sends the browser back to, with a query the page reads
         // and hands to the broker. The page itself, at a path of GitHub's.
         // A Files address — `/files/<root>/<path>` — is the page, which reads

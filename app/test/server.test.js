@@ -284,7 +284,7 @@ test('the manifest meets Chrome’s install criteria, and every icon in it is wh
   assert.equal(manifest.scope, '/')
   assert.equal(manifest.display, 'standalone')
   assert.notEqual(manifest.prefer_related_applications, true)
-  assert.equal(manifest.background_color, '#E6E1DA')
+  assert.equal(manifest.background_color, '#EEEAE3')
 
   const has = (size, purpose) =>
     manifest.icons.some((i) => i.sizes.split(' ').includes(size) && (i.purpose ?? 'any').split(' ').includes(purpose))
