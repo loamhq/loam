@@ -1703,7 +1703,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         h('div', { class: 'tt-rows', key: 'thread-rows' }, selection.view(), pinnedNodes, recentNodes),
         // With no threads at all, the wide layout's pane already says so; the
         // list column does not say it twice.
-        !rows.length && !(st.wide && !st.query && !st.archived && !st.loading) ? (st.loading ? emptyConversation({ title: 'Opening chats…', body: null })
+        !rows.length && !(st.wide && !st.query && !st.archived && !st.loading) ? (st.loading ? h('div', { class: 'tt-rows', role: 'status' },
+          h('span', { class: 'sr-only', text: 'Opening chats…' }),
+          ...Array.from({ length: 5 }, () => h('div', { class: 'srow tt-row tt-quiet', 'aria-hidden': 'true' },
+            h('div', { class: 'srow-top' }, h('span', { class: 'chat-launch-face' }), h('span', { class: 'chat-launch-placeholder' })))))
           : emptyState({ object: st.query ? 'search' : st.archived ? 'archive' : 'speech', title: st.query ? 'No threads match' : st.archived ? 'No archived threads' : 'Room for a new thought', body: st.query ? 'Try another word.' : st.archived ? 'Threads you archive will appear here.' : 'Pick an agent above or start a thread.' })) : null,
         st.archived && visible.length < rows.length ? button('Load more archived threads', moreArchived, { class: 'quietlink tt-archive-more' }) : null))
   }

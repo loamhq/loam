@@ -1,19 +1,76 @@
-// Loam service worker — installability, Web Share Target relay, and Web Push.
-//
-// Deliberately no page/asset cache: this page is a window onto a session that
-// runs on the host, and a stale shell serving a stale transcript would be worse
-// than no page at all. Only POST /_share is intercepted so Android WebAPK share
-// payloads (which can arrive with Origin: null) are relayed via same-origin
-// fetch to the matching enabled plugin(s).
+// Loam service worker — the local app shell, Web Share Target, and Web Push.
+// The server prepends the release description. Broker data, plugin code and
+// /x/ door pages never go into this cache.
 
-const SW_VERSION = 'loam-sw-3'
+const SW_VERSION = 'loam-sw-4'
+const shell = typeof LOAM_SHELL === 'undefined' ? null : LOAM_SHELL
+const SHELL_CACHE = 'loam-shell:'
+const cacheName = shell && SHELL_CACHE + shell.id
+const appearance = [['/appearance-state.js', 'javascript'], ['/themes.css', 'text/css']]
 const SHARE_ACTION = '/_share'
 const SHARE_DB_NAME = 'loam-share-v1'
 const SHARE_DB_STORE = 'pending'
 const SHARE_TTL_MS = 15 * 60 * 1000
 
-self.addEventListener('install', () => self.skipWaiting())
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
+function usable(response, type) {
+  return response.ok && !response.redirected && response.headers.get('content-type')?.includes(type)
+}
+
+async function getAppearance(cache) {
+  const responses = await Promise.all(appearance.map(([path]) => fetch(path, { cache: 'no-cache', redirect: 'error' })))
+  if (!responses.every((res, i) => usable(res, appearance[i][1]))) throw new Error('Loam appearance is unavailable')
+  await Promise.all(responses.map((res, i) => cache.put(appearance[i][0], res)))
+}
+
+async function installShell() {
+  const cache = await caches.open(cacheName)
+  try {
+    const page = await fetch('/', { cache: 'no-cache', redirect: 'error' })
+    if (!usable(page, 'text/html') || page.headers.get('x-loam-shell') !== shell.id) throw new Error('Loam release changed')
+    await Promise.all([
+      getAppearance(cache),
+      cache.addAll(shell.assets.map(path => new Request(new URL(path, self.location.origin), { cache: 'force-cache', redirect: 'error' }))),
+    ])
+    await cache.put('/', page)
+  } catch (error) {
+    await caches.delete(cacheName)
+    throw error
+  }
+}
+
+self.addEventListener('install', (event) => event.waitUntil((async () => {
+  if (shell) await installShell()
+  await self.skipWaiting()
+})()))
+self.addEventListener('activate', (event) => event.waitUntil((async () => {
+  if (shell) {
+    // Already-open pages can still import a module from the preceding release.
+    const old = (await caches.keys()).filter(name => name.startsWith(SHELL_CACHE) && name !== cacheName)
+    await Promise.all(old.slice(0, -1).map(name => caches.delete(name)))
+  }
+  await self.clients.claim()
+})()))
+
+let refreshingAppearance
+function refreshAppearance(cache) {
+  refreshingAppearance ??= getAppearance(cache).catch(() => {}).finally(() => { refreshingAppearance = null })
+  return refreshingAppearance
+}
+
+function shellNavigation(event) {
+  const cached = caches.open(cacheName).then(async cache => ({ cache, page: await cache.match('/') })).catch(() => ({}))
+  event.respondWith(cached.then(({ page }) => page ?? fetch(event.request)))
+  event.waitUntil(cached.then(({ cache, page }) => page && refreshAppearance(cache)))
+}
+
+async function shellAsset(request, current) {
+  try {
+    const cached = current ? await (await caches.open(cacheName)).match(request)
+      : await caches.match(request)
+    if (cached) return cached
+  } catch { /* Unavailable local storage leaves normal network loading. */ }
+  return fetch(request)
+}
 
 function safeSameOriginPath(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return false
@@ -282,15 +339,20 @@ async function handleShare(request) {
 }
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'POST') return
-  let url
-  try {
-    url = new URL(event.request.url)
-  } catch {
-    return
+  const { request } = event
+  const url = new URL(request.url)
+  if (url.origin !== self.location.origin) return
+  if (request.method === 'POST' && url.pathname === SHARE_ACTION) {
+    event.respondWith(handleShare(request))
+  } else if (shell && request.method === 'GET') {
+    if (request.mode === 'navigate' && !url.searchParams.has('loam-signin') &&
+        (url.pathname === '/' || url.pathname === '/index.html' || /^\/threads\/[^/]+\/?$/.test(url.pathname))) {
+      shellNavigation(event)
+    } else if (!url.search && (/^\/static\/[\w-]+\/.+\.(js|css|woff2)$/.test(url.pathname) ||
+        appearance.some(([path]) => path === url.pathname))) {
+      event.respondWith(shellAsset(request, !url.pathname.startsWith('/static/') || url.pathname.startsWith(shell.prefix)))
+    }
   }
-  if (url.origin !== self.location.origin || url.pathname !== SHARE_ACTION) return
-  event.respondWith(handleShare(event.request))
 })
 
 // ------------------------------------------------------------------ web push

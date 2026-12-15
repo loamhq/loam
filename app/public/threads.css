@@ -616,3 +616,20 @@ button.tt-scope-head { flex: none; min-width: 0; min-height: 36px; padding: 4px 
 button.tt-scope-head.work { border-color: transparent; background: var(--latte-espresso); color: var(--latte-espresso-ink); }
 button.tt-scope-head:disabled { opacity: .6; }
 @media (max-width: 480px) { button.tt-scope-head { padding: 4px 9px; font-size: 11.5px; } }
+/* First paint while the app modules load. Uses the Chats geometry and theme
+   without implying that the temporary controls are already interactive. */
+.chat-launch { display: flex; flex: 1; min-height: 0; }
+.chat-launch-rail { display: none; }
+.chat-launch-agents { display: flex; justify-content: space-around; padding: 20px 12px 14px; }
+.chat-launch-agents i, .chat-launch-face, .chat-launch-placeholder {
+  display: block; flex: none; background: var(--paper-hover-alpha); border-radius: var(--radius-pill, 999px);
+}
+.chat-launch-agents i { width: 56px; height: 56px; }
+.chat-launch-face { width: 48px; height: 48px; }
+.chat-launch-placeholder { width: 40%; height: 12px; }
+.chat-launch-settings { display: block; }
+@media (min-width: 1100px) {
+  .chat-launch-rail { display: block; width: 72px; background: var(--paper-card); border-right: 1px solid var(--paper-line); }
+  .chat-launch-list { flex: 0 1 360px; border-right: 1px solid var(--paper-line); }
+  .chat-launch-list .nav { display: none; }
+}

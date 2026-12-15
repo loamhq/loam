@@ -91,7 +91,11 @@ async function readRelease(base) {
     files.has(name) ? `${attr}="${prefix}${name}"` : ref)
     .replace('</head>', `<script type="importmap">${importMap}</script>\n    ${links}\n  </head>`)
   const mapHash = createHash('sha256').update(importMap).digest('base64')
-  return { prefix, files, shell: staticAsset(Buffer.from(shell), 'index.html'), mapHash }
+  const worker = await readFile(path.join(base, 'sw.js'), 'utf8')
+  const id = digest(shell + '\0' + worker)
+  const release = { id, prefix, assets: manifest.map(([name]) => prefix + name) }
+  return { prefix, files, id, shell: staticAsset(Buffer.from(shell), 'index.html'), mapHash,
+    worker: staticAsset(Buffer.from(`const LOAM_SHELL = ${JSON.stringify(release)};\n${worker}`), 'sw.js') }
 }
 
 export function createStatic(root) {
@@ -99,13 +103,15 @@ export function createStatic(root) {
   const release = readRelease(base).catch(() => null)
 
   return async function serve(req, res, pathname) {
-    if (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/static/')) {
+    if (pathname === '/' || pathname === '/index.html' || pathname === '/sw.js' || pathname.startsWith('/static/')) {
       const current = await release
+      if (pathname === '/sw.js' && current) return sendAsset(req, res, current.worker)
       if (pathname.startsWith('/static/')) {
         const entry = current && pathname.startsWith(current.prefix) && current.files.get(decodeURIComponent(pathname.slice(current.prefix.length)))
         return entry ? sendAsset(req, res, entry, true) : false
       }
       if (current) {
+        res.setHeader('x-loam-shell', current.id)
         const csp = res.getHeader('content-security-policy')
         // Authorize only the generated import map, under the same self-only
         // executable script policy. It is data, never inline application code.
