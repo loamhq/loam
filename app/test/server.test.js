@@ -3,6 +3,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import http from 'node:http'
 
@@ -309,6 +310,10 @@ test('the shell version pins the module graph while stable URLs can be revalidat
   const html = await shell.text()
   const appModule = html.match(/<script type="module" src="(\/static\/[^/]+\/app\.js)"/)?.[1]
   assert.ok(appModule)
+  const map = html.match(/<script type="importmap">(.*?)<\/script>/)[1]
+  assert.equal(JSON.parse(map).imports['/app.js'], appModule)
+  const hash = createHash('sha256').update(map).digest('base64')
+  assert.ok(shell.headers.get('content-security-policy').includes(`script-src-elem 'self' 'sha256-${hash}'`))
   const imported = new URL('./thread-record.js', app.url + appModule).href
   assert.ok(html.includes(`/static/${appModule.split('/')[2]}/thread-record.js`))
   const module = await fetch(imported)

@@ -82,9 +82,16 @@ async function readRelease(base) {
   }
   preload('app.js')
   const links = [...dependencies].map(name => `<link rel="modulepreload" href="${prefix}${name}" />`).join('\n    ')
+  // Plugins can import a core module by its original absolute URL. Map it to
+  // the same instance the shell uses (some modules hold singleton state).
+  const imports = Object.fromEntries(manifest.filter(([name]) => name.endsWith('.js'))
+    .map(([name]) => [`/${name}`, `${prefix}${name}`]))
+  const importMap = JSON.stringify({ imports }).replaceAll('<', '\\u003c')
   const shell = html.replaceAll(/\b(src|href)="\/([^"?#]+)"/g, (ref, attr, name) =>
-    files.has(name) ? `${attr}="${prefix}${name}"` : ref).replace('</head>', `${links}\n  </head>`)
-  return { prefix, files, shell: staticAsset(Buffer.from(shell), 'index.html') }
+    files.has(name) ? `${attr}="${prefix}${name}"` : ref)
+    .replace('</head>', `<script type="importmap">${importMap}</script>\n    ${links}\n  </head>`)
+  const mapHash = createHash('sha256').update(importMap).digest('base64')
+  return { prefix, files, shell: staticAsset(Buffer.from(shell), 'index.html'), mapHash }
 }
 
 export function createStatic(root) {
@@ -98,7 +105,13 @@ export function createStatic(root) {
         const entry = current && pathname.startsWith(current.prefix) && current.files.get(decodeURIComponent(pathname.slice(current.prefix.length)))
         return entry ? sendAsset(req, res, entry, true) : false
       }
-      if (current) return sendAsset(req, res, current.shell)
+      if (current) {
+        const csp = res.getHeader('content-security-policy')
+        // Authorize only the generated import map, under the same self-only
+        // executable script policy. It is data, never inline application code.
+        if (csp) res.setHeader('content-security-policy', `${csp}; script-src-elem 'self' 'sha256-${current.mapHash}'`)
+        return sendAsset(req, res, current.shell)
+      }
     }
     const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '')
     const file = path.resolve(base, rel)
