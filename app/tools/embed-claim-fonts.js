@@ -4,14 +4,15 @@
 import { readFile, writeFile } from 'node:fs/promises'
 
 const root = new URL('../', import.meta.url)
-const css = await readFile(new URL('public/fonts/fonts.css', root), 'utf8')
+const stylesheet = new URL('public/fonts/fonts.css', root)
+const css = await readFile(stylesheet, 'utf8')
 const faces = []
 for (const [family, weight] of [['Caprasimo', '400'], ['Figtree', '300 900']]) {
   const face = [...css.matchAll(/\/\* latin \*\/\s*(@font-face\s*\{[^}]+\})/g)]
     .find(([, block]) => block.includes(`font-family: '${family}'`) && block.includes('font-weight: 400;'))?.[1]
   if (!face) throw new Error(`No bundled Latin face for ${family}`)
   const path = face.match(/url\(([^)]+)\)/)[1]
-  const bytes = await readFile(new URL(`public${path}`, root))
+  const bytes = await readFile(new URL(path, stylesheet))
   faces.push(face.replace('font-weight: 400;', `font-weight: ${weight};`)
     .replace(`url(${path})`, `url(data:font/woff2;base64,${bytes.toString('base64')})`))
 }

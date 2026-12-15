@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { oneProductFixture } from './one-product-fixture.mjs'
+import { u4Fixture } from './release-u4-fixture.mjs'
 
 test('a returning phone can read and keep typing while the startup reads are held', { skip: !process.env.LOAM_PLAYWRIGHT }, async t => {
   const { chromium } = await import(process.env.LOAM_PLAYWRIGHT)
@@ -57,4 +58,26 @@ test('a returning phone can read and keep typing while the startup reads are hel
     assert.deepEqual(errors, [])
     assert.equal(app.broker.seen.some(request => ['POST', 'PUT'].includes(request.method) && request.path.endsWith('/messages')), false)
   } finally { release(); await context.close() }
+})
+
+test('a fresh installation still offers setup and opens an untouched Hello', { skip: !process.env.LOAM_PLAYWRIGHT }, async t => {
+  const { chromium } = await import(process.env.LOAM_PLAYWRIGHT)
+  const app = await u4Fixture({ fresh: true })
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.LOAM_CHROME, args: ['--no-sandbox'] })
+  t.after(() => browser.close())
+  const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
+
+  const disconnected = await browser.newPage(phone)
+  await disconnected.goto(app.url)
+  await disconnected.getByRole('heading', { name: 'Welcome to Loam' }).waitFor()
+  assert.equal(await disconnected.getByRole('button', { name: 'Meet your first agent' }).isDisabled(), true)
+  await disconnected.close()
+
+  app.u4.providers[0].connected = true
+  const connected = await browser.newPage(phone)
+  await connected.goto(app.url)
+  await connected.locator('.tt-message').filter({ hasText: 'What would you like me to call you?' }).waitFor()
+  assert.match(connected.url(), /\/threads\//)
+  assert.equal(await connected.locator('#draft[contenteditable="true"]').isVisible(), true)
 })
