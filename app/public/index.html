@@ -53,7 +53,21 @@
     <link rel="stylesheet" href="/button-tiers.css" />
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <template id="chat-launch">
+        <div class="chat-launch" aria-hidden="true" inert>
+          <div class="chat-launch-rail"></div>
+          <section class="screen chat-launch-list">
+            <header class="home-head"><h1 class="display">Chats</h1></header>
+            <div class="chat-launch-agents"><i></i><i></i><i></i></div>
+            <div class="scroll tt-rows chat-launch-rows"></div>
+            <div class="nav"><div class="navpill">
+              <span class="navbtn on">Chats</span><span class="navbtn">Files</span><span class="navbtn">Apps</span>
+            </div><span class="roundbtn chat-launch-settings"></span></div>
+          </section>
+        </div>
+      </template>
+    </div>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

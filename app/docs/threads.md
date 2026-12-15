@@ -568,7 +568,8 @@ The strip stays anchored through enrichment until the reader scrolls. An
 already-read conversation opens at its end. Returning to a previously open
 thread in this page session restores its message anchor instead; loaded light
 pages and formatted prose stay in memory until reload. Full step reads remain
-per-open. There is no browser-persisted read mark, pin, or transcript.
+per-open. The host remains authoritative for read marks and pins. Only short
+opening tails are stored locally for a returning visit.
 
 Only after reading the tail does the live stream attach, with `after` equal to
 the newest message ID **in that response**. Completions between the read and
@@ -582,6 +583,34 @@ the same opening path as a row tap. Reload, Back and Forward work, including
 Back from Files with scroll restoration. Unsaved file edits retain their
 guard. `/` continues to open the list; no remembered conversation is reopened
 on an ordinary launch. Sample preview threads do not write real addresses.
+
+### Returning to Chats
+
+After the first successful online visit, a launch can paint from this browser
+alone. The saved document contains the last-known appearance and a small
+Chats preview. Before the app modules start, it reads the same last-known
+list as the workspace and shows titles, or a list skeleton on an empty browser.
+The preview is inert: the real controls take over in the first workspace draw.
+Explicit thread links skip the preview and keep their address and options.
+Fresh installs still discover and open Hello through the normal host read.
+
+The service worker installs only after the matching document and its hashed
+styles, fonts and core modules have been saved. Each online launch checks the
+worker script for a new release and refreshes its saved appearance in the
+background. The next navigation selects the newest complete saved document,
+even when the browser still has the older worker running. The app does not
+reload a conversation in progress, and the worker keeps the preceding
+release's assets for open pages. Plugin pages and the plugin catalog follow
+their usual network paths.
+
+In airplane mode, the list and local unsent drafts remain available. Up to
+five recently read chats can show their saved tail (at most twelve messages
+each, for up to a day). The app can still edit a draft; sending waits for the
+host to confirm the thread. Files, uncached messages, attachments and plugin
+pages still need a connection. A confirmed portal expiry clears the local
+list and tails and sends the sign-in link through the portal. On Android the
+installed app's operating-system splash can precede the first web frame; its
+manifest uses the default light page background.
 
 ### Runtime additions needed for an exact opening
 

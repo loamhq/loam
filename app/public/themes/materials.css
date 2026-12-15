@@ -1,4 +1,4 @@
-@import url('/themes/face-paints.css');
+@import url('./face-paints.css');
 /* First-party material rendering belongs to core, not the token-only plugin
  * language. All effects are static backgrounds; nothing overlays reading ink. */
 .signature-art { display:none; }

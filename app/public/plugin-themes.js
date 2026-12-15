@@ -25,7 +25,7 @@ export function createPluginThemes({ theme, failed = () => {}, request = fetch }
     const signature = JSON.stringify(catalog)
     if (signature === previous) return
     previous = signature
-    const link = document.querySelector('link[href^="/themes.css"]')
+    const link = document.querySelector('#loam-boot-theme, link[href^="/themes.css"]')
     if (link) {
       // Changing the loaded link's href removes its CSS while the replacement
       // is in flight, exposing the core defaults. Keep it until the next sheet

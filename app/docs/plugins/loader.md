@@ -16,7 +16,10 @@ and failures remain visible. Themes use Appearance, with no second toggle.
 
 Chats can be visible and editable before the first plugin catalog or page
 module arrives. Plugins that observe the page should inspect the current state
-when they activate and subscribe for later changes. Shipped activations progress
+when they activate and subscribe for later changes. The returning Chats shell
+may be on disk, but the service worker leaves `/api/plugins`, plugin files and
+`/x/…` doors on their existing network and HTTP-cache paths. A new visit still
+reads the enabled catalog and current module revisions. Shipped activations progress
 independently; Yours starts after they settle. Registration and stylesheet
 precedence also retain that layer order. Import and activation each have a 15-second startup
 bound, and cleanup is bounded too. Plugins should register promptly and load

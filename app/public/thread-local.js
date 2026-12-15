@@ -17,10 +17,10 @@ function write(key, value) {
 function current(value) { return value && Date.now() - value.at < DAY }
 
 // These are small, expendable first views. The first successful host reads
-// always replace them; drafts are separate and survive beyond this window.
+// replace them. The offline list and drafts outlive the 24-hour transcript tail.
 export function readLocalListing() {
   const entry = read(LIST)
-  try { return current(entry) ? readThreadList(entry.body) : null } catch { return null }
+  try { return entry ? readThreadList(entry.body) : null } catch { return null }
 }
 export function keepLocalListing({ threads, agents }) {
   write(LIST, { at: Date.now(), body: { threads: threads.slice(0, 100), agents } })
