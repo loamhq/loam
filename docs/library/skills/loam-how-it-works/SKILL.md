@@ -555,7 +555,10 @@ ahead of its pace drops back; unused room close to its reset is used
 first; every window counts and the tightest decides), and keeps the
 owner's reserves: ChatGPT is not used once its
 five-hour window is at 50% nor pushed past 70%, official Claude not past
-85%/95% (settings `budget.codex`, `budget.claude`). No pool is picked
+85%/95% (settings `budget.codex`, `budget.claude`). A large job is held
+against his ChatGPT ceiling with a margin (at least ×1.25 of its estimate,
+or the worst measured overshoot once three are recorded) and is not started
+there unless the five-hour window resets before the job likely ends. No pool is picked
 while a window of a day or less is at 90% or more. Houshcode's pools pace on
 every window its dashboard reports, read by the Token use plugin: the
 Claude seat's five-hour session as well as the week, the open models' daily

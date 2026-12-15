@@ -30,7 +30,9 @@ GPT and open models through OpenCode (``houshcode-gpt``,
    more, so the next job does not start where the window is about to stop
    it. The owner's reserve: ChatGPT/Codex is not picked at five-hour ≥ ``codex.start``
    (0.50) nor when the work would plausibly push it past ``codex.ceiling``
-   (0.70), because the owner chats with it himself; official Claude likewise
+   (0.70, with a ×1.25 margin on a large job's estimate, and never a
+   large job whose 5h window does not reset before it likely ends), because
+   the owner chats with it himself; official Claude likewise
    at ``claude.start`` / ``claude.ceiling`` (0.85 / 0.95), for claude.ai.
    A pool with ``REFUSAL_LIMIT`` refusals within ``REFUSAL_WINDOW_S`` of
    each other is also held out until ``pool-health.json`` records a passing
@@ -204,6 +206,20 @@ SEED_COSTS = {
 }
 LEARN_AFTER = 3
 LEARN_LAST = 10
+
+# The owner's reserve is a promise, so a large job on his ChatGPT is judged
+# with a margin: the estimate is a median, and a job can run past it (job
+# 20261215-010219-524989c3 was estimated at 55% and took 68%). Margin =
+# the worst of the last LEARN_LAST measured spends of that pool and size over
+# the estimate once there are LEARN_AFTER of them, never below
+# MARGIN_FLOOR. And such a job does not start unless the five-hour window
+# resets before it likely ends: the median of the last measured durations
+# once there are DURATION_AFTER, else DURATION_DEFAULT_S.
+MARGIN_FLOOR = 1.25
+MARGIN_POOLS = ("codex",)
+MARGIN_SIZES = ("large",)
+DURATION_AFTER = 2
+DURATION_DEFAULT_S = 90 * 60
 
 
 # --------------------------------------------------------------------------
@@ -451,6 +467,33 @@ def estimate(pool: str, size: str, observed: list[dict] | None = None) -> dict:
     return seed
 
 
+def margin(pool: str, size: str, observed: list[dict] | None = None) -> float:
+    """What the estimate is multiplied by before it is held against the
+    owner's ceiling: 1.0 except for a large job on ``MARGIN_POOLS``."""
+    if pool not in MARGIN_POOLS or size not in MARGIN_SIZES:
+        return 1.0
+    rows = [r for r in (observed if observed is not None else _observations())
+            if r.get("pool") == pool and r.get("size") == size]
+    spent = [r["spent"]["five_hour"] for r in rows
+             if isinstance((r.get("spent") or {}).get("five_hour"), (int, float))]
+    base = estimate(pool, size, observed).get("five_hour") or 0
+    if len(spent) >= LEARN_AFTER and base > 0:
+        return round(max(MARGIN_FLOOR, max(spent[-LEARN_LAST:]) / base), 3)
+    return MARGIN_FLOOR
+
+
+def likely_duration(pool: str, size: str, observed: list[dict] | None = None) -> float:
+    """Seconds one such job is likely to run: the median of the last measured
+    durations once there are ``DURATION_AFTER``, else ``DURATION_DEFAULT_S``."""
+    rows = [r for r in (observed if observed is not None else _observations())
+            if r.get("pool") == pool and r.get("size") == size]
+    secs = [r["seconds"] for r in rows
+            if isinstance(r.get("seconds"), (int, float)) and r["seconds"] > 0]
+    if len(secs) >= DURATION_AFTER:
+        return float(statistics.median(secs[-LEARN_LAST:]))
+    return float(DURATION_DEFAULT_S)
+
+
 def observe(pool: str, size: str, before: dict | None, after: dict | None,
             job_id: str, clean: bool, store: Path | None = None) -> dict | None:
     """Record what one job spent, as the difference between its pool's meter
@@ -472,6 +515,11 @@ def observe(pool: str, size: str, before: dict | None, after: dict | None,
         return None
     row = {"at": _iso(time.time()), "job": job_id, "pool": pool, "size": size,
            "spent": spent}
+    # The two readings bracket the job: their gap is its length, give or take
+    # the freshness of each.
+    gap = (after.get("seen_at") or 0) - (before.get("seen_at") or 0)
+    if gap > 0:
+        row["seconds"] = round(gap)
     path = Path(store or STORE) / "observed.jsonl"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1243,12 +1291,23 @@ def choose(tier: str | None, *, work: bool = False, size: str | None = None,
                 row["hard"].append(f"owner reserve: 5h at {_pct(five['used'])} ≥ "
                                    f"{_pct(reserve['start'])}")
             else:
-                after = five["used"] + inflight.get("five_hour", 0) \
-                    + cost.get("five_hour", 0)
+                mine = cost.get("five_hour", 0)
+                m = margin(pool.id, size, observed)
+                after = five["used"] + inflight.get("five_hour", 0) + mine * m
                 if after > reserve["ceiling"]:
-                    row["hard"].append(
-                        f"owner reserve: 5h {_pct(five['used'])} + this "
-                        f"{size} job ≈ {_pct(after)} > {_pct(reserve['ceiling'])}")
+                    why = (f"owner reserve: 5h {_pct(five['used'])} + this "
+                           f"{size} job ≈ {_pct(five['used'] + mine)}")
+                    if m != 1.0:
+                        why += f" ×{m:g} = {_pct(after)}"
+                    row["hard"].append(f"{why} > {_pct(reserve['ceiling'])}")
+                elif m != 1.0:
+                    span = likely_duration(pool.id, size, observed)
+                    resets = five.get("resets_at")
+                    if resets is None or resets > now + span:
+                        row["hard"].append(
+                            f"owner reserve: this {size} job runs ~{round(span / 60)} min "
+                            f"and the 5h window (at {_pct(five['used'])}) does not reset "
+                            f"before it ends ({_iso(resets) if resets else 'reset unknown'})")
         if model is None:
             row["hard"].insert(0, f"no {tier}-class model")
             if pool.id in holds:

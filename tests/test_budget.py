@@ -796,5 +796,61 @@ oc_refused = type("OC", (), {"quota": False, "auth_error": True, "account_refuse
 check("engineer-job: oc_run.account_refused marks stage=account_refused even when not quota",
       (oc_refused is not None and oc_refused.account_refused), True)
 
+# -- the owner's reserve holds with a margin on a large job (15 Dec) -------------
+# Replay of 14 Dec 21:32Z: Codex's 5h at 11% (resetting hours later), a large
+# job estimated at ~55%: 66% < 70% let it on, and it took 68%.
+OBS_1214 = [
+    {"job": "a", "pool": "codex", "size": "medium", "spent": {"five_hour": 0.01, "seven_day": 0.0}},
+    {"job": "b", "pool": "codex", "size": "medium", "spent": {"five_hour": 0.16, "seven_day": 0.02}},
+    {"job": "c", "pool": "codex", "size": "large", "spent": {"five_hour": 0.68, "seven_day": 0.1}}]
+M1214 = {"codex": meter(win(0.11, 3.0, 5), win(0.30, 100, 168)),
+         "claude": meter(win(0.45, 2.0, 5), win(0.30, 100, 168))}
+d = choose("hard", size="large", meters=M1214, connected=ONLY("claude", "codex"),
+           observed=OBS_1214[:2])
+check("14 Dec 21:32Z replay: a large job is not put on Codex at 11%", d["pool"], "claude")
+check("the reason says the margin plainly",
+      "owner reserve: 5h 11% + this large job ≈ 66% ×1.25 = 80% > 70%" in d["reason"], True)
+check("margin: 1.25 with fewer than 3 measurements", budget.margin("codex", "large", OBS_1214), 1.25)
+many = OBS_1214 + [{**OBS_1214[2], "job": f"c{i}", "spent": {"five_hour": 0.5}} for i in range(3)]
+check("margin: the observed overshoot (0.68 over median 0.5) once 3 are measured",
+      budget.margin("codex", "large", many), 1.36)
+check("margin: none for a medium job or another pool",
+      (budget.margin("codex", "medium", many), budget.margin("claude", "large", many)), (1.0, 1.0))
+# Under the ceiling even with the margin, the window must reset before the end.
+M_LOW = {"codex": meter(win(0.0, 3.0, 5), win(0.1, 100, 168))}
+d = choose("hard", size="large", meters=M_LOW, connected=ONLY("codex"))
+check("a large job whose 5h window resets after its end: not started",
+      (d["pool"], "does not reset before it ends" in d["reason"]), (None, True))
+d = choose("hard", size="large", connected=ONLY("codex"),
+           meters={"codex": meter(win(0.0, 0.5, 5), win(0.1, 100, 168))})
+check("a large job whose window resets in 30 min (default 90 min run): started", d["pool"], "codex")
+d = choose("hard", size="large", connected=ONLY("codex"),
+           meters={"codex": meter(win(0.0, 0.1, 5), win(0.1, 100, 168))},
+           observed=[{"pool": "codex", "size": "large", "spent": {"five_hour": 0.5}, "seconds": 600},
+                     {"pool": "codex", "size": "large", "spent": {"five_hour": 0.5}, "seconds": 800}])
+check("...a window resetting in 6 min with a ~12 min measured run: started", d["pool"], "codex")
+d = choose("hard", size="large", connected=ONLY("codex"),
+           meters={"codex": meter(win(0.0, 0.1, 5), win(0.1, 100, 168))},
+           observed=[{"pool": "codex", "size": "large", "spent": {"five_hour": 0.5}, "seconds": 60},
+                     {"pool": "codex", "size": "large", "spent": {"five_hour": 0.5}, "seconds": 120}])
+check("...the measured duration (~90 s) replaces the default: ends before the reset, not started",
+      d["pool"], None)
+check("likely_duration: default, then the median of measured",
+      (budget.likely_duration("codex", "large", []),
+       budget.likely_duration("codex", "large", [
+           {"pool": "codex", "size": "large", "seconds": 600},
+           {"pool": "codex", "size": "large", "seconds": 1000}])), (5400.0, 800.0))
+# 13-14 Dec decisions on Codex, medium and small, unchanged.
+for used, size, tier, want in ((0.11, "medium", "standard", "codex"), (0.20, "small", "quick", "codex"),
+                               (0.30, "medium", "standard", "codex"), (0.40, "medium", "standard", None),
+                               (0.55, "small", "quick", None)):
+    d = choose(tier, size=size, observed=OBS_1214[:2], connected=ONLY("codex"),
+               meters={"codex": meter(win(used, 2.5, 5), win(0.1, 100, 168))})
+    check(f"13-14 Dec replay: Codex {used} + {size} -> {want}", d["pool"], want)
+# Claude's reserve is untouched by the margin.
+d = choose("hard", size="large", connected=ONLY("claude"),
+           meters={"claude": meter(win(0.70, 2, 5), win(0.1, 100, 168))})
+check("Claude at 0.70 + a large job (0.20): still fits under 0.95", d["pool"], "claude")
+
 print(f"\n{'FAILED: ' + str(fails) if fails else 'all passed'}")
 sys.exit(1 if fails else 0)
