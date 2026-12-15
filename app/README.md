@@ -270,6 +270,13 @@ and has no host settings route. See [behavior and verification](docs/read-aloud-
 
 ## Code and state
 
+The PWA manifest uses `/pwa-icon/192`, `/pwa-icon/512`, `/pwa-icon/1024`
+and their `maskable-` variants. They are dot-free aliases for the existing
+PNG files, with a seven-day browser cache. Android Chrome's WebAPK installer
+and updater fetch these icons without cookies; on an install behind an auth
+proxy, only exact `GET` requests for the six icon paths need access before
+login. The manifest and plugin shortcut destinations still require login.
+
 `public/threads.js` owns thread navigation and state. `thread-record.js` and
 `thread-steps.js` normalize thread records and full reply steps;
 `transcript.js` remains the event reducer for those detailed steps.

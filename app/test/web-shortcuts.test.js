@@ -36,28 +36,58 @@ test('no more than the launcher shows', () => {
 
 test('a shortcut carries Loam\'s own 192px icon, not a maskable one', () => {
   const merged = mergeShortcuts({ name: 'Loam', icons: [
-    { src: '/icon-maskable-192.png', sizes: '192x192', purpose: 'maskable' },
-    { src: '/icon-192.png', sizes: '192x192', purpose: 'any' },
+    { src: '/pwa-icon/maskable-192', sizes: '192x192', purpose: 'maskable' },
+    { src: '/pwa-icon/192', sizes: '192x192', purpose: 'any' },
   ] }, extractShortcuts([INBOX]))
-  assert.deepEqual(merged.shortcuts[0].icons, [{ src: '/icon-192.png', sizes: '192x192', purpose: 'any' }])
+  assert.deepEqual(merged.shortcuts[0].icons, [{ src: '/pwa-icon/192', sizes: '192x192', purpose: 'any' }])
   assert.equal(mergeShortcuts({ name: 'Loam' }, []).shortcuts, undefined)
 })
 
-test('GET /manifest.webmanifest carries the shortcut beside the static manifest', async (t) => {
+test('the served manifest gives the Capture shortcut and every PWA icon a dot-free icon URL', async (t) => {
+  const captureUrl = '/x/quick-inbox/capture/'
+  const inbox = { ...INBOX, contributes: { 'web.shortcut': [{ id: 'capture', name: 'Capture', url: captureUrl }] } }
   const broker = await fakeBroker({
     'GET /v1/plugins': (req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ plugins: [INBOX] }))
+      res.end(JSON.stringify({ plugins: [inbox] }))
     },
   })
   const app = await appAgainst(broker)
   t.after(closing(broker, app))
   const res = await fetch(`${app.url}/manifest.webmanifest`)
   assert.equal(res.status, 200)
+  assert.equal(res.headers.get('cache-control'), 'no-cache')
   const manifest = await res.json()
   assert.equal(manifest.name, 'Loam')
   assert.equal(manifest.share_target, undefined)
-  assert.equal(manifest.shortcuts.length, 1)
-  assert.equal(manifest.shortcuts[0].url, '/?shortcut=quick-inbox.capture')
-  assert.equal(manifest.shortcuts[0].icons[0].src, '/icon-192.png')
+  assert.deepEqual(manifest.shortcuts, [{ name: 'Capture', url: captureUrl, icons: [manifest.icons[0]] }])
+  assert.deepEqual(manifest.icons.map(icon => icon.src), [
+    '/pwa-icon/192', '/pwa-icon/512', '/pwa-icon/1024',
+    '/pwa-icon/maskable-192', '/pwa-icon/maskable-512', '/pwa-icon/maskable-1024',
+  ])
+
+  const icons = new Set([...manifest.icons, ...manifest.shortcuts.flatMap(shortcut => shortcut.icons)].map(icon => icon.src))
+  for (const src of icons) {
+    assert.match(src, /^\/pwa-icon\/(?:maskable-)?(?:192|512|1024)$/)
+    const url = app.url + src
+    const [icon, legacy, head] = await Promise.all([
+      fetch(url, { redirect: 'error' }),
+      fetch(`${app.url}/icon-${src.split('/').pop()}.png`),
+      fetch(url, { method: 'HEAD' }),
+    ])
+    assert.equal(icon.status, 200, src)
+    assert.equal(legacy.status, 200, src)
+    assert.equal(icon.headers.get('content-type'), 'image/png', src)
+    assert.equal(icon.headers.get('cache-control'), 'private, max-age=604800', src)
+    assert.deepEqual(await icon.arrayBuffer(), await legacy.arrayBuffer(), src)
+    assert.equal(head.status, 200, src)
+    assert.equal(head.headers.get('content-length'), icon.headers.get('content-length'), src)
+    assert.equal(await head.text(), '', src)
+    const etag = icon.headers.get('etag')
+    assert.ok(etag, src)
+    const cached = await fetch(url, { headers: { 'if-none-match': etag } })
+    assert.equal(cached.status, 304, src)
+  }
+  assert.equal((await fetch(`${app.url}/pwa-icon/32`)).status, 404)
+  assert.equal((await fetch(`${app.url}/pwa-icon/192`, { method: 'POST' })).status, 404)
 })

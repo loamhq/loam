@@ -1,5 +1,5 @@
 // The shell points at a content-versioned release of its static assets. Other
-// URLs (including the service worker) revalidate on each use.
+// URLs revalidate on each use, except for the manifest's icon aliases.
 
 import { createHash } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
@@ -33,13 +33,23 @@ const cspHash = text => `'sha256-${createHash('sha256').update(text).digest('bas
 const versionedTypes = new Set(['.js', '.css', '.woff2'])
 const bootScripts = ['appearance-state.js', 'sun.js', 'size-local.js', 'theme-fonts.js', 'theme-boot.js']
 
+// WebAPK hashes manifest icons without cookies. Dot-free aliases let an
+// operator exempt only these six PNGs from the login with exact edge rules.
+const pwaIcons = new Map([
+  ['/pwa-icon/192', 'icon-192.png'],
+  ['/pwa-icon/512', 'icon-512.png'],
+  ['/pwa-icon/1024', 'icon-1024.png'],
+  ['/pwa-icon/maskable-192', 'icon-maskable-192.png'],
+  ['/pwa-icon/maskable-512', 'icon-maskable-512.png'],
+  ['/pwa-icon/maskable-1024', 'icon-maskable-1024.png'],
+])
+
 export function staticAsset(bytes, file) {
   return { bytes, etag: `W/"${digest(bytes)}"`, type: TYPES.get(path.extname(file).toLowerCase()) ?? 'application/octet-stream' }
 }
 
-export async function sendAsset(req, res, entry, immutable = false) {
-  const headers = { 'cache-control': immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache',
-    etag: entry.etag, 'content-type': entry.type }
+export async function sendAsset(req, res, entry, cacheControl = 'private, no-cache') {
+  const headers = { 'cache-control': cacheControl, etag: entry.etag, 'content-type': entry.type }
   const compressible = entry.bytes.length >= 1024 && /^text\//.test(entry.type)
   if (compressible) headers.vary = 'Accept-Encoding'
   const tags = req.headers['if-none-match']?.split(',').map(tag => tag.trim().replace(/^W\//, ''))
@@ -144,7 +154,7 @@ export function createStatic(root) {
       if (pathname === '/sw.js' && current) return sendAsset(req, res, current.worker)
       if (pathname.startsWith('/static/')) {
         const entry = current && pathname.startsWith(current.prefix) && current.files.get(decodeURIComponent(pathname.slice(current.prefix.length)))
-        return entry ? sendAsset(req, res, entry, true) : false
+        return entry ? sendAsset(req, res, entry, 'private, max-age=31536000, immutable') : false
       }
       if (current) {
         res.setHeader('x-loam-shell', current.id)
@@ -158,11 +168,12 @@ export function createStatic(root) {
         return sendAsset(req, res, launch?.asset ?? current.shell)
       }
     }
-    const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '')
+    const icon = pwaIcons.get(pathname)
+    const rel = icon ?? (pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, ''))
     const file = path.resolve(base, rel)
     if (file !== base && !file.startsWith(base + path.sep)) return false
     let bytes
     try { bytes = await readFile(file) } catch { return false }
-    return sendAsset(req, res, staticAsset(bytes, file))
+    return sendAsset(req, res, staticAsset(bytes, file), icon ? 'private, max-age=604800' : undefined)
   }
 }

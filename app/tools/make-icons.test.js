@@ -36,7 +36,7 @@ test('the icon script makes the same bytes on every run, and they are the commit
 
 test('the manifest lists the 1024 icon, for a high-density splash screen', async () => {
   const manifest = JSON.parse(await readFile(path.join(PUBLIC, 'manifest.webmanifest'), 'utf8'))
-  const icon = manifest.icons.find((i) => i.src === '/icon-1024.png')
-  assert.deepEqual(icon, { src: '/icon-1024.png', sizes: '1024x1024', type: 'image/png', purpose: 'any' })
+  const icon = manifest.icons.find((i) => i.src === '/pwa-icon/1024')
+  assert.deepEqual(icon, { src: '/pwa-icon/1024', sizes: '1024x1024', type: 'image/png', purpose: 'any' })
   assert.ok(manifest.icons.some((i) => i.sizes === '1024x1024' && i.purpose === 'maskable'), 'no maskable 1024')
 })
