@@ -62,6 +62,19 @@ GOOD = {
 
 warnings: list[str] = []
 got = c.contributes_of(GOOD, None, warnings)
+for url in ("/x/hello/", "/x/hello/capture/"):
+    direct = {"web.shortcut": [{"id": "capture", "name": "Capture", "url": url}]}
+    check("a shortcut can open a page in its own plugin",
+          c.contributes_of(direct, None, [], plugin_id="hello")["web.shortcut"][0]["url"] == url)
+for url in (None, "/", "/x/other/capture", "/x/hello/../other", "/x/hello/%2e%2e/other",
+            "/x/hello//capture", "/x/hello/capture\n", "//example.com/x/hello/"):
+    direct = {"web.shortcut": [{"id": "capture", "name": "Capture", "url": url}]}
+    try:
+        c.contributes_of(direct, None, [], plugin_id="hello")
+    except c.ContributionError:
+        check("a shortcut rejects paths outside its own plugin or ambiguous paths", True, repr(url))
+    else:
+        check("a shortcut rejects paths outside its own plugin or ambiguous paths", False, repr(url))
 check("every place read", set(got) == set(c.PLACES), sorted(got))
 check("an unknown place is a warning, left out",
       "made.up" not in got and any("made.up" in w for w in warnings), warnings)

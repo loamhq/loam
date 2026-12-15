@@ -1,8 +1,8 @@
 // Merge enabled plugins' `contributes["web.shortcut"]` entries into the
 // `shortcuts` of Loam's PWA manifest: what a long-press on the installed app's
 // icon offers (Android, and desktop Chrome's right-click on the app). Each one
-// opens Loam's own page at `/?shortcut=<plugin>.<id>`, where the plugin's page
-// code reads it (docs/plugins.md, "App shortcuts"). The broker validated each
+// opens Loam at `/?shortcut=<plugin>.<id>` by default, or a page under the
+// declaring plugin's own `/x/<id>/`. The broker validated each
 // entry (lib/loam_contributions.py); this checks again, because the manifest is
 // what the browser installs.
 
@@ -21,6 +21,16 @@ export function shortcutUrl(pluginId, id) {
   return `/?shortcut=${encodeURIComponent(`${pluginId}.${id}`)}`
 }
 
+function pluginPage(pluginId, url) {
+  if (typeof url !== 'string' || url.length > 200) return null
+  const prefix = `/x/${pluginId}/`
+  if (!url.startsWith(prefix)) return null
+  if (url === prefix) return url
+  const segments = url.slice(prefix.length).replace(/\/$/, '').split('/')
+  return segments.every(part => part && !/[^A-Za-z0-9._~-]/.test(part)
+    && part !== '.' && part !== '..') ? url : null
+}
+
 export function extractShortcuts(plugins) {
   if (!Array.isArray(plugins)) return []
   const out = []
@@ -35,7 +45,9 @@ export function extractShortcuts(plugins) {
       if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !SHORTCUT_ID.test(entry.id)) continue
       const name = line(entry.name, 60)
       if (!name) continue
-      const shortcut = { name, url: shortcutUrl(row.id, entry.id) }
+      const url = entry.url === undefined ? shortcutUrl(row.id, entry.id) : pluginPage(row.id, entry.url)
+      if (!url) continue
+      const shortcut = { name, url }
       const short = line(entry.short_name, 30)
       if (short) shortcut.short_name = short
       const description = line(entry.description, 160)

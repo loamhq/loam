@@ -195,7 +195,7 @@ def _when_matches(plugin: dict, entry: dict, values: dict | None = None) -> bool
     return current in when["in"]
 
 
-def contributes_of(value, folder: Path | None, warnings: list[str]) -> dict:
+def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id: str = "") -> dict:
     """The manifest's `contributes:` checked and normalised; a
     ContributionError for anything that makes it unusable. An unknown place
     is a warning, kept out."""
@@ -579,6 +579,12 @@ def contributes_of(value, folder: Path | None, warnings: list[str]) -> dict:
                 if len(items) >= SHORTCUTS_MAX:
                     raise ContributionError(f"{where}: at most {SHORTCUTS_MAX} shortcuts")
                 item = {"id": sid}
+                if "url" in e:
+                    url = e["url"]
+                    prefix = f"/x/{plugin_id}/"
+                    if not plugin_id or not _shortcut_page(url, prefix):
+                        raise ContributionError(f"{where}: `url` is a plain page path under {prefix}")
+                    item["url"] = url
                 for key, most, needed in (("name", 60, True), ("short_name", 30, False),
                                           ("description", 160, False)):
                     said = e.get(key)
@@ -612,6 +618,14 @@ def _vault_rel(path) -> bool:
     parts = path.strip().strip("/").split("/")
     return (not path.startswith("/") and all(p and p not in (".", "..") for p in parts)
             and not any(ord(c) < 32 or c in "\\" for c in path))
+
+
+def _shortcut_page(url, prefix: str) -> bool:
+    if not isinstance(url, str) or len(url) > 200 or not url.startswith(prefix):
+        return False
+    return url == prefix or all(
+        re.fullmatch(r"[A-Za-z0-9._~-]+", part) and part not in (".", "..")
+        for part in url[len(prefix):].removesuffix("/").split("/"))
 
 
 def _share_rel_path(path) -> bool:

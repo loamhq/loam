@@ -446,6 +446,7 @@ contributes:
       name: Quick thought      # at most 60 characters
       short_name: Thought      # optional, at most 30
       description: A thought, into the Inbox   # optional, at most 160
+      url: /x/hello/capture/   # optional: a page served by this plugin (id: hello)
 ```
 
 **`web.shortcut`** *(new, 2026-12-13)* adds an app shortcut to Loam's
@@ -454,10 +455,12 @@ desktop Chrome on a right-click of the installed app). Any enabled plugin may
 declare up to four; across all plugins the manifest carries the first four,
 by plugin id. `app/src/web-shortcuts.js` merges them into
 `/manifest.webmanifest`'s `shortcuts`, each with Loam's own 192 px icon and the
-URL `/?shortcut=<plugin>.<id>`. That opens Loam's own page, not the plugin's
-server: the plugin's page code reads `shortcut` from `location.search` in
+default URL `/?shortcut=<plugin>.<id>`. The plugin's page code reads `shortcut` from `location.search` in
 `activate`, does what the shortcut is for, and removes the parameter with
-`history.replaceState` so a reload does not do it twice. Turning the plugin
+`history.replaceState` so a reload does not do it twice. Set `url` to open a
+page directly under the plugin's own `/x/<id>/` behind Loam's login and within
+the installed app's scope. Use a plain path (up to 200 characters, with no
+query, fragment, encoded characters or dot segments). Turning the plugin
 off removes its shortcuts from the manifest. An installed app picks up a
 changed manifest by itself: Chrome on Android checks it when the app is
 opened (at most about once a day) and updates the installed app, so nobody
