@@ -149,6 +149,9 @@ export function createStatic(root) {
       if (current) {
         res.setHeader('x-loam-shell', current.id)
         const launch = launchAppearance && localShell(current, launchAppearance)
+        // Start the cold landing's first broker read while Chromium still
+        // has the module graph to load. The app's same-origin GET consumes it.
+        if (!launch && req.url === '/') res.setHeader('link', '</api/threads?archived=1>; rel=preload; as=fetch; crossorigin=anonymous')
         const csp = res.getHeader('content-security-policy')
         if (csp) res.setHeader('content-security-policy', `${csp}; script-src-elem 'self' ${(launch?.scriptHashes ?? current.scriptHashes).join(' ')}` +
           (launch ? `; style-src 'self' ${launch.styleHashes.join(' ')}` : ''))

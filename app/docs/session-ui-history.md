@@ -3609,11 +3609,13 @@ names no purpose, so both purposes go up to 1024px and all of them are drawn
 the same way: each cubic flattened to 256 segments (at 32, the old outline sat
 up to 0.16px off the curve at 1024 in 13px facets), each pixel covered exactly
 across its width on 16 scanlines down it. The script's output is the same bytes
-on every run, which `tools/make-icons.test.js` holds. Nothing caches the icons on the
-way — `sw.js` keeps no cache and every static file is served `no-cache` — but an
-installed app keeps its own copy, which Chrome refreshes when it next finds the
-manifest changed ([web.dev/articles/manifest-updates](https://web.dev/articles/manifest-updates):
-at most once a day, on launch).
+on every run, which `tools/make-icons.test.js` holds. The icon URLs still
+revalidate; the [saved Chats shell](threads.md#returning-to-chats) does not
+intercept them or the manifest. An installed app keeps its own copy, which
+Chrome refreshes when it next finds the manifest changed
+([web.dev/articles/manifest-updates](https://web.dev/articles/manifest-updates)).
+The manifest uses the light Latte page colour for the native splash. There is
+no page-owned splash overlay at startup.
 
 **The manifest is linked with `crossorigin="use-credentials"`, and that is not
 decoration.** A browser fetches a manifest with no cookies unless it is told
