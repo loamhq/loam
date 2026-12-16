@@ -1677,8 +1677,9 @@ carry one; until then it stays a design.
 The one path of the app's host that does not meet the owner's login:
 `/s/*`. It exists for share links (`sharing`: an outside person opens a
 shared file by a password-protected link) and is general: **a plugin opts in with
-`contributes: web.door: [{why: …}]`**, and the first plugin in force by id
-that has one holds it. The `why` is shown in the plugin's declaration before
+`contributes: web.door: [{why: …}]`**, and `sharing` holds the door whenever it
+declares one; otherwise the first plugin in force by id that declares `web.door`
+holds it. The `why` is shown in the plugin's declaration before
 it is installed (`open_web`), because it is the plugin's reach onto the
 open web.
 

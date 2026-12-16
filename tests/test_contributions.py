@@ -682,6 +682,32 @@ check("_contributions_follow logs contribution errors to stderr",
       "demo turned off" in _err_buf.getvalue() and "PermissionError" in _err_buf.getvalue(),
       _err_buf.getvalue())
 
+# -- door_owner: Sharing answers /s/ whenever it holds web.door ----------------
+_door = [{"why": "serves share links"}]
+check("door_owner: sharing wins even when another door holder sorts before it",
+      c.door_owner([
+          {"id": "alpha", "contributes": {"web.door": _door}},
+          {"id": "sharing", "contributes": {"web.door": _door}},
+          {"id": "zeta", "contributes": {"web.door": _door}},
+      ]) == "sharing")
+check("door_owner: without sharing, first door holder by id wins",
+      c.door_owner([
+          {"id": "zeta", "contributes": {"web.door": _door}},
+          {"id": "beta", "contributes": {"web.door": _door}},
+          {"id": "alpha", "contributes": {}},
+      ]) == "beta")
+check("door_owner: sharing without web.door is not chosen",
+      c.door_owner([
+          {"id": "sharing", "contributes": {}},
+          {"id": "zeta", "contributes": {"web.door": _door}},
+      ]) == "zeta" and c.door_owner([
+          {"id": "sharing", "contributes": {}},
+      ]) is None)
+check("door_owner: no holders returns None",
+      c.door_owner([]) is None and c.door_owner([
+          {"id": "alpha", "contributes": {}},
+      ]) is None)
+
 failed = results.count(False)
 print(f"\n{len(results) - failed}/{len(results)} passed")
 sys.exit(1 if failed else 0)
