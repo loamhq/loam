@@ -583,3 +583,18 @@ have never met.
   mounts plugin cards registered under `settings.section` `group: 'shortcuts'`
   (such as Dictation's Talk target picker). See `test/web-shortcuts.test.js`,
   `test/dictation-talk-shortcut.test.js`, and `test/shortcuts-browser.mjs`.
+- **Plain-textarea composer auto-grow (`public/page/composer.js`,
+  `public/app.js`, `public/page/side-panel.js`):** Row one (`#draft` and
+  `#side-draft`) is a plain `<textarea rows="1">` clamped to `DRAFT_MAX_PX`
+  (`132px`, matched by `test/style.test.js`). Rather than relying on every
+  caller to invoke `growDraft()` on the right frame, `render()` calls
+  `syncDraftHeight()` for both panels after every pass and `watchDraftLayout()`
+  attaches a `ResizeObserver` plus `document.fonts` invalidation. Measurements
+  memoize `(value, clientWidth, look, scale, style.height)` while the field is
+  connected and laid out (`clientWidth > 0`) so unrelated redraws (such as
+  streaming reply ticks) are a no-op and never touch `style.height` or reset
+  `scrollTop`; hiding or detaching the field (e.g. `.draft-row.taking` during
+  dictation or a hidden `.phone-panel`) clears the cache so the first visible
+  render measures and grows immediately. Measuring collapses with transient
+  `overflowY = 'hidden'` so classic non-overlay scrollbars do not narrow short
+  drafts. See `test/compose.test.js` and `test/compose-browser.mjs`.

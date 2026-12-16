@@ -13,6 +13,7 @@ import { sends } from '../public/keys.js'
 
 installDom()
 const { listContinuation, applyEdit, composeField } = await import('../public/compose.js')
+const { mount: mountComposer } = await import('../public/page/composer.js')
 const { markdown } = await import('../public/markdown.js')
 
 const applyPure = (text, start, end = start) => {
@@ -400,4 +401,112 @@ test('beforeinput insertFromPaste / insertFromDrop hands out files and ignores f
   el.fire('beforeinput', { inputType: 'insertFromPaste', preventDefault: () => (prevented += 1) })
   assert.equal(prevented, 1)
   assert.equal(taken.length, 1)
+})
+
+// --------------------------------------------------- composer auto-grow sync
+
+function fakeComposerHost(panelId = 'main') {
+  return {
+    panelId,
+    state: { screen: 'threads', draftFocused: false, editor: false, wide: true, pop: null, sheet: null, attach: { items: [] }, providers: [] },
+    sendKeys: { sends: () => false, hint: '' },
+    registry: { emit() {}, draw: () => [], component: (_, { defaultView }) => defaultView() },
+    threads: { st: { open: null }, mention() {}, mentionKey: () => false, send() {}, catalog: () => [], defaultName: () => '' },
+    fieldActivity: () => null,
+    schedule() {},
+    fitViewport() {},
+    saveDraft() {},
+    intake() {},
+    picked() {},
+  }
+}
+
+test('syncDraftHeight recovers after hidden growDraft, memoizes unrelated redraws, preserves scrollTop, and reacts to ResizeObserver', (t) => {
+  const prevRO = globalThis.ResizeObserver
+  const observers = []
+  globalThis.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; observers.push(this) }
+    observe(node) { this.targets.push(node) }
+    disconnect() { this.targets = [] }
+    trigger() { this.cb() }
+  }
+  t.after(() => {
+    if (prevRO === undefined) delete globalThis.ResizeObserver
+    else globalThis.ResizeObserver = prevRO
+  })
+
+  const root = document.createElement('div')
+  root.__document = true
+  const comp = mountComposer(fakeComposerHost('main'))
+  const el = comp.draft
+  root.appendChild(el)
+  t.after(() => { if (el.parentNode) el.parentNode.removeChild(el) })
+
+  // Model a real browser layout: scrollHeight depends on clientWidth and lines.
+  let layoutWidth = 0
+  let scrollReads = 0
+  Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => layoutWidth })
+  Object.defineProperty(el, 'scrollHeight', {
+    configurable: true,
+    get() {
+      scrollReads += 1
+      if (!el.isConnected || layoutWidth <= 0) return 0
+      const lines = el.value.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil((line.length || 1) / Math.max(10, Math.floor(layoutWidth / 9)))), 0)
+      return Math.max(36, 8 + lines * 22)
+    },
+  })
+
+  // 1. Dictation race: field hidden (`clientWidth === 0`), text lands, growDraft runs while hidden.
+  el.value = 'Line 1\nLine 2\nLine 3\nLine 4'
+  comp.growDraft()
+  assert.equal(el.style.height, '', 'hidden growDraft leaves no stale pixel height')
+
+  // First visible render reveals the field at 360px -> syncDraftHeight grows immediately.
+  layoutWidth = 360
+  comp.syncDraftHeight()
+  assert.equal(el.style.height, '96px', 'first visible sync grows to fit all 4 lines')
+
+  // 2. Unrelated redraws are a no-op (no scrollHeight reads, no style writes, scrollTop untouched).
+  el.value = 'L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9'
+  comp.syncDraftHeight()
+  assert.equal(el.style.height, `${comp.DRAFT_MAX_PX}px`)
+  el.scrollTop = 48
+  const readsBefore = scrollReads
+  comp.syncDraftHeight()
+  comp.syncDraftHeight()
+  assert.equal(scrollReads, readsBefore, 'unrelated redraws do not re-measure scrollHeight')
+  assert.equal(el.scrollTop, 48, 'unrelated redraws preserve scrollTop')
+
+  // Height-only ResizeObserver notification with unchanged width is also a no-op.
+  assert.equal(observers.length, 1)
+  observers[0].trigger()
+  assert.equal(scrollReads, readsBefore, 'height-only resize does not re-measure or loop')
+
+  // 3. Re-measuring a scrolled >6-line draft (e.g. typing a character) preserves scrollTop.
+  el.value += '\nL10'
+  comp.growDraft()
+  assert.equal(el.style.height, `${comp.DRAFT_MAX_PX}px`)
+  assert.equal(el.scrollTop, 48, 're-measuring an overflowing draft preserves scrollTop')
+
+  // 4. Viewport/panel width narrowing wraps a single long paragraph onto more lines via ResizeObserver.
+  el.value = 'A '.repeat(45).trim()
+  layoutWidth = 700
+  comp.syncDraftHeight()
+  const wideHeight = parseInt(el.style.height, 10)
+  layoutWidth = 220
+  observers[0].trigger()
+  const narrowHeight = parseInt(el.style.height, 10)
+  assert.ok(narrowHeight > wideHeight, `narrowing width grows wrapped draft (${wideHeight}px -> ${narrowHeight}px)`)
+
+  // 5. Hiding and revealing without changing text still re-measures if width changed while hidden.
+  layoutWidth = 0
+  comp.syncDraftHeight()
+  layoutWidth = 700
+  comp.syncDraftHeight()
+  assert.equal(parseInt(el.style.height, 10), wideHeight)
+
+  // 6. Clearing the draft shrinks it back to compact CSS default (`''`).
+  el.value = ''
+  comp.syncDraftHeight()
+  assert.equal(el.style.height, '')
 })

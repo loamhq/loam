@@ -37,7 +37,7 @@ export function mountSidePanel(base, activityOptions) {
       const part = modules.findLast(part => name in part)
       if (part) return part[name]
       // Lazy calls let mounts refer to a service that is installed afterwards.
-      if (['draft', 'activeThread', 'growDraft', 'composer', 'copyButton', 'foldCard', 'toolNode', 'itemNode', 'turnFacts', 'keyOf', 'openBlocks', 'fileFieldFor', 'applyTool', 'embedFor', 'fileDictation', 'filesHome', 'openSheet', 'closeSheet', 'closeMenus'].includes(name))
+      if (['draft', 'activeThread', 'growDraft', 'syncDraftHeight', 'composer', 'copyButton', 'foldCard', 'toolNode', 'itemNode', 'turnFacts', 'keyOf', 'openBlocks', 'fileFieldFor', 'applyTool', 'embedFor', 'fileDictation', 'filesHome', 'openSheet', 'closeSheet', 'closeMenus'].includes(name))
         return (...args) => host[name](...args)
       return base[name]
     },

@@ -251,11 +251,131 @@ function isPhone() {
 // because `scrollHeight` on an element already stretched to hold its content
 // answers the height it has rather than the height it needs, so a draft that
 // shrank would never shrink back.
-function growDraft() {
+//
+// Height is synced automatically after every render (`syncDraftHeight`) and on
+// layout/font changes (`ResizeObserver`, `document.fonts`) so text arriving via
+// dictation (after `.draft-row.taking` hides and unhides the field), thread
+// reopen, broker-persisted drafts, pre-fills, failed-send restore, mentions,
+// or width/panel/zoom changes never stays stuck at one line. Measurements are
+// memoized by `(value, clientWidth, look, scale, style.height)` while visible
+// so unrelated redraws (e.g. streaming ticks) are a no-op and never touch
+// `style.height` or reset `scrollTop`.
+let draftMeasure = null
+let draftResizeObserver = null
+let draftFontsWatched = false
+
+function draftEnvKey() {
+  const root = globalThis.document?.documentElement
+  return {
+    look: root?.dataset?.look ?? '',
+    scale: root?.style?.getPropertyValue?.('--ui-scale') ?? '',
+  }
+}
+
+function watchDraftLayout() {
+  if (!draftResizeObserver && typeof globalThis.ResizeObserver === 'function') {
+    draftResizeObserver = new globalThis.ResizeObserver(() => {
+      if (!draft.isConnected || (typeof draft.clientWidth === 'number' && draft.clientWidth <= 0)) {
+        draftMeasure = null
+        return
+      }
+      if (
+        !draftMeasure ||
+        draftMeasure.width !== draft.clientWidth ||
+        draftMeasure.value !== String(draft.value ?? '') ||
+        draftMeasure.height !== draft.style.height
+      ) {
+        measureDraft()
+      }
+    })
+    draftResizeObserver.observe(draft)
+  }
+  if (!draftFontsWatched && globalThis.document?.fonts) {
+    draftFontsWatched = true
+    const remeasure = () => {
+      draftMeasure = null
+      measureDraft()
+    }
+    globalThis.document.fonts.ready?.then?.(remeasure)?.catch?.(() => {})
+    globalThis.document.fonts.addEventListener?.('loadingdone', remeasure)
+  }
+}
+
+function measureDraft({ force = false } = {}) {
   if (!draft.style) return
+  watchDraftLayout()
+  const value = String(draft.value ?? '')
+  const hasLayoutWidth = typeof draft.clientWidth === 'number'
+  const width = hasLayoutWidth ? draft.clientWidth : null
+  const visible = Boolean(draft.isConnected) && (!hasLayoutWidth || width > 0)
+
+  if (!visible) {
+    draftMeasure = null
+    if (value === '' && draft.style.height) draft.style.height = ''
+    return
+  }
+
+  const { look, scale } = draftEnvKey()
+  if (
+    !force &&
+    draftMeasure &&
+    draftMeasure.value === value &&
+    draftMeasure.width === width &&
+    draftMeasure.look === look &&
+    draftMeasure.scale === scale &&
+    draftMeasure.height === draft.style.height
+  ) {
+    return
+  }
+
+  if (value === '') {
+    if (draft.style.height) draft.style.height = ''
+    draftMeasure = { value, width, look, scale, height: '' }
+    return
+  }
+
+  // In a lightweight fake DOM with no layout engine (`clientWidth` unset) and
+  // zero `scrollHeight`, avoid writing throwaway `auto` / `''` styles on every
+  // render. Real browsers always report numeric `clientWidth`.
+  if (!hasLayoutWidth && !(draft.scrollHeight > 0)) {
+    draftMeasure = null
+    if (draft.style.height) draft.style.height = ''
+    return
+  }
+
+  const prevScrollTop = draft.scrollTop ?? 0
+  // Hide scrollbars transiently while collapsing to `auto` so a classic
+  // non-overlay scrollbar does not narrow the measure for short drafts.
+  draft.style.overflowY = 'hidden'
   draft.style.height = 'auto'
   const wanted = draft.scrollHeight ?? 0
-  draft.style.height = wanted > 0 ? `${Math.min(wanted, DRAFT_MAX_PX)}px` : ''
+  draft.style.overflowY = ''
+  if (wanted <= 0) {
+    draftMeasure = null
+    if (draft.style.height) draft.style.height = ''
+    return
+  }
+
+  const nextHeight = `${Math.min(wanted, DRAFT_MAX_PX)}px`
+  draft.style.height = nextHeight
+  if (wanted > DRAFT_MAX_PX && prevScrollTop > 0 && draft.scrollTop !== prevScrollTop) {
+    draft.scrollTop = prevScrollTop
+  }
+  draftMeasure = {
+    value,
+    width: hasLayoutWidth ? draft.clientWidth : null,
+    look,
+    scale,
+    height: nextHeight,
+  }
+}
+
+function syncDraftHeight() {
+  measureDraft()
+}
+
+function growDraft() {
+  measureDraft({ force: true })
 }
 
 function submitDraft() {
@@ -905,6 +1025,7 @@ return Object.defineProperties({}, {
     imageChooser: { enumerable: true, get: () => imageChooser },
     cameraChooser: { enumerable: true, get: () => cameraChooser },
     growDraft: { enumerable: true, get: () => growDraft },
+    syncDraftHeight: { enumerable: true, get: () => syncDraftHeight },
     submitDraft: { enumerable: true, get: () => submitDraft },
     attachStrip: { enumerable: true, get: () => attachStrip },
     chipSub: { enumerable: true, get: () => chipSub },
