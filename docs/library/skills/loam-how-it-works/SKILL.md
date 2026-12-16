@@ -101,7 +101,7 @@ the vault, a workspace, `/tmp`, or the browser tool's shared output folder
 (`/var/lib/loam/browser`) — Loam saves a copy in the vault's attachments
 folder and shows it where the agent wrote it. The image stays with the thread
 after the working file is removed. If a referenced local image cannot be kept,
-`thread post` refuses the post at call time and a thread reply immediately
+`thread start`/`post` refuses the post at call time and a thread reply immediately
 notifies the agent so it can fix or retake it; an unavailable image keeps its
 caption and shows **Image no longer available**.
 
@@ -609,7 +609,10 @@ works (`loam-filing-a-bug-or-feature`).
 Plugins can add a single update line above the agents in Chats and draw
 their own icon in Apps. Every enabled app plugin (`/x/<id>/`) is also served
 its own web app manifest and rasterised PNG icons (`/app-manifests/<id>/`,
-linked on top-level opens only, never inside Apps' frame) so it can be
+linked on top-level opens only, never inside Apps' frame; when a plugin ships
+its own manifest, Loam keeps the plugin's own fields — `id`, `share_target`,
+`shortcuts`, `orientation`, colours, and so on — and fills in only missing
+fields or PNG icons Chrome requires) so it can be
 installed on Android or desktop Chrome separately from Loam through
 **Install as app** in Apps' menu; subdomain apps become installable the same
 way when they ship their own web app manifest. New installs start with Garden enabled in Apps, pinned

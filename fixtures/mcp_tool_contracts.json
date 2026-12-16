@@ -473,7 +473,7 @@
       },
       {
         "name": "thread",
-        "description_sha256": "8369c8f1dff43f9721064d1a40acf967ec03bc439cd70f23030ea9bdca251778",
+        "description_sha256": "4b06df31672970258bc71597807bbf938bcf038708a66256e6087593dde94e0d",
         "inputSchema": {
           "properties": {
             "action": {

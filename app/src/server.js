@@ -30,8 +30,11 @@ import {
   buildPluginManifest,
   createAppManifestIcons,
   isInstallableAppPlugin,
+  manifestBackgroundHex,
+  mergePluginManifest,
   resolveThemeGround,
   safeIconPath,
+  safeManifestSubpath,
 } from './app-manifest.js'
 import { loadThemes, marketThemeCSS, themeFontsCSS } from './themes.js'
 import { INSTALLATION_DEFAULTS } from '../public/installation.js'
@@ -197,6 +200,102 @@ export function createApp({
     } catch {
       return null
     }
+  }
+  async function readStaticPluginFileJson(pid, relPath) {
+    try {
+      const segments = relPath.split('/').map(encodeURIComponent).join('/')
+      const out = await broker.file(`/v1/plugins/${encodeURIComponent(pid)}/files/${segments}`, {
+        signal: AbortSignal.timeout(3000),
+      })
+      if (out.status !== 200 || !out.stream) {
+        out.stream?.destroy()
+        return null
+      }
+      const chunks = []
+      let size = 0
+      for await (const chunk of out.stream) {
+        size += chunk.length
+        if (size > 256 * 1024) {
+          out.stream.destroy()
+          return null
+        }
+        chunks.push(chunk)
+      }
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  }
+  async function readGatewayPluginManifest(pid, subpath) {
+    if (!config.pluginGatewayUrl || !safeManifestSubpath(subpath)) return null
+    try {
+      const encoded = subpath.split('/').map(encodeURIComponent).join('/')
+      const response = await fetch(`${config.pluginGatewayUrl}/x/${encodeURIComponent(pid)}/${encoded}`, {
+        method: 'GET',
+        headers: { accept: 'application/manifest+json, application/json;q=0.9' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(3000),
+      })
+      if (response.status !== 200) {
+        await response.body?.cancel().catch(() => {})
+        return null
+      }
+      const chunks = []
+      let size = 0
+      if (response.body) {
+        for await (const chunk of response.body) {
+          size += chunk.length
+          if (size > 256 * 1024) {
+            await response.body.cancel().catch(() => {})
+            return null
+          }
+          chunks.push(Buffer.from(chunk))
+        }
+      }
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  }
+  async function readStaticPluginManifest(pid, extraSubpath = null) {
+    const candidates = []
+    if (extraSubpath && safeManifestSubpath(extraSubpath)) {
+      candidates.push(
+        { file: `assets/${extraSubpath}`, base: `/x/${pid}/${extraSubpath}` },
+        { file: `page/${extraSubpath}`, base: `/x/${pid}/${extraSubpath}` },
+      )
+    }
+    candidates.push(
+      { file: 'assets/manifest.webmanifest', base: `/x/${pid}/manifest.webmanifest` },
+      { file: 'assets/manifest.json', base: `/x/${pid}/manifest.json` },
+      { file: 'page/manifest.webmanifest', base: `/x/${pid}/manifest.webmanifest` },
+      { file: 'page/manifest.json', base: `/x/${pid}/manifest.json` },
+    )
+    const seen = new Set()
+    const unique = candidates.filter((c) => {
+      if (seen.has(c.file)) return false
+      seen.add(c.file)
+      return true
+    })
+    const first = unique[0]
+    const firstDoc = await readStaticPluginFileJson(pid, first.file)
+    if (firstDoc) return { manifest: firstDoc, base: first.base }
+    if (unique.length <= 1) return null
+    const rest = await Promise.all(unique.slice(1).map(async (c) => ({
+      manifest: await readStaticPluginFileJson(pid, c.file),
+      base: c.base,
+    })))
+    return rest.find((r) => r.manifest) ?? null
+  }
+  async function readPluginManifest(pid, srcParam = null) {
+    if (srcParam && safeManifestSubpath(srcParam)) {
+      const live = await readGatewayPluginManifest(pid, srcParam)
+      if (live) return { manifest: live, base: `/x/${pid}/${srcParam}` }
+      return await readStaticPluginManifest(pid, srcParam)
+    }
+    return await readStaticPluginManifest(pid)
   }
   function sendRevalidated(req, res, contentType, body) {
     const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8')
@@ -406,22 +505,32 @@ export function createApp({
         const [, pid, asset] = appManifestRoute
         const row = await findAppPlugin(pid)
         if (!row) return sendJson(res, 404, { error: 'No installable app plugin with that id.' })
-        const ground = await ownerThemeGround()
         if (asset === 'manifest.webmanifest') {
-          const manifest = buildPluginManifest(row, { backgroundColor: ground, themeColor: ground })
+          const srcParam = url.searchParams.get('src')
+          const [ground, own] = await Promise.all([
+            ownerThemeGround(),
+            readPluginManifest(pid, srcParam),
+          ])
+          const manifest = own
+            ? mergePluginManifest(own.manifest, row, { backgroundColor: ground, themeColor: ground, manifestBase: own.base })
+            : buildPluginManifest(row, { backgroundColor: ground, themeColor: ground })
           return sendRevalidated(req, res, 'application/manifest+json; charset=utf-8', JSON.stringify(manifest, null, 2) + '\n')
         }
         const iconSpec = /^icon-(maskable-)?(96|192|512)\.png$/.exec(asset)
         const maskable = Boolean(iconSpec[1])
         const size = Number(iconSpec[2])
-        const iconBytes = await readPluginIconBytes(row)
+        const [ground, iconBytes, own] = await Promise.all([
+          ownerThemeGround(),
+          readPluginIconBytes(row),
+          maskable ? readStaticPluginManifest(pid) : Promise.resolve(null),
+        ])
         const png = await renderManifestIcon({
           iconBytes,
           name: row.name,
           id: row.id,
           size,
           maskable,
-          backgroundColor: ground,
+          backgroundColor: manifestBackgroundHex(own?.manifest) ?? ground,
         })
         return sendRevalidated(req, res, 'image/png', png)
       }

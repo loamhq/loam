@@ -418,6 +418,7 @@ def _main() -> int:
     # name but that one keeps unattended runs out of the conversation record,
     # and `cron:<name>` qualifies without that hook needing to learn anything.
     os.environ["LOAM_WAKE"] = lane
+    os.environ["LOAM_AGENT"] = agent
     os.environ["CLAUDE_PROJECT_DIR"] = str(project)
     os.environ.pop(loam_waiters.THREAD_ENV, None)
     os.environ.pop(loam_waiters.SESSION_ENV, None)
@@ -1254,6 +1255,7 @@ def results_main(project: Path) -> int:
         config, WAKE_MODEL, pinned=bool(os.environ.get("LOAM_WAKE_MODEL")))
     LANE_PROVIDER, LANE_MODEL = choice["provider"], choice["model"]
     LANE_EFFORT, LANE_NOTE = choice["effort"], choice["note"]
+    os.environ["LOAM_AGENT"] = agent
     os.environ["CLAUDE_PROJECT_DIR"] = str(project)
     if LANE_PROVIDER is None:
         print(f"wake: {LANE_NOTE} Results remain queued.", file=sys.stderr)
@@ -1284,6 +1286,7 @@ def deliver_attention(project: Path, agent: str, vault: Path) -> str:
     import loam_attention as la  # noqa: PLC0415
     lane = la.LANE
     os.environ["LOAM_WAKE"] = lane
+    os.environ["LOAM_AGENT"] = agent
     os.environ.pop(loam_waiters.THREAD_ENV, None)
     os.environ.pop(loam_waiters.SESSION_ENV, None)
     started = now_iso()
@@ -1408,6 +1411,7 @@ def deliver_result(project: Path, agent: str, vault: Path, record: dict) -> str:
     # The asker's lane, so a brief made in this run is answered the same way
     # and the transcript hook keeps it out of the conversations.
     os.environ["LOAM_WAKE"] = asker if asker and asker != "conversation" else lane
+    os.environ["LOAM_AGENT"] = agent
     os.environ.pop(loam_waiters.THREAD_ENV, None)
     os.environ.pop(loam_waiters.SESSION_ENV, None)
     started = now_iso()

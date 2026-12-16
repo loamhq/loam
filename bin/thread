@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Post into a Loam thread from a wake, a cron or a turn (2026-11-08).
+"""Start, post into, rename or branch a Loam thread from any run (2026-11-08).
 
+    thread start <title> <text> [--by <persona>]
     thread post <thread-id> <text> [--bulletin] [--by <persona>]
                 [--reply-to <message-id>] [--starter-week]
     thread rename <thread-id> <title> [--by <persona>]
@@ -8,8 +9,11 @@
                   [--text <draft>] [--by <persona>]
     thread list
 
-The author is ``LOAM_AGENT`` (or ``--by``). ``--bulletin`` marks a wake
-bulletin ("woke"), short, and only when there is something worth saying. A post
+The author is ``LOAM_AGENT`` (or ``--by``). ``start`` creates a new thread with
+the owner (the caller as member and default, titled ``<title>``) and posts
+``<text>`` as its first message, then tells the broker just as ``post`` does.
+``--bulletin`` marks a wake bulletin ("woke"), short, and only when there is
+something worth saying. A post
 is appended to the thread's record in the vault, then told to the broker (0.2.1):
 it shows in an open page at once, and an @mention wakes the member it names as a
 reply's would, under the same cap on turns between agents (until 0.2.1 a post
@@ -68,28 +72,50 @@ def tell_broker(thread_id: str, message_id: str, by: str) -> dict | None:
         return None
 
 
+def _checked_post_content(raw_text: str) -> tuple[str, list[dict]]:
+    """Validate text and inline local image references before writing."""
+    if not raw_text.strip():
+        raise threads.ThreadError(400, "the text is empty")
+    text, images, unkept = threads.reply_images_checked(raw_text)
+    if unkept:
+        detail = "; ".join(f"{u['ref']} ({u['reason']})" for u in unkept)
+        raise threads.ThreadError(
+            400,
+            f"Could not keep image(s) in this post: {detail}. "
+            f"Put the image in the vault, your workspace, /tmp, or take a "
+            f"browser screenshot ({threads.BROWSER_OUTPUT}) and post again.",
+        )
+    if not text.strip() and not images:
+        raise threads.ThreadError(400, "the text is empty")
+    return text, images
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="thread")
     sub = ap.add_subparsers(dest="action", required=True)
-    post = sub.add_parser("post")
+    start = sub.add_parser("start", help="start a new thread with a title and first message")
+    start.add_argument("title")
+    start.add_argument("text")
+    start.add_argument("--by", default=os.environ.get("LOAM_AGENT", ""))
+    post = sub.add_parser("post", help="post a message into an existing thread")
     post.add_argument("thread")
     post.add_argument("text")
     post.add_argument("--bulletin", action="store_true")
     post.add_argument("--reply-to", default="")
     post.add_argument("--starter-week", action="store_true")
     post.add_argument("--by", default=os.environ.get("LOAM_AGENT", ""))
-    ren = sub.add_parser("rename")
+    ren = sub.add_parser("rename", help="rename a thread")
     ren.add_argument("thread")
     ren.add_argument("title")
     ren.add_argument("--by", default=os.environ.get("LOAM_AGENT", ""))
-    br = sub.add_parser("branch")
+    br = sub.add_parser("branch", help="branch a message into a new thread draft")
     br.add_argument("thread")
     br.add_argument("message")
     br.add_argument("--persona", default="")
     br.add_argument("--title", default="")
     br.add_argument("--text", default="")
     br.add_argument("--by", default=os.environ.get("LOAM_AGENT", ""))
-    sub.add_parser("list")
+    sub.add_parser("list", help="list threads and their members")
     args = ap.parse_args()
     try:
         threads.ensure_standing()
@@ -104,6 +130,34 @@ def main() -> int:
         if by not in threads.roster():
             raise threads.ThreadError(
                 400, "who is posting? set LOAM_AGENT or pass --by <persona>")
+        if args.action == "start":
+            title = args.title.strip()
+            if not title:
+                raise threads.ThreadError(400, "the title is empty")
+            text, images = _checked_post_content(args.text)
+            meta = threads.create(by, title)
+            try:
+                msg, made = threads.append_once(
+                    meta["id"], by, text, kind="message",
+                    strict_images=True,
+                    **({"attachments": images} if images else {}),
+                )
+            except Exception:
+                try:
+                    threads.delete(meta["id"], only_empty=True)
+                except Exception:
+                    pass
+                raise
+            told = tell_broker(meta["id"], msg["id"], by) if made else None
+            print(json.dumps({
+                "ok": True,
+                "thread": meta["id"],
+                "title": meta["title"],
+                "record": str(threads.record_path(meta["id"])),
+                "message": msg,
+                **({"woke": told.get("woke", [])} if told else {}),
+            }))
+            return 0
         if args.action == "branch":
             source = args.thread.strip()
             persona = args.persona.strip().lower() or None
@@ -159,17 +213,7 @@ def main() -> int:
         # Images it shows, as a reply's (2026-11-18): ![words](path) lines.
         # Refuse the post if a local image cannot be kept so the agent hears it
         # at post time instead of leaving a missing placeholder in the thread.
-        text, images, unkept = threads.reply_images_checked(text)
-        if unkept:
-            detail = "; ".join(f"{u['ref']} ({u['reason']})" for u in unkept)
-            raise threads.ThreadError(
-                400,
-                f"Could not keep image(s) in this post: {detail}. "
-                f"Put the image in the vault, your workspace, /tmp, or take a "
-                f"browser screenshot ({threads.BROWSER_OUTPUT}) and post again.",
-            )
-        if not text.strip() and not images:
-            raise threads.ThreadError(400, "the text is empty")
+        text, images = _checked_post_content(text)
         msg, made = threads.append_once(args.thread, by, text,
                                         kind="bulletin" if args.bulletin else "message",
                                         strict_images=True,

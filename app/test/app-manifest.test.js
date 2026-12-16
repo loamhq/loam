@@ -1,10 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import http from 'node:http'
+import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appAgainst, closing, fakeBroker } from './harness.js'
-import { isValidPng, shortAppName, resolveThemeGround, buildPluginManifest } from '../src/app-manifest.js'
+import { appAgainst, closing, fakeBroker, unreachableServer } from './harness.js'
+import {
+  isValidPng,
+  shortAppName,
+  resolveThemeGround,
+  buildPluginManifest,
+  mergePluginManifest,
+  safeManifestSubpath,
+} from '../src/app-manifest.js'
 import { renderLoamAppJS } from '../src/app-page.js'
 import { parseLoamLaunchURL } from '../public/app-bridge.js'
 
@@ -359,4 +368,250 @@ test('shortAppName, resolveThemeGround, parseLoamLaunchURL, and core manifest.we
     const buf = await readFile(file)
     assert.equal(isValidPng(buf), true, `core icon ${icon.src} should be a valid PNG`)
   }
+})
+
+test('mergePluginManifest keeps plugin fields verbatim and fills only missing installability fields and PNG icons', () => {
+  const shareTarget = {
+    action: '/x/reader/share',
+    method: 'POST',
+    enctype: 'multipart/form-data',
+    params: {
+      title: 'title',
+      text: 'text',
+      files: [{ name: 'book', accept: ['application/epub+zip', 'application/pdf', '.epub', '.pdf'] }],
+    },
+  }
+  const svgOnlyManifest = {
+    name: 'Book Shelf',
+    short_name: 'Shelf',
+    description: 'Listen to books on walks.',
+    id: '/x/reader/custom-id',
+    start_url: '/x/reader/',
+    scope: '/x/reader/',
+    display: 'standalone',
+    orientation: 'portrait',
+    background_color: '#16140f',
+    theme_color: '#16140f',
+    categories: ['books', 'productivity'],
+    icons: [{ src: '/x/reader/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
+    share_target: shareTarget,
+  }
+  const merged = mergePluginManifest(svgOnlyManifest, { id: 'reader', name: 'Other Name', description: 'Other desc' })
+  assert.equal(merged.name, 'Book Shelf')
+  assert.equal(merged.short_name, 'Shelf')
+  assert.equal(merged.description, 'Listen to books on walks.')
+  assert.equal(merged.id, '/x/reader/custom-id')
+  assert.equal(merged.start_url, '/x/reader/')
+  assert.equal(merged.scope, '/x/reader/')
+  assert.equal(merged.display, 'standalone')
+  assert.equal(merged.orientation, 'portrait')
+  assert.equal(merged.background_color, '#16140f')
+  assert.equal(merged.theme_color, '#16140f')
+  assert.deepEqual(merged.categories, ['books', 'productivity'])
+  assert.deepEqual(merged.share_target, shareTarget)
+  assert.deepEqual(merged.icons, [
+    { src: '/app-manifests/reader/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/app-manifests/reader/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/app-manifests/reader/icon-maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: '/app-manifests/reader/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ])
+
+  // Missing id, start_url, scope, display are filled; missing id follows plugin's custom start_url.
+  const partial = mergePluginManifest(
+    { name: 'Minimal', start_url: './inbox', background_color: '#F2EDE4', theme_color: '#2D5C4C', icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' }] },
+    { id: 'triage', name: 'Triage' },
+  )
+  assert.equal(partial.start_url, '/x/triage/inbox')
+  assert.equal(partial.id, '/x/triage/inbox')
+  assert.equal(partial.scope, '/x/triage/')
+  assert.equal(partial.display, 'standalone')
+  assert.equal(partial.background_color, '#F2EDE4')
+  assert.equal(partial.theme_color, '#2D5C4C')
+
+  const bare = mergePluginManifest({ name: 'Bare' }, { id: 'bare', name: 'Bare' })
+  assert.equal(bare.id, '/x/bare/')
+  assert.equal(bare.start_url, '/x/bare/')
+  assert.equal(bare.scope, '/x/bare/')
+  assert.equal(bare.display, 'standalone')
+  assert.equal(bare.icons.length, 4)
+
+  // Relative URLs in shortcuts, share_target, and icons resolve against the plugin's manifest URL.
+  const withOwnPngs = mergePluginManifest(
+    {
+      name: 'Complete',
+      id: '/x/complete/',
+      start_url: './',
+      scope: './',
+      display: 'minimal-ui',
+      icons: [
+        { src: 'img/192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: 'img/512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: 'img/m192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+        { src: 'img/m512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+      shortcuts: [{ name: 'New', url: 'new', icons: [{ src: 'img/new.png', sizes: '96x96', type: 'image/png' }] }],
+      share_target: { action: 'share', method: 'POST' },
+    },
+    { id: 'complete', name: 'Complete' },
+    { manifestBase: '/x/complete/sub/manifest.webmanifest' },
+  )
+  assert.equal(withOwnPngs.start_url, '/x/complete/sub/')
+  assert.equal(withOwnPngs.scope, '/x/complete/sub/')
+  assert.equal(withOwnPngs.display, 'minimal-ui')
+  assert.equal(withOwnPngs.share_target.action, '/x/complete/sub/share')
+  assert.equal(withOwnPngs.shortcuts[0].url, '/x/complete/sub/new')
+  assert.equal(withOwnPngs.shortcuts[0].icons[0].src, '/x/complete/sub/img/new.png')
+  assert.deepEqual(withOwnPngs.icons, [
+    { src: '/x/complete/sub/img/192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/x/complete/sub/img/512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/x/complete/sub/img/m192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: '/x/complete/sub/img/m512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ])
+
+  // Plugin with any-only PNGs keeps its own any PNGs and gets only missing maskable PNGs.
+  const anyOnlyPngs = mergePluginManifest(
+    {
+      name: 'AnyOnly',
+      icons: [
+        { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
+        { src: 'icon-512.png', sizes: '512x512', type: 'image/png' },
+      ],
+    },
+    { id: 'any-only', name: 'AnyOnly' },
+  )
+  assert.deepEqual(anyOnlyPngs.icons, [
+    { src: '/x/any-only/icon-192.png', sizes: '192x192', type: 'image/png' },
+    { src: '/x/any-only/icon-512.png', sizes: '512x512', type: 'image/png' },
+    { src: '/app-manifests/any-only/icon-maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: '/app-manifests/any-only/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ])
+
+  assert.equal(safeManifestSubpath('manifest.webmanifest'), true)
+  assert.equal(safeManifestSubpath('sub/app.webmanifest'), true)
+  assert.equal(safeManifestSubpath('../other/manifest.webmanifest'), false)
+  assert.equal(safeManifestSubpath('/manifest.webmanifest'), false)
+  assert.equal(safeManifestSubpath('manifest.webmanifest?x=1'), false)
+})
+
+test('GET /app-manifests/<id>/manifest.webmanifest merges static and gateway-served plugin manifests', async (t) => {
+  const staticManifest = {
+    name: 'Book Reader',
+    short_name: 'Book Reader',
+    description: 'Listen to your books on walks.',
+    id: '/x/book-app/',
+    start_url: '/x/book-app/',
+    scope: '/x/book-app/',
+    display: 'standalone',
+    orientation: 'portrait',
+    background_color: '#16140f',
+    theme_color: '#16140f',
+    icons: [{ src: '/x/book-app/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
+    share_target: {
+      action: '/x/book-app/share',
+      method: 'POST',
+      enctype: 'multipart/form-data',
+      params: {
+        title: 'title',
+        text: 'text',
+        files: [{ name: 'book', accept: ['application/epub+zip', 'application/pdf', '.epub', '.pdf'] }],
+      },
+    },
+  }
+  const dynamicManifest = {
+    name: 'Dynamic App',
+    short_name: 'Dynamic',
+    id: '/x/dyn-app/v2',
+    start_url: './',
+    display: 'minimal-ui',
+    background_color: '#202428',
+    theme_color: '#202428',
+    shortcuts: [{ name: 'Quick add', url: 'new' }],
+    icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+  }
+
+  let gatewayHits = 0
+  const fakeGw = http.createServer((req, res) => {
+    gatewayHits += 1
+    if (req.url === '/x/dyn-app/meta/pwa.webmanifest') {
+      res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8' })
+      return res.end(JSON.stringify(dynamicManifest))
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+  fakeGw.listen(0, '127.0.0.1')
+  await once(fakeGw, 'listening')
+  const fakeGwUrl = `http://127.0.0.1:${fakeGw.address().port}`
+
+  const broker = await fakeBroker({
+    'GET /v1/plugins': (_, res) => res.end(JSON.stringify({
+      plugins: [
+        { id: 'book-app', name: 'Book Reader', kind: ['app'], icon: 'assets/icon.svg', effective: true, on: true, broken: null },
+        { id: 'dyn-app', name: 'Dynamic App', kind: ['app'], icon: null, effective: true, on: true, broken: null },
+        { id: 'bad-json-app', name: 'Bad JSON', kind: ['app'], icon: null, effective: true, on: true, broken: null },
+      ],
+    })),
+    'GET /v1/plugins/book-app/files/assets/manifest.webmanifest': (_, res) => {
+      res.writeHead(200, { 'content-type': 'application/manifest+json' })
+      res.end(JSON.stringify(staticManifest))
+    },
+    'GET /v1/plugins/book-app/files/assets/icon.svg': (_, res) => {
+      res.writeHead(200, { 'content-type': 'image/svg+xml' })
+      res.end(SAMPLE_SVG)
+    },
+    'GET /v1/plugins/bad-json-app/files/assets/manifest.webmanifest': (_, res) => {
+      res.writeHead(200, { 'content-type': 'application/manifest+json' })
+      res.end('{not-valid-json')
+    },
+  })
+  const app = await appAgainst(broker, { PLUGIN_GATEWAY_URL: fakeGwUrl })
+  t.after(closing(app, broker, { server: fakeGw }))
+
+  // Direct fetch (no ?src) reads static assets/manifest.webmanifest without waking the gateway.
+  const bookRes = await fetch(`${app.url}/app-manifests/book-app/manifest.webmanifest`)
+  assert.equal(bookRes.status, 200)
+  assert.equal(gatewayHits, 0)
+  const bookDoc = await bookRes.json()
+  assert.deepEqual(bookDoc.share_target, staticManifest.share_target)
+  assert.equal(bookDoc.orientation, 'portrait')
+  assert.equal(bookDoc.background_color, '#16140f')
+  assert.equal(bookDoc.theme_color, '#16140f')
+  assert.equal(bookDoc.id, '/x/book-app/')
+  assert.equal(bookDoc.icons.length, 4)
+  assert.ok(bookDoc.icons.every((ic) => ic.type === 'image/png'))
+
+  // Maskable icon still renders a valid PNG when plugin has its own background_color.
+  const maskRes = await fetch(`${app.url}/app-manifests/book-app/icon-maskable-192.png`)
+  assert.equal(maskRes.status, 200)
+  assert.equal(isValidPng(Buffer.from(await maskRes.arrayBuffer()), 192), true)
+
+  // Gateway-served dynamic manifest via ?src= preserves fields and resolves relative URLs.
+  const dynRes = await fetch(`${app.url}/app-manifests/dyn-app/manifest.webmanifest?src=meta/pwa.webmanifest`)
+  assert.equal(dynRes.status, 200)
+  assert.equal(gatewayHits, 1)
+  const dynDoc = await dynRes.json()
+  assert.equal(dynDoc.id, '/x/dyn-app/v2')
+  assert.equal(dynDoc.start_url, '/x/dyn-app/meta/')
+  assert.equal(dynDoc.scope, '/x/dyn-app/')
+  assert.equal(dynDoc.display, 'minimal-ui')
+  assert.equal(dynDoc.background_color, '#202428')
+  assert.equal(dynDoc.shortcuts[0].url, '/x/dyn-app/meta/new')
+  assert.equal(dynDoc.icons.length, 4)
+
+  // Corrupt plugin manifest falls back cleanly to Loam's generated manifest.
+  const badRes = await fetch(`${app.url}/app-manifests/bad-json-app/manifest.webmanifest`)
+  assert.equal(badRes.status, 200)
+  const badDoc = await badRes.json()
+  assert.equal(badDoc.id, '/x/bad-json-app/')
+  assert.equal(badDoc.name, 'Bad JSON')
+  assert.equal(badDoc.icons.length, 4)
+
+  // Unreachable gateway with ?src= falls back to static assets/manifest.webmanifest via broker.
+  const downGw = await unreachableServer()
+  const appDown = await appAgainst(broker, { PLUGIN_GATEWAY_URL: downGw.url })
+  t.after(closing(appDown, downGw))
+  const fallbackRes = await fetch(`${appDown.url}/app-manifests/book-app/manifest.webmanifest?src=manifest.webmanifest`)
+  assert.equal(fallbackRes.status, 200)
+  const fallbackDoc = await fallbackRes.json()
+  assert.deepEqual(fallbackDoc.share_target, staticManifest.share_target)
 })
