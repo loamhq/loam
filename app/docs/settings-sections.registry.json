@@ -53,6 +53,12 @@
       "fields": ["level"]
     },
     {
+      "id": "shortcuts",
+      "route": "/v1/settings/shortcuts",
+      "fields": ["enabled"],
+      "note": "Loam's installed app-icon shortcuts: which are on and their order (up to 4 on phones, 10 on desktop), plus plugin settings.section entries with group: 'shortcuts'."
+    },
+    {
       "id": "chats",
       "route": "/v1/settings/composer",
       "fields": ["send_key"]

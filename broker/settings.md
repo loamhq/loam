@@ -136,6 +136,7 @@ own `thread.*` rows cover the same things.
 | `notifications.subscribe` | Turn on push notifications for a device (browser permission prompt and Web Push subscription) | POST /api/notifications/subscriptions | owner | no |
 | `notifications.device.enabled` | Whether one subscribed device receives push notifications (`true` or `false`) | PATCH /api/notifications/devices/{device} | persona | no |
 | `notifications.device.remove` | Remove a subscribed notification device | DELETE /api/notifications/devices/{device} | persona, conversation only | no |
+| `shortcuts.enabled` | Ordered list of app-icon shortcuts enabled on Loam’s icon (`null` for automatic defaults, or up to 10 `<source>.<id>` keys) | PATCH /api/settings/shortcuts | persona | no |
 | `appearance.phone.mode` | The account's mode: light, dark, sun or system | PATCH /api/settings/appearance | persona | no |
 | `appearance.phone.transition` | The phone's Sun mode transition: instant (0 s), 3s or 10s | PATCH /api/settings/appearance | persona | no |
 | `appearance.phone.size` | The phone's page size, 60–200 % in 5s | PATCH /api/settings/appearance | persona | no |

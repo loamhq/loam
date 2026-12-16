@@ -4531,3 +4531,28 @@ listener for immediate notification in an open page.
   exact `T` tested on the temporary branch. Any watcher reading `push` runs for
   `main` must filter by `head_branch == "main"` so temporary `loam-finish/**`
   push runs are never mistaken for post-merge `main` runs.
+
+## 2026-12-16 — app-icon shortcuts for Loam and every installable app
+
+- **Per-icon manifests and tiered host persistence (`lib/loam_shortcuts.py`,
+  `lib/loam_contributions.py`, `bin/session-broker`, `app/src/web-shortcuts.js`,
+  `app/src/app-manifest.js`):** Every enabled installable app plugin
+  (`kind: [app]`) now carries its own `contributes['web.shortcut']` entries on
+  its own `/app-manifests/<id>/manifest.webmanifest` (scope `/x/<id>/`, default
+  `/x/<id>/?shortcut=<plugin>.<id>`). Loam's `/manifest.webmanifest` carries
+  Loam's core `New thread` (`loam.new-thread`), shipped built-in shortcuts
+  (`quick-actions`'s `new-note` and `daily-note`, gated by `when: {setting, in}`
+  against `quick-actions`'s host settings), non-app extensions (such as
+  `dictation`'s `talk`), and installable apps in remaining default slots (4 on
+  Android WebAPK, up to 10 on desktop Chromium). Owner ordering/toggles live in
+  `<state>/broker/shortcuts.json` via `GET`/`PATCH /v1/settings/shortcuts`
+  (`shortcuts.enabled`), and `loam_plugins.file_for()` includes declared
+  shortcut `icon` paths in `cover` so `/shortcut-icons/plugin/<pid>/<sid>-<96|192>.png`
+  rasterises each shortcut's own icon (or plugin icon fallback) at 96×96 and
+  192×192 PNG (`purpose: "any"`).
+- **Keep `contributes:` single-line JSON in `plugins/_listed/*/PLUGIN.md`:**
+  `app/src/shipped-plugins.js` parses `contributes:` with `JSON.parse()` on one
+  line for offline/test loading of shipped and listed plugins, whereas the host
+  Python frontmatter parser handles both block YAML and inline JSON. Keeping
+  `contributes:` as single-line JSON in `plugins/_listed/dictation/PLUGIN.md`
+  ensures both parsers stay green.

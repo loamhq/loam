@@ -1586,25 +1586,31 @@ export function createFiles({
   // The home's two actions. Today's daily note opens, made empty first if it is
   // not there; a new inbox note is made and opened, under the next free name if
   // the minute's is taken. A refusal is the host's sentence on the home.
-  async function openDaily(folder, now = new Date()) {
+  async function openDaily(folder, now = new Date(), { mode = null } = {}) {
     const path = dailyNotePath(folder, now)
     st.notice = ''
     try {
       const row = await api('GET', `/files/stat?${q({ root: 'vault', path })}`)
-      onResolveTo?.('vault', path, true, isRow(row) ? row : null)
+      onResolveTo?.('vault', path, true, isRow(row) ? row : null, mode ? { mode } : undefined)
+      return { root: 'vault', path }
     } catch (err) {
-      if (err.status !== 404) return homeRefusal(err)
-      await makeNote(path)
+      if (err.status !== 404) {
+        homeRefusal(err)
+        return null
+      }
+      const made = await makeNote(path, { mode })
+      return made && typeof made === 'object' ? made : null
     }
   }
 
-  async function newInbox(folder, now = new Date()) {
+  async function newInbox(folder, now = new Date(), { mode = null } = {}) {
     st.notice = ''
     for (let n = 0; n < 5; n++) {
-      const made = await makeNote(inboxNotePath(folder, now, n), { quietConflict: true })
-      if (made !== 'taken') return
+      const made = await makeNote(inboxNotePath(folder, now, n), { quietConflict: true, mode })
+      if (made !== 'taken') return made && typeof made === 'object' ? made : null
     }
     homeRefusal(new Error('Every name for a note this minute is taken. Try again in a minute.'))
+    return null
   }
 
   async function ensureVaultFolder(folderPath) {
@@ -1620,13 +1626,16 @@ export function createFiles({
     }
   }
 
-  async function makeNote(path, { quietConflict = false } = {}) {
+  async function makeNote(path, { quietConflict = false, mode = null } = {}) {
+    const opts = mode ? { mode } : undefined
     try {
       const body = await api('POST', '/files/file', { root: 'vault', path, text: '' })
       const made = isRow(body) ? body : readOf(body).row
       refreshRecentIfLoaded()
-      onResolveTo?.(made?.root ?? 'vault', made?.path ?? path, true, made)
-      return 'made'
+      const root = made?.root ?? 'vault'
+      const resolvedPath = made?.path ?? path
+      onResolveTo?.(root, resolvedPath, true, made, opts)
+      return { root, path: resolvedPath }
     } catch (err) {
       if (err.status === 404 && parentOf(path)) {
         try {
@@ -1634,8 +1643,10 @@ export function createFiles({
           const body = await api('POST', '/files/file', { root: 'vault', path, text: '' })
           const made = isRow(body) ? body : readOf(body).row
           refreshRecentIfLoaded()
-          onResolveTo?.(made?.root ?? 'vault', made?.path ?? path, true, made)
-          return 'made'
+          const root = made?.root ?? 'vault'
+          const resolvedPath = made?.path ?? path
+          onResolveTo?.(root, resolvedPath, true, made, opts)
+          return { root, path: resolvedPath }
         } catch (retryErr) {
           if (quietConflict && retryErr.status === 409) return 'taken'
           homeRefusal(retryErr)

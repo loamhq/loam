@@ -14,10 +14,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { iconType } from './app-icons.js'
+import { extractAppShortcuts } from './web-shortcuts.js'
 
 export const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/
 export const APP_ALIAS_ID_RE = /^[a-z](?:[a-z0-9-]{0,57}[a-z0-9])?$/
-export const ICON_SIZES = new Set([192, 512])
+export const ICON_SIZES = new Set([96, 192, 512])
 export const DEFAULT_LIGHT_GROUND = '#E6E1DA'
 export const DEFAULT_DARK_GROUND = '#1A1917'
 
@@ -293,6 +294,15 @@ export function buildPluginManifest(
   const theme = HEX_RE.test(themeColor || '') ? themeColor : bg
   const cleanOrigin = normalizeOrigin(origin)
   const root = `${cleanOrigin ?? ''}/x/${id}/`
+  const basePath = `/x/${id}/manifest.webmanifest`
+  const rawShortcuts = extractAppShortcuts(row)
+  const shortcuts = cleanOrigin
+    ? rawShortcuts.map((item) => ({
+        ...item,
+        ...(typeof item.url === 'string' ? { url: resolveManifestUrl(item.url, basePath, cleanOrigin) } : {}),
+        ...(Array.isArray(item.icons) ? { icons: resolveIconList(item.icons, basePath, cleanOrigin) } : {}),
+      }))
+    : rawShortcuts
   return {
     name,
     short_name: shortAppName(name),
@@ -304,6 +314,7 @@ export function buildPluginManifest(
     background_color: bg,
     theme_color: theme,
     icons: defaultPluginIcons(id, cleanOrigin),
+    ...(shortcuts.length ? { shortcuts } : {}),
   }
 }
 
@@ -407,6 +418,17 @@ export function mergePluginManifest(
       if (Array.isArray(next.icons)) next.icons = resolveIconList(next.icons, basePath, cleanOrigin, cleanMain)
       return next
     })
+  } else {
+    const contributedShortcuts = extractAppShortcuts(row)
+    if (contributedShortcuts.length) {
+      merged.shortcuts = cleanOrigin
+        ? contributedShortcuts.map((item) => ({
+            ...item,
+            ...(typeof item.url === 'string' ? { url: resolveManifestUrl(item.url, basePath, cleanOrigin, cleanMain) } : {}),
+            ...(Array.isArray(item.icons) ? { icons: resolveIconList(item.icons, basePath, cleanOrigin, cleanMain) } : {}),
+          }))
+        : contributedShortcuts
+    }
   }
 
   if (Array.isArray(merged.file_handlers)) {
@@ -699,7 +721,8 @@ export function createAppManifestIcons({
         return remember(key, buf)
       } catch { /* Fall back to bundled Loam PNG icons below. */ }
     }
-    const fallbackName = maskable ? `icon-maskable-${size}.png` : `icon-${size}.png`
+    const bundledSize = size === 512 ? 512 : 192
+    const fallbackName = maskable ? `icon-maskable-${bundledSize}.png` : `icon-${bundledSize}.png`
     return await readFile(path.join(publicDir, fallbackName))
   }
 

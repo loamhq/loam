@@ -1,7 +1,7 @@
 ---
 id: dictation
 name: Dictation
-version: 1.3.3
+version: 1.4.0
 author: Loam contributors
 api: 0
 default_on: false
@@ -22,7 +22,7 @@ keys:
     optional: true
     why: Transcribes recordings and tidies the words when there is no Google key
 overrides: []
-contributes: {"settings.entry":[{"key":"gemini-suggestion","label":"Gemini key suggestion","choices":["available","hidden"],"default":"available","labels":{"available":"Offer after dictation","hidden":"Keep hidden"},"advanced":true}]}
+contributes: {"settings.entry":[{"key":"gemini-suggestion","label":"Gemini key suggestion","choices":["available","hidden"],"default":"available","labels":{"available":"Offer after dictation","hidden":"Keep hidden"},"advanced":true}],"web.shortcut":[{"id":"talk","name":"Talk","short_name":"Talk","description":"Open Loam and start dictating","icon":"assets/shortcut-talk.svg"}]}
 touches:
   network:
     - host: api.openai.com
@@ -41,6 +41,8 @@ server:
 ## How to use it
 
 Press the microphone in the composer or Files and speak. Press ✓ to keep the words. With no key, As you speak uses your browser’s recognition. Browser support varies. Record first and Style use a server key.
+
+When Loam is installed to your home screen or desktop, long-press Loam’s icon and choose **Talk** to open straight into dictation. Choose where **Talk** opens in **Settings › Shortcuts** (a new thread with your default agent, a chosen agent, an existing thread, today’s daily note, or a new note).
 
 In Settings › Plugins › Dictation, choose Record first to pick a Style (**As I said it**, **Clean**, or **Rewrite**) and create or open your Names and terms note in Files. Add one name or term per line. Each recording reads the note fresh and sends the terms with the take. Earlier saved Polish preferences migrate automatically (Off → As I said it, Light → Clean, Full → Rewrite). As you speak uses browser recognition without Style or the terms note.
 

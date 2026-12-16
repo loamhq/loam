@@ -253,3 +253,10 @@
 }
 .dictation-terms > .pillbtn { align-self: flex-start; }
 .plugin-preferences:has(.dictation-browser-mode) ~ .plugin-keys { display: none; }
+
+.dictation-talk-card { display: flex; flex-direction: column; gap: var(--space-md); }
+.dictation-talk-fields { display: flex; flex-direction: column; gap: var(--space-md); }
+.dictation-talk-field { display: flex; flex-direction: column; gap: var(--space-xs); min-width: 0; }
+.dictation-talk-label { font-size: 13px; font-weight: 500; color: var(--paper-ink-2); }
+.dictation-talk-select { width: 100%; min-width: 0; }
+.dictation-talk-note { margin: 0; }

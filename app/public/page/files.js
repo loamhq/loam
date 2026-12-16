@@ -38,7 +38,7 @@ const fileOptions = {
   deleteResource: resource => host.deleteWorkspaceFile(resource),
   hasFileDraft: resource => host.hasFileDraft(resource),
   agentLabel: id => host.state.agents.byId.get(id)?.name,
-  onResolveTo: (root, path, isFile, row) => goFiles(root, path, { isFile, row }),
+  onResolveTo: (root, path, isFile, row, options = {}) => goFiles(root, path, { isFile, row, ...options }),
   // Through `put()`, the one place that can say how far an upload has got.
   sendForm: (href, form, onProgress) => host.put(href, form, onProgress),
   panelPref: { get: () => host.store.filePanel, set: (value) => { host.store.filePanel = value } },
@@ -666,6 +666,65 @@ function filesHome(browser = files) {
   }
 }
 
+async function waitForFileEditor(root, path, { caret = 'end', focus = true, timeoutMs = 2500 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  const sameFile = () => {
+    const f = files.st.file
+    return f && f.root === root && f.path === path ? f : null
+  }
+  const hasPluginViewer = (file) => Boolean(
+    files.pluginPending?.('files.viewer')
+    || host.registry?.entries?.('files.viewer', { slot: 'viewer', file, files })?.some((e) => !e.component),
+  )
+  while (Date.now() < deadline) {
+    const f = sameFile()
+    if (!f) return null
+    if (f.error) return null
+    if (f.owner?.field) {
+      if (f.owner.field.isConnected) {
+        const field = f.owner.field
+        const pos = caret === 'end' ? String(field.value ?? '').length : 0
+        if (focus) field.focus?.()
+        field.setSelectionRange?.(pos, pos)
+        return field
+      }
+    } else if (!hasPluginViewer(f) && !f.loading && f.textLoaded && fileField.isConnected) {
+      const pos = caret === 'end' ? String(fileField.value ?? '').length : 0
+      if (focus) fileField.focus?.()
+      fileField.setSelectionRange?.(pos, pos)
+      return fileField
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  const f = sameFile()
+  const field = f?.owner?.field ?? (fileField.isConnected ? fileField : null)
+  if (field) {
+    const pos = caret === 'end' ? String(field.value ?? '').length : 0
+    if (focus) field.focus?.()
+    field.setSelectionRange?.(pos, pos)
+  }
+  return field
+}
+
+async function openQuickNote(kind, { edit = true, caret = 'end', focus = true, requireEnabled = false } = {}) {
+  await host.quickActions?.refresh()
+  const cur = host.quickActions?.st
+  const isDaily = kind === 'daily-note'
+  if (requireEnabled) {
+    const allowed = Boolean(cur?.on && (cur.actions === 'both' || cur.actions === (isDaily ? 'daily-note' : 'new-note')))
+    if (!allowed) return null
+  }
+  if (host.state.sheet) host.closeSheet()
+  const folder = isDaily ? (cur?.dailyFolder || 'Daily') : (cur?.inboxFolder || 'Inbox')
+  const opened = isDaily
+    ? await files.openDaily(folder, new Date(), { mode: edit ? 'edit' : null })
+    : await files.newInbox(folder, new Date(), { mode: edit ? 'edit' : null })
+  if (!opened) return null
+  host.revealSurface ? host.revealSurface() : host.draw?.()
+  if (edit || focus) await waitForFileEditor(opened.root, opened.path, { caret, focus })
+  return { target: 'file', root: opened.root, path: opened.path }
+}
+
 return Object.defineProperties({}, {
     directoryView: { enumerable: true, get: () => directoryView },
     sheetFiles: { enumerable: true, get: () => sheetFiles },
@@ -681,6 +740,7 @@ return Object.defineProperties({}, {
     fileNameField: { enumerable: true, get: () => fileNameField },
     fileFieldFor: { enumerable: true, get: () => fileFieldFor },
     goFiles: { enumerable: true, get: () => goFiles },
+    openQuickNote: { enumerable: true, get: () => openQuickNote },
     proceedThen: { enumerable: true, get: () => proceedThen },
     openFileRef: { enumerable: true, get: () => openFileRef },
     refNotice: { enumerable: true, get: () => refNotice },

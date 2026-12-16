@@ -169,8 +169,8 @@ test('mergeManifest deduplicates accept tokens across multiple plugins and inclu
 // 2. HTTP integration tests: /manifest.webmanifest, /api/share-targets, /_share
 // ---------------------------------------------------------------------------
 
-test('GET /manifest.webmanifest is byte-identical to static file when no plugin contributes', async (t) => {
-  const staticManifest = await readFile(path.join(PUBLIC, 'manifest.webmanifest'), 'utf8')
+test('GET /manifest.webmanifest omits share_target and preserves static manifest fields when no plugin contributes', async (t) => {
+  const staticManifest = JSON.parse(await readFile(path.join(PUBLIC, 'manifest.webmanifest'), 'utf8'))
   const broker = await fakeBroker({
     'GET /v1/plugins': (req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -184,7 +184,12 @@ test('GET /manifest.webmanifest is byte-identical to static file when no plugin 
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('content-type'), 'application/manifest+json; charset=utf-8')
   assert.equal(res.headers.get('cache-control'), 'no-cache')
-  assert.equal(await res.text(), staticManifest)
+  const manifest = await res.json()
+  assert.equal(manifest.share_target, undefined)
+  const { shortcuts, ...rest } = manifest
+  assert.deepEqual(rest, staticManifest)
+  assert.equal(shortcuts.length, 1)
+  assert.equal(shortcuts[0].url, '/?shortcut=loam.new-thread')
 })
 
 test('GET /manifest.webmanifest merges enabled plugin share targets dynamically', async (t) => {

@@ -92,6 +92,7 @@ PLACES = ("agent.tool", "agent.prompt", "schedule.kind", "settings.entry",
 # What an installed app's launcher shows at most: Android shows four.
 SHORTCUTS_MAX = 4
 SHORTCUT_ID = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+SHORTCUT_ICON_SUFFIXES = (".svg", ".png", ".webp", ".jpg", ".jpeg", ".gif")
 # The checks the host runs itself for a `settings.secret` (`check: builtin:<n>`),
 # so a plugin needs no code of its own to have its key checked:
 # lib/loam_keys.py.
@@ -188,11 +189,21 @@ def _when_matches(plugin: dict, entry: dict, values: dict | None = None) -> bool
     when = entry.get("when")
     if not when:
         return True
-    entries = {s["key"]: s for s in plugin["contributes"].get("settings.entry") or []}
+    entries = {s["key"]: s for s in (plugin.get("contributes") or {}).get("settings.entry") or []}
     vals = setting_values(plugin["id"]) if values is None else values
     wkey = when["setting"]
     current = vals.get(wkey, entries.get(wkey, {}).get("default"))
     return current in when["in"]
+
+
+def active_shortcuts(plugin: dict, values: dict | None = None) -> list[dict]:
+    """The plugin's ``web.shortcut`` entries whose optional ``when`` clause
+    currently holds, in declared order."""
+    raw = (plugin.get("contributes") or {}).get("web.shortcut") or []
+    if not raw:
+        return []
+    vals = setting_values(plugin["id"]) if values is None else values
+    return [entry for entry in raw if _when_matches(plugin, entry, vals)]
 
 
 def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id: str = "") -> dict:
@@ -585,6 +596,22 @@ def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id
                     if not plugin_id or not _shortcut_page(url, prefix):
                         raise ContributionError(f"{where}: `url` is a plain page path under {prefix}")
                     item["url"] = url
+                if "icon" in e and e["icon"] is not None:
+                    icon_rel = e["icon"]
+                    if (not isinstance(icon_rel, str) or not _plugin_rel(icon_rel)
+                            or not icon_rel.lower().endswith(SHORTCUT_ICON_SUFFIXES)):
+                        raise ContributionError(
+                            f"{where}: `icon` is an image path inside the plugin "
+                            f"({', '.join(SHORTCUT_ICON_SUFFIXES)})")
+                    if folder is not None:
+                        base = folder.resolve()
+                        try:
+                            target = (folder / icon_rel).resolve(strict=True)
+                        except (OSError, RuntimeError):
+                            raise ContributionError(f"{where}: {icon_rel} is not in the plugin")
+                        if not target.is_relative_to(base) or not target.is_file():
+                            raise ContributionError(f"{where}: {icon_rel} is not in the plugin")
+                    item["icon"] = icon_rel
                 for key, most, needed in (("name", 60, True), ("short_name", 30, False),
                                           ("description", 160, False)):
                     said = e.get(key)
@@ -595,6 +622,9 @@ def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id
                         raise ContributionError(
                             f"{where}: `{key}` is one line of text of at most {most} characters")
                     item[key] = said.strip()
+                when = _parse_when(e, where)
+                if when is not None:
+                    item["when"] = when
                 items.append(item)
             elif place == "box.listener":
                 proc = e.get("process")

@@ -312,6 +312,44 @@ test('shortAppName, resolveThemeGround, parseLoamLaunchURL, and core manifest.we
 
   const m = buildPluginManifest({ id: 'demo', name: 'Demo' })
   assert.notEqual(m.id, '/')
+  assert.equal(m.shortcuts, undefined)
+
+  // Installable app plugin with contributes['web.shortcut'] carries its own
+  // shortcuts inside /x/<id>/ on its own manifest.
+  const mWithShortcuts = buildPluginManifest({
+    id: 'demo',
+    name: 'Demo',
+    kind: ['app'],
+    effective: true,
+    on: true,
+    broken: null,
+    contributes: {
+      'web.shortcut': [
+        { id: 'open-today', name: 'Open today', short_name: 'Today', description: 'Jump straight to today' },
+        { id: 'search', name: 'Search', url: '/x/demo/search/' },
+      ],
+    },
+  })
+  assert.deepEqual(mWithShortcuts.shortcuts, [
+    {
+      name: 'Open today',
+      short_name: 'Today',
+      description: 'Jump straight to today',
+      url: '/x/demo/?shortcut=demo.open-today',
+      icons: [
+        { src: '/shortcut-icons/plugin/demo/open-today-96.png', sizes: '96x96', type: 'image/png', purpose: 'any' },
+        { src: '/shortcut-icons/plugin/demo/open-today-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      ],
+    },
+    {
+      name: 'Search',
+      url: '/x/demo/search/',
+      icons: [
+        { src: '/shortcut-icons/plugin/demo/search-96.png', sizes: '96x96', type: 'image/png', purpose: 'any' },
+        { src: '/shortcut-icons/plugin/demo/search-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      ],
+    },
+  ])
 
   // parseLoamLaunchURL parses Loam targets and rejects foreign origins.
   assert.equal(parseLoamLaunchURL('https://loam.example.test/threads/t-1?message=m2', 'https://loam.example.test')?.href, '/threads/t-1?message=m2')

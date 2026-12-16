@@ -555,6 +555,16 @@ ENTRIES: list[Entry] = [
           read="GET /v1/settings/composer",
           pick=lambda a, m: a["send_key"]),
 
+    # -- Settings: Shortcuts -----------------------------------------------
+    Entry("shortcuts.enabled", "setting",
+          "Which shortcuts appear on Loam's installed app icon and their order",
+          "PATCH /api/settings/shortcuts",
+          route="PATCH /v1/settings/shortcuts",
+          values="null (automatic defaults) or an ordered list of up to 10 <source>.<id> keys",
+          body=lambda v, m: {"enabled": v},
+          read="GET /v1/settings/shortcuts",
+          pick=lambda a, m: a.get("enabled")),
+
     # -- Settings: Notifications -------------------------------------------
     Entry("notifications.level", "setting",
           "Account-wide push notification level",
@@ -863,6 +873,7 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/integrations\\/github\\/(manifest|register|install|callback|refresh)$/":
         ["integration.github"],
     "rest === '/settings/composer'": ["composer.send_key"],
+    "rest === '/settings/shortcuts'": ["shortcuts.enabled"],
     "rest === '/settings/git'": ["git.identity"],
     "rest === '/settings/appearance'": [
         "appearance.phone.mode", "appearance.phone.transition",

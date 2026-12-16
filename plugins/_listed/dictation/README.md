@@ -26,6 +26,10 @@ message or saving the file is still yours to do.
 
 - **Talk anywhere you type**: the composer, the bigger editor, and notes in
   Files.
+- **Long-press Loam’s icon to Talk**: jump straight into recording from your
+  home screen or desktop, and pick where **Talk** opens in **Settings ›
+  Shortcuts** (a new thread with your default agent, a chosen agent, an
+  existing thread, today’s daily note, or a new note).
 - **Pick your style.** *As I said it* keeps your words in your order with
   punctuation and listed spellings, dropping only *um*, *uh* and *er*. *Clean*
   (the default) drops fillers, repeats and false starts and applies inline
@@ -85,6 +89,12 @@ professional or business development. Serving users in the EEA, Switzerland or
 the UK requires paid services. [Google terms](https://aistudio.google.com/docs/terms) · [Available regions](https://aistudio.google.com/docs/available-regions) · [Project limits](https://aistudio.google.com/rate-limit)
 
 ---
+
+Version 1.4.0 adds the **Talk** app shortcut (`contributes["web.shortcut"]`)
+with a custom icon so you can long-press Loam’s installed icon and jump
+straight into dictation, plus a **Talk shortcut** target picker in **Settings ›
+Shortcuts** (synced across devices via Loam’s plugin state). No new
+permissions, keys, or network hosts are added.
 
 Version 1.3.3 replaces the per-take fallback line with one dismissible slow-key
 message above the draft once cleanup has been slow or refused repeatedly (on

@@ -62,6 +62,7 @@ import { createStore, fileShortcuts, toggleFileShortcut } from './store.js'
 
 import { createSchedules, schedulePanel } from './schedules.js'
 import { createNotifications } from './notifications.js'
+import { createShortcuts } from './shortcuts.js'
 import { createPendingCards, renderCard } from './reply-cards.js'
 import { createWhatsNew, createWhatsNewActions } from './whats-new.js'
 import { createTheme } from './theme.js'
@@ -87,7 +88,7 @@ import { closeImageView } from './image-view.js'
 import { closeVisualView } from './reply-visuals.js'
 
 import { h, morph, kept, blob, icon, wave, loamMark, on as onNode } from './ui.js'
-import { configureErrorHandoff, createErrorTracker, askAgentButton, errorBanner, errorActions, errorThreadTitle, beginErrorRenderPass, endErrorRenderPass, recordFailedRequest, recordServerReachable } from './error-handoff.js'
+import { configureErrorHandoff, createErrorTracker, askAgentButton, errorBanner, errorActions, errorThreadTitle, beginErrorRenderPass, endErrorRenderPass, recordFailedRequest, recordServerReachable, pickDefaultAgent } from './error-handoff.js'
 import { createLaunchTrace } from './launch-trace.js'
 
 const isFixtureLaunch = (() => {
@@ -279,6 +280,7 @@ async function api(method, path, body, { signal, quiet = false } = {}) {
   if (!['GET', 'HEAD'].includes(method)) {
     pluginLoader?.refresh()
     if (path.startsWith('/plugins/quick-actions')) quickActions.refresh()
+    if (path.startsWith('/plugins') && shortcuts?.st?.loaded) shortcuts.load({ quiet: true })
     if (/^\/plugins\/[^/]+\/secrets\//.test(path)) registry.emit('plugin.secrets.changed', { id: path.split('/')[2] })
     if (/^\/plugins\/[^/]+\/settings$/.test(path)) registry.emit('plugin.settings.changed', { id: decodeURIComponent(path.split('/')[2]), values: parsed?.values ?? {} })
     // A shared key changed (API keys): every plugin that uses it hears so.
@@ -291,17 +293,18 @@ async function api(method, path, body, { signal, quiet = false } = {}) {
 // Lazy getters preserve initialization order without duplicating a state owner.
 const modules = Object.create(null)
 const moved = Object.fromEntries(Object.entries({
-  files: "directoryView sheetFiles filesControllers restoreFilePlace herePath files filesUploadChooser chooseUpload fileField fileNameField fileFieldFor goFiles proceedThen openFileRef refNotice vaultUrls picker pickFromFiles applyTool embeds embedFor loadEmbed fileDictation filesScreen filesHome",
+  files: "directoryView sheetFiles filesControllers restoreFilePlace herePath files filesUploadChooser chooseUpload fileField fileNameField fileFieldFor goFiles openQuickNote proceedThen openFileRef refNotice vaultUrls picker pickFromFiles applyTool embeds embedFor loadEmbed fileDictation filesScreen filesHome",
   accounts: "loadGithub githubStep keepGithub setupGithub connectOrg installGithub refreshGithub disconnectGithub githubReturn providerSignIn connectKeys orgField orgAppField",
   composer: "DRAFT_MAX_PX MAC draft editorDraft openEditor closeEditor sendFromEditor fileChooser imageChooser growDraft submitDraft attachStrip chipSub loginNotice activeThread composer expandGlyph editorNodes menuPage menuRootOf menuOpen openPage openMenu togglePlus closeMenus composerMenu menuRow menuSheet menuGroups menuPopover",
   transcript: "lineKeys lineCount keyOf MINE_MAX_PX MINE_SLACK_PX fitMine COPIED_MS copied copyWithCue copyButton stepItems stepChildren itemNode foldCard stepNode askLine openBlocks longToolDetails toggleOpen toolNode toolDetail fitToolOutputs answeredLine openTurns toggleTurn turnModelName turnFacts turnLine",
-  settings: "backInSettings settingsBody settingsSheet settingsItems settingsDialog settingsPlugins settingsAppearance settingsNotifications settingsChats goSettings settingsBack settingsHead tile settingsRoot settingsFiles settingsAgents settingsProviders settingsApiKey settingsAccount settingsConnections settingsWhatsNew settingsAbout apiKeys settingsProvider usageCard providersWarn integrationsWarn listWords settingsIntegrations githubOutcome connectCard githubCard GH_PILLS githubPills githubConfirm githubLinks openReviewerSettings",
+  settings: "backInSettings settingsBody settingsSheet settingsItems settingsDialog settingsPlugins settingsAppearance settingsNotifications settingsShortcuts settingsChats goSettings settingsBack settingsHead tile settingsRoot settingsFiles settingsAgents settingsProviders settingsApiKey settingsAccount settingsConnections settingsWhatsNew settingsAbout apiKeys settingsProvider usageCard providersWarn integrationsWarn listWords settingsIntegrations githubOutcome connectCard githubCard GH_PILLS githubPills githubConfirm githubLinks openReviewerSettings",
   layout: "nav profileScreen profileBody desk rail filesList listColumn setCollapsed mainPane profilePane filesPane",
   sheets: "openSheet closeSheet sheetTop SHEET_SETTLE_MS pickerNodes filesSheetNodes sheetNodes",
   market: "backMarketOverlay marketCards marketState openMarket openMarketInstall openLinkInstall marketNodes marketInstallNodes marketSync marketDoor marketFindMore marketLinkDoor loadMarket"
 }).flatMap(([group, names]) => names.split(' ').map(name => [name, group])))
 const sendKeys = composerKeys({ api, changed: () => schedule(), initial: globalThis.__loamAppearance?.sendKey ?? null })
 const notifications = createNotifications({ api, changed: () => schedule() })
+const shortcuts = createShortcuts({ api, changed: () => schedule() })
 const pendingCards = createPendingCards({
   api,
   changed: () => schedule(),
@@ -355,6 +358,10 @@ const setMarkdown = (el, md, caret = null) => {
 const shell = Object.defineProperties({}, {
   sendKeys: { get: () => sendKeys },
   notifications: { get: () => notifications },
+  shortcuts: { get: () => shortcuts },
+  openNewThread: { get: () => openNewThread },
+  draw: { get: () => render },
+  revealSurface: { get: () => revealSurface },
   pendingCards: { get: () => pendingCards },
   whatsNew: { get: () => whatsNew },
   workspaceHistory: { get: () => workspaceHistory },
@@ -1520,6 +1527,7 @@ const panels = createPanels({ initialSide: globalThis.location?.href ? null : sa
     return { fromOverlay: true, returnToList }
   },
   revealMain: item => {
+    if (onboarding.checking) onboarding.checking = false
     if (item.push === false) return
     if (item.fromOverlay) recordMain(item)
     else workspaceHistory.front('main')
@@ -1552,8 +1560,15 @@ function restoreSurface(surface) {
 
 // A cold file URL can also name a folder. Classify it before constructing
 // its ancestors. A reload already has the exact three trails in its entry.
-async function prepareLanding() {
+async function prepareLanding({ shortcut = null } = {}) {
   if (!globalThis.location?.href) return
+  if (shortcut) {
+    const tab = shortcut.plugin === 'quick-actions' ? 'files' : 'chats'
+    state.navigator = tab
+    workspaceHistory.start(tab, placeHref(tab))
+    panels.st.side = null
+    return
+  }
   if (workspaceHistory.restored) {
     state.navigator = workspaceHistory.state.tab
     panels.st.side = sideItem()
@@ -1689,7 +1704,7 @@ function currentErrorPage(spec = {}) {
   if (spec.page) return spec.page
   if (state.sheet?.kind === 'settings') {
     const label = SETTINGS_SECTIONS.find(s => s.id === state.sheet.page)?.label
-      ?? ({ providers: 'Connections', provider: 'Connections', 'api-keys': 'Connections › API keys', 'api-key': 'Connections › API keys', integrations: 'Connections', integration: 'Connections', update: 'About Loam', about: 'About Loam', 'whats-new': 'What’s new', plugins: 'Plugins', account: 'Account', agents: 'Agents', appearance: 'Appearance', notifications: 'Notifications', chats: 'Chats', files: 'Files' }[state.sheet.page])
+      ?? ({ providers: 'Connections', provider: 'Connections', 'api-keys': 'Connections › API keys', 'api-key': 'Connections › API keys', integrations: 'Connections', integration: 'Connections', update: 'About Loam', about: 'About Loam', 'whats-new': 'What’s new', plugins: 'Plugins', account: 'Account', agents: 'Agents', appearance: 'Appearance', notifications: 'Notifications', shortcuts: 'Shortcuts', chats: 'Chats', files: 'Files' }[state.sheet.page])
     return label ? `Settings › ${label}` : 'Settings'
   }
   if (state.sheet?.kind === 'market') return 'Market'
@@ -1971,6 +1986,77 @@ const pageHeartbeat = setInterval(() => {
 // Activity also refreshes on the heartbeat because its interface is JSON.
 const loginHeartbeat = setInterval(() => page.providerSignIn.poll(), 1000)
 
+const SHORTCUT_PARAM_RE = /^([a-z][a-z0-9-]*)\.([a-z][a-z0-9-]{0,30})$/
+function parseShortcutParam(url) {
+  if (!url || url.pathname !== '/') return null
+  const raw = url.searchParams.get('shortcut')
+  if (typeof raw !== 'string') return null
+  const m = SHORTCUT_PARAM_RE.exec(raw.trim())
+  return m ? { shortcut: `${m[1]}.${m[2]}`, plugin: m[1], id: m[2] } : null
+}
+function stripShortcutParam() {
+  if (!globalThis.location?.href || !globalThis.history?.replaceState) return
+  let url
+  try { url = new URL(globalThis.location.href) } catch { return }
+  if (!url.searchParams.has('shortcut')) return
+  url.searchParams.delete('shortcut')
+  globalThis.history.replaceState(globalThis.history.state, '', url.pathname + url.search + url.hash)
+}
+function revealSurface() {
+  onboarding.checking = false
+  render()
+}
+let attentionLoading = null
+async function openNewThread({ agent = null, defaultAgent = false } = {}) {
+  if (state.sheet) page.closeSheet()
+  appModalHistory.leave()
+  let persona = typeof agent === 'string' && agent.trim() ? agent.trim() : null
+  if (defaultAgent && !persona) {
+    const wait = []
+    if (!state.agentsReady && !threads.st.fixture) wait.push(loadAgents().catch(() => {}))
+    if (attentionLoading) wait.push(attentionLoading.catch(() => {}))
+    if (wait.length) await Promise.all(wait)
+    const active = state.agents.list.length ? state.agents.list : (threads.catalog?.() ?? [])
+    persona = pickDefaultAgent(active.filter(a => a && !a.archived), state.attentionPersona)?.id ?? null
+  }
+  state.navigator = 'chats'
+  files.closeFile()
+  apps.st.selected = null
+  threads.create(persona)
+  revealSurface()
+  return { target: 'draft', persona }
+}
+async function runShortcut(parsed, { cold = false } = {}) {
+  if (!parsed) return false
+  if (parsed.shortcut === 'loam.new-thread') {
+    if (cold) stripShortcutParam()
+    await openNewThread({ agent: null, defaultAgent: false })
+    return true
+  }
+  if (parsed.shortcut === 'quick-actions.new-note') {
+    if (cold) stripShortcutParam()
+    const opened = await page.openQuickNote('new-note', { edit: true, caret: 'end', focus: true, requireEnabled: true })
+    if (opened) revealSurface()
+    return Boolean(opened)
+  }
+  if (parsed.shortcut === 'quick-actions.daily-note') {
+    if (cold) stripShortcutParam()
+    const opened = await page.openQuickNote('daily-note', { edit: true, caret: 'end', focus: true, requireEnabled: true })
+    if (opened) revealSurface()
+    return Boolean(opened)
+  }
+  if (cold) await pluginsReady
+  const detail = { shortcut: parsed.shortcut, plugin: parsed.plugin, id: parsed.id, cold, handled: false, promise: null }
+  registry.emit('app.shortcut', detail)
+  if (detail.promise) {
+    try { await detail.promise } catch { /* Plugin error stays isolated. */ }
+  }
+  if (cold) stripShortcutParam()
+  const handled = Boolean(detail.handled || state.mainItem || state.sheet)
+  if (handled) revealSurface()
+  return handled
+}
+
 async function loadOwner() {
   const value = await api('GET', '/owner', undefined, { quiet: true })
   setOwner(value)
@@ -1980,14 +2066,34 @@ async function loadOwner() {
 try { await loadOwner() } catch { /* Unknown owner stays unknown; focus retries the runtime. */ }
 window.addEventListener('focus', () => loadOwner().then(schedule).catch(() => {}))
 loadHealth()
-loadAttentionPersona()
+attentionLoading = loadAttentionPersona()
 loadAgentAvailability()
 running.start()
-await prepareLanding()
+const rawLandingURL = new URL(globalThis.location?.href ?? 'http://placeholder')
+const initialShortcut = rawLandingURL.searchParams.get('threads') === 'fixture' ? null : parseShortcutParam(rawLandingURL)
+await prepareLanding({ shortcut: initialShortcut })
 const landingURL = new URL(globalThis.location?.href ?? 'http://placeholder')
 const landingItem = itemFromURL(landingURL)
+let coldShortcutHandled = false
 if (landingURL.searchParams.get('threads') === 'fixture') threads.preview()
-else {
+else if (initialShortcut) {
+  const listing = threads.load()
+  loadProviders()
+  loadAgents()
+  coldShortcutHandled = await runShortcut(initialShortcut, { cold: true })
+  onboarding.checking = false
+  if (!coldShortcutHandled) {
+    state.navigator = 'chats'
+    workspaceHistory.start('chats', placeHref('chats'))
+    await listing
+    if (globalThis.location?.href) {
+      showList({ focus: false })
+      if (workspaceHistory.current('main')) restoreSurface('main')
+    }
+  } else {
+    listing.catch(() => {})
+  }
+} else {
   const listing = threads.load()
   const providersLoading = loadProviders()
   // Use the runtime's starter marker, never a browser-local setup flag. Wait on
@@ -2034,8 +2140,8 @@ if (landedOn && !globalThis.location?.href) {
 } else render()
 // Initial main routing may finish after the saved side was mounted during
 // startup. With no interaction yet, the restored side owns attention.
-if (panels.st.side) panels.focus('side')
-appModalHistory.restore()
+if (panels.st.side && !coldShortcutHandled) panels.focus('side')
+if (!coldShortcutHandled) appModalHistory.restore()
 
 function appThemeState(frame) {
   const el = document.documentElement
@@ -2138,7 +2244,10 @@ appHostBridge = createAppHostBridge({
 const pendingAppDraft = !onboarding.needed && landingURL.pathname === '/' ? consumePendingAppDraft() : null
 if (pendingAppDraft) openAppHostDraft(pendingAppDraft)
 
-// Handle links captured into an existing installed Loam window (`launch_handler: focus-existing`).
+// Handle links and shortcuts captured into an existing installed Loam window
+// (`launch_handler: focus-existing`). Ignore the single initial delivery that
+// echoes a cold shortcut URL already handled during startup above.
+let consumedColdShortcutURL = initialShortcut ? rawLandingURL.href : null
 if (globalThis.launchQueue?.setConsumer) {
   globalThis.launchQueue.setConsumer((params) => {
     const raw = params?.targetURL
@@ -2146,12 +2255,28 @@ if (globalThis.launchQueue?.setConsumer) {
     let parsed
     try { parsed = new URL(raw, window.location.origin) } catch { return }
     if (parsed.origin !== window.location.origin) return
+    if (consumedColdShortcutURL && parsed.href === consumedColdShortcutURL) {
+      consumedColdShortcutURL = null
+      return
+    }
+    const shortcut = parseShortcutParam(parsed)
+    if (shortcut) {
+      runShortcut(shortcut, { cold: false })
+      return
+    }
     const rel = `${parsed.pathname}${parsed.search}${parsed.hash}`
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
     if (rel === '/' || rel === current) return
+    if (pluginAppRoot(parsed.pathname)) {
+      openAppHostTarget({ kind: 'app', url: rel }, { where: 'main' })
+      return
+    }
     const target = parseLoamLaunchURL(raw, window.location.origin)
     if (target) openAppHostTarget(target, { where: 'main' })
   })
+  if (consumedColdShortcutURL) {
+    setTimeout(() => { consumedColdShortcutURL = null }, 500)
+  }
 }
 
 function activeVisibleThreads() {

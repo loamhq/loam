@@ -42,6 +42,23 @@ contributes:
       when:
         setting: actions
         in: [both, daily-note]
+  web.shortcut:
+    - id: new-note
+      name: New note
+      short_name: New note
+      description: Create a new note in your inbox folder
+      icon: assets/shortcut-new-note.svg
+      when:
+        setting: actions
+        in: [both, new-note]
+    - id: daily-note
+      name: Add to daily
+      short_name: Daily note
+      description: Open today’s daily note
+      icon: assets/shortcut-daily-note.svg
+      when:
+        setting: actions
+        in: [both, daily-note]
 ---
 
 Add one-tap note buttons at the top of **Files**: **New note** for quick
