@@ -9,7 +9,7 @@ switch on); turning it off takes every entry away. The places:
 | `agent.tool` | `{name, run, lanes?, agents?}`: a stdio MCP server, `run` by `/bin/sh -c` in the plugin's folder | the lanes' MCP servers |
 | `agent.prompt` | `{text \| file, lanes?, agents?, when?}`: what the plugin lets an agent do, in words | the lanes' instructions |
 | `schedule.kind` | `{name, schedule, run}`: a run on Loam's schedule grammar (`daily at 05:00 PT`) | a timer, `loam-plugin-<id>-<name>` |
-| `settings.entry` | `{key, label, choices?, default?, labels?, note?, advanced?, setup?, control?}`: a value an agent may read and set | the settings registry, `plugin.<id>.<key>` |
+| `settings.entry` | `{key, label, choices?, default?, labels?, source?, note?, advanced?, setup?, control?}`: a value an agent may read and set | the settings registry, `plugin.<id>.<key>` |
 | `engineer.env` | `{name, value \| setting \| secret, projects?}` | an engineer job's environment |
 | `engineer.job` | `{run, projects?, timeout?}`: a command run at each job's launch, in the plugin's folder; each `NAME=value` line it prints is the job's environment | an engineer job's environment, and files in its folder |
 | `drift.check` | `{run, timeout?}`: exit 0 is "nothing wrong", else each line of its output is a finding | `check-drift` |
@@ -110,6 +110,8 @@ KEY = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 STANDING_ID = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
 STANDING_PINNED = ("none", "initial", "always")
 STANDING_LOCKS = ("rename", "archive", "unpin", "delete", "icon")
+SETTING_SOURCES = ("agents",)
+PROMPT_SETTING_RE = re.compile(r"\{setting\.([a-z][a-z0-9_-]{0,47})(\.label)?\}")
 PROMPT_MAX = 2000
 DRIFT_TIMEOUT_S = 60
 JOB_HOOK_TIMEOUT_S = 30
@@ -192,7 +194,8 @@ def _when_matches(plugin: dict, entry: dict, values: dict | None = None) -> bool
     entries = {s["key"]: s for s in (plugin.get("contributes") or {}).get("settings.entry") or []}
     vals = setting_values(plugin["id"]) if values is None else values
     wkey = when["setting"]
-    current = vals.get(wkey, entries.get(wkey, {}).get("default"))
+    target = entries.get(wkey)
+    current = resolved_value(resolve_entry(target), vals) if target is not None else vals.get(wkey)
     return current in when["in"]
 
 
@@ -415,6 +418,16 @@ def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id
                         raise ContributionError(
                             f"{where}: `control: switch` requires `choices: [on, off]`")
                     item["control"] = control
+                source = e.get("source")
+                if source is not None:
+                    if source not in SETTING_SOURCES:
+                        raise ContributionError(
+                            f"{where}: `source` is one of {', '.join(SETTING_SOURCES)}")
+                    if any(e.get(k) is not None for k in ("choices", "labels", "default", "control")):
+                        raise ContributionError(
+                            f"{where}: `source: {source}` supplies choices, labels and default; "
+                            f"omit `choices`, `labels`, `default` and `control`")
+                    item["source"] = source
                 items.append(item)
             elif place == "engineer.env":
                 name = e.get("name")
@@ -883,15 +896,125 @@ def _tool_env(plugin: dict, lane: str, agent: str | None) -> dict[str, str]:
     return env
 
 
+def _live_agents() -> tuple[list[str], dict[str, str], str | None]:
+    """Live (non-archived) agent ids, display-name labels, and the default agent id.
+
+    Default order: the install's starter agent (following renames) while awake,
+    else Loam's attention/default agent (owner choice -> lead agent -> first
+    awake agent), else None when no agent is awake.
+    """
+    import loam_agents  # noqa: PLC0415
+    import loam_attention  # noqa: PLC0415
+    from loam_profile import display_name  # noqa: PLC0415
+    root = loam_agents.ai_labs()
+    people = loam_agents.live(loam_agents.every(root), root)
+    labels = {a: display_name(a, loam_agents.card(a, root)) for a in people}
+    default = None
+    if people:
+        starter = loam_agents.starter_agent(root)
+        if starter in people:
+            default = starter
+        else:
+            chosen = loam_attention.chosen()
+            if chosen and chosen in people:
+                default = chosen
+            else:
+                default = loam_attention.default_persona(people)
+    ordered = sorted(people, key=lambda a: (labels[a].lower(), a))
+    return ordered, labels, default
+
+
+def resolve_entry(entry: dict) -> dict:
+    """Resolve dynamic ``settings.entry`` fields (such as ``source: agents``)
+    against the box's live state. Static entries return unchanged."""
+    if entry.get("source") != "agents":
+        return entry
+    choices, labels, default = _live_agents()
+    return {**entry, "choices": choices, "labels": labels, "default": default}
+
+
+def resolved_value(entry: dict, values: dict):
+    """The effective value of a resolved ``settings.entry`` given stored ``values``."""
+    key = entry["key"]
+    if entry.get("source") == "agents":
+        choices = entry.get("choices") or []
+        raw = values.get(key)
+        if isinstance(raw, str) and raw.strip():
+            import loam_agents  # noqa: PLC0415
+            cand = loam_agents.resolve_id(raw.strip())
+            if cand in choices:
+                return cand
+        return entry.get("default")
+    return values.get(key, entry.get("default"))
+
+
+def _prompt_setting_refs(entry: dict) -> set[str]:
+    """Setting keys referenced by a prompt entry's ``when`` clause or
+    ``{setting.<key>}`` / ``{setting.<key>.label}`` placeholders."""
+    refs: set[str] = set()
+    when = entry.get("when")
+    if isinstance(when, dict) and isinstance(when.get("setting"), str):
+        refs.add(when["setting"])
+    text = entry.get("text")
+    if isinstance(text, str):
+        for match in PROMPT_SETTING_RE.finditer(text):
+            refs.add(match.group(1))
+    return refs
+
+
+def _render_prompt_text(text: str, entries: dict[str, dict], vals: dict) -> str | None:
+    """Substitute ``{setting.<key>}`` and ``{setting.<key>.label}`` for this
+    plugin's declared ``settings.entry`` keys. Returns None if a referenced
+    setting resolves to an empty/unset value."""
+    missing = False
+
+    def _sub(match: re.Match) -> str:
+        nonlocal missing
+        key, want_label = match.group(1), bool(match.group(2))
+        entry = entries.get(key)
+        if entry is None:
+            return match.group(0)
+        val = resolved_value(entry, vals)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            missing = True
+            return ""
+        sval = str(val)
+        if want_label:
+            labels = entry.get("labels") or {}
+            return str(labels.get(sval, sval))
+        return sval
+
+    rendered = PROMPT_SETTING_RE.sub(_sub, text)
+    return None if missing else rendered
+
+
 def lane_prompt(lane: str, agent: str | None = None,
                 plugins: list[dict] | None = None) -> str:
     """The words a lane is given about what its plugins let it do; empty when
     none. One paragraph per plugin, headed by its id."""
     parts = []
     for p in active() if plugins is None else plugins:
+        prompt_entries = p["contributes"].get("agent.prompt") or []
+        if not prompt_entries:
+            continue
         vals = setting_values(p["id"])
-        texts = [e["text"] for e in p["contributes"].get("agent.prompt") or []
-                 if _targets(e, lane, agent) and _when_matches(p, e, vals) and e.get("text")]
+        resolved_entries: dict[str, dict] | None = None
+        texts = []
+        for e in prompt_entries:
+            if not (_targets(e, lane, agent) and _when_matches(p, e, vals) and e.get("text")):
+                continue
+            raw_text = e["text"]
+            if PROMPT_SETTING_RE.search(raw_text):
+                if resolved_entries is None:
+                    resolved_entries = {
+                        s["key"]: resolve_entry(s)
+                        for s in (p["contributes"].get("settings.entry") or [])
+                    }
+                rendered = _render_prompt_text(raw_text, resolved_entries, vals)
+                if rendered:
+                    texts.append(rendered)
+            else:
+                texts.append(raw_text)
         if texts:
             parts.append(f"**{p['id']}** (a plugin): " + "\n\n".join(texts))
     if not parts:
@@ -938,14 +1061,14 @@ def setting_values(pid: str) -> dict:
 def entries_of(pid: str) -> list[dict]:
     for p in active():
         if p["id"] == pid:
-            return p["contributes"].get("settings.entry") or []
+            return [resolve_entry(e) for e in p["contributes"].get("settings.entry") or []]
     return []
 
 
 def get_setting(pid: str, key: str):
     for e in entries_of(pid):
         if e["key"] == key:
-            return setting_values(pid).get(key, e.get("default"))
+            return resolved_value(e, setting_values(pid))
     raise ContributionError(f"{pid} has no setting {key!r}, or is off")
 
 
@@ -956,9 +1079,14 @@ def set_setting(pid: str, key: str, value) -> dict:
     if isinstance(value, bool) and (entry.get("control") == "switch"
                                     or set(entry.get("choices") or []) == {"on", "off"}):
         value = "on" if value else "off"
-    if entry.get("choices") and value not in entry["choices"]:
+    if entry.get("source") == "agents":
+        if not entry.get("choices"):
+            raise ContributionError(f"{pid}.{key}: no active agents on this box")
+        if value not in entry["choices"]:
+            raise ContributionError(f"{pid}.{key} is one of {', '.join(entry['choices'])}")
+    elif entry.get("choices") and value not in entry["choices"]:
         raise ContributionError(f"{pid}.{key} is one of {', '.join(entry['choices'])}")
-    if not entry.get("choices") and (not isinstance(value, str) or len(value) > 500):
+    elif not entry.get("choices") and (not isinstance(value, str) or len(value) > 500):
         raise ContributionError(f"{pid}.{key} is text, at most 500 characters")
     values = setting_values(pid)
     values[key] = value
@@ -968,7 +1096,7 @@ def set_setting(pid: str, key: str, value) -> dict:
     tmp.write_text(json.dumps(values, indent=2) + "\n")
     os.replace(tmp, path)
     out = {"key": key, "value": value}
-    # A timer, vault folder, conditional thread file, or conditional agent prompt that follows this setting moves with it.
+    # A timer, vault folder, conditional thread file, or referenced agent prompt that follows this setting moves with it.
     plugin = next((p for p in active() if p["id"] == pid), None)
     if plugin and any(s.get("setting") == key
                       for s in plugin["contributes"].get("schedule.kind") or []):
@@ -989,7 +1117,7 @@ def set_setting(pid: str, key: str, value) -> dict:
             import loam_threads  # noqa: PLC0415
             loam_threads.configure_standing(active())
             out["standing_threads"] = True
-    if plugin and any((ap.get("when") or {}).get("setting") == key
+    if plugin and any(key in _prompt_setting_refs(ap)
                       and "persona" in ap.get("lanes", ())
                       for ap in plugin["contributes"].get("agent.prompt") or []):
         import loam_plugins  # noqa: PLC0415
@@ -999,6 +1127,23 @@ def set_setting(pid: str, key: str, value) -> dict:
             if errors:
                 out["errors"] = errors
     return out
+
+
+def refresh_agent_prompts() -> tuple[list[str], list[str]]:
+    """Re-render personas when any active plugin's persona prompt references an
+    ``agents``-sourced setting (e.g. after renaming or archiving an agent)."""
+    import loam_plugins  # noqa: PLC0415
+    if not (real_layer() and loam_plugins.CONTRIBUTIONS_FOLLOW):
+        return [], []
+    for p in active():
+        agent_keys = {e["key"] for e in (p["contributes"].get("settings.entry") or [])
+                      if e.get("source") == "agents"}
+        if not agent_keys:
+            continue
+        if any(agent_keys & _prompt_setting_refs(ap) and "persona" in ap.get("lanes", ())
+               for ap in p["contributes"].get("agent.prompt") or []):
+            return render_personas()
+    return [], []
 
 
 # -- settings.secret: a key the person pastes, checked on entry (L9) ---------------

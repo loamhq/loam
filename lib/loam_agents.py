@@ -1160,6 +1160,11 @@ def archive(agent: str, payload: dict, by: str | None, *, busy=None,
         timers = (reconcile or _reconcile)(agent)
         event = log({"kind": "archived", "agent": agent, "by": by or lc.OWNER_ID,
                      "yes": yes, "timers": [t.get("unit") for t in timers]})
+    try:
+        import loam_contributions  # noqa: PLC0415
+        loam_contributions.refresh_agent_prompts()
+    except Exception:  # noqa: BLE001
+        pass
     return {"agent": agent, "archived": config[ARCHIVE_KEY], "event": event}
 
 
@@ -1189,6 +1194,11 @@ def restore(agent: str, payload: dict, by: str | None, *,
         event = log({"kind": "restored", "agent": agent, "by": by or lc.OWNER_ID,
                      "yes": yes, "archived_at": was.get("at"),
                      "timers": [t.get("unit") for t in timers]})
+    try:
+        import loam_contributions  # noqa: PLC0415
+        loam_contributions.refresh_agent_prompts()
+    except Exception:  # noqa: BLE001
+        pass
     return {"agent": agent, "event": event}
 
 

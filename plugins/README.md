@@ -8,6 +8,7 @@ third folder of the Shipped layer, after loam-ui's `public/themes` and
 | Plugin | What | Default |
 |---|---|---|
 | `reviewer/` | the reviewer: its timer, its instructions, what agents are told of it | on |
+| `made-for-you/` | Made for You: every agent notes app ideas at reflection; one chosen maker builds an app now and then | on |
 | `quick-actions/` | one-tap New note and Today’s note actions at the top of Files | off |
 | `comments/` | Comments & suggestions: whole-file comments on any file type, plus the calm Markdown editor with anchored comments, suggestions, authorship and history (`docs/sharing-and-comments.md`) | off |
 | `sharing/` | Sharing: password-protected share links (`/s/<token>`) for any vault file, Files › Shared, Shared with me from other Loams, and agent sharing tools (`docs/sharing-and-comments.md`) | off |

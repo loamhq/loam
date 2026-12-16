@@ -28,3 +28,4 @@ provider lists it and reads it when its subject comes up:
 | `loam-bringing-context-from-another-ai` | Bringing what another AI knew about the owner into the vault, if they want to |
 | `loam-agent-name-and-face` | Renaming an agent and changing its picture |
 | `loam-working-with-the-engineer` | Briefing an engineer, and checking what comes back |
+| `made-for-you` | How the Made for You maker chooses, builds, presents, and improves an app for the owner |

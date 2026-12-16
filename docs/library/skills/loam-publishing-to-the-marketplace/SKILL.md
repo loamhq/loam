@@ -15,7 +15,7 @@ list of such links that every Loam shows in Settings › Market; being on it is
 asking, not publishing.
 
 **Built in, or in the Market.** Loam has two kinds of plugin, as Obsidian
-does. *Built-in* ones ship inside Loam (Images, Files quick actions, Sharing,
+does. *Built-in* ones ship inside Loam (Made for You, Images, Files quick actions, Sharing,
 Comments & suggestions, Git backup, the reviewer, Latte and Plain): they come
 with every release, most start off,
 and the owner turns them on in Settings › Plugins. *Market* ones each live
