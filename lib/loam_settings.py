@@ -792,7 +792,8 @@ def plugin_entries() -> list[Entry]:
     out = []
     for p in active:
         pid = p["id"]
-        for e in p["contributes"].get("settings.entry") or []:
+        for raw_e in p["contributes"].get("settings.entry") or []:
+            e = loam_contributions.resolve_entry(raw_e)
             out.append(Entry(
                 f"plugin.{pid}.{e['key']}", "setting", e["label"],
                 f"PATCH /api/plugins/{pid}/settings",

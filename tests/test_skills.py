@@ -112,7 +112,7 @@ def main() -> int:
     starter_rel = [f"Projects/Loam/{name}" for name in sk.STARTER_PAGES]
     check("bin/library seed-vault reports all four starter pages",
           all(rel in out.stdout for rel in starter_rel), True)
-    shape = [p for p in tree(lc.VAULT) if "/skills/loam-" not in p and "skills/loam-" not in p]
+    shape = [p for p in tree(lc.VAULT) if p == "System/Loam/skills/" or not p.startswith("System/Loam/skills/")]
     check("a blank install's vault: About me, four Projects/Loam pages, Loam files, no vault README or Inbox/Daily/Images",
           shape, ["About me.md", "Attachments/", "Boards/", "Conversations/", "Projects/",
                   "Projects/Loam/",

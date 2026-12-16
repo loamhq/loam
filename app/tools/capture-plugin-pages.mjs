@@ -22,7 +22,7 @@ const { chromium } = await import(process.env.LOAM_PLAYWRIGHT || 'playwright')
 const browser = await chromium.launch({ executablePath: process.env.LOAM_CHROME, args: ['--no-sandbox'] })
 const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8')
 const json = (res, body, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
-const BUILTINS = ['comments', 'git-backup', 'images', 'quick-actions', 'reviewer', 'sharing']
+const BUILTINS = ['comments', 'git-backup', 'images', 'made-for-you', 'quick-actions', 'reviewer', 'sharing']
 const rows = JSON.parse(execFileSync('python3', ['-c', `import sys, json, pathlib; sys.path.insert(0, ${JSON.stringify(ROOT + 'lib')}); import loam_plugins as P
 out = {}
 for pid in ${JSON.stringify(BUILTINS)}:
@@ -35,7 +35,7 @@ const tree = (id, name, set) => set
 const backupStatus = set => ({ ok: true, every: '15m', every_words: 'every 15 minutes', choices: { '15m': 'every 15 minutes', '1h': 'every hour', '6h': 'every 6 hours', '1d': 'once a day' },
   summary: set ? { level: 'ok', words: 'Everything is backed up.' } : { level: 'off', words: 'Nothing is backed up off this machine yet.' },
   trees: [tree('vault', 'Vault', set), tree('spaces', 'AI Spaces', set)], large_files: [] })
-const LABEL = { comments: 'Comments & suggestions', 'git-backup': 'Git backup', images: 'Images', 'quick-actions': 'Files quick actions', reviewer: 'The reviewer', sharing: 'Sharing' }
+const LABEL = { comments: 'Comments & suggestions', 'git-backup': 'Git backup', images: 'Images', 'made-for-you': 'Made for You', 'quick-actions': 'Files quick actions', reviewer: 'The reviewer', sharing: 'Sharing' }
 const errors = []
 for (const set of [true, false]) for (const width of [1440, 390]) for (const mode of ['light', 'dark']) {
   const app = await marketFixture({ mode, look: 'latte' })

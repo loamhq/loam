@@ -277,10 +277,13 @@ A theme's display faces are its own `fonts.css`, which the app serves checked
 **First-party plugins whose halves are the machine's** ship in this
 runtime's own `plugins/` (2026-11-14, first release L9), the third shipped
 folder after loam-ui's two: `reviewer` (on by default: its timer, its
-instructions, what every agent is told about it) and `daily-notes` (off by
-default: its folder; the page's button), `sharing` (off: password-protected
+instructions, what every agent is told about it), `made-for-you` (on by
+default: one prompt paragraph for every persona, one line naming the chosen
+maker agent, and the `maker` agent-picker setting), `quick-actions` (off by
+default: Files quick actions), `sharing` (off: password-protected
 share links for any vault file and Files › Shared), `comments` (off: whole-file
-comments on any file, plus anchored comments and suggestions on Markdown) and,
+comments on any file, plus anchored comments and suggestions on Markdown),
+`git-backup` (off: off-box git backups), and,
 since 0.2.10, `images` (off: its agents' `generate_image` tool, its keys and
 settings). `default_on` is a shipped plugin's
 default and nothing more: any saved choice in `installed.json` wins, on or
@@ -557,13 +560,17 @@ SHA-256 content hash), and `GET /v1/files/locate?root=vault&inode=…&sha256=…
 gives a choice its words in the page's menu (the stored value is still the
 choice), `note` is one sentence under the control, `advanced: true`
 puts the entry behind a quiet **Advanced** at the end of the plugin's
-settings, for what a person rarely needs (a model's name), and `control: switch`
+settings, for what a person rarely needs (a model's name), `control: switch`
 (with `choices: ["on", "off"]`) draws a native toggle switch instead of a
-dropdown menu; saving a plugin setting emits `plugin.settings.changed`
-(`{id, values}`) on the page. Hosts before these fields ignore them, so a
-plugin that uses them still installs there and shows its plain controls.
+dropdown menu, and `source: agents` (2026-12-16) fills `choices`, `labels`
+and `default` dynamically from the install's active (non-archived) agents
+(defaulting to the install's starter agent while awake, else the default
+agent; renames and archives stay resolved); saving a plugin setting emits
+`plugin.settings.changed` (`{id, values}`) on the page. Hosts before these
+fields ignore them, so a plugin that uses them still installs there and shows
+its plain controls.
 
-**Conditional `agent.prompt`, `vault.folder`, and `thread.file`**: entries in
+**Conditional and templated `agent.prompt`, plus conditional `vault.folder` and `thread.file`**: entries in
 any of these three places may carry `when: {setting: <key>, in: [<values>]}`.
 Only matching entries are active: `lane_prompt()` omits non-matching prompts
 (changing the referenced setting re-renders persona instructions),
@@ -572,7 +579,12 @@ omits non-matching entries from thread prompt headers, the thread-file
 registry, and `owned_paths()`, releasing the Files rename/move/delete guard on
 existing files while leaving those files and their reservations untouched on
 disk (changing the referenced setting reconfigures `loam_thread_files`
-immediately).
+immediately). An `agent.prompt` entry may also interpolate any of the plugin's
+own declared `settings.entry` keys with `{setting.<key>}` (the resolved value)
+or `{setting.<key>.label}` (its display label, falling back to the value); if
+a referenced setting resolves to empty/unset, that prompt entry is omitted, and
+changing a referenced setting re-renders persona instructions across every
+provider.
 
 **A plugin may draw its own settings** (2026-11-18, Git backup): page
 code that adds a `settings.section` with `group: 'plugin'` and

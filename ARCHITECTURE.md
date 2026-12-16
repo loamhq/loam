@@ -199,8 +199,9 @@ supported and are refused on install and share.
   install-by-link, Market reviewer Loam pin, reviewed asset transport, starter
   plugin preinstall and migrations between built-in and Market plugins.
 - Built-in plugins (`plugins/`): `plugins/comments`, `plugins/git-backup`,
-  `plugins/images`, `plugins/quick-actions`, `plugins/reviewer`,
-  `plugins/sharing` (plus `plugins/_listed` for Market-migrated pointers).
+  `plugins/images`, `plugins/made-for-you`, `plugins/quick-actions`,
+  `plugins/reviewer`, `plugins/sharing` (plus `plugins/_listed` for
+  Market-migrated pointers).
 
 ### 8. Web app, edge and hosting
 Entry points: `app/` (`app/src/server.js`, `app/public/`), `deploy/`,

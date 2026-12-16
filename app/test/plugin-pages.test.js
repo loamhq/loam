@@ -34,7 +34,7 @@ test('a swatch names its colour in hex, with alpha when it has one', () => {
   assert.equal(PLAIN_PALETTE.every(p => /^--[a-z-]+$/.test(p.token) && p.name), true)
 })
 
-const BUILTINS = ['comments', 'git-backup', 'images', 'quick-actions', 'reviewer', 'sharing']
+const BUILTINS = ['comments', 'git-backup', 'images', 'made-for-you', 'quick-actions', 'reviewer', 'sharing']
 
 test('every built-in plugin ships an icon.svg in one rounded-tile family with distinct hues', async () => {
   const root = new URL('../../plugins/', import.meta.url)

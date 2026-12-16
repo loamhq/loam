@@ -675,15 +675,29 @@ def _migrate_thread_state(old_id: str, new_id: str) -> dict:
 
 
 def _migrate_plugins(old_id: str, new_id: str, plugins_root: Path | None) -> dict:
-    """Update per-agent plugin settings (``_settings/<pid>/agents.json``) and
+    """Update per-agent plugin settings (``_settings/<pid>/agents.json``),
+    ``source: agents`` values in ``_settings/<pid>/values.json``, and
     Read aloud's ``voices`` string if present."""
     import loam_plugins  # noqa: PLC0415
 
-    res = {"agent_settings": [], "read_aloud_voices": False}
+    res = {"agent_settings": [], "agent_values": [], "read_aloud_voices": False}
     root = plugins_root or loam_plugins.yours_root()
     settings_root = root / loam_plugins.SETTINGS_DIR
     if not settings_root.is_dir():
         return res
+
+    # Discover declared `source: agents` setting keys on effective plugins.
+    agent_value_keys: dict[str, set[str]] = {}
+    try:
+        for row in loam_plugins._rows():
+            if not row.get("effective"):
+                continue
+            keys = {e["key"] for e in ((row.get("contributes") or {}).get("settings.entry") or [])
+                    if e.get("source") == "agents"}
+            if keys:
+                agent_value_keys[row["id"]] = keys
+    except Exception:  # noqa: BLE001
+        pass
 
     with loam_plugins.locked():
         for pdir in sorted(settings_root.iterdir()):
@@ -704,6 +718,23 @@ def _migrate_plugins(old_id: str, new_id: str, plugins_root: Path | None) -> dic
                         agents[new_id] = {**val, **agents[new_id]}
                     _atomic_write_json(ap, data)
                     res["agent_settings"].append(pdir.name)
+
+            keys = agent_value_keys.get(pdir.name)
+            vp = pdir / "values.json"
+            if keys and vp.is_file():
+                try:
+                    vdata = json.loads(vp.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    vdata = None
+                if isinstance(vdata, dict):
+                    changed = False
+                    for k in keys:
+                        if vdata.get(k) == old_id:
+                            vdata[k] = new_id
+                            changed = True
+                    if changed:
+                        _atomic_write_json(vp, vdata)
+                        res["agent_values"].append(pdir.name)
 
         # Legacy/advanced read-aloud voices string: "ada=Iapetus:...;iris=Aoede:..."
         ra_values = settings_root / "read-aloud" / "values.json"
@@ -1064,6 +1095,11 @@ def rename_agent(old_id: str, new_display, *, by: str | None = None,
                         loam_cron.write_schedule_page()
                     except Exception:  # noqa: BLE001
                         pass
+                try:
+                    import loam_contributions  # noqa: PLC0415
+                    loam_contributions.refresh_agent_prompts()
+                except Exception:  # noqa: BLE001
+                    pass
                 return {"old_id": old_id, "new_id": old_id,
                         "display": clean_display, "moved": False,
                         "config": new_cfg, "summary": {}}
@@ -1185,7 +1221,7 @@ def rename_agent(old_id: str, new_display, *, by: str | None = None,
                     "display": clean_display, "by": by or lc.OWNER_ID,
                 })
 
-                return {
+                result = {
                     "old_id": old_id,
                     "new_id": new_id,
                     "display": clean_display,
@@ -1207,6 +1243,12 @@ def rename_agent(old_id: str, new_display, *, by: str | None = None,
             finally:
                 loam_lock._release(new_handle)
                 loam_lock._release(old_handle)
+    try:
+        import loam_contributions  # noqa: PLC0415
+        loam_contributions.refresh_agent_prompts()
+    except Exception:  # noqa: BLE001
+        pass
+    return result
 
 
 # ---------------------------------------------------------------------------

@@ -5693,7 +5693,7 @@ class Server:
                         entries = contrib.entries_of(pid)
                         stored = contrib.setting_values(pid)
                         return {"id": pid, "entries": entries,
-                                "values": {e["key"]: stored.get(e["key"], e.get("default"))
+                                "values": {e["key"]: contrib.resolved_value(e, stored)
                                            for e in entries}}
                     body = await asyncio.to_thread(_load_plugin_settings)
                 elif method == "PATCH":
