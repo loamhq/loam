@@ -8,7 +8,7 @@ Iris. Her soul, Loam's text, her understanding page (`understanding.md`) and her
 
 The words are the owner's approved starter (2026-11-16), which replaced the
 placeholders of 2026-11-14. The source is the design note "Starter Iris: soul
-and hello". The greeting was revised on 2026-11-20 and the first-week
+and hello". The greeting was revised on 2026-11-20 and the first-weeks
 guidance on 2026-11-21.
 
 | File | What it becomes |
@@ -17,7 +17,7 @@ guidance on 2026-11-21.
 | `iris/soul.md` | her `soul.md`: who she is (character, values and identity, nothing about how she works) |
 | `iris/map.md` | her `map.md`, the pointer file that loads on every run: it points at the two below (her `understanding.md` starts empty) |
 | `iris/how-i-am-here.md` | her conversation guidance, including the first visit and when to offer the Garden; her map tells her to read it before her first reply |
-| `iris/nights.md` | her nightly wake, including the first morning and the one-week occasion; her map tells her to read it when she wakes |
+| `iris/nights.md` | her nightly wake, including the first morning and the first two weeks; her map tells her to read it when she wakes |
 | `hello.md` | the hello thread's title (frontmatter) and Iris's first message (the body), which greets the owner by name |
 | `Start here.html`, `Loam becomes yours.html`, `Inside a Loam — slides.html`, `How a Loam works.html` | self-contained starter pages copied into `Projects/Loam/` on a fresh vault only by `bin/library seed-vault` (`lib/loam_skills.py`) |
 

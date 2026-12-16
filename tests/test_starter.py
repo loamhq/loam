@@ -202,6 +202,17 @@ def main() -> int:
           (meta["title"], meta.get("pinned"), meta.get("hello"), meta["default"], meta["members"]),
           ("Hello", True, True, "iris", ["iris"]))
     check("the starter enables its first weeks", st.status().get("first_weeks"), True)
+    check("new starters do not write the retired week_one key or expose its helpers",
+          ("week_one" in st.status(), hasattr(st, "WEEK_ONE"),
+           hasattr(st, "week_one_chat"), hasattr(st, "week_one_prompt")),
+          (False, False, False, False))
+    nights_text = (ws / "nights.md").read_text()
+    check("nights.md drops the one-week message while keeping the rest of days 3-14",
+          ("At one week" in nights_text,
+           "I keep unsolicited prompts out of Chats." in nights_text,
+           "If the Garden plugin is on," in nights_text,
+           "I respect it if they've asked for quiet." in nights_text),
+          (False, True, True, True))
     check("...holding one message, by Iris, the starter's text, marked preset",
           [(m["id"], m["author"], m["kind"], m.get("preset"), m["text"]) for m in msgs],
           [("m1", "iris", "message", True, st.read_hello()[1])])
@@ -282,72 +293,48 @@ def main() -> int:
 
     check("retrying a seed preserves a person's note",
           note.read_text(), personal)
-    check("an interrupted seed from before week-one support stays legacy",
-          st.status().get("week_one"), None)
 
-    # 03:00 UTC is still the previous date in the installation's zone.
+    # An existing install inside days 7-13 whose marker carries a legacy week_one: true
+    # gets no one-week prompt on reflection, and the retired flag refuses cleanly without
+    # posting. Messages already recorded with starter-week-one still read and render cleanly.
     with patch.object(lc, "TIMEZONE", "America/Los_Angeles"):
-        loam_agents._write_json(st.marker_path(), {**record, "at": "2026-11-21T03:00:00Z"})
+        loam_agents._write_json(st.marker_path(), {
+            **record, "at": "2026-11-21T03:00:00Z", "week_one": True,
+        })
         tid = out["thread"]
         threads.update(tid, title="Our first chat")
         threads.append(tid, lc.OWNER_ID, "I've been here every day.")
         wake = runpy.run_path(str(ROOT / "bin" / "wake"))
-        day6 = "2026-11-27T07:59:59Z"
-        days = [f"2026-{month}-{day:02d}T08:00:00Z"
-                for month, day in [(11, 27), (11, 28), (11, 29), (11, 30),
-                                   (12, 1), (12, 2), (12, 3), (12, 4)]]
-        day7, day8, day14 = days[0], days[1], days[-1]
+        day7 = "2026-11-27T08:00:00Z"
+        day13 = "2026-12-03T08:00:00Z"
+        prompt7 = wake["lane_prompt"]("iris", lc.VAULT, day7, None, ws)[0]
+        prompt13 = wake["lane_prompt"]("iris", lc.VAULT, day13, None, ws)[0]
+        check("a day-7..13 install with legacy week_one: true gets no one-week reflection prompt",
+              ("The first week on Loam has ended" in prompt7,
+               "The first week on Loam has ended" in prompt13,
+               "--starter-week" in prompt7),
+              (False, False, False))
 
-        def occasion(at, cron=None):
-            return "The first week on Loam has ended." in wake["lane_prompt"](
-                "iris", lc.VAULT, at, cron, ws)[0]
-
-        check("the unsent occasion reaches ordinary reflections on local days seven through thirteen",
-              [occasion(day6), *[occasion(day) for day in days], occasion(day7, "other")],
-              [False, *([True] * 7), False, False])
-        check("the occasion follows the original Hello even after a rename",
-              f" post {tid} " in st.week_one_prompt("iris", day7), True)
-        check("other agents get no occasion", st.week_one_prompt("other", day7), "")
-        threads.update(tid, archived=True)
-        check("archiving Hello ends the occasion", occasion(day7), False)
-        try:
-            threads.append_once(tid, "iris", "One week.", occasion=st.WEEK_ONE)
-            refused = False
-        except threads.ThreadError as exc:
-            refused = exc.status == 409
-        check("the append lock also checks an archived chat", refused, True)
-        threads.update(tid, archived=False)
-
+        before_count = len(threads.read(tid)[1])
         env = {**os.environ, "LOAM_WAKE": "reflection", "CLAUDE_PROJECT_DIR": str(ws)}
-        command = [str(ROOT / "bin" / "thread"), "post", tid, "--by", "iris",
-                   "--starter-week", "--", "One week of making together."]
-        outside = subprocess.run(command, env=env, capture_output=True, text=True)
-        check("the week-one post needs a running reflection", outside.returncode, 1)
-        wake["mark_running"]("iris", day7, lc.VAULT, "reflection")
-        try:
-            first = subprocess.run(command, env=env, capture_output=True, text=True)
-            retry = subprocess.run(command, env=env, capture_output=True, text=True)
-        finally:
-            wake["clear_running"]("iris")
-        marks = [m["text"] for m in threads.read(tid)[1] if m.get("occasion") == st.WEEK_ONE]
-        check("retried anniversary posts produce one stored message and no new prompt",
-              (first.returncode, retry.returncode, marks, occasion(day7), occasion(day8)),
-              (0, 0, ["One week of making together."], False, False))
-        # Independently exercise a missed anniversary at both ends of the window.
-        post_results = []
-        for at in (day8, days[6], day14):
-            existing = next((m["id"] for m in threads.read(tid)[1]
-                             if m.get("occasion") == st.WEEK_ONE), None)
-            if existing:
-                threads.replace_message(tid, existing, [])
-            wake["mark_running"]("iris", at, lc.VAULT, "reflection")
-            try:
-                post_results.append(subprocess.run(
-                    command, env=env, capture_output=True, text=True).returncode)
-            finally:
-                wake["clear_running"]("iris")
-        check("a missed occasion can post on days eight and thirteen, but not fourteen",
-              post_results, [0, 0, 1])
+        retired_cmd = [str(ROOT / "bin" / "thread"), "post", tid, "--by", "iris",
+                       "--starter-week", "--", "One week of making together."]
+        refused = subprocess.run(retired_cmd, env=env, capture_output=True, text=True)
+        check("the retired --starter-week flag refuses cleanly without posting or crashing",
+              (refused.returncode != 0, "unrecognized arguments" in refused.stderr,
+               "Traceback" in refused.stderr, len(threads.read(tid)[1])),
+              (True, True, False, before_count))
+
+        kept = threads.append_once(tid, "iris", "Already sent last week.",
+                                   occasion="starter-week-one")[0]
+        _, read_msgs, _ = threads.read(tid)
+        rendered = threads.render_message(kept)
+        page_msgs = threads.page(tid)["messages"]
+        check("existing messages carrying starter-week-one keep reading and rendering fine",
+              (read_msgs[-1]["text"], read_msgs[-1].get("occasion"),
+               '"occasion": "starter-week-one"' in rendered,
+               page_msgs[-1]["text"]),
+              ("Already sent last week.", "starter-week-one", True, "Already sent last week."))
 
     threads.delete(out["thread"])
     st.seed(provision=fake_provision)
@@ -410,6 +397,16 @@ def check_retirement(ws: Path) -> None:
     check("each unchanged sibling refreshes and the edited Iris file survives",
           [(ws / name).read_text() for name in ("map.md", *st.OWN_FILES)],
           [st.draft()["map"], st.own_files()["how-i-am-here.md"], edited])
+    check("starter refresh no longer writes week_one into starter.json",
+          "week_one" in st.status(), False)
+    # An untouched 0.2.58 nights.md (carrying the retired one-week text) refreshes cleanly.
+    (ws / "nights.md").write_text(stock("iris/nights.md", "0.2.58"))
+    loam_agents._write_json(st.marker_path(), {**seeded, "week_one": True})
+    refresh()
+    check("an untouched 0.2.58 nights.md refreshes to the retired template while tolerating legacy week_one",
+          ((ws / "nights.md").read_text(), "At one week" in (ws / "nights.md").read_text()),
+          (st.own_files()["nights.md"], False))
+    (ws / "nights.md").write_text(edited)
     threads.update(tid, engines={"iris": "claude-code"})
     note.write_text(original_note + "\n")
     refresh()

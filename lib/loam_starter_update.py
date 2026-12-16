@@ -134,7 +134,7 @@ def refresh() -> None:
                                       + threads.render_message({**msg, "text": current}))
             elif clear_engine:
                 threads._rewrite(path, meta)
-            upgraded = {"inherits_engine": True, "first_weeks": True, "week_one": True,
+            upgraded = {"inherits_engine": True, "first_weeks": True,
                         "used_controls": seeded.get("used_controls", [])}
             if any(seeded.get(k) != v for k, v in upgraded.items()):
                 loam_agents._write_json(starter.marker_path(), seeded | upgraded)

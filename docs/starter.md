@@ -5,7 +5,7 @@
 are `tests/test_starter.py`; the words are in `docs/starter/`
 (`docs/starter/README.md` says which file holds which). The words are the
 owner's approved starter of 2026-11-16, which replaced L11's placeholders.
-The greeting was revised on 2026-11-20 and the first-week guidance on
+The greeting was revised on 2026-11-20 and the first-weeks guidance on
 2026-11-21.*
 
 ## What a blank install gets
@@ -47,16 +47,6 @@ She does any overnight work she agreed to and leaves it in Files with a
 short message linking to it from the chat. After that she answers when
 spoken to and does work the owner leaves with her.
 
-The `week_one` starter marker opts new installs into the one-week
-occasion. From seven through thirteen calendar days after seeding, in the
-installation's time zone, the ordinary reflection prompt tells Iris the
-first week has ended until she sends the message.
-She writes one personal message in the original Hello. It is independent
-of chat activity. The message carries an occasion marker so a
-retried post or reflection cannot send it twice. A missing or
-archived Hello, or one the owner has removed Iris from, is left alone.
-If no reflection runs during that window, the occasion passes quietly.
-
 When the Garden plugin is on, Iris can point it out when the owner first
 makes something or when she delivers their first morning's work. If
 they're looking for a place to try changing Loam, she can offer to change
@@ -65,7 +55,7 @@ the Garden with them. Their own idea takes the lead.
 A first-weeks starter marker identifies this Hello as the place for release
 news, even if renamed. Older starters keep their original routing.
 
-Each update identifies the original Hello by its seed marker. It compares the installed greeting and workspace files with historical starter templates expanded for this install. Until the owner replies, a stock preset refreshes to the current opening when the story page it links to (`Loam becomes yours.html`) is present in this install's vault; otherwise the existing message is kept (while any legacy pre-inheritance engine override is still cleared). Each workspace file refreshes independently if its bytes still match a shipped version. The first-week clock starts at claim.
+Each update identifies the original Hello by its seed marker. It compares the installed greeting and workspace files with historical starter templates expanded for this install. Until the owner replies, a stock preset refreshes to the current opening when the story page it links to (`Loam becomes yours.html`) is present in this install's vault; otherwise the existing message is kept (while any legacy pre-inheritance engine override is still cleared). Each workspace file refreshes independently if its bytes still match a shipped version. The first-weeks clock starts at claim.
 
 **Once per install.** A marker, `<state>/agents/starter.json` (the agent,
 the thread, the message, when), makes every later run a no-op, so a person
