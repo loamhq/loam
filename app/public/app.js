@@ -49,6 +49,7 @@ import { createApps, canFrame, buildAppThread, appURL, pluginAppRoot, findAppByU
 import { SETTINGS_SECTIONS, settingsHome } from './app-shape.js'
 
 import { createThreads } from './threads.js'
+import { takeInitialChatList } from './chat-list-boot.js'
 import { threadHref, threadFromPath } from './thread-opening.js'
 import { sessionFromAddress, rememberedSession, importedThreadId } from './imported-threads.js'
 import { createRunning } from './running.js'
@@ -231,7 +232,8 @@ async function api(method, path, body, { signal, quiet = false } = {}) {
   const doneTrace = launchTrace.trackApiStart(`/api${path}`)
   let res
   try {
-    res = await fetch(`/api${path}`, {
+    const initial = method === 'GET' && !signal && takeInitialChatList(path)
+    res = (initial ? await initial : null) ?? await fetch(`/api${path}`, {
       method,
       headers: body === undefined ? {} : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -1306,7 +1308,7 @@ function browseFiles(root, path, { push = true, hidden = false } = {}) {
   schedule()
 }
 
-function showList({ focus = true } = {}) {
+function showList({ focus = true, load = true } = {}) {
   const id = workspaceHistory.state.tab
   state.navigator = id
   const url = new URL(workspaceHistory.current('list')?.href ?? placeHref(id), 'http://placeholder')
@@ -1317,7 +1319,7 @@ function showList({ focus = true } = {}) {
   } else if (id === 'chats') threads.showArchived(url.searchParams.get('chats') === 'archived', { focus })
   if (!state.mainItem) state.screen = listScreen(id)
   const section = registry.entries('rail.section').find(entry => entry.id === id && !entry.component)
-  if (section?.load) registry.invoke(section, 'load', { host: page })
+  if (load && section?.load) registry.invoke(section, 'load', { host: page })
   schedule()
 }
 function listScreen(id) {
@@ -2115,7 +2117,7 @@ else if (initialShortcut) {
     } catch { /* An unavailable starter leaves ordinary Chats accessible. */ }
   }
   if (globalThis.location?.href) {
-    showList({ focus: false })
+    showList({ focus: false, load: workspaceHistory.state.tab !== 'chats' || !threads.st.available })
     if (workspaceHistory.current('main')) restoreSurface('main')
   }
   if (!workspaceHistory.current('main')) {

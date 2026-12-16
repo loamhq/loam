@@ -212,6 +212,9 @@ ES modules in the browser (`app/public/`), with `app/public/ui.js` (`h()` +
 `morph()`) for DOM diffing and `app/public/markdown.js` for DOM-only Markdown
 rendering (never `innerHTML` for agent replies).
 
+- `app/public/chat-list-boot.js` — starts the first Chats request on a bare
+  landing while the main module graph loads; `app.js` consumes it once.
+
 - `app/src/style-release.js` — content-versioned bundled CSS and fonts use
   the browser's immutable HTTP cache. The service worker does no caching.
 
