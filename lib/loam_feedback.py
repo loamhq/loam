@@ -386,11 +386,17 @@ def draft(kind: str, title: str, body: str, *, patch: bool | str = False,
                          "or the thought itself")
     parts = [body]
     subjects: list[str] = []
+    patch_files: list[str] = []
     if patch:
         diff, subjects = local_patch(patch if isinstance(patch, str) else None)
         if not diff.strip():
             raise ValueError("there is no local change to send: the checkout has no "
                              "commits of its own since the release")
+        for ln in diff.splitlines():
+            if ln.startswith("diff --git a/"):
+                b_part = ln.partition(" b/")[2].strip()
+                if b_part and b_part not in patch_files:
+                    patch_files.append(b_part)
         lines = diff.splitlines()
         cut = len(lines) > PATCH_LINES
         shown = "\n".join(lines[:PATCH_LINES])
@@ -401,6 +407,8 @@ def draft(kind: str, title: str, body: str, *, patch: bool | str = False,
                         if cut else ""))
     if diagnostics is None:
         diagnostics = kind == "bug"
+    import loam_report_diagnostics as diag
+    origin = diag.code_origin(title, body, files=patch_files)
     clean_title, removed = scrub(title, names, paths, domain)
 
     def clean(part):
@@ -411,7 +419,6 @@ def draft(kind: str, title: str, body: str, *, patch: bool | str = False,
 
     sections = [clean("\n\n".join(parts))]
     if diagnostics:
-        import loam_report_diagnostics as diag
         sections.append(diag.bounded(clean(diag.collect(at)), diag.LIMIT))
     sections.append(f"---\n{clean(install_line())}. Written by an agent on a Loam install and "
                     "sent by its owner, with personal details taken out.")
@@ -430,6 +437,7 @@ def draft(kind: str, title: str, body: str, *, patch: bool | str = False,
         "url": url,
         "fits": fits,
         "patch": [scrub(s, names, paths, domain)[0] for s in subjects] if patch else None,
+        "code_origin": origin,
         "id": hashlib.sha256("\0".join((repo(), kind, clean_title, clean_body)).encode()).hexdigest()[:12],
     }
 
@@ -445,6 +453,11 @@ def show(report: dict) -> str:
     lines = [f"To Loam's makers, as {'an' if report['kind'] == 'idea' else 'a'} "
              f"{report['kind']}:", "",
              f"Title: {report['title']}", "", report["body"], "", taken, ""]
+    if report.get("code_origin"):
+        import loam_report_diagnostics as diag  # noqa: PLC0415
+        origin_text = diag.format_code_origin(report["code_origin"])
+        if origin_text:
+            lines.extend([origin_text, ""])
     if report.get("relay"):
         lines.append(f"Send it? On approval, use the saved preview {report['id']} "
                      f"with loam report send {report['id']} --yes. The owner can also file from their GitHub account.")

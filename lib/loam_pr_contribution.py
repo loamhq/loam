@@ -1904,6 +1904,9 @@ def prepare(*, title: str = "", body: str = "",
         # Also pin base_sha so GC never drops it when distinct from canonical checkout.
         _git(bare, "update-ref", f"refs/loam/pr-base/{ident}", base_sha)
 
+        import loam_report_diagnostics as diag  # noqa: PLC0415
+        origin = diag.code_origin(title, body, files=files, root=source)
+
         preview = {
             "id": ident,
             "repo": target_repo,
@@ -1957,6 +1960,7 @@ def prepare(*, title: str = "", body: str = "",
             "url": fb_url,
             "fits": True,
             "relay": None,
+            "code_origin": origin,
         }
         return preview
     finally:
@@ -3559,6 +3563,11 @@ def show_pr(preview: dict) -> str:
         "Commit messages, paths, and added lines checked — nothing personal found.",
         "",
     ])
+    if preview.get("code_origin"):
+        import loam_report_diagnostics as diag  # noqa: PLC0415
+        origin_text = diag.format_code_origin(preview["code_origin"])
+        if origin_text:
+            lines.extend([origin_text, ""])
     if preview.get("signoff"):
         lines.append(f"Sign-off added when you say yes: {preview['signoff']}")
         if preview.get("agreement"):

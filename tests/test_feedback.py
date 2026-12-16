@@ -178,6 +178,84 @@ try:
           report("send", "0123456789ab").returncode, 2)
     sc = report("scrub", "--json", stdin="Wren at sam.example.test\n")
     check("loam report scrub", json.loads(sc.stdout)["text"], "<agent> at <domain>\n")
+
+    # -- code origin (local-only context shown to the agent, never sent) ----------
+    (CHECKOUT / "lib" / "stock.py").write_text("S = 1\n")
+    git("add", "lib/stock.py")
+    git("commit", "-qm", "Add stock file before tag")
+    git("tag", "-f", "-a", "1.0.0", "-m", "Loam 1.0.0")
+    (CHECKOUT / "lib" / "x.py").write_text("A = 3\n")
+    (CHECKOUT / "lib" / "local_pool.py").write_text("POOL = True\n")
+    git("add", "lib/x.py", "lib/local_pool.py")
+    git("commit", "-qm", "Local pool tweak")
+
+    # Yours plugins: one locally built, one installed from a GitHub repo.
+    plugins_dir = HOME / "plugins"
+    (plugins_dir / "telegram" / "server").mkdir(parents=True)
+    (plugins_dir / "telegram" / "PLUGIN.md").write_text(
+        "---\nid: telegram\nname: Telegram Bridge\nversion: 0.1.0\nauthor: Local\napi: 0\nkind: extension\n---\n"
+    )
+    (plugins_dir / "telegram" / "server" / "main.py").write_text("print('hi')\n")
+    (plugins_dir / "boards" / "server").mkdir(parents=True)
+    (plugins_dir / "boards" / "PLUGIN.md").write_text(
+        "---\nid: boards\nname: Boards\nversion: 0.2.0\nauthor: Maker\napi: 0\nkind: app\n---\n"
+    )
+    (plugins_dir / "boards" / "server" / "main.py").write_text("print('boards')\n")
+    import loam_plugins as lp  # noqa: PLC0415
+    (plugins_dir / "installed.json").write_text(json.dumps({
+        "version": 1,
+        "on": ["telegram", "boards"],
+        "plugins": {
+            "boards": {
+                "version": "0.2.0",
+                "files": lp.fingerprint(plugins_dir / "boards"),
+                "source": {
+                    "kind": "link",
+                    "repo": "example/loam-boards",
+                    "ref": "v0.2.0",
+                    "ref_kind": "tag",
+                    "commit": "a" * 40,
+                    "path": "",
+                    "url": "https://github.com/example/loam-boards/tree/v0.2.0",
+                },
+            },
+        },
+    }))
+
+    origin_out = report(
+        "bug",
+        "--title", "Crash in local pool and Telegram",
+        "--body", (
+            f"Saw a crash in lib/x.py:12 and lib/local_pool.py while lib/stock.py was fine. "
+            f"Also {HOME}/plugins/telegram/server/main.py failed and Boards had a glitch."
+        ),
+    )
+    check("code origin: bug report exits 0", origin_out.returncode, 0)
+    check("code origin: header shown to agent",
+          "Code origin (for you, not sent in the report):" in origin_out.stdout, True)
+    check("code origin: locally changed file flagged",
+          "lib/x.py — locally changed since Loam 1.0.0 (1 local commit)" in origin_out.stdout, True)
+    check("code origin: local-only file flagged",
+          "lib/local_pool.py — local-only (not in Loam 1.0.0)" in origin_out.stdout, True)
+    check("code origin: release-matching file confirmed",
+          "lib/stock.py — matches Loam 1.0.0" in origin_out.stdout, True)
+    check("code origin: local plugin path owned with built-locally note",
+          '<plugins>/telegram/server/main.py — Yours plugin "telegram" (built locally on this install)' in origin_out.stdout, True)
+    check("code origin: named Market plugin carries its repository URL",
+          'plugin "boards" — Yours plugin (from https://github.com/example/loam-boards)' in origin_out.stdout, True)
+
+    origin_js = json.loads(report(
+        "bug",
+        "--title", "No paths named",
+        "--body", "Something broke after restart.",
+        "--json",
+    ).stdout)
+    check("code origin: never leaks into sent report body or URL",
+          ("Code origin" in origin_js["body"], "Code origin" in origin_js["url"],
+           "local_pool.py" in origin_js["body"]),
+          (False, False, False))
+    check("code origin: lists locally changed files in checkout summary when none named",
+          "Locally changed files: lib/local_pool.py, lib/x.py." in fb.show(origin_js), True)
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 

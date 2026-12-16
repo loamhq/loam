@@ -124,6 +124,12 @@ hour ending at that instant. Missing evidence is marked. Use `--no-diagnostics` 
 or `--diagnostics` to add it to an idea or feature. A changed draft needs
 a fresh preview and a fresh card.
 
+Every `loam report` preview also prints a local **Code origin** note (for you,
+never sent) saying whether any files you named match the running release, differ
+locally, exist only on this install, or belong to a plugin (with that plugin's
+repository when declared). A fault in an install's own change is fixed here, and
+a fault in a plugin belongs in that plugin's own repository rather than Loam's.
+
 ## Show the ready report card (THE way to offer a report)
 
 **Use Loam's built-in report card to offer every report** — whether it came
