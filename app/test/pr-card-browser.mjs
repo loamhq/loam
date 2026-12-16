@@ -801,9 +801,19 @@ try {
     assert.equal(allowHref, 'https://github.com/login/device')
     const fallbackHref = await page.locator('.report-card-fallback-link').getAttribute('href')
     assert.ok(fallbackHref?.includes('/compare/main...'), fallbackHref)
-    const copyRect = await page.locator('.report-card-code-copy').boundingBox()
+    const copyBtn = page.locator('.report-card-code-copy')
+    await copyBtn.waitFor({ state: 'visible' })
+    const copyRect = await copyBtn.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return { width: r.width, height: r.height }
+    })
     assert.ok(copyRect && copyRect.height >= 43.5, `Copy code touch target < 44px: ${JSON.stringify(copyRect)}`)
-    const allowRect = await page.locator('.report-card.is-grant a.report-card-btn.primary').boundingBox()
+    const allowBtn = page.locator('.report-card.is-grant a.report-card-btn.primary')
+    await allowBtn.waitFor({ state: 'visible' })
+    const allowRect = await allowBtn.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return { width: r.width, height: r.height }
+    })
     assert.ok(allowRect && allowRect.height >= 43.5, `Allow button touch target < 44px: ${JSON.stringify(allowRect)}`)
     await checkNoOverflow(page, 'grant-interactive-390-light')
     // Now simulate the owner approving on GitHub -> card finishes automatically with zero extra click!

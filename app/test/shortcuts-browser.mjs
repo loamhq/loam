@@ -234,7 +234,7 @@ async function buildFixture({
   }
 }
 
-async function openContext(fx, { width = 390, height = 844, mode = 'light' } = {}) {
+async function openContext(fx, { width = 390, height = 844, mode = 'light', coldEchoUrl = '' } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     colorScheme: mode,
@@ -243,32 +243,40 @@ async function openContext(fx, { width = 390, height = 844, mode = 'light' } = {
   })
   // Stub launchQueue via Object.defineProperty (Chrome defines window.launchQueue as a getter)
   // so we can simulate Chrome's focus-existing warm launches AND cold echo.
-  await context.addInitScript(() => {
+  await context.addInitScript((echoUrl) => {
+    const startedWithShortcut = location.search.includes('shortcut=')
     window.__launchQueueConsumers = []
+    window.__coldEchoDelivered = false
     Object.defineProperty(window, 'launchQueue', {
       configurable: true,
       value: {
-        setConsumer(fn) { window.__launchQueueConsumers.push(fn) },
+        setConsumer(fn) {
+          window.__launchQueueConsumers.push(fn)
+          if (echoUrl && startedWithShortcut && !window.__coldEchoDelivered) {
+            window.__coldEchoDelivered = true
+            queueMicrotask(() => fn({ targetURL: echoUrl }))
+          }
+        },
       },
     })
     window.__deliverLaunch = (targetURL) => {
       for (const fn of window.__launchQueueConsumers) fn({ targetURL })
     }
-    // Track whether the Home chat list ever became visibly painted during a cold shortcut boot.
-    window.__sawHomeFlash = false
-    const observer = new MutationObserver(() => {
-      const list = document.querySelector('.tt-list')
-      if (!list) return
-      const inPhoneList = list.closest('.phone-list')
-      const hidden = list.closest('[hidden]') || list.hasAttribute('inert')
-      const composer = document.querySelector('.draft')
-      const fileEditor = document.querySelector('.fs-field')
-      if (!hidden && !inPhoneList && !composer && !fileEditor && list.getBoundingClientRect().height > 40) {
-        window.__sawHomeFlash = true
-      }
-    })
-    observer.observe(document, { childList: true, subtree: true, attributes: true })
-  })
+      // Track whether the Home chat list ever became visibly painted during a cold shortcut boot.
+      window.__sawHomeFlash = false
+      const observer = new MutationObserver(() => {
+        const list = document.querySelector('.tt-list')
+        if (!list) return
+        const inPhoneList = list.closest('.phone-list')
+        const hidden = list.closest('[hidden]') || list.hasAttribute('inert')
+        const composer = document.querySelector('.draft')
+        const fileEditor = document.querySelector('.fs-field')
+        if (!hidden && !inPhoneList && !composer && !fileEditor && list.getBoundingClientRect().height > 40) {
+          window.__sawHomeFlash = true
+        }
+      })
+      observer.observe(document, { childList: true, subtree: true, attributes: true })
+  }, coldEchoUrl)
   await context.route('**/api/health', (r) => r.fulfill({ json: { configured: true, ok: true, speech: true } }))
   await context.route('**/x/dictation/status', (r) => r.fulfill({ json: { provider: 'google', slowKey: null } }))
   await context.route('**/x/dictation/terms', (r) => r.fulfill({ status: 404, json: { error: 'none' } }))
@@ -318,17 +326,16 @@ try {
     // 2. Cold launches (zero Home flash, ?shortcut= stripped, reload safe)
     // -----------------------------------------------------------------------
     {
-      // 2a. New thread
+      // 2a. New thread (deliver cold launchQueue echo as Chrome does when setConsumer registers)
       fx.clearCreatedThreads()
-      const { context, page, errors } = await openContext(fx, { width: 390, height: 844, mode: 'light' })
-      await page.goto(`${fx.app.url}/?shortcut=loam.new-thread`)
+      const coldUrl = `${fx.app.url}/?shortcut=loam.new-thread`
+      const { context, page, errors } = await openContext(fx, { width: 390, height: 844, mode: 'light', coldEchoUrl: coldUrl })
+      await page.goto(coldUrl)
       await page.locator('.draft').waitFor()
       await page.waitForFunction(() => !location.search.includes('shortcut='))
       const sawFlash = await page.evaluate(() => window.__sawHomeFlash)
       assert.equal(sawFlash, false, 'New thread must not flash Home')
-      assert.equal(fx.getCreatedThreads().length, 1)
-      // Simulate Chrome cold-launch launchQueue echo: must NOT create a second thread!
-      await page.evaluate((u) => window.__deliverLaunch(u), `${fx.app.url}/?shortcut=loam.new-thread`)
+      assert.equal(await page.evaluate(() => window.__coldEchoDelivered), true, 'cold launchQueue echo was delivered')
       await page.waitForTimeout(150)
       assert.equal(fx.getCreatedThreads().length, 1, 'cold launchQueue echo must not duplicate New thread')
       // Reload: URL has no ?shortcut=, must NOT create another thread!

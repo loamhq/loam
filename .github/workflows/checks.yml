@@ -51,6 +51,41 @@ jobs:
         working-directory: app
         run: npm test
 
+  browser-tests:
+    name: App browser tests
+    runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_VERSION: "1.66.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cache Playwright package and headless Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/loam-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Install playwright-core and headless Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.cache/loam-playwright"
+          npm --prefix "$HOME/.cache/loam-playwright" install --no-audit --no-fund "playwright-core@${PLAYWRIGHT_VERSION}"
+          "$HOME/.cache/loam-playwright/node_modules/.bin/playwright-core" install chromium-headless-shell
+      - name: Install Chromium system dependencies
+        run: sudo "$HOME/.cache/loam-playwright/node_modules/.bin/playwright-core" install-deps chromium-headless-shell
+      - name: Run app browser test suite
+        working-directory: app
+        run: |
+          CHROME="$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f | head -n 1)"
+          test -x "$CHROME"
+          LOAM_PLAYWRIGHT="$HOME/.cache/loam-playwright/node_modules/playwright-core/index.mjs" \
+          LOAM_CHROME="$CHROME" \
+          npm run test:browser
+
   runtime-tests:
     name: Runtime tests (tests/run-all)
     runs-on: ubuntu-latest

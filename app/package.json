@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node tools/run-tests.mjs"
+    "test": "node tools/run-tests.mjs",
+    "test:browser": "node tools/run-browser-tests.mjs"
   }
 }

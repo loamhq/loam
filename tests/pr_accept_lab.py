@@ -53,7 +53,7 @@ if not D or not os.path.isdir(D):
     sys.stderr.write("gh stub: GHSIM_DIR not set; refused\n"); sys.exit(97)
 ORIGIN = os.path.join(D, "origin.git")
 STATE = os.path.join(D, "state.json")
-REQUIRED = ["Commit sign-off & CLA", "App tests (npm test)", "Runtime tests (tests/run-all)"]
+REQUIRED = ["Commit sign-off & CLA", "App tests (npm test)", "App browser tests", "Runtime tests (tests/run-all)"]
 GENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"}
 
 

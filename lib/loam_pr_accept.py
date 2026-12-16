@@ -32,7 +32,18 @@ import loam_pr_terms as pr_terms
 MAIN = "main"
 DEFAULT_CONFIG_PATH = Path("/etc/loam/loam.toml")
 REQUIRED_WORKFLOW_PATH = ".github/workflows/checks.yml"
-DEFAULT_REQUIRED_CHECKS: tuple[str, ...] = ("Commit sign-off & CLA", "App tests (npm test)", "Runtime tests (tests/run-all)")
+LEGACY_REQUIRED_CHECKS: tuple[str, ...] = (
+    "Commit sign-off & CLA",
+    "App tests (npm test)",
+    "Runtime tests (tests/run-all)",
+)
+BROWSER_TEST_CHECK = "App browser tests"
+# UTC cutoff when `App browser tests` was added to `.github/workflows/checks.yml`.
+# Earlier `pull_request` workflow runs did not define that job, so they stay
+# acceptable without sitting forever as "checks missing"; all newer runs and
+# every `loam-finish/*` push run require it.
+BROWSER_TEST_CHECK_SINCE = "2026-12-16T20:00:00Z"
+DEFAULT_REQUIRED_CHECKS: tuple[str, ...] = (*LEGACY_REQUIRED_CHECKS, BROWSER_TEST_CHECK)
 ALLOWED_FILE_MODES = frozenset({"100644", "100755"})
 EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 SHA_RE, SHA256_RE = re.compile(r"^[0-9a-f]{40}$"), re.compile(r"^[0-9a-f]{64}$")
@@ -366,12 +377,46 @@ def select_checks_workflow_run(workflow_runs: list[dict[str, Any]], *, head_sha:
     return max(matches, key=lambda r: (int(r.get("id") or 0), int(r.get("run_attempt") or 1)), default=None)
 
 
+def _parse_utc(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def required_checks_for_run(
+    run: dict[str, Any] | None,
+    *,
+    event: str = "pull_request",
+    required_checks: tuple[str, ...] = DEFAULT_REQUIRED_CHECKS,
+) -> tuple[str, ...]:
+    """Return the required job names for a `.github/workflows/checks.yml` run.
+
+    `push` runs (including `loam-finish/*`) always run on top of current `main`
+    and require all `required_checks`. On `pull_request`, a run created before
+    `BROWSER_TEST_CHECK_SINCE` executed the pre-browser workflow, so it does
+    not fail as missing `App browser tests` (if the job *is* present in that
+    run, it is still checked and must pass).
+    """
+    if (event or "").strip().lower() == "pull_request" and isinstance(run, dict) and BROWSER_TEST_CHECK in required_checks:
+        created = _parse_utc(run.get("created_at"))
+        cutoff = _parse_utc(BROWSER_TEST_CHECK_SINCE)
+        if created is not None and cutoff is not None and created < cutoff:
+            return tuple(name for name in required_checks if name != BROWSER_TEST_CHECK)
+    return required_checks
+
+
 def verify_github_checks(workflow_runs: list[dict[str, Any]], run_jobs: list[dict[str, Any]], *,
                          head_sha: str, required_checks: tuple[str, ...] = DEFAULT_REQUIRED_CHECKS,
                          workflow_path: str = REQUIRED_WORKFLOW_PATH,
                          event: str = "pull_request") -> tuple[bool, str, str]:
     run = select_checks_workflow_run(workflow_runs, head_sha=head_sha, workflow_path=workflow_path, event=event)
     if run is None: return False, "checks_pending", f"No `{workflow_path}` {event} run found for `{head_sha[:10]}`."
+    effective_required = required_checks_for_run(run, event=event, required_checks=required_checks)
     r_st, r_concl = str(run.get("status") or "").lower(), str(run.get("conclusion") or "").lower()
     if r_st == "action_required" or (r_st == "completed" and r_concl == "action_required"):
         return False, "checks_waiting_approval", "GitHub checks are waiting for workflow approval."
@@ -381,15 +426,15 @@ def verify_github_checks(workflow_runs: list[dict[str, Any]], run_jobs: list[dic
             if (name := str(job.get("name") or "").strip()) and int(job.get("id") or 0) >= int((latest.get(name) or {}).get("id") or -1):
                 latest[name] = job
     pending, failed = [], []
-    for name in (*required_checks, *(n for n in latest if n not in required_checks)):
+    for name in (*effective_required, *(n for n in latest if n not in effective_required)):
         j = latest.get(name)
         st, concl = str((j or {}).get("status") or "").lower(), str((j or {}).get("conclusion") or "").lower()
         if not j or st != "completed": pending.append(name)
-        elif (name in required_checks and concl != "success") or concl in {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}:
+        elif (name in effective_required and concl != "success") or concl in {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}:
             failed.append(name)
     if failed: return False, "checks_failed", "Required GitHub Actions checks failed."
     if pending or r_st != "completed" or r_concl != "success": return False, "checks_pending", "GitHub checks have not passed yet."
-    return True, "ok", f"All {len(required_checks)} required GitHub Actions checks passed."
+    return True, "ok", f"All {len(effective_required)} required GitHub Actions checks passed."
 
 
 def verify_pr_commits_and_compose_message(

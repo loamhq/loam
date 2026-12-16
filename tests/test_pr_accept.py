@@ -2264,8 +2264,51 @@ def test_finish_pr_end_to_end_and_guards() -> None:
               (rc, res, err, st["prs"]["7"]))
 
 
+def test_browser_check_required_and_legacy_prs() -> None:
+    sha = "a" * 40
+    legacy_jobs = [
+        {"id": 1, "name": "Commit sign-off & CLA", "head_sha": sha, "status": "completed", "conclusion": "success"},
+        {"id": 2, "name": "App tests (npm test)", "head_sha": sha, "status": "completed", "conclusion": "success"},
+        {"id": 3, "name": "Runtime tests (tests/run-all)", "head_sha": sha, "status": "completed", "conclusion": "success"},
+    ]
+    all_jobs = [
+        *legacy_jobs,
+        {"id": 4, "name": "App browser tests", "head_sha": sha, "status": "completed", "conclusion": "success"},
+    ]
+    pre_run = {
+        "id": 100, "path": ".github/workflows/checks.yml", "event": "pull_request",
+        "head_sha": sha, "status": "completed", "conclusion": "success",
+        "created_at": "2026-12-15T14:50:00Z",
+    }
+    post_run = {
+        "id": 101, "path": ".github/workflows/checks.yml", "event": "pull_request",
+        "head_sha": sha, "status": "completed", "conclusion": "success",
+        "created_at": "2026-12-16T21:00:00Z",
+    }
+    finish_run = {
+        "id": 102, "path": ".github/workflows/checks.yml", "event": "push",
+        "head_sha": sha, "status": "completed", "conclusion": "success",
+        "created_at": "2026-12-15T14:50:00Z",
+    }
+    ok1, code1, _ = pa.verify_github_checks([pre_run], legacy_jobs, head_sha=sha, event="pull_request")
+    check("browser check: pre-cutoff PR run passes with 3 legacy checks", ok1 and code1 == "ok", (ok1, code1))
+    ok2, code2, _ = pa.verify_github_checks([post_run], legacy_jobs, head_sha=sha, event="pull_request")
+    check("browser check: post-cutoff PR run missing App browser tests is pending", not ok2 and code2 == "checks_pending", (ok2, code2))
+    ok3, code3, _ = pa.verify_github_checks([post_run], all_jobs, head_sha=sha, event="pull_request")
+    check("browser check: post-cutoff PR run passes with all 4 checks", ok3 and code3 == "ok", (ok3, code3))
+    ok4, code4, _ = pa.verify_github_checks([finish_run], legacy_jobs, head_sha=sha, event="push")
+    check("browser check: finish push run always requires App browser tests", not ok4 and code4 == "checks_pending", (ok4, code4))
+    ok5, code5, _ = pa.verify_github_checks(
+        [pre_run],
+        [*legacy_jobs, {"id": 4, "name": "App browser tests", "head_sha": sha, "status": "completed", "conclusion": "failure"}],
+        head_sha=sha, event="pull_request",
+    )
+    check("browser check: failed App browser tests on pre-cutoff PR still fails", not ok5 and code5 == "checks_failed", (ok5, code5))
+
+
 def main() -> int:
     groups = [
+        test_browser_check_required_and_legacy_prs,
         test_tracked_tree_has_no_refused_chars,
         test_finish_pr_end_to_end_and_guards,
         test_eighth_review_protections,
