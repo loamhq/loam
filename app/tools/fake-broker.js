@@ -671,6 +671,32 @@ function filePart(raw, contentType) {
 // Shared keys' made-up state, also read by tools/capture-accounts.mjs and tools/capture-settings.mjs.
 const FAKE_KEYS = JSON.parse(readFileSync(new URL('./fake-keys.json', import.meta.url), 'utf8'))
 
+const FAKE_SHORTCUTS_AVAILABLE = [
+  { key: 'loam.new-thread', source: 'loam', source_name: 'Loam', id: 'new-thread', name: 'New thread', short_name: 'New thread', description: 'Start a new chat', url: '/?shortcut=loam.new-thread', icon_base: '/shortcut-icons/loam/new-thread', is_app: false },
+  { key: 'quick-actions.new-note', source: 'quick-actions', source_name: 'Files quick actions', id: 'new-note', name: 'New note', short_name: 'New note', description: 'Create a new note in your inbox folder', url: '/?shortcut=quick-actions.new-note', icon_base: '/shortcut-icons/plugin/quick-actions/new-note', is_app: false },
+  { key: 'quick-actions.daily-note', source: 'quick-actions', source_name: 'Files quick actions', id: 'daily-note', name: 'Add to daily', short_name: 'Daily note', description: 'Open today’s daily note', url: '/?shortcut=quick-actions.daily-note', icon_base: '/shortcut-icons/plugin/quick-actions/daily-note', is_app: false },
+  { key: 'dictation.talk', source: 'dictation', source_name: 'Dictation', id: 'talk', name: 'Talk', short_name: 'Talk', description: 'Open Loam and start dictating', url: '/?shortcut=dictation.talk', icon_base: '/shortcut-icons/plugin/dictation/talk', is_app: false },
+]
+let fakeShortcutsCustom = null
+function fakeShortcutsState() {
+  const byKey = new Map(FAKE_SHORTCUTS_AVAILABLE.map((s) => [s.key, s]))
+  const activeKeys = fakeShortcutsCustom === null
+    ? FAKE_SHORTCUTS_AVAILABLE.slice(0, 4).map((s) => s.key)
+    : fakeShortcutsCustom.filter((k) => byKey.has(k)).slice(0, 10)
+  const activeSet = new Set(activeKeys)
+  const ordered = [
+    ...activeKeys.map((k, idx) => ({ ...byKey.get(k), on: true, rank: idx + 1 })),
+    ...FAKE_SHORTCUTS_AVAILABLE.filter((s) => !activeSet.has(s.key)).map((s) => ({ ...s, on: false, rank: null })),
+  ]
+  return {
+    customized: fakeShortcutsCustom !== null,
+    enabled: fakeShortcutsCustom === null ? null : [...fakeShortcutsCustom],
+    active: activeKeys,
+    limits: { phone: 4, desktop: 10 },
+    shortcuts: ordered,
+  }
+}
+
 function json(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json' })
   res.end(JSON.stringify(body, null, 2))
@@ -751,6 +777,20 @@ const server = http.createServer(async (req, res) => {
       inline_image_max_bytes: 5 * 1024 * 1024,
       attachment_types: ['text/plain', 'text/markdown', 'text/csv', 'application/pdf', 'image/png', 'image/jpeg'],
     })
+  }
+
+  if (p === '/v1/settings/shortcuts') {
+    if (req.method === 'GET') return json(res, 200, fakeShortcutsState())
+    if (req.method === 'PATCH') {
+      if (body.enabled === null) fakeShortcutsCustom = null
+      else if (Array.isArray(body.enabled)) {
+        const known = new Set(FAKE_SHORTCUTS_AVAILABLE.map((s) => s.key))
+        const next = []
+        for (const k of body.enabled) if (typeof k === 'string' && known.has(k) && !next.includes(k)) next.push(k)
+        fakeShortcutsCustom = next.slice(0, 10)
+      } else return json(res, 400, { error: 'enabled must be a list of shortcut keys or null.' })
+      return json(res, 200, fakeShortcutsState())
+    }
   }
 
   // Shared keys (2026-11-18): Settings › Accounts. Made-up state, no value.

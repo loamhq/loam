@@ -4069,3 +4069,34 @@ html.visual-view-open, html.visual-view-open body { overflow:hidden; }
 .md-visual-fallback-actions { padding: 6px 12px 0; font-size: 12.5px; color: var(--paper-ink-2); }
 .pane-nothing > .ask-agent-pill { margin-top: 10px; }
 .appearance-status.err { flex-wrap: wrap; gap: 4px 10px; }
+
+/* Settings › Shortcuts */
+.shortcuts-page { display: flex; flex-direction: column; gap: var(--space-xl); min-width: 0; }
+.shortcuts-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.shortcuts-group > .kicker { margin: 0; padding: 0 6px; }
+.shortcuts-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 6px; min-width: 0; }
+.shortcuts-group-head > .kicker { margin: 0; padding: 0; }
+.shortcuts-group-meta { display: flex; align-items: baseline; gap: 12px; flex: none; }
+.shortcuts-count { margin: 0; font-size: 12.5px; color: var(--paper-ink-3); }
+.shortcuts-reset { min-height: 40px; padding: 0 4px; font-size: 13px; }
+.shortcuts-rows { overflow: hidden; }
+.shortcut-row { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 14px; cursor: default; }
+@media (hover: hover) { .shortcut-row:hover { background: transparent; } }
+.shortcut-row:active { background: transparent; }
+.shortcut-row.off .setrow-title { color: var(--paper-ink-2); font-weight: 500; }
+.shortcut-icon-wrap { flex: none; width: 36px; height: 36px; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center; background: var(--paper-page); }
+.shortcut-icon { display: block; width: 36px; height: 36px; object-fit: cover; }
+.shortcut-controls { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.shortcut-reorder { display: inline-flex; align-items: center; gap: 2px; }
+.shortcut-move { width: 40px; height: 40px; min-width: 40px; min-height: 40px; border-radius: 12px; color: var(--paper-ink-2); }
+.shortcut-move:disabled { opacity: .28; }
+.shortcuts-limit-rule { display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 12px; color: var(--paper-ink-3); background: var(--paper-page); border-top: 1px dashed var(--paper-rule-strong); border-bottom: 1px solid var(--paper-rule); }
+.shortcuts-empty { margin: 0; padding: 0 6px; }
+.shortcuts-cadence { margin: 2px 0 0; padding: 0 6px; font-size: 12.5px; line-height: 1.5; color: var(--paper-ink-3); }
+.shortcuts-plugin-card { display: flex; flex-direction: column; gap: 12px; }
+.shortcuts-plugin-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.shortcuts-plugin-label { font-size: 13px; font-weight: 600; color: var(--paper-ink-2); }
+@media (max-width: 520px) {
+  .shortcut-row { gap: 10px; padding: 10px 12px; }
+  .shortcut-controls { gap: 4px; }
+}

@@ -27,10 +27,32 @@ export async function oneProductFixture(env = {}, overrides = {}) {
     { type: 'assistant', message: { id: 'follow-up', content: [{ type: 'text', text: record.messages[4].text }] } },
     { type: 'result', subtype: 'success', is_error: false },
   ].map((e, i) => ({ ...e, seq: i + 1 }))
+  const shortcutCatalog = [
+    { key: 'loam.new-thread', source: 'loam', source_name: 'Loam', id: 'new-thread', name: 'New thread', short_name: 'New thread', description: 'Start a new chat', url: '/?shortcut=loam.new-thread', icon_base: '/shortcut-icons/loam/new-thread', is_app: false },
+    { key: 'quick-actions.new-note', source: 'quick-actions', source_name: 'Files quick actions', id: 'new-note', name: 'New note', short_name: 'New note', description: 'Create a new note in your inbox folder', url: '/?shortcut=quick-actions.new-note', icon_base: '/shortcut-icons/plugin/quick-actions/new-note', is_app: false },
+    { key: 'quick-actions.daily-note', source: 'quick-actions', source_name: 'Files quick actions', id: 'daily-note', name: 'Add to daily', short_name: 'Daily note', description: 'Open today’s daily note', url: '/?shortcut=quick-actions.daily-note', icon_base: '/shortcut-icons/plugin/quick-actions/daily-note', is_app: false },
+  ]
+  let customShortcuts = null
+  const shortcutsState = () => {
+    const byKey = new Map(shortcutCatalog.map((s) => [s.key, s]))
+    const activeKeys = customShortcuts === null ? shortcutCatalog.map((s) => s.key) : customShortcuts.filter((k) => byKey.has(k)).slice(0, 10)
+    const activeSet = new Set(activeKeys)
+    const ordered = [
+      ...activeKeys.map((k, idx) => ({ ...byKey.get(k), on: true, rank: idx + 1 })),
+      ...shortcutCatalog.filter((s) => !activeSet.has(s.key)).map((s) => ({ ...s, on: false, rank: null })),
+    ]
+    return { customized: customShortcuts !== null, enabled: customShortcuts === null ? null : [...customShortcuts], active: activeKeys, limits: { phone: 4, desktop: 10 }, shortcuts: ordered }
+  }
   const routes = {
     'GET /v1/owner': (req, res) => json(res, { id: 'you', name: 'Sam', accepts: ['you', 'owner', 'person'] }),
     'GET /v1/agents': (req, res) => json(res, { agents: f.agents }),
     'GET /v1/providers': (req, res) => json(res, { providers: f.providers }),
+    'GET /v1/settings/shortcuts': (req, res) => json(res, shortcutsState()),
+    'PATCH /v1/settings/shortcuts': (req, res, url, raw) => {
+      const body = raw ? JSON.parse(raw) : {}
+      customShortcuts = body.enabled === null ? null : Array.isArray(body.enabled) ? body.enabled : customShortcuts
+      json(res, shortcutsState())
+    },
     'GET /v1/sessions': (req, res) => json(res, { sessions: records, live_count: records.length, cap: 10 }),
     'GET /v1/sessions/events': (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': open ping=15000\n\n'); for (const r of records) res.write(`data: ${JSON.stringify({ type: 'broker.session', ...r })}\n\n`) },
     'GET /v1/threads': async (req, res, url) => json(res, await f.api('GET', '/threads' + url.search)),

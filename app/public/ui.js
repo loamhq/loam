@@ -500,6 +500,8 @@ export const icon = {
   chevronLeft: (s = 20) => svg(s, [['path', { d: 'M10 2L2 10l8 8' }]], { viewBox: '0 0 12 20' }),
   chevronRight: (s = 10) => svg(s, [['path', { d: 'M9 6l6 6-6 6' }]], { stroke: 3 }),
   chevronDown: (s = 12) => svg(s, [['path', { d: 'M6 9l6 6 6-6' }]]),
+  chevronUp: (s = 12) => svg(s, [['path', { d: 'M6 15l6-6 6 6' }]]),
+  bolt: (s = 18) => svg(s, [['path', { d: 'M13.2 2.5 5 13.5h6.5L10.3 21.5 19 10.5h-6.5z' }]], { stroke: 2.2 }),
   check: (s = 14) => svg(s, [['path', { d: 'M5 12l5 5L20 7' }]], { stroke: 3 }),
   checkDouble: (s = 18) => svg(s, [['path', { d: 'M2 12.5l4.2 4.2L15.5 7.5M10.5 16.7l2 2L22 9.2' }]], { stroke: 2.2 }),
   external: (s = 18) => svg(s, [['path', { d: 'M14 3h7v7M21 3L10 14M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5' }]]),

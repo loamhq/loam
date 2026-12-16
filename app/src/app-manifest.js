@@ -14,9 +14,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { iconType } from './app-icons.js'
+import { extractAppShortcuts } from './web-shortcuts.js'
 
 export const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/
-export const ICON_SIZES = new Set([192, 512])
+export const ICON_SIZES = new Set([96, 192, 512])
 export const DEFAULT_LIGHT_GROUND = '#E6E1DA'
 export const DEFAULT_DARK_GROUND = '#1A1917'
 
@@ -115,6 +116,7 @@ export function buildPluginManifest(row, { backgroundColor = DEFAULT_LIGHT_GROUN
   const bg = HEX_RE.test(backgroundColor || '') ? backgroundColor : DEFAULT_LIGHT_GROUND
   const theme = HEX_RE.test(themeColor || '') ? themeColor : bg
   const base = `/app-manifests/${encodeURIComponent(id)}`
+  const shortcuts = extractAppShortcuts(row)
   return {
     name,
     short_name: shortAppName(name),
@@ -131,6 +133,7 @@ export function buildPluginManifest(row, { backgroundColor = DEFAULT_LIGHT_GROUN
       { src: `${base}/icon-maskable-192.png`, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
       { src: `${base}/icon-maskable-512.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
+    ...(shortcuts.length ? { shortcuts } : {}),
   }
 }
 
@@ -360,7 +363,8 @@ export function createAppManifestIcons({
         return remember(key, buf)
       } catch { /* Fall back to bundled Loam PNG icons below. */ }
     }
-    const fallbackName = maskable ? `icon-maskable-${size}.png` : `icon-${size}.png`
+    const bundledSize = size === 512 ? 512 : 192
+    const fallbackName = maskable ? `icon-maskable-${bundledSize}.png` : `icon-${bundledSize}.png`
     return await readFile(path.join(publicDir, fallbackName))
   }
 

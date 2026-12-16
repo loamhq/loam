@@ -446,25 +446,52 @@ contributes:
       name: Quick thought      # at most 60 characters
       short_name: Thought      # optional, at most 30
       description: A thought, into the Inbox   # optional, at most 160
+      icon: assets/capture.svg # optional: image inside the plugin (.svg/.png/.webp/.jpg/.jpeg/.gif); falls back to plugin icon
       url: /x/hello/capture/   # optional: a page served by this plugin (id: hello)
+      when:                    # optional: gate on a declared settings.entry value
+        setting: mode
+        in: ["both", "capture"]
 ```
 
-**`web.shortcut`** *(new, 2026-12-13)* adds an app shortcut to Loam's
-installed web app: what Android offers on a long-press of Loam's icon (and
-desktop Chrome on a right-click of the installed app). Any enabled plugin may
-declare up to four; across all plugins the manifest carries the first four,
-by plugin id. `app/src/web-shortcuts.js` merges them into
-`/manifest.webmanifest`'s `shortcuts`, each with Loam's own 192 px icon and the
-default URL `/?shortcut=<plugin>.<id>`. The plugin's page code reads `shortcut` from `location.search` in
-`activate`, does what the shortcut is for, and removes the parameter with
-`history.replaceState` so a reload does not do it twice. Set `url` to open a
-page directly under the plugin's own `/x/<id>/` behind Loam's login and within
-the installed app's scope. Use a plain path (up to 200 characters, with no
-query, fragment, encoded characters or dot segments). Turning the plugin
-off removes its shortcuts from the manifest. An installed app picks up a
-changed manifest by itself: Chrome on Android checks it when the app is
-opened (at most about once a day) and updates the installed app, so nobody
-reinstalls; the shortcut appears after that check.
+**`web.shortcut`** *(new, 2026-12-13; expanded 2026-12-16)* adds app shortcuts
+to the installed web app's long-press / right-click icon menu:
+
+- **Every installable app plugin gets its own icon menu.** When a `kind: [app]`
+  plugin declares `contributes["web.shortcut"]`, Loam automatically includes
+  those shortcuts in its own `/app-manifests/<id>/manifest.webmanifest`
+  (scope `/x/<id>/`). Unless a plain `url` under `/x/<id>/` is declared, each
+  entry opens `/x/<id>/?shortcut=<plugin>.<id>`, which the app reads from
+  `location.search` and removes with `history.replaceState`.
+- **Loam's own icon (`/manifest.webmanifest`, scope `/`)** carries Loam's own
+  **New thread** (`loam.new-thread`), shipped built-in shortcuts (such as
+  **Quick actions**' `new-note` and `daily-note`), and enabled plugins'
+  shortcuts. By default Loam fills up to four slots (Android's WebAPK limit):
+  core and shipped first, then non-app extensions, then installable apps in
+  any remaining slots. In **Settings › Shortcuts** (`GET`/`PATCH
+  /v1/settings/shortcuts`, `shortcuts.enabled`), the owner can toggle and
+  reorder any available shortcut (up to 10 for desktop Chromium; phones show
+  the first 4).
+- **Icons.** Each shortcut carries rasterised 96×96 and 192×192 PNG icons
+  (`purpose: "any"`) served at `/shortcut-icons/plugin/<plugin>/<id>-<size>.png`,
+  rendered from the shortcut's optional `icon`, falling back to the plugin's
+  `icon`, then a generated letter tile.
+- **Instant cold and warm arrival.** For `/?shortcut=<plugin>.<id>` on Loam's
+  icon, Loam emits `app.shortcut` (`{ shortcut, plugin, id, cold, handled,
+  promise }`) once plugins are ready (and on warm launches via Chrome's
+  `window.launchQueue`), then strips `?shortcut=` with `history.replaceState`
+  so reloads never repeat the action. Plugins can set `detail.handled = true`
+  and `detail.promise = ...` (or still read `shortcut` from `location.search`
+  during `activate`, which remains intact until `pluginsReady` settles). Core
+  commands `chat.new`, `files.new-note`, `files.daily-note`, and `panel.open`
+  are available for handlers, and a plugin can add its own card under
+  **Settings › Shortcuts** by registering `settings.section` with
+  `group: 'shortcuts'`.
+- **Conditions and lifecycle.** Optional `when: { setting, in: [...] }` gates
+  a shortcut on one of the plugin's `settings.entry` values. Turning the
+  plugin off or failing its `when` condition removes the shortcut from the
+  manifest and Settings › Shortcuts. An installed app picks up a changed
+  manifest automatically when opened (Chrome checks at most roughly once a
+  day and updates in the background; no reinstall needed).
 
 **`web.share_target`** *(new, 2026-11-28)* lets an enabled server plugin
 receive files or links shared to Loam from the OS share sheet (such as Android

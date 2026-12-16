@@ -43,6 +43,13 @@ export function registerPage(loam) {
     }
     return host.threads.create(persona, { draft: text })
   } })
+  loam.commands.register({ id: 'chat.new', title: 'Start a new thread', run: ({ agent = null, defaultAgent = false } = {}) => {
+    const persona = agent == null ? null : typeof agent === 'string' ? (agent.trim() || null) : undefined
+    if (persona === undefined) throw new Error('Provide an agent id or null.')
+    return host.openNewThread({ agent: persona, defaultAgent: Boolean(defaultAgent) })
+  } })
+  loam.commands.register({ id: 'files.new-note', title: 'Create a new inbox note', run: (opts = {}) => host.openQuickNote('new-note', opts) })
+  loam.commands.register({ id: 'files.daily-note', title: 'Open today’s daily note', run: (opts = {}) => host.openQuickNote('daily-note', opts) })
   loam.commands.register({ id: 'market.open', title: 'Open the Market', run: ({ id = null, kind = 'all', q = '' } = {}) => host.openMarket({ id, kind, q }) })
   loam.commands.register({ id: 'market.install', title: 'Install from the Market', run: ({ id }) => host.openMarketInstall(id) })
   loam.commands.register({ id: 'market.install-link', title: 'Install from a link', run: ({ link = '' } = {}) => host.openLinkInstall({ link }) })
@@ -57,6 +64,7 @@ export function registerPage(loam) {
     ['account', 'Account', 'person', () => host.settingsAccount],
     ['appearance', 'Appearance', 'sun', () => host.settingsAppearance],
     ['notifications', 'Notifications', 'bell', () => host.settingsNotifications],
+    ['shortcuts', 'Shortcuts', 'bolt', () => host.settingsShortcuts],
     ['chats', 'Chats', 'chat', () => host.settingsChats],
     ['agents', 'Agents', 'users', () => host.settingsAgents],
     ['connections', 'Connections', 'link', () => host.settingsConnections],

@@ -106,6 +106,7 @@ settingsEvents?.on('settings.opened', ({ opening, page }) => {
   if (opening && (home === 'connections' || home === 'api-key' || home === 'root')) apiKeys.load(home === 'connections')
   if (opening && home === 'files' && !host.files.st.roots.loaded) host.files.loadRoots()
   if (opening && home === 'notifications') host.pendingCards?.load({ quiet: true })
+  if (opening && (home === 'shortcuts' || home === 'root')) host.shortcuts?.load({ quiet: home === 'root' })
 })
 settingsEvents?.on('sheet.changing', ({ sheet }) => { if (sheet?.kind !== 'settings' || sheet.page !== 'account') { passkey.stop(); resetMakersCopy() } })
 settingsEvents?.on('page.leaving', () => { updates.stop(); passkey.stop(); resetMakersCopy() })
@@ -442,6 +443,9 @@ function goSettings(page, provider = null) {
     host.notifications?.load({ quiet: page === 'root' })
     host.pendingCards?.load({ quiet: true })
   }
+  if (page === 'shortcuts' || page === 'root') {
+    host.shortcuts?.load({ quiet: page === 'root' })
+  }
   if (page === 'chats') host.sendKeys.refresh()
   host.registry.emit('settings.opened', { page })
   if (page === 'agents') host.settingsProfiles.directory()
@@ -512,6 +516,45 @@ function settingsNotifications({ back = true } = {}) {
   return items
 }
 
+function renderShortcutsSlot(context) {
+  const entries = (host.registry?.entries('settings.section', context) ?? [])
+    .filter(entry => !entry.component && entry.group === 'shortcuts')
+  const rendered = []
+  for (const entry of entries) {
+    const raw = host.registry.invoke(entry, 'render', context)
+    const nodes = (Array.isArray(raw) ? raw : [raw]).flat(Infinity)
+      .filter(value => value !== null && value !== undefined && value !== false)
+    if (!nodes.length) continue
+    if (entry.title) {
+      const headingId = `shortcuts-plugin-${String(entry.owner || 'plugin').replace(/[^a-z0-9_-]/gi, '-')}-${String(entry.id).replace(/[^a-z0-9_-]/gi, '-')}`
+      rendered.push(h('section', {
+        class: 'settings-section shortcuts-group shortcuts-plugin-group',
+        'data-plugin': entry.owner,
+        'aria-labelledby': headingId,
+        key: `shortcuts:plugin:${entry.owner}:${entry.id}`,
+      },
+        h('h3', { class: 'kicker', id: headingId, text: entry.title }),
+        ...nodes))
+    } else {
+      rendered.push(h('div', {
+        class: 'shortcuts-plugin-slot',
+        'data-plugin': entry.owner,
+        key: `shortcuts:plugin:${entry.owner}:${entry.id}`,
+      }, ...nodes))
+    }
+  }
+  return rendered
+}
+
+function settingsShortcuts({ back = true, sheet = null } = {}) {
+  if (host.shortcuts && !host.shortcuts.st.loaded && !host.shortcuts.st.loading && !host.shortcuts.st.error) {
+    host.shortcuts.load()
+  }
+  const pluginSlots = renderShortcutsSlot({ back, sheet: sheet ?? host.state.sheet ?? null, shortcuts: host.shortcuts?.st ?? null })
+  return host.shortcuts?.view({ back, settingsBack, settingsHead, pluginSlots })
+    ?? [back ? settingsBack('Settings', 'root') : null, settingsHead('Shortcuts', 'What you see when you long-press Loam’s icon.'), ...pluginSlots]
+}
+
 function settingsChats({ back = true } = {}) {
   const keys = host.sendKeys
   return [back ? settingsBack('Settings', 'root') : null, settingsHead('Chats'),
@@ -537,6 +580,7 @@ function settingsRoot() {
   const summaries = { account: who.username && who.username !== who.name ? `${who.name} · ${who.username}` : who.name,
     appearance: `${({ system: 'System', sun: 'Sun', dark: 'Dark', light: 'Light' })[host.theme.value.mode]} · ${host.theme.value.size}%`,
     notifications: [host.pendingCards?.summary?.(), host.notifications?.summary?.() ?? 'Devices and level'].filter(Boolean).join(' · '),
+    shortcuts: host.shortcuts?.summary?.() ?? 'Long-press menu',
     chats: 'Message shortcuts', agents: `${host.state.agents.list.length} agents`,
     connections: [providerCount(), ...services, apiKeys.st.list ? apiKeys.summary() : null].filter(Boolean).join(' · ') || 'AI providers, services and API keys',
     files: 'Pinned, quick actions and exports', plugins: 'Themes and extensions',
@@ -1203,6 +1247,7 @@ return Object.defineProperties({}, {
     settingsPlugins: { enumerable: true, get: () => settingsPlugins },
     settingsAppearance: { enumerable: true, get: () => settingsAppearance },
     settingsNotifications: { enumerable: true, get: () => settingsNotifications },
+    settingsShortcuts: { enumerable: true, get: () => settingsShortcuts },
     settingsChats: { enumerable: true, get: () => settingsChats },
     goSettings: { enumerable: true, get: () => goSettings },
     settingsBack: { enumerable: true, get: () => settingsBack },

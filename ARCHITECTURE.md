@@ -124,9 +124,11 @@ Entry points: `bin/settings`, `bin/loam-tell`, `bin/sweep-commons`,
   identity preflight, shared instruction loading and auto-loaded file limits.
 - `lib/loam_files.py`, `lib/loam_file_revision.py`, `lib/loam_recent.py`,
   `lib/loam_settings.py`, `lib/loam_appearance.py`, `lib/loam_composer.py`,
-  `lib/loam_keys.py`, `lib/loam_lock.py`, `lib/loam_inbox.py` —
+  `lib/loam_shortcuts.py`, `lib/loam_keys.py`, `lib/loam_lock.py`,
+  `lib/loam_inbox.py` —
   vault/workspace file API, optimistic text revisions, recent writes, host
-  settings registry, appearance/theme state, composer preference, shared API
+  settings registry, appearance/theme state, composer preference, app-icon
+  shortcut selection and ordering (`GET`/`PATCH /v1/settings/shortcuts`), shared API
   keys, workspace locks and failure log.
 - MCP servers (`mcp/`): `mcp/read_epub_server.py` (vault and EPUB tools),
   `mcp/engineer_server.py` (engineer briefing, settings, threads, sites,

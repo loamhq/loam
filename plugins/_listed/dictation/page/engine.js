@@ -117,7 +117,7 @@ function caretOf(field) {
   return readField(field, caretPoint(field)).caret
 }
 
-function startLive(target) {
+function startLive(target, { fromShortcut = false } = {}) {
   const Recogniser = recogniserCtor()
   if (!Recogniser || host.state.rec) return
   const field = takeField(target)
@@ -173,15 +173,20 @@ function startLive(target) {
     ended()
     if (event.error !== 'aborted' && host.state.rec?.mode === 'live' && !host.state.rec.words) {
       host.state.rec = null
-      say(event.error === 'not-allowed' ? 'This browser needs microphone permission to dictate.' :
-        'This browser could not recognise speech. Try again.', host.provider?.() === 'browser' ? { act: 'guide', label: 'Get a key' } : null)
+      if (fromShortcut && (event.error === 'not-allowed' || event.error === 'service-not-allowed')) {
+        say('Tap to start dictating.', { act: 'again', label: 'Tap to talk', target })
+      } else {
+        say(event.error === 'not-allowed' ? 'This browser needs microphone permission to dictate.' :
+          'This browser could not recognise speech. Try again.', host.provider?.() === 'browser' ? { act: 'guide', label: 'Get a key' } : null)
+      }
     }
   })
   host.captureStarted()
   audioSessionType('play-and-record')
   try { here.start() } catch {
     ended(); host.state.rec = null
-    say('This browser could not start recognition.', host.provider?.() === 'browser' ? { act: 'guide', label: 'Get a key' } : null)
+    if (fromShortcut) say('Tap to start dictating.', { act: 'again', label: 'Tap to talk', target })
+    else say('This browser could not start recognition.', host.provider?.() === 'browser' ? { act: 'guide', label: 'Get a key' } : null)
     return
   }
   screen.hold()
@@ -264,7 +269,7 @@ function sense(moment, here = null) {
   return feel(moment, { vibrate, tone })
 }
 
-async function startRecording(target) {
+async function startRecording(target, { fromShortcut = false } = {}) {
   if (host.state.rec) return
   const caret = caretOf(takeField(target))
   // The cap is read at the press and kept with the take, so a change in
@@ -286,11 +291,15 @@ async function startRecording(target) {
     host.state.rec = null
     screen.release()
     audioSessionType('playback')
-    say(
-      err?.name === 'NotAllowedError'
-        ? 'The microphone is not allowed for this page. Allow it in the browser’s site settings and try again.'
-        : `The microphone could not be opened${err?.message ? `: ${err.message}` : '.'}`,
-    )
+    if (fromShortcut && (err?.name === 'NotAllowedError' || err?.name === 'SecurityError' || err?.name === 'NotReadableError')) {
+      say('Tap to start dictating.', { act: 'again', label: 'Tap to talk', target })
+    } else {
+      say(
+        err?.name === 'NotAllowedError'
+          ? 'The microphone is not allowed for this page. Allow it in the browser’s site settings and try again.'
+          : `The microphone could not be opened${err?.message ? `: ${err.message}` : '.'}`,
+      )
+    }
     restoreField(take)
     return
   }
@@ -720,7 +729,7 @@ function refocus(field, md, caret) {
 
 // What starts a take. Only a press that starts something asks which way to
 // start it; what is under way is finished by the two controls in the field.
-function pressMic(target = 'draft') {
+function pressMic(target = 'draft', { fromShortcut = false } = {}) {
   if (host.state.rec) return
   hush()
   if (host.provider && !host.provider()) return say('Checking the speech provider. Try the microphone again in a moment.')
@@ -731,9 +740,13 @@ function pressMic(target = 'draft') {
     // own recogniser takes none this page can rely on.
     const note = loadTermsNote()
     note.catch(() => {})
-    startRecording(target)
+    startRecording(target, { fromShortcut })
     if (host.state.rec?.mode === 'record') host.state.rec.note = note
-  } else startLive(target)
+  } else startLive(target, { fromShortcut })
+}
+
+function startFromShortcut(target = 'draft') {
+  return pressMic(target, { fromShortcut: true })
 }
 
 
@@ -1231,6 +1244,7 @@ return Object.defineProperties({}, {
     restoreField: { enumerable: true, get: () => restoreField },
     refocus: { enumerable: true, get: () => refocus },
     pressMic: { enumerable: true, get: () => pressMic },
+    startFromShortcut: { enumerable: true, get: () => startFromShortcut },
     takeSurface: { enumerable: true, get: () => takeSurface },
     followTake: { enumerable: true, get: () => followTake },
     takeIn: { enumerable: true, get: () => takeIn },

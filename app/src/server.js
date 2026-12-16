@@ -39,7 +39,7 @@ import { createAppMedia } from './app-media.js'
 import { serverFacts, signedIn } from './about.js'
 import { archiveFilename, shouldExclude, streamZipArchive } from './archive.js'
 import { extractShareTargets, mergeManifest, SHARE_ACTION } from './share-targets.js'
-import { extractShortcuts, mergeShortcuts } from './web-shortcuts.js'
+import { extractShortcuts, mergeShortcuts, shortcutsFromHostSettings } from './web-shortcuts.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const MAX_BODY = 1 << 20 // a message from a phone; not a file upload
@@ -142,6 +142,20 @@ export function createApp({
       return body.plugins.find((row) => row?.id === id && isInstallableAppPlugin(row)) ?? null
     } catch { return null }
   }
+  async function findEnabledPlugin(id) {
+    if (!/^[a-z][a-z0-9-]*$/.test(id || '')) return null
+    try {
+      const plugins = await enabledPlugins()
+      return plugins.find((row) => row?.id === id && row.effective === true && row.on === true && !row.broken) ?? null
+    } catch { return null }
+  }
+  async function readHostShortcuts() {
+    try {
+      const out = await broker.json('GET', '/v1/settings/shortcuts', undefined, { signal: AbortSignal.timeout(3000) })
+      if (out.status !== 200) return null
+      return JSON.parse(out.body)
+    } catch { return null }
+  }
   async function ownerThemeGround() {
     try {
       const [tokensCss, themes] = await Promise.all([
@@ -158,10 +172,10 @@ export function createApp({
       return undefined
     }
   }
-  async function readPluginIconBytes(row) {
-    if (!safeIconPath(row?.icon)) return null
+  async function readPluginIconBytes(row, iconPath = row?.icon) {
+    if (!safeIconPath(iconPath)) return null
     try {
-      const segments = row.icon.split('/').map(encodeURIComponent).join('/')
+      const segments = iconPath.split('/').map(encodeURIComponent).join('/')
       const out = await broker.file(`/v1/plugins/${encodeURIComponent(row.id)}/files/${segments}`, {
         signal: AbortSignal.timeout(5000),
       })
@@ -329,24 +343,65 @@ export function createApp({
       }
 
       // Dynamic PWA manifest: merges enabled plugins' `contributes["web.share_target"]`
-      // into Loam's single Web Share Target (`/_share`), and their
-      // `contributes["web.shortcut"]` into its app shortcuts (2026-12-13). When
-      // no plugin contributes either, serves the static `manifest.webmanifest`
-      // verbatim.
+      // into Loam's single Web Share Target (`/_share`), and Loam's own plus
+      // enabled plugins' `contributes["web.shortcut"]` into its app shortcuts.
       if (pathname === '/manifest.webmanifest' && ['GET', 'HEAD'].includes(req.method)) {
-        const raw = await readFile(path.join(publicDir, 'manifest.webmanifest'), 'utf8')
-        const plugins = await enabledPlugins()
+        const [raw, plugins, hostShortcuts] = await Promise.all([
+          readFile(path.join(publicDir, 'manifest.webmanifest'), 'utf8'),
+          enabledPlugins(),
+          readHostShortcuts(),
+        ])
         const targets = extractShareTargets(plugins)
-        const shortcuts = extractShortcuts(plugins)
+        const fromHost = shortcutsFromHostSettings(hostShortcuts)
+        const shortcuts = fromHost !== null
+          ? fromHost
+          : extractShortcuts(plugins, { includeCore: true })
         const body = targets.length > 0 || shortcuts.length > 0
           ? JSON.stringify(mergeShortcuts(mergeManifest(JSON.parse(raw), targets), shortcuts), null, 2) + '\n'
           : raw
         return sendRevalidated(req, res, 'application/manifest+json; charset=utf-8', body)
       }
 
+      // Shortcut icons (96x96 and 192x192 PNG) for Loam's own shortcuts and
+      // any enabled plugin's `web.shortcut` entries (both extensions and apps).
+      const loamShortcutIcon = /^\/shortcut-icons\/loam\/([a-z][a-z0-9-]{0,30})-(96|192)\.png$/.exec(pathname)
+      if (loamShortcutIcon && ['GET', 'HEAD'].includes(req.method)) {
+        const [, sid, sizeStr] = loamShortcutIcon
+        const filePath = path.join(publicDir, 'shortcuts', `${sid}-${sizeStr}.png`)
+        try {
+          const png = await readFile(filePath)
+          return sendRevalidated(req, res, 'image/png', png)
+        } catch {
+          return sendJson(res, 404, { error: 'No shortcut icon with that id.' })
+        }
+      }
+
+      const pluginShortcutIcon = /^\/shortcut-icons\/plugin\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]{0,30})-(96|192)\.png$/.exec(pathname)
+      if (pluginShortcutIcon && ['GET', 'HEAD'].includes(req.method)) {
+        const [, pid, sid, sizeStr] = pluginShortcutIcon
+        const row = await findEnabledPlugin(pid)
+        if (!row) return sendJson(res, 404, { error: 'No enabled plugin with that id.' })
+        const declared = Array.isArray(row.active_shortcuts)
+          ? row.active_shortcuts
+          : (Array.isArray(row.contributes?.['web.shortcut']) ? row.contributes['web.shortcut'] : [])
+        const entry = declared.find((item) => item?.id === sid)
+        if (!entry) return sendJson(res, 404, { error: 'No active shortcut with that id.' })
+        const size = Number(sizeStr)
+        let iconBytes = entry.icon ? await readPluginIconBytes(row, entry.icon) : null
+        if (!iconBytes && row.icon) iconBytes = await readPluginIconBytes(row, row.icon)
+        const png = await renderManifestIcon({
+          iconBytes,
+          name: row.name,
+          id: row.id,
+          size,
+          maskable: false,
+        })
+        return sendRevalidated(req, res, 'image/png', png)
+      }
+
       // Per-plugin PWA manifests and rasterised PNG icons so every app plugin
       // (`/x/<id>/`) can be installed on its own on Android (WebAPK) and desktop.
-      const appManifestRoute = /^\/app-manifests\/([a-z][a-z0-9-]*)\/(manifest\.webmanifest|icon-(?:maskable-)?(?:192|512)\.png)$/.exec(pathname)
+      const appManifestRoute = /^\/app-manifests\/([a-z][a-z0-9-]*)\/(manifest\.webmanifest|icon-(?:maskable-)?(?:96|192|512)\.png)$/.exec(pathname)
       if (appManifestRoute && ['GET', 'HEAD'].includes(req.method)) {
         const [, pid, asset] = appManifestRoute
         const row = await findAppPlugin(pid)
@@ -356,7 +411,7 @@ export function createApp({
           const manifest = buildPluginManifest(row, { backgroundColor: ground, themeColor: ground })
           return sendRevalidated(req, res, 'application/manifest+json; charset=utf-8', JSON.stringify(manifest, null, 2) + '\n')
         }
-        const iconSpec = /^icon-(maskable-)?(192|512)\.png$/.exec(asset)
+        const iconSpec = /^icon-(maskable-)?(96|192|512)\.png$/.exec(asset)
         const maskable = Boolean(iconSpec[1])
         const size = Number(iconSpec[2])
         const iconBytes = await readPluginIconBytes(row)
@@ -560,6 +615,11 @@ export function createApp({
     if (rest === '/settings/composer') {
       if (!['GET', 'PATCH'].includes(method)) return sendJson(res, 405, { error: 'Use GET or PATCH for composer settings.' })
       return await relayJson(res, method, '/v1/settings/composer', method === 'PATCH' ? await readBody(req) : undefined)
+    }
+
+    if (rest === '/settings/shortcuts') {
+      if (!['GET', 'PATCH'].includes(method)) return sendJson(res, 405, { error: 'Use GET or PATCH for shortcuts.' })
+      return await relayJson(res, method, '/v1/settings/shortcuts', method === 'PATCH' ? await readBody(req) : undefined)
     }
 
     if (rest === '/settings/appearance') {

@@ -71,6 +71,7 @@ import loam_storage  # noqa: E402
 import loam_settings  # noqa: E402
 import loam_appearance  # noqa: E402
 import loam_composer  # noqa: E402
+import loam_shortcuts  # noqa: E402
 import loam_notifications  # noqa: E402
 import loam_git_identity  # noqa: E402
 import loam_apps  # noqa: E402
@@ -1649,6 +1650,29 @@ class Server:
                           file=sys.stderr, flush=True)
                 else:
                     raise BrokerError(405, "use GET or PATCH for composer settings")
+            except ValueError as exc:
+                writer.write(response(400, {"error": str(exc)}, nocache))
+            else:
+                writer.write(response(200, value, nocache))
+            await writer.drain()
+            return
+
+        if parts == ["v1", "settings", "shortcuts"]:
+            nocache = "Cache-Control: no-store\r\n"
+            if method not in ("GET", "PATCH"):
+                writer.write(response(405, {"error": "use GET or PATCH for shortcuts"},
+                                      nocache))
+                await writer.drain()
+                return
+            try:
+                if method == "GET":
+                    value = await asyncio.to_thread(loam_shortcuts.read)
+                else:
+                    by = author(payload)
+                    patch = {k: v for k, v in payload.items() if k != "by"}
+                    value = await asyncio.to_thread(loam_shortcuts.update, patch)
+                    print(f"shortcuts: enabled={value['enabled']} by {by or lc.OWNER_ID}",
+                          file=sys.stderr, flush=True)
             except ValueError as exc:
                 writer.write(response(400, {"error": str(exc)}, nocache))
             else:

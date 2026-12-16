@@ -2005,6 +2005,9 @@ def _rows(listed: dict | None = None, *, only: str | None = None) -> list[dict]:
                 default = row["default_on"]
             row["on"] = row["effective"] and listed["on"].get(row["id"], default)
         row["files"] = f"/v1/plugins/{row['id']}/files/" if row["effective"] else None
+        if row["on"] and (row.get("contributes") or {}).get("web.shortcut"):
+            import loam_contributions  # noqa: PLC0415
+            row["active_shortcuts"] = loam_contributions.active_shortcuts(row)
     return rows
 
 
@@ -2974,9 +2977,11 @@ def file_for(pid: str, rel: list[str]) -> tuple[Path, str]:
     ui_icon = (row or {}).get("update_icon")
     ui_files = ({ui_icon.get(k) for k in ("still", "loop", "arrival")}
                 if isinstance(ui_icon, dict) else set())
+    shortcut_icons = {s.get("icon") for s in (((row or {}).get("contributes") or {}).get("web.shortcut") or [])
+                      if isinstance(s, dict)}
     cover = "/".join(rel) in ({(row or {}).get(k)
                                for k in ("image", "image_dark", "icon")}
-                              | shots | ui_files) - {None}
+                              | shots | ui_files | shortcut_icons) - {None}
     font = (len(rel) == 1 and "theme" in ((row or {}).get("kind") or [])
             and (rel[0] in THEME_FILES or rel[0].lower().endswith(FONT_SUFFIXES)))
     if not ((len(rel) > 1 and rel[0] in SERVED_DIRS)

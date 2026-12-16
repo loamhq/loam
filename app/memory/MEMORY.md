@@ -568,3 +568,18 @@ have never met.
   Chromium's `deliveryType === 'cache'` + `transferSize > 0` (`~300 B` header
   overhead, `responseStatus === 200`) as `revalidated` (`304`) rather than a
   local cache `hit`. See `test/static.test.js` and `test/launch-trace.test.js`.
+- **Zero-flash cold/warm app shortcuts and `launchQueue` double-fire guard
+  (`public/app.js`, `public/shortcuts.js`, `public/page/files.js`):** Cold
+  shortcut launches (`/?shortcut=<source>.<id>`) keep `onboarding.checking` on
+  until the destination opens (`revealSurface()` inside `openNewThread`,
+  `openQuickNote`, `panels.openMain`, or after a plugin's `app.shortcut`
+  promise resolves) so Home never flashes before the shortcut screen, then
+  strip `?shortcut=` via `history.replaceState` so reloads never repeat. Because
+  Chromium with `launch_handler: focus-existing` can echo the cold-launch
+  `targetURL` into `window.launchQueue.setConsumer`, `app.js` suppresses one
+  matching `consumedColdShortcutURL` delivery within 500 ms while still routing
+  every subsequent warm shortcut delivery directly in the open document.
+  Settings › Shortcuts (`public/shortcuts.js`) manages Loam's icon list and
+  mounts plugin cards registered under `settings.section` `group: 'shortcuts'`
+  (such as Dictation's Talk target picker). See `test/web-shortcuts.test.js`,
+  `test/dictation-talk-shortcut.test.js`, and `test/shortcuts-browser.mjs`.

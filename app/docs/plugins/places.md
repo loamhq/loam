@@ -216,6 +216,12 @@ export function activate(loam) {
 }
 ```
 
+## Shortcuts cards
+
+Use `settings.section` with `group: 'shortcuts'` to add a preference card under **Settings › Shortcuts** (below the **On Loam’s icon** / **Off** lists) for a plugin that contributes a `web.shortcut`. Declare `places: [settings.section]` in `PLUGIN.md`.
+
+`render({ back, sheet, shortcuts })` returns a DOM node or an array of nodes (or `null` to contribute nothing). Listen for `settings.opened` when `page === 'shortcuts'` to refresh data needed by the card, and listen for `app.shortcut` (`{ shortcut, plugin, id, cold, handled, promise }`) to handle both cold and warm launches of your shortcut. Core commands `chat.new`, `files.new-note`, `files.daily-note`, and `panel.open` are available through `loam.commands.run`.
+
 ## Plugin-owned integrations
 
 Use `settings.section` with `group: 'integrations'`. It contributes inside
