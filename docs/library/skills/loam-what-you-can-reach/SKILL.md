@@ -61,9 +61,9 @@ A server you start on a port of your own is not reachable from outside:
 the server's firewall lets in only SSH, 80 and 443, so a site is the way
 to show it to someone.
 
-**Threads.** To post from a wake or a cron, use
-`mcp__engineer__thread` (`list` to find thread ids; `post` with a thread `id`
-and `by` your name). Loam posts nothing to threads on its own for system faults: if you are the
+**Threads.** To start a new thread or post into one from any run, use
+`mcp__engineer__thread` (`start` with `title`, `text` and `by`; `list` to find
+thread ids; `post` with a thread `id`, `text` and `by`). Loam posts nothing to threads on its own for system faults: if you are the
 agent that hears when something in Loam needs attention (Settings ›
 Agents), a problem reaches you as the input of a run, a fact told once with
 where its evidence is. You decide whether to act on it, tell the owner, or record it in a thread, your memory or elsewhere.

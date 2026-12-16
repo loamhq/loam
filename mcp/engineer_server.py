@@ -392,8 +392,10 @@ async def site(action: str = "list", name: str = "", by: str = "", root: str = "
 @mcp.tool(
     name="thread",
     description=(
-        "Post into, rename or branch a Loam thread, from a turn, a wake or a "
-        "cron.\n"
+        "Start, post into, rename or branch a Loam thread, from any run.\n"
+        "- action `start` with `title`, `text` and `by` (your name): starts a "
+        f"new thread with {lc.OWNER_NAME} (yourself as member and default) and "
+        "posts `text` as its first message.\n"
         "- action `post` with `thread` (a thread id), `text` and `by` "
         "(your name): appends your message to the thread's record. `bulletin` "
         "true marks a wake bulletin (\"woke\"), short, and only when there is "
@@ -421,6 +423,10 @@ async def thread(action: str = "list", thread: str = "", text: str = "",
                  by: str = "", bulletin: bool = False, title: str = "",
                  reply_to: str = "", message: str = "", persona: str = "") -> str:
     argv = [THREAD, action]
+    if action == "start":
+        if by:
+            argv += ["--by", by]
+        argv += ["--", title, text]
     if action == "branch":
         argv += [thread, message]
         for flag, value in (("--persona", persona), ("--title", title),
