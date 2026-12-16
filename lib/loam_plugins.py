@@ -2081,7 +2081,8 @@ def wanted_servers() -> dict[str, dict]:
         if spec:
             out[row["id"]] = {**spec, "folder": row["folder"],
                               "settings": row.get("settings"),
-                              "name": row.get("name")}
+                              "name": row.get("name"),
+                              "is_app": "app" in (row.get("kind") or [])}
     return out
 
 

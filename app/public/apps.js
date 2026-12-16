@@ -111,7 +111,7 @@ export function buildAppThread(threads, agents = []) {
 export function createApps({ registry = createCoreRegistry(), api, redraw, wide, avatar, agentName, newThread,
   openBrowser = url => globalThis.open(url, '_blank', 'noopener,noreferrer'), copy, side = () => null, navigate = null, isCurrent = () => true, leave = null,
   historyButton = () => null, panel = 'main', panelControls = null }) {
-  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', frameError: '', gatewayError: null, selected: null, copied: false, copyError: '', reload: 0 }
+  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', frameError: '', gatewayError: null, selected: null, copied: false, copyError: '', installHint: false, reload: 0 }
   let request = 0, copyRequest = 0, refreshRequest = 0, returnTo = null, mediaRequest = 0, mediaTimer, pressTimer, press, suppressedURL, suppressedUntil = 0
   async function load({ list = false } = {}) {
     const ticket = ++request
@@ -199,7 +199,7 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     }
   }
   function resetCopy() {
-    st.copyError = ''; st.copied = false
+    st.copyError = ''; st.copied = false; st.installHint = false
     return ++copyRequest
   }
   async function copyLink(app = st.details ?? st.selected, address = app?.url) {
@@ -220,7 +220,7 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
       const body = await api('GET', '/apps/media')
       if (ticket !== mediaRequest || !Array.isArray(body?.apps)) return
       const ownAsset = value => typeof value === 'string' && value.startsWith('/api/apps/media/image?') ? value : null
-      for (const item of body.apps) if (st.apps.some(app => app.url === item.url)) st.media.set(item.url, { preview: ownAsset(item.preview), icon: ownAsset(item.icon), pending: item.pending === true })
+      for (const item of body.apps) if (st.apps.some(app => app.url === item.url)) st.media.set(item.url, { preview: ownAsset(item.preview), icon: ownAsset(item.icon), pending: item.pending === true, manifest: item.manifest === true })
       if (body.apps.some(item => item.pending) && attempt < 90) {
         mediaTimer = setTimeout(() => loadMedia(attempt + 1, ticket), attempt < 10 ? 1000 : 3000)
         mediaTimer.unref?.()
@@ -280,14 +280,19 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     return { label: days < 0 ? 'Ended' : days === 0 ? 'Ends today' : `${days}d left`, date: formatCalendarDate(expiry, { month: 'short', day: 'numeric', year: 'numeric' }) }
   }
   const accessLabel = app => ({ private: 'Private', public: 'Public', shared: 'Shared' }[app.access] || app.access)
+  const canInstall = app => !appUnavailable(app) && (app.kind === 'plugin' || st.media.get(app.url)?.manifest === true)
   function showDetails(app) { st.details = app; resetCopy(); redraw() }
   function actionItems(app, className, onBrowse = null, address = app.url) {
     const href = appURL(address) ?? appURL(app.url)
-    return [!appUnavailable(app) ? h('a', { class: className, href, target: '_blank', rel: 'noopener noreferrer', onclick: onBrowse }, icon.external(16), 'Open in browser') : null,
-      h('button', { class: className, type: 'button', onclick: () => copyLink(app, href) }, icon.copy(16), 'Copy link')]
+    const rootHref = appURL(app.url) ?? href
+    return [
+      !appUnavailable(app) ? h('a', { class: className, href, target: '_blank', rel: 'noopener noreferrer', onclick: onBrowse }, icon.external(16), 'Open in browser') : null,
+      canInstall(app) ? h('a', { class: className, href: rootHref, target: '_blank', rel: 'noopener noreferrer', onclick: () => { resetCopy(); st.installHint = true; redraw() } }, icon.download(16), 'Install as app') : null,
+      h('button', { class: className, type: 'button', onclick: () => copyLink(app, href) }, icon.copy(16), 'Copy link'),
+    ]
   }
   function copyStatus() {
-    if (!st.copyError) return h('p', { class: 'apps-copy-status', role: 'status', text: st.copied ? 'Copied' : '' })
+    if (!st.copyError) return h('p', { class: 'apps-copy-status', role: 'status', text: st.copied ? 'Copied' : st.installHint ? 'Use Chrome’s menu › Install app' : '' })
     return h('p', { class: 'apps-copy-status', role: 'status' }, st.copyError, ' ', askAgentButton({ message: st.copyError, surface: 'apps-copy', page: 'Apps', inThread: false, variant: 'inline', compact: true }))
   }
   function row(app) {

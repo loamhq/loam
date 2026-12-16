@@ -48,3 +48,16 @@ test('icon resolution bounds concurrent network readers', async () => {
   await Promise.all(Array.from({ length: 9 }, (_, i) => icon(`https://app-${i}.example.org/`)))
   assert.equal(max, 4)
 })
+test('onManifest reports whether a site declares a valid same-origin web app manifest', async () => {
+  const seen = []
+  const withManifest = createAppIcons({ fetcher: async url => {
+    if (url.endsWith('/manifest.webmanifest')) return new Response(JSON.stringify({ name: 'Site App', icons: [] }))
+    return new Response('<link rel="manifest" href="/manifest.webmanifest">')
+  } })
+  assert.equal(await withManifest('https://site.example.org/', { onManifest: v => seen.push(v) }), null)
+  assert.deepEqual(seen, [true])
+
+  const withoutManifest = createAppIcons({ fetcher: async () => new Response('<h1>Plain page</h1>') })
+  assert.equal(await withoutManifest('https://plain.example.org/', { onManifest: v => seen.push(v) }), null)
+  assert.deepEqual(seen, [true, false])
+})

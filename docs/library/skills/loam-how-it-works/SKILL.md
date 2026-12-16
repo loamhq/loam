@@ -602,7 +602,12 @@ offers **Connect GitHub** and `loam report bug --patch` via the relay still
 works (`loam-filing-a-bug-or-feature`).
 
 Plugins can add a single update line above the agents in Chats and draw
-their own icon in Apps. New installs start with Garden enabled in Apps, pinned
+their own icon in Apps. Every enabled app plugin (`/x/<id>/`) is also served
+its own web app manifest and rasterised PNG icons (`/app-manifests/<id>/`,
+linked on top-level opens only, never inside Apps' frame) so it can be
+installed on Android or desktop Chrome separately from Loam through
+**Install as app** in Apps' menu; subdomain apps become installable the same
+way when they ship their own web app manifest. New installs start with Garden enabled in Apps, pinned
 to its reviewed Market release. During the first two weeks, Garden can show
 a line in Chats when something grows or an agent has an idea. You can turn
 Garden off or remove it in Settings › Plugins. On an existing install you
