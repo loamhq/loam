@@ -4556,3 +4556,28 @@ listener for immediate notification in an open page.
   Python frontmatter parser handles both block YAML and inline JSON. Keeping
   `contributes:` as single-line JSON in `plugins/_listed/dictation/PLUGIN.md`
   ensures both parsers stay green.
+
+## 2026-12-16 — verified public contributor trailers in the push gate and `scrub-check`
+
+- **One shared pure-stdlib helper (`lib/loam_push_trailers.py`) for `push_gate`
+  and `bin/scrub-check`:** A gated repository allows exact `Co-authored-by:`,
+  `Signed-off-by:`, and `Contributor-agreement: CLA-<major>.<minor>` trailers in
+  the final LF-delimited trailer paragraph only for `<Name> <<noreply>>`
+  identities already published on `refs/remotes/origin/main` (either as a GitHub
+  noreply commit author or via matching `Signed-off-by:` + `Contributor-agreement:`
+  trailers on a non-merge commit), plus the commit's own resolved identity in
+  `Signed-off-by:` / `Contributor-agreement:` (never `Co-authored-by:`).
+  Unpushed local commits, missing `origin/main`, single-commit cuts, `--mirror`
+  URLs, and local-worktree clones (`origin` pointing at a non-bare checkout)
+  never auto-bootstrap contributor identities.
+- **Never use `subprocess.run(..., text=True)` when reading commit messages for
+  strict LF trailer parsing:** Python's universal newlines silently translate
+  `\r` and `\r\n` into `\n`, turning a `\r\r`-separated single-line subject into
+  what looks like a valid `\n\n` trailer block. Read raw bytes (`capture_output=True`,
+  no `text=True`), decode UTF-8 with `errors="replace"`, split strictly on
+  `"\n"`, and reject disallowed/control/invisible/bidi Unicode chars.
+- **Bound `CLA-<major>.<minor>` version syntax strictly:** An unbounded
+  `CLA-[0-9]+(?:\.[0-9]+)*` regex matches any IPv4 address (including `@box-ip`
+  entries) and would strip an entire trailer line carrying a guarded IP or
+  numeric string before deny-list scanning; `^CLA-[1-9][0-9]?\.[0-9]{1,2} `
+  closes that channel.

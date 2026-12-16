@@ -18,10 +18,16 @@ See [Git attribution](attribution.md).
 Before any push to this repository, the landing's push gate checks every
 commit the repository does not have yet. Its author and committer must
 match the resolved identity. The gate scans added lines, paths and commit
-messages against the install's deny list of private names (ignoring exact
-`Signed-off-by:` and `Contributor-agreement: CLA-<version>` trailer lines for
-that resolved identity, which is already public in the commit's metadata). The
-landing holds a commit that fails (`push_gate` in `lib/loam_worktree.py`).
+messages against the install's deny list of private names, ignoring only exact
+trailers in the final LF-delimited trailer paragraph (`lib/loam_push_trailers.py`,
+shared with `bin/scrub-check`):
+`Signed-off-by:` and `Contributor-agreement: CLA-<version>` for that resolved
+identity, and `Co-authored-by:`, `Signed-off-by:` and
+`Contributor-agreement: CLA-<version>` for any `<Name> <<noreply>>` contributor
+identity already published on `origin/main` (as a GitHub noreply commit author
+or matching DCO+CLA trailers, never personal emails and never prose, files or
+paths). The landing holds a commit that fails (`push_gate` in
+`lib/loam_worktree.py`).
 A branch that changes only the engineer's memory folder still goes through merge
 and the push gate, and skips the project's test suite unless a release tag is
 requested. A hold that names only the engineer's memory note or a commit's

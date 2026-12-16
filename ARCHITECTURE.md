@@ -164,10 +164,11 @@ Each engineer job runs in an isolated git clone inside a mount-namespace wall
 with its own scratch directory, writes a receipt, and lands committed work via
 merge + tests + push gate (or via pull request for adopted upstream repos).
 
-- `lib/loam_engineer.py`, `lib/loam_worktree.py`, `lib/loam_waiters.py`,
-  `lib/loam_results.py`, `lib/loam_testcmd.py` — project registry and provider
-  choices, isolated clones/walls/landing/push gate, job waiters, threadless
-  result delivery and test-command preflight.
+- `lib/loam_engineer.py`, `lib/loam_worktree.py`, `lib/loam_push_trailers.py`,
+  `lib/loam_waiters.py`, `lib/loam_results.py`, `lib/loam_testcmd.py` — project
+  registry and provider choices, isolated clones/walls/landing/push gate,
+  verified public contributor trailer checks shared with `bin/scrub-check`, job
+  waiters, threadless result delivery and test-command preflight.
 - `lib/loam_commit_identity.py`, `lib/loam_git_identity.py`, `lib/loam_github.py`,
   `lib/loam_github_app.py`, `lib/loam_github_release.py`, `lib/loam_ci.py`,
   `lib/loam_pr_target.py`, `lib/loam_public_work.py` — commit attribution,

@@ -29,6 +29,7 @@ import loam_github_release
 import loam_lock
 import loam_marketplace_pin
 import loam_offline
+import loam_push_trailers
 import loam_release_notes
 import loam_signing
 
@@ -210,29 +211,30 @@ def _strip_own_signoff(body: str, want: str) -> str:
     `Contributor-agreement: CLA-<version> <want>` trailer line in the final
     non-empty paragraph (after a blank line), so the gate ignores a job's own
     public trailers while still scanning every other line."""
-    if not body or not want:
-        return body
-    lines = body.splitlines()
-    end = len(lines)
-    while end > 0 and not lines[end - 1].strip():
-        end -= 1
-    if end == 0:
-        return body
-    start = end
-    while start > 0 and lines[start - 1].strip():
-        start -= 1
-    if start == 0 or not any(ln.strip() for ln in lines[:start]):
-        return body
-    own_dco = f"Signed-off-by: {want}"
-    own_cla_re = re.compile(
-        r"^Contributor-agreement: CLA-[0-9]+(?:\.[0-9]+)* " + re.escape(want) + r"$"
-    )
-    changed = False
-    for i in range(start, end):
-        if lines[i] == own_dco or own_cla_re.match(lines[i]):
-            lines[i] = ""
-            changed = True
-    return "\n".join(lines) if changed else body
+    return loam_push_trailers.strip_allowed_trailers(body, own=want)
+
+
+def _published_ref(repo: Path, since: str | None, *,
+                   head: str | None = None, objects: Path | None = None) -> str | None:
+    """Published remote boundary in `repo` used to verify public contributors.
+
+    Returns None when `since` is None (nothing on the remote yet) or when
+    `refs/remotes/origin/main` does not exist in `repo` (so unpushed local
+    commits on `main` can never bootstrap a contributor identity). When
+    re-auditing a `head` that is already an ancestor of `origin/main`, returns
+    `since` only if it is also an ancestor of `origin/main`, so `head` cannot
+    bootstrap itself.
+    """
+    if not since:
+        return None
+    origin_tip = rev(repo, f"refs/remotes/origin/{MAIN}")
+    if not origin_tip:
+        return None
+    head_sha = rev(objects or repo, head) if head else None
+    if head_sha and is_ancestor(repo, head_sha, origin_tip):
+        since_sha = rev(repo, since)
+        return since_sha if (since_sha and is_ancestor(repo, since_sha, origin_tip)) else None
+    return origin_tip
 
 
 def push_gate(repo: Path, since: str | None, deny: Path | None = None,
@@ -256,16 +258,34 @@ def push_gate(repo: Path, since: str | None, deny: Path | None = None,
     name, email = expected if expected is not None else identity(repo)
     want = f"{name} <{email}>"
     big, allows, problems = deny_rules(repo, deny)
+    contributors = (
+        loam_push_trailers.published_contributors(
+            repo, _published_ref(repo, since, head=head, objects=objects),
+        )
+        if big else frozenset()
+    )
     for sha in commits:
-        meta = git(objects, "show", "-s", "--format=%an <%ae>%x00%cn <%ce>%x00%B",
-                   sha).stdout
+        raw_meta = subprocess.run(
+            ["git", "-C", str(objects), "show", "-s",
+             "--format=%an <%ae>%x00%cn <%ce>%x00%B", sha],
+            capture_output=True, check=False, timeout=300,
+        )
+        if raw_meta.returncode != 0:
+            raise WorktreeError(
+                f"`git show -s {sha}` in {objects} exited {raw_meta.returncode}: "
+                f"{raw_meta.stderr.decode('utf-8', 'replace').strip()[:500]}")
+        meta = raw_meta.stdout.decode("utf-8", "replace")
         author, committer, body = (meta.split("\0", 2) + ["", ""])[:3]
         for role, who in (("author", author), ("committer", committer)):
             if who != want:
                 problems.append(f"{sha[:7]}: {role} is {who!r}, expected {want!r}")
         if not big:
             continue
-        scan_body = _strip_own_signoff(body, want) if (name and email) else body
+        scan_body = loam_push_trailers.strip_allowed_trailers(
+            body,
+            own=want if (name and email) else "",
+            contributors=contributors,
+        )
         for m in big.finditer(scan_body):
             problems.append(f"{sha[:7]}: its message names {m.group(0)!r}")
         diff = git(objects, "show", "--format=", "-U0", "--no-color", "--no-renames",

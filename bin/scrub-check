@@ -29,7 +29,12 @@ not patterns:
                           allowed, e.g. an installer's default domain
 
 `--at REV` scans that commit instead of the root (for a tree on its way to
-being cut); the history and refs rules still apply to the verdict.
+being cut); the history and refs rules still apply to the verdict. On a local
+multi-commit repository whose `origin` is a bare/remote repository,
+commit-message scanning shares `lib/loam_push_trailers.py` with `push_gate`
+(allowing exact verified public contributor trailers in the final trailer
+block; pass `--published-ref REF` to name the published boundary explicitly).
+Single-commit cuts and `--mirror` URLs have zero automatic exemptions.
 
 Binary files are skipped (`-I`); leave out of a cut what grep cannot read.
 Hits are counted by default and listed with `--show` (file:line and the
@@ -51,6 +56,80 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import loam_push_trailers  # noqa: E402
+
+
+def _origin_is_local_worktree(repo: Path) -> bool:
+    """True when `repo`'s `origin` URL points at a local non-bare working checkout
+    (e.g. a job clone whose `origin/main` tracks unpushed local `main`)."""
+    res = subprocess.run(
+        ["git", "-C", str(repo), "remote", "get-url", "origin"],
+        capture_output=True, text=True, check=False, timeout=15,
+    )
+    if res.returncode != 0:
+        return False
+    url = res.stdout.strip()
+    if not url:
+        return False
+    if url.startswith("file://localhost/"):
+        url = url[len("file://localhost"):]
+    elif url.startswith("file://"):
+        url = url[len("file://"):]
+    elif "://" in url or (":" in url.split("/", 1)[0] and not url.startswith("/")):
+        return False
+    target = Path(url)
+    if not target.is_absolute():
+        target = (repo / target).resolve()
+    if not target.is_dir():
+        return False
+    if (target / ".git").exists():
+        return True
+    bare = subprocess.run(
+        ["git", "-C", str(target), "rev-parse", "--is-bare-repository"],
+        capture_output=True, text=True, check=False, timeout=15,
+    )
+    return bare.returncode == 0 and bare.stdout.strip() == "false"
+
+
+def _published_for_commit(
+    repo: Path, target: str, *, commits: int, mirrored: bool,
+    published_ref: str | None = None,
+) -> frozenset[str]:
+    """Published `<Name> <<noreply>>` identities strictly prior to/excluding `target`.
+
+    Always empty for single-commit clean cuts (`commits <= 1`). Never trusts
+    `refs/heads/main` on `--mirror` or `file://` URLs (which may be private
+    staging repos or unpushed local repos), and never trusts `refs/remotes/origin/main`
+    in a local clone whose `origin` is a non-bare working checkout unless
+    `published_ref` is given explicitly.
+    """
+    if commits <= 1:
+        return frozenset()
+    if published_ref:
+        cand = published_ref
+    elif mirrored or _origin_is_local_worktree(repo):
+        return frozenset()
+    else:
+        cand = "refs/remotes/origin/main"
+    res = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}"],
+        capture_output=True, text=True, check=False, timeout=15,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return frozenset()
+    pub_ref = res.stdout.strip()
+    is_anc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "--is-ancestor", target, pub_ref],
+        capture_output=True, check=False, timeout=15,
+    ).returncode == 0
+    if is_anc:
+        parents = subprocess.run(
+            ["git", "-C", str(repo), "show", "-s", "--format=%P", target],
+            capture_output=True, text=True, check=False, timeout=15,
+        ).stdout.split()
+        return loam_push_trailers.published_contributors(repo, parents)
+    return loam_push_trailers.published_contributors(repo, pub_ref)
 
 
 def git(repo: Path | None, *args: str, check: bool = True, env: dict | None = None) -> str:
@@ -117,6 +196,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--deny", required=True, type=Path)
     ap.add_argument("--ref", action="append", dest="refs")
     ap.add_argument("--at")
+    ap.add_argument("--published-ref", default=None,
+                    help="explicit ref whose history verifies public contributor trailers")
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -159,9 +240,33 @@ def main(argv: list[str]) -> int:
             for path in git(repo, "ls-tree", "-r", "--name-only", target).splitlines():
                 for m in big.finditer(path):
                     hits.append({"where": "path", "path": path, "term": m.group(0)})
-            # The commit: message, author, committer.
-            meta = git(repo, "show", "-s", "--format=%an <%ae>%n%cn <%ce>%n%B", target)
-            for m in big.finditer(meta):
+            # The commit: message, author, committer (honoring verified public
+            # contributor trailers identically to `push_gate`).
+            published = _published_for_commit(
+                repo, target, commits=commits, mirrored=not local.exists(),
+                published_ref=a.published_ref,
+            )
+            raw_meta = subprocess.run(
+                ["git", "-C", str(repo), "show", "-s",
+                 "--format=%an <%ae>%x00%cn <%ce>%x00%B", target],
+                capture_output=True, check=False, timeout=60,
+            )
+            if raw_meta.returncode != 0:
+                raise SystemExit(
+                    f"scrub-check: git show {target}: "
+                    f"{raw_meta.stderr.decode('utf-8', 'replace').strip()}")
+            meta = raw_meta.stdout.decode("utf-8", "replace")
+            author, committer, body = (meta.split("\x00", 2) + ["", ""])[:3]
+            for who in (author, committer):
+                if who not in published:
+                    for m in big.finditer(who):
+                        hits.append({"where": "commit", "path": target[:12], "term": m.group(0)})
+            own = author if author in published else ""
+            contributors = published - {author, committer}
+            scan_body = loam_push_trailers.strip_allowed_trailers(
+                body, own=own, contributors=contributors,
+            )
+            for m in big.finditer(scan_body):
                 hits.append({"where": "commit", "path": target[:12], "term": m.group(0)})
             # Tags: message and tagger.
             for name in refs:
