@@ -27,7 +27,7 @@ try {
       await page.locator('.tt-row').first().click()
       await page.locator('.tt-opening-note').waitFor()
       assert.equal(await page.locator('.thread-load').count(), 0)
-      assert.equal(await page.locator('#draft').getAttribute('contenteditable'), 'true')
+      assert.equal(await page.locator('#draft').isEditable(), true)
       await capture(page, 'opening-shell')
       app.releaseLatest()
       await page.locator('[data-message-id="m37"]').waitFor()

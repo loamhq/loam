@@ -220,8 +220,8 @@ try {
       // On desktop, open quiet-chat first and type a draft to verify later right-click / Mark all does not disturb it.
       if (!isMobile) {
         await page.locator('.tt-row').filter({ hasText: 'Weekly planning' }).click()
-        await page.locator('#draft[contenteditable=true]').waitFor()
-        await page.locator('#draft[contenteditable=true]').fill('Keep this draft intact')
+        await page.locator('#draft:not([readonly])').waitFor()
+        await page.locator('#draft:not([readonly])').fill('Keep this draft intact')
       }
 
       // Capture before-state list with multiple unread indicators (dots + "<Agent> replied" + system-only "Quiet" unread).
@@ -232,7 +232,7 @@ try {
       assert.equal(await shortRow.locator('.tt-unread').count(), 1, 'short thread starts unread')
       await shortRow.click()
       await page.getByText('Yes, see you at 3!').waitFor()
-      await page.locator('#draft[contenteditable=true]').waitFor()
+      await page.locator('#draft:not([readonly])').waitFor()
       if (isMobile) {
         // No bottom tab bar inside an open chat on phone.
         assert.equal(await page.locator('.nav').count(), 0, 'no tab bar inside chat on phone')
@@ -241,8 +241,8 @@ try {
       } else {
         // Return focus to quiet-chat and re-type draft for the panel-undisturbed check.
         await page.locator('.tt-row').filter({ hasText: 'Weekly planning' }).click()
-        await page.locator('#draft[contenteditable=true]').waitFor()
-        await page.locator('#draft[contenteditable=true]').fill('Keep this draft intact')
+        await page.locator('#draft:not([readonly])').waitFor()
+        await page.locator('#draft:not([readonly])').fill('Keep this draft intact')
       }
       await shortRow.locator('.tt-unread').waitFor({ state: 'detached' })
       await peer.locator('[data-thread-row="short-note"] .tt-unread').waitFor({ state: 'detached' })
@@ -263,7 +263,7 @@ try {
       assert.equal(await pinnedUnreadRow.locator('.tt-unread').count(), 0, 'pinned-unread cleared via row menu')
       assert.equal(await peer.locator('[data-thread-row="pinned-unread"] .tt-unread').count(), 0, 'peer synced row mark as seen')
       if (!isMobile) {
-        assert.equal(await page.locator('#draft[contenteditable=true]').innerText(), 'Keep this draft intact', 'desktop open pane & draft undisturbed')
+        assert.equal(await page.locator('#draft:not([readonly])').inputValue(), 'Keep this draft intact', 'desktop open pane & draft undisturbed')
       }
 
       // Already-seen row omits "Mark as seen" in row menu.
@@ -289,7 +289,7 @@ try {
       assert.equal(await peer.locator('.tt-unread').count(), 0, 'peer tab cleared all unread dots via SSE')
       assert.equal(world.records.get('archived-unread').thread.unread, 0, 'archived thread also marked seen')
       if (!isMobile) {
-        assert.equal(await page.locator('#draft[contenteditable=true]').innerText(), 'Keep this draft intact', 'desktop open pane still undisturbed after Mark all')
+        assert.equal(await page.locator('#draft:not([readonly])').inputValue(), 'Keep this draft intact', 'desktop open pane still undisturbed after Mark all')
       }
       await shot('after-mark-all')
 

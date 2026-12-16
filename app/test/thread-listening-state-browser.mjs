@@ -106,7 +106,7 @@ try {
       if (phase === 'after') {
         assert.deepEqual(await faces().evaluateAll((nodes) => nodes.map((n) => n.dataset.persona)), ['quill', 'scout'])
         assert.equal(await page.locator('.tt-listening-label').count(), 0)
-        assert.equal(await page.locator('#draft .mention[data-face]').count(), 2)
+        assert.equal(await page.locator('#draft').inputValue(), '@quill @scout Could you review this?')
       }
       await capture('faces-mentions', 0)
       await setDraft('')

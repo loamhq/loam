@@ -1,29 +1,29 @@
 // Real browser checks for the plain `<textarea>` composer and auto-lists at
 // 390px touch and 1440px desktop, light and dark:
 //   - row one (#draft) and the expanded editor (#editor-draft) are `<textarea>`s
-//   - bullet lists (`- `, `* `, indented) continue on newline and end on an empty item
-//   - numbered lists (`1. `, `1) `) increment and end on an empty item
+//   - bullet lists (`- `, `* `, indented) continue on newline and leave a blank line on exit
+//   - numbered lists (`1. `, `1) `) increment and leave a blank line on exit
 //   - mid-line newline carries the tail of the line into the new item
-//   - native undo (Ctrl/Cmd+Z) undoes a list continuation in one step, and undoes ending a list
-//   - Shift+Enter continues and ends lists when Enter sends (desktop `send_key: 'enter'`)
-//   - Android `beforeinput` (`insertLineBreak`) continues and ends lists under IME composition
-//   - markdown (`**bold**`, `` `code` ``) stays literal while typing and renders in the sent bubble
+//   - native undo (Ctrl/Cmd+Z) undoes a list continuation in one step, and undoes exiting a list with a collapsed caret
+//   - Shift+Enter continues and exits lists when Enter sends (desktop `send_key: 'enter'`)
+//   - Android `beforeinput` (`insertLineBreak`) continues and exits lists under IME composition
+//   - markdown (`**bold**`, `` `code` ``) stays literal while typing and renders in the sent bubble,
+//     with follow-on text after leaving a list rendered as a separate `<p>` (not inside the last `<li>`)
 //   - @mention suggestions, six-line growth (`DRAFT_MAX_PX`), and expanded editor sync all hold
 //
 // Run:
-//   PLAIN_COMPOSER_EVIDENCE=docs/evidence/plain-composer \
-//     LOAM_PLAYWRIGHT=/path/to/playwright/index.mjs \
+//   LOAM_PLAYWRIGHT=/path/to/playwright/index.mjs \
 //     LOAM_CHROME=/usr/bin/chromium-headless-shell \
 //     node test/compose-browser.mjs
+// Optional: set PLAIN_COMPOSER_EVIDENCE=<dir> to save screenshots and results.json.
 
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { oneProductFixture } from './one-product-fixture.mjs'
 
-const out = process.env.PLAIN_COMPOSER_EVIDENCE
-if (!out) throw new Error('Set PLAIN_COMPOSER_EVIDENCE')
-await mkdir(out, { recursive: true })
+const out = process.env.PLAIN_COMPOSER_EVIDENCE || null
+if (out) await mkdir(out, { recursive: true })
 
 const { chromium } = await import(process.env.LOAM_PLAYWRIGHT || 'playwright')
 const browser = await chromium.launch({
@@ -88,39 +88,47 @@ try {
         await page.keyboard.press(undoChord)
         assert.equal(await draft.inputValue(), '- First item', 'single undo removes the continued bullet')
 
-        // Continue again, type second item with literal markdown, continue, then end on empty item.
+        // Continue again, type second item with literal markdown, continue, then exit on empty item.
         await page.keyboard.press('Enter')
         assert.equal(await draft.inputValue(), '- First item\n- ')
         await draft.pressSequentially('Second **bold** item')
         await page.keyboard.press('Enter')
         assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n- ')
-        // End the list on the empty `- `.
+        // Exit the list on the empty `- `: leaves a blank line so follow-on text
+        // starts a new paragraph rather than lazy-continuing the last item.
         await page.keyboard.press('Enter')
-        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n')
-        // Undo restores the removed `- `.
+        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n\n')
+        assert.equal(await draft.evaluate((n) => n.selectionStart), '- First item\n- Second **bold** item\n\n'.length)
+        // One undo restores `- ` with a collapsed caret at its end (not selected).
         await page.keyboard.press(undoChord)
-        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n- ', 'single undo restores the ended bullet marker')
-        // End again to continue cleanly.
+        const restored = '- First item\n- Second **bold** item\n- '
+        assert.equal(await draft.inputValue(), restored, 'single undo restores the exited bullet marker')
+        assert.deepEqual(
+          await draft.evaluate((n) => [n.selectionStart, n.selectionEnd]),
+          [restored.length, restored.length],
+          'undo restores a collapsed caret at the end of the bullet marker',
+        )
+        // Exit again cleanly.
         await page.keyboard.press('Enter')
-        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n')
+        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n\n')
 
         // 3. Numbered list continued (`1. ` -> `2. ` and `1) ` -> `2) `), plus indentation.
         await draft.pressSequentially('1. Step one')
         await page.keyboard.press('Enter')
-        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n1. Step one\n2. ')
+        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n\n1. Step one\n2. ')
         await draft.pressSequentially('Step two')
         await page.keyboard.press('Enter')
-        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n1. Step one\n2. Step two\n3. ')
-        // End numbered list and check `1) ` punctuation + indentation.
+        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n\n1. Step one\n2. Step two\n3. ')
+        // Exit numbered list: leaves a blank line.
         await page.keyboard.press('Enter')
-        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n1. Step one\n2. Step two\n')
+        assert.equal(await draft.inputValue(), '- First item\n- Second **bold** item\n\n1. Step one\n2. Step two\n\n')
 
-        // Capture AFTER screenshot of the composer with a list and literal bold text.
+        // Optional AFTER screenshot of the composer with a list and literal bold text.
         await draft.fill('- First item\n- Second **bold** item\n1. Step one')
         await draft.focus()
         await settle(page)
-        const composerShot = `after-composer-${width}-${theme}.png`
-        await page.screenshot({ path: path.join(out, composerShot), animations: 'disabled' })
+        const composerShot = out ? `after-composer-${width}-${theme}.png` : null
+        if (out) await page.screenshot({ path: path.join(out, composerShot), animations: 'disabled' })
 
         // 4. Expanded editor is also a `<textarea>`, carries the same text, and continues lists.
         await page.locator('.expandbtn').click()
@@ -130,8 +138,8 @@ try {
         assert.equal(await editor.getAttribute('contenteditable'), null)
         assert.equal(await editor.inputValue(), '- First item\n- Second **bold** item\n1. Step one')
         await settle(page)
-        const editorShot = `after-editor-${width}-${theme}.png`
-        await page.screenshot({ path: path.join(out, editorShot), animations: 'disabled' })
+        const editorShot = out ? `after-editor-${width}-${theme}.png` : null
+        if (out) await page.screenshot({ path: path.join(out, editorShot), animations: 'disabled' })
 
         await editor.evaluate((n) => { n.focus(); n.setSelectionRange(n.value.length, n.value.length) })
         await page.keyboard.press('Enter')
@@ -173,12 +181,34 @@ try {
         await page.locator('.tt-mentions').waitFor({ state: 'detached' })
         assert.equal(await draft.inputValue(), 'Ask @quill ')
 
-        // 9. Sent message still renders markdown (`**bold**`, bullet list) in the bubble.
-        await draft.fill('- one\n- **two**')
+        // 9. Typing a list, leaving it with Enter, typing follow-on text, and sending
+        // renders the list plus a separate `<p>` paragraph (never lazy-continued inside `<li>`).
+        await draft.fill('')
+        await draft.focus()
+        await draft.pressSequentially('- milk')
+        await page.keyboard.press('Enter')
+        await draft.pressSequentially('**eggs**')
+        await page.keyboard.press('Enter')
+        await page.keyboard.press('Enter')
+        await draft.pressSequentially('thanks')
+        assert.equal(await draft.inputValue(), '- milk\n- **eggs**\n\nthanks')
         await page.locator('.roundsend').click()
         await page.waitForFunction(() => document.querySelector('#draft')?.value === '')
         const lastBubble = page.locator('.say.user.md').last()
-        await lastBubble.locator('ul li strong', { hasText: 'two' }).waitFor()
+        await lastBubble.locator('ul li strong', { hasText: 'eggs' }).waitFor()
+        const bubbleShape = await lastBubble.evaluate((el) => {
+          const body = el.querySelector('ul').parentElement
+          return {
+            blocks: [...body.children].map((c) => c.tagName.toLowerCase()),
+            items: [...body.querySelectorAll('ul > li')].map((li) => li.textContent),
+            paragraphs: [...body.querySelectorAll(':scope > p')].map((p) => p.textContent),
+          }
+        })
+        assert.deepEqual(bubbleShape, {
+          blocks: ['ul', 'p'],
+          items: ['milk', 'eggs'],
+          paragraphs: ['thanks'],
+        }, 'follow-on text after exiting a list must render as a paragraph, not inside the last item')
 
         // 10. Enter-sends mode (`send_key: 'enter'`): Shift+Enter continues and ends lists,
         // Ctrl/Cmd+Z undoes the Shift+Enter continuation, and plain Enter sends on desktop
@@ -199,10 +229,18 @@ try {
           await page.keyboard.press('Shift+Enter')
           assert.equal(await draft.inputValue(), '- desktop bullet\n- ')
           await page.keyboard.press('Shift+Enter')
-          assert.equal(await draft.inputValue(), '- desktop bullet\n', 'Shift+Enter ends empty list item when Enter sends')
+          assert.equal(await draft.inputValue(), '- desktop bullet\n\n', 'Shift+Enter exits empty list item with a blank line when Enter sends')
+          await page.keyboard.press(undoChord)
+          assert.equal(await draft.inputValue(), '- desktop bullet\n- ', 'undo restores Shift+Enter exited marker')
+          assert.deepEqual(
+            await draft.evaluate((n) => [n.selectionStart, n.selectionEnd]),
+            ['- desktop bullet\n- '.length, '- desktop bullet\n- '.length],
+          )
+          await page.keyboard.press('Shift+Enter')
+          assert.equal(await draft.inputValue(), '- desktop bullet\n\n')
           await draft.pressSequentially('1. one')
           await page.keyboard.press('Shift+Enter')
-          assert.equal(await draft.inputValue(), '- desktop bullet\n1. one\n2. ', 'Shift+Enter continues numbered list when Enter sends')
+          assert.equal(await draft.inputValue(), '- desktop bullet\n\n1. one\n2. ', 'Shift+Enter continues numbered list when Enter sends')
           // Plain Enter sends in Enter-sends mode.
           await page.keyboard.press('Enter')
           await page.waitForFunction(() => document.querySelector('#draft')?.value === '')
@@ -232,7 +270,7 @@ try {
           editorSync: true,
           mentions: true,
           sentMarkdown: true,
-          screenshots: [composerShot, editorShot],
+          ...(out ? { screenshots: [composerShot, editorShot] } : {}),
           errors,
         })
         console.log(`PASS ${width} ${theme}`)
@@ -246,4 +284,4 @@ try {
   await browser.close()
 }
 
-await writeFile(path.join(out, 'results.json'), JSON.stringify(results, null, 2) + '\n')
+if (out) await writeFile(path.join(out, 'results.json'), JSON.stringify(results, null, 2) + '\n')

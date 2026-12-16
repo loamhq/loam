@@ -27,12 +27,14 @@ const LIST_LINE = /^([ \t]*)(?:([-*])|(\d+)([.)]))[ \t](.*)$/
 // Compute the edit for pressing the newline key inside a textarea, or `null`
 // when the browser's own newline should stand.
 //
-// Returns `{ from, to, insert, caret }`:
+// Returns `{ from, to, insert, caret, exit? }`:
 //   - on a non-empty list item (with the caret at or after the marker): insert
 //     `\n` plus the next list marker, keeping leading indentation and marker
 //     punctuation, and carrying any text after the caret into the new item;
-//   - on a list item with nothing after its marker: remove the marker line and
-//     end the list (no new line);
+//   - on a list item with nothing after its marker: remove the marker and leave
+//     a blank line after any non-blank preceding line (so follow-on text starts
+//     a new paragraph in `markdown.js` instead of lazy-continuing the last item),
+//     or leave it empty on line one / after an existing blank line;
 //   - anywhere else (plain line, caret before the marker, or multi-line
 //     selection): `null`.
 export function listContinuation(text, start, end = start) {
@@ -54,7 +56,9 @@ export function listContinuation(text, start, end = start) {
   if (from < markerEnd) return null
 
   if (body.trim() === '' && from === to) {
-    return { from: lineStart, to: lineEnd, insert: '', caret: lineStart }
+    const needsBlank = lineStart >= 2 && value[lineStart - 1] === '\n' && value[lineStart - 2] !== '\n'
+    const insert = needsBlank ? '\n' : ''
+    return { from: lineStart, to: lineEnd, insert, caret: lineStart + insert.length, exit: true }
   }
 
   let nextMarker
@@ -81,15 +85,16 @@ export function applyEdit(el, edit) {
   let applied = false
   if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
     try {
-      if (insert === '' && to > from) {
-        // Delete backward from a collapsed caret so native undo restores the
-        // marker with a collapsed caret at its end (ready to keep typing)
-        // rather than leaving the marker selected.
+      if ((edit.exit || insert === '') && to > from) {
+        // Delete backward from a collapsed caret (and insert any separating
+        // blank line) so one native undo restores the marker with a collapsed
+        // caret at its end (ready to keep typing) rather than selected.
         el.setSelectionRange?.(to, to)
         let ok = true
         for (let i = 0; i < to - from; i++) {
           if (!document.execCommand('delete', false)) { ok = false; break }
         }
+        if (ok && insert !== '') ok = Boolean(document.execCommand('insertText', false, insert))
         applied = ok && el.value === expected
       } else {
         el.setSelectionRange?.(from, to)
@@ -102,7 +107,7 @@ export function applyEdit(el, edit) {
   }
 
   if (!applied) {
-    if (typeof el.setRangeText === 'function') el.setRangeText(insert, from, to, 'end')
+    if (el.value === before && typeof el.setRangeText === 'function') el.setRangeText(insert, from, to, 'end')
     else el.value = expected
     el.setSelectionRange?.(caret, caret)
     return false

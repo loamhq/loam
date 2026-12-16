@@ -13,6 +13,7 @@ import { sends } from '../public/keys.js'
 
 installDom()
 const { listContinuation, applyEdit, composeField } = await import('../public/compose.js')
+const { markdown } = await import('../public/markdown.js')
 
 const applyPure = (text, start, end = start) => {
   const edit = listContinuation(text, start, end)
@@ -72,36 +73,60 @@ test('numbered items increment the number and preserve punctuation and indentati
   })
 })
 
-test('empty list items remove their marker and end the list with no new line', () => {
+test('empty list items remove their marker and leave a blank line after preceding items', () => {
   assert.deepEqual(applyPure('- milk\n- ', 9), {
-    text: '- milk\n',
-    caret: 7,
-    edit: { from: 7, to: 9, insert: '', caret: 7 },
+    text: '- milk\n\n',
+    caret: 8,
+    edit: { from: 7, to: 9, insert: '\n', caret: 8, exit: true },
+  })
+  assert.deepEqual(applyPure('- milk\n- eggs\n- ', 16), {
+    text: '- milk\n- eggs\n\n',
+    caret: 15,
+    edit: { from: 14, to: 16, insert: '\n', caret: 15, exit: true },
   })
   assert.deepEqual(applyPure('* milk\n* ', 9), {
-    text: '* milk\n',
-    caret: 7,
-    edit: { from: 7, to: 9, insert: '', caret: 7 },
+    text: '* milk\n\n',
+    caret: 8,
+    edit: { from: 7, to: 9, insert: '\n', caret: 8, exit: true },
   })
   assert.deepEqual(applyPure('1. a\n2. ', 8), {
-    text: '1. a\n',
-    caret: 5,
-    edit: { from: 5, to: 8, insert: '', caret: 5 },
+    text: '1. a\n\n',
+    caret: 6,
+    edit: { from: 5, to: 8, insert: '\n', caret: 6, exit: true },
   })
   assert.deepEqual(applyPure('1) a\n2) ', 8), {
-    text: '1) a\n',
-    caret: 5,
-    edit: { from: 5, to: 8, insert: '', caret: 5 },
+    text: '1) a\n\n',
+    caret: 6,
+    edit: { from: 5, to: 8, insert: '\n', caret: 6, exit: true },
   })
+  // Follow-on text typed after leaving a list renders as its own paragraph,
+  // not lazy-continued inside the last list item.
+  const exited = applyPure('- milk\n- eggs\n- ', 16)
+  const blocks = markdown(`${exited.text}thanks`)
+  assert.deepEqual(blocks.map((n) => n.tag), ['ul', 'p'])
+  assert.equal(blocks[0].childNodes.length, 2)
+  assert.equal(blocks[1].textContent, 'thanks')
+
+  // On line one or after an already-blank line, no extra blank line is added.
   assert.deepEqual(applyPure('  -   ', 6), {
     text: '',
     caret: 0,
-    edit: { from: 0, to: 6, insert: '', caret: 0 },
+    edit: { from: 0, to: 6, insert: '', caret: 0, exit: true },
   })
   assert.deepEqual(applyPure('- \n- next', 2), {
     text: '\n- next',
     caret: 0,
-    edit: { from: 0, to: 2, insert: '', caret: 0 },
+    edit: { from: 0, to: 2, insert: '', caret: 0, exit: true },
+  })
+  assert.deepEqual(applyPure('hello\n\n- ', 9), {
+    text: 'hello\n\n',
+    caret: 7,
+    edit: { from: 7, to: 9, insert: '', caret: 7, exit: true },
+  })
+  assert.deepEqual(applyPure('\n- ', 3), {
+    text: '\n',
+    caret: 1,
+    edit: { from: 1, to: 3, insert: '', caret: 1, exit: true },
   })
 })
 
@@ -160,12 +185,12 @@ test('when Enter makes a line, Enter continues lists and Shift+Enter leaves a pl
   assert.equal(el.selectionStart, 9)
   assert.equal(changes.at(-1), '- milk\n- ')
 
-  // Pressing Enter on the empty bullet removes the marker.
+  // Pressing Enter on the empty bullet removes the marker and leaves a blank line.
   prevented = 0
   el.fire('keydown', { key: 'Enter', preventDefault: () => (prevented += 1) })
   assert.equal(prevented, 1)
-  assert.equal(el.value, '- milk\n')
-  assert.equal(el.selectionStart, 7)
+  assert.equal(el.value, '- milk\n\n')
+  assert.equal(el.selectionStart, 8)
 
   // Shift+Enter when Enter already makes a line does not continue a list, even
   // if beforeinput follows keydown.
@@ -199,12 +224,12 @@ test('when Enter sends, Enter sends and Shift+Enter continues and ends lists', (
   assert.equal(el.selectionStart, 12)
   assert.equal(sent, 0)
 
-  // Shift+Enter again on the empty `2. ` removes it.
+  // Shift+Enter again on the empty `2. ` removes it and leaves a blank line.
   prevented = 0
   el.fire('keydown', { key: 'Enter', shiftKey: true, preventDefault: () => (prevented += 1) })
   assert.equal(prevented, 1)
-  assert.equal(el.value, '1. first\n')
-  assert.equal(el.selectionStart, 9)
+  assert.equal(el.value, '1. first\n\n')
+  assert.equal(el.selectionStart, 10)
 
   // Plain Enter sends.
   prevented = 0
@@ -231,11 +256,11 @@ test('beforeinput insertLineBreak and insertParagraph continue lists for Android
   assert.equal(el.selectionStart, 9)
   assert.equal(changes.at(-1), '- milk\n- ')
 
-  // insertParagraph on empty marker ends the list.
+  // insertParagraph on empty marker ends the list with a blank line.
   prevented = 0
   el.fire('beforeinput', { inputType: 'insertParagraph', isComposing: false, preventDefault: () => (prevented += 1) })
   assert.equal(prevented, 1)
-  assert.equal(el.value, '- milk\n')
+  assert.equal(el.value, '- milk\n\n')
 
   // Non-cancelable or still-composing beforeinput events are left alone.
   el.value = '- milk'
@@ -296,8 +321,8 @@ test('applyEdit uses execCommand when available and falls back cleanly when it f
   assert.deepEqual(calls.at(-1), ['insertText', '\n- '])
 
   assert.equal(applyEdit(el, listContinuation(el.value, 9)), true)
-  assert.equal(el.value, '- milk\n')
-  assert.deepEqual(calls.at(-1), ['delete', undefined])
+  assert.equal(el.value, '- milk\n\n')
+  assert.deepEqual(calls.slice(-3), [['delete', undefined], ['delete', undefined], ['insertText', '\n']])
 
   // Fallback when execCommand returns false.
   document.execCommand = () => false
