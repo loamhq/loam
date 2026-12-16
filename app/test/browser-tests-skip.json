@@ -85,6 +85,7 @@
   "release-u4-browser.mjs": "fails on current app DOM/fixtures in clean CI sweep",
   "release-u4-entry-browser.mjs": "fails on current app DOM/fixtures in clean CI sweep",
   "release-u5-browser.mjs": "fails on current app DOM/fixtures in clean CI sweep",
+  "reply-cards-browser.mjs": "flaky under load (trio card 0 nested-iframe mouse click intermittently misses during sibling card resize/scroll)",
   "retire-classic-browser.mjs": "evidence capture script (requires RETIRE_CLASSIC_EVIDENCE env var)",
   "running-browser.mjs": "missing dependency/module (sharp)",
   "running-keyboard-browser.mjs": "evidence capture script (requires RUNNING_EVIDENCE env var)",

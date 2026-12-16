@@ -76,7 +76,9 @@ jobs:
           npm --prefix "$HOME/.cache/loam-playwright" install --no-audit --no-fund "playwright-core@${PLAYWRIGHT_VERSION}"
           "$HOME/.cache/loam-playwright/node_modules/.bin/playwright-core" install chromium-headless-shell
       - name: Install Chromium system dependencies
-        run: sudo "$HOME/.cache/loam-playwright/node_modules/.bin/playwright-core" install-deps chromium-headless-shell
+        run: |
+          sudo "$HOME/.cache/loam-playwright/node_modules/.bin/playwright-core" install-deps chromium-headless-shell
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
       - name: Run app browser test suite
         working-directory: app
         run: |
@@ -84,6 +86,7 @@ jobs:
           test -x "$CHROME"
           LOAM_PLAYWRIGHT="$HOME/.cache/loam-playwright/node_modules/playwright-core/index.mjs" \
           LOAM_CHROME="$CHROME" \
+          APP_PREVIEW_CHROME="$CHROME" \
           npm run test:browser
 
   runtime-tests:
