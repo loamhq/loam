@@ -15,6 +15,9 @@ live from 60% to 200%, in 5% slider steps (with `−`/`+` and keyboard steps of 
 minus and zero use the same setting, including while composing. The installed
 theme's page in Settings › Plugins also saves mode and theme options.
 
+At startup, the app reads host appearance preferences in parallel with the
+installed theme catalog.
+
 The device kind is the primary pointer: coarse is `phone`, everything else is
 `desktop`. Tablets with a coarse primary pointer share phone preferences. A
 resized desktop window keeps desktop preferences. This classification is separate
