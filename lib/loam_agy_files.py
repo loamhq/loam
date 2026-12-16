@@ -18,6 +18,8 @@ import loam_antigravity as agy
 import loam_config as lc
 
 KEEP_DAYS = 7
+LOG_KEEP_DAYS = 3
+LOG_MAX_BYTES = 200 * 1024 * 1024  # 200 MiB
 RECORD = "antigravity.json"
 
 # The summaries database's tables keyed by a conversation id.
@@ -281,7 +283,7 @@ def clear(now: float | None = None, dry: bool = False) -> list[dict]:
         done.append(row)
     # Read again: a job conversation cleared above is gone from the disk,
     # and the jobs still name it, so it is not counted idle twice.
-    return done + clear_idle(rows, now, dry)
+    return done + clear_idle(rows, now, dry) + clear_logs(now, dry)
 
 
 # -- every other conversation: cleared once idle a week (2026-11-16) ------------
@@ -453,6 +455,87 @@ def clear_idle(rows: list[dict], now: float | None = None,
                 row["error"] = str(exc)
         done.append(row)
     return done
+
+
+def clear_logs(now: float | None = None, dry: bool = False,
+               keep_days: float = LOG_KEEP_DAYS,
+               max_bytes: int = LOG_MAX_BYTES) -> list[dict]:
+    """Bound ``antigravity-cli/log/cli-*.log`` by age and total size.
+
+    Every ``agy`` start writes a ``cli-YYYYMMDD_HHMMSS.log`` (~300 KB) and
+    ``agy`` 1.5.12 has no retention flag, so the directory grows without bound.
+    Remove regular ``cli-*.log`` files older than ``keep_days`` first, then
+    oldest-first until the remaining ``cli-*.log`` files fit within
+    ``max_bytes``. Never touch any other file or directory under ``log/`` or
+    ``~/.gemini``.
+    """
+    now = time.time() if now is None else now
+    log_dir = root() / "log"
+    if not log_dir.is_dir():
+        return []
+    cutoff = now - keep_days * 86400
+    to_remove: list[tuple[str, int]] = []
+    kept: list[tuple[float, str, int]] = []
+    try:
+        with os.scandir(log_dir) as it:
+            for entry in it:
+                name = entry.name
+                if not (name.startswith("cli-") and name.endswith(".log")):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if st.st_mtime <= cutoff:
+                    to_remove.append((entry.path, st.st_size))
+                else:
+                    kept.append((st.st_mtime, entry.path, st.st_size))
+    except OSError as exc:
+        return [{"conversation": None, "kind": "cli_logs",
+                 "removed_count": 0, "removed_bytes": 0,
+                 "kept_count": 0, "kept_bytes": 0, "error": str(exc)}]
+
+    kept.sort(key=lambda item: (item[0], item[1]))
+    kept_bytes = sum(item[2] for item in kept)
+    idx = 0
+    while kept_bytes > max_bytes and idx < len(kept):
+        _, path, size = kept[idx]
+        to_remove.append((path, size))
+        kept_bytes -= size
+        idx += 1
+    kept_count = len(kept) - idx
+
+    if not to_remove:
+        return []
+
+    if dry:
+        return [{"conversation": None, "kind": "cli_logs",
+                 "removed_count": len(to_remove),
+                 "removed_bytes": sum(size for _, size in to_remove),
+                 "kept_count": kept_count, "kept_bytes": kept_bytes,
+                 "error": None}]
+
+    removed_count = 0
+    removed_bytes = 0
+    error = None
+    for path, size in to_remove:
+        try:
+            os.unlink(path)
+            removed_count += 1
+            removed_bytes += size
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            error = str(exc)
+
+    if removed_count == 0 and error is None:
+        return []
+    return [{"conversation": None, "kind": "cli_logs",
+             "removed_count": removed_count, "removed_bytes": removed_bytes,
+             "kept_count": kept_count, "kept_bytes": kept_bytes,
+             "error": error}]
 
 
 def cleared_refusal(job_dir: Path, job_id: str, conversation: str) -> str | None:

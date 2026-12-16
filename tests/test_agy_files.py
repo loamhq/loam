@@ -426,6 +426,63 @@ try:
               engine.agy_conversation_poisoned(turn, "codex"), None)
     finally:
         threads_mod.session_for, te.cfg.SESSION_DIR = saved_for, saved_dir
+
+    # -- cli-*.log pruning (age + size cap, never touching other files) ------
+    log_dir = HOME / "log"
+    log_dir.mkdir(parents=True)
+
+    def make_log(name: str, size: int, age_days: float) -> Path:
+        p = log_dir / name
+        p.write_bytes(b"x" * size)
+        when = NOW - age_days * DAY
+        os.utime(p, (when, when))
+        return p
+
+    # Non-cli files, directories, and symlinks must never be touched.
+    make_log("acp-server-20261201_000000.log", 500, 30)
+    make_log("other.txt", 500, 30)
+    (log_dir / "cli-dir.log").mkdir()
+    target_outside = TMP / "outside.log"
+    target_outside.write_bytes(b"z" * 100)
+    (log_dir / "cli-symlink.log").symlink_to(target_outside)
+
+    # cli-*.log files: two older than 3 days, three within 3 days totaling 300 bytes.
+    make_log("cli-20261201_000001.log", 100, 10)
+    make_log("cli-20261210_000002.log", 100, 4)
+    make_log("cli-20261214_000003.log", 100, 2.5)
+    make_log("cli-20261215_000004.log", 100, 1.5)
+    make_log("cli-20261216_000005.log", 100, 0.5)
+
+    # Dry run with max_bytes=250: 2 old + 1 oldest young (to get <= 250) = 3 removed, 2 kept.
+    dry_logs = af.clear_logs(NOW, dry=True, keep_days=3, max_bytes=250)
+    check("clear_logs dry run: reports age + size removals, deletes nothing",
+          (len(dry_logs), dry_logs[0]["kind"], dry_logs[0]["removed_count"],
+           dry_logs[0]["removed_bytes"], dry_logs[0]["kept_count"],
+           dry_logs[0]["kept_bytes"], (log_dir / "cli-20261201_000001.log").exists()),
+          (1, "cli_logs", 3, 300, 2, 200, True))
+
+    # Real run with max_bytes=250.
+    done_logs = af.clear_logs(NOW, dry=False, keep_days=3, max_bytes=250)
+    check("clear_logs: removes old + oldest over cap, keeps newest within cap",
+          (len(done_logs), done_logs[0]["removed_count"], done_logs[0]["removed_bytes"],
+           done_logs[0]["kept_count"], done_logs[0]["kept_bytes"], done_logs[0]["error"]),
+          (1, 3, 300, 2, 200, None))
+    check("clear_logs: only newest cli-*.log and non-cli entries remain",
+          sorted(p.name for p in log_dir.iterdir()),
+          ["acp-server-20261201_000000.log", "cli-20261215_000004.log",
+           "cli-20261216_000005.log", "cli-dir.log", "cli-symlink.log", "other.txt"])
+    check("clear_logs: symlink target untouched", target_outside.exists(), True)
+    check("clear_logs: second pass is a no-op",
+          af.clear_logs(NOW, dry=False, keep_days=3, max_bytes=250), [])
+
+    # Verify clear() itself invokes clear_logs() with defaults.
+    make_log("cli-20261101_000000.log", 50, 20)
+    via_clear = af.clear(NOW)
+    log_rows = [r for r in via_clear if r.get("kind") == "cli_logs"]
+    check("clear: invokes clear_logs for stale cli-*.log",
+          (len(log_rows), log_rows[0]["removed_count"],
+           (log_dir / "cli-20261101_000000.log").exists()),
+          (1, 1, False))
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 
