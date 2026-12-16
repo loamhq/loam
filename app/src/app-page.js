@@ -227,6 +227,32 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
     return document.readyState === 'loading' && Boolean(cs && !cs.async && !cs.defer)
   }
 
+  function pluginIdFromLocation() {
+    try {
+      var m = /^\\/x\\/([a-z][a-z0-9-]*)(?:\\/|$)/.exec(window.location.pathname || '')
+      return m ? m[1] : null
+    } catch { return null }
+  }
+
+  function ensureAppManifest() {
+    if (framed) return
+    var pid = pluginIdFromLocation()
+    if (!pid) return
+    var href = '/app-manifests/' + pid + '/manifest.webmanifest'
+    var existing = document.querySelector ? document.querySelector('link[rel="manifest"]') : null
+    if (existing) return
+    if (canDocumentWrite()) {
+      document.write('<link rel="manifest" href="' + href + '" crossorigin="use-credentials" data-loam-manifest>')
+    } else if (document.head) {
+      var link = document.createElement('link')
+      link.rel = 'manifest'
+      link.href = href
+      link.setAttribute('crossorigin', 'use-credentials')
+      link.setAttribute('data-loam-manifest', '')
+      document.head.appendChild(link)
+    }
+  }
+
   function ensureTryTheme(href) {
     var existing = document.querySelector('link[data-loam-try-theme]')
     if (!href || !MARKET_THEME_RE.test(href)) {
@@ -515,6 +541,11 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
       hostWin.postMessage({ loamApp: 'open', target: resolved.clean, where: where }, window.location.origin)
       return true
     }
+    var standaloneDisplay = Boolean(globalThis.matchMedia && globalThis.matchMedia('(display-mode: standalone)').matches)
+    if (standaloneDisplay) {
+      var opened = window.open(resolved.href, '_blank', 'noopener,noreferrer')
+      if (opened) return true
+    }
     window.location.assign(resolved.href)
     return true
   }
@@ -542,10 +573,12 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
 
   // ---- Boot & live updates ----
 
+  ensureAppManifest()
   applyState(framed ? (readParentState() || computeStandaloneState()) : computeStandaloneState(), false)
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
+      ensureAppManifest()
       updateThemeColor()
       if (framed && hostWin && !hostReplied) {
         try { hostWin.postMessage({ loamApp: 'hello' }, window.location.origin) } catch {}

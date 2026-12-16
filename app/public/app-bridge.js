@@ -106,6 +106,46 @@ export function resolveOpenTarget(target) {
   return normalizeSettingsTarget(target)
 }
 
+export function parseLoamLaunchURL(rawUrl, origin = globalThis.location?.origin) {
+  if (typeof rawUrl !== 'string' || !rawUrl || !origin) return null
+  let url
+  try { url = new URL(rawUrl, origin) } catch { return null }
+  if (url.origin !== origin) return null
+  const p = url.pathname
+  if (p === '/files' || p === '/files/') return resolveOpenTarget({ file: '', root: 'vault' })
+  if (p.startsWith('/files/')) {
+    let segs = p.slice('/files/'.length).split('/').filter(Boolean)
+    try { segs = segs.map(decodeURIComponent) } catch { return null }
+    if (!segs.length) return null
+    let heading = null
+    if (url.hash && url.hash.length > 1) {
+      try { heading = decodeURIComponent(url.hash.slice(1)) } catch { heading = url.hash.slice(1) }
+    }
+    return resolveOpenTarget({ root: segs[0], file: segs.slice(1).join('/'), ...(heading ? { heading } : {}) })
+  }
+  const tm = /^\/threads\/([^/]+)\/?$/.exec(p)
+  if (tm) {
+    let tid
+    try { tid = decodeURIComponent(tm[1]) } catch { return null }
+    const msg = url.searchParams.get('message')
+    return resolveOpenTarget({ thread: tid, ...(msg ? { message: msg } : {}) })
+  }
+  if (p === '/apps' && url.searchParams.has('url')) {
+    const appRaw = url.searchParams.get('url') || ''
+    const am = /^\/x\/([a-z][a-z0-9-]*)(\/[^?#]*)?([?#].*)?$/.exec(appRaw)
+    if (am) return resolveOpenTarget({ app: am[1], path: (am[2] || '/') + (am[3] || '') })
+  }
+  if (p === '/settings' || p.startsWith('/settings/')) {
+    const sp = p.replace(/\/+$/, '').split('/').filter(Boolean)
+    if (sp.length <= 3) {
+      const sec = sp[1] || url.searchParams.get('section') || 'root'
+      const prov = sp[2] || url.searchParams.get('provider') || null
+      return resolveOpenTarget({ settings: sec, ...(prov ? { provider: prov } : {}) })
+    }
+  }
+  return null
+}
+
 export function resolveDraftTarget(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
   if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > APP_DRAFT_MAX_CHARS) return null

@@ -118,10 +118,190 @@ DOOR_BODY_MAX = 2 * 1024 * 1024
 _owner_cache = {"at": 0.0, "pid": None}
 
 HEAD_MAX = 64 * 1024
+HTML_INJECT_MAX = 512 * 1024
 PATH = re.compile(r"^/x/([a-z][a-z0-9-]*)(/[^?#]*)?(\?.*)?$")
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 HOP = {"connection", "keep-alive", "proxy-connection", "te", "trailer",
        "x-forwarded-prefix", "x-loam-door"}
+
+_MANIFEST_LINK_RE = re.compile(
+    r"""<link\b(?=(?:[^>"']|"[^"]*"|'[^']*')*\brel\s*=\s*(?:"[^"]*\bmanifest\b[^"]*"|'[^']*\bmanifest\b[^']*'|manifest(?:\s|>|/)))[^>]*>""",
+    re.IGNORECASE,
+)
+_HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
+_CSP_MANIFEST_RE = re.compile(r"(?:^|;)\s*manifest-src\b", re.IGNORECASE)
+_CSP_DEFAULT_NONE_RE = re.compile(r"(?:^|;)\s*default-src\s+'none'(?:\s*;|\s*$)", re.IGNORECASE)
+
+
+def should_inject_manifest(method: str, req_lines: list[str], is_app: bool, upgrade: bool) -> bool:
+    """True only for top-level HTML document navigations to an app plugin (never iframes)."""
+    if method.upper() != "GET" or not is_app or upgrade:
+        return False
+    dest = ""
+    accept = ""
+    for line in req_lines:
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        low = k.strip().lower()
+        if low == "sec-fetch-dest":
+            dest = v.strip().lower()
+        elif low == "accept":
+            accept = v.strip().lower()
+    if dest == "document":
+        return True
+    if dest:
+        return False
+    return "text/html" in accept
+
+
+def inject_app_manifest(html_bytes: bytes, pid: str) -> bytes:
+    """Ensure a top-level plugin app HTML document links to Loam's per-plugin manifest."""
+    try:
+        text = html_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return html_bytes
+    tag = (
+        f'<link rel="manifest" href="/app-manifests/{pid}/manifest.webmanifest" '
+        f'crossorigin="use-credentials" data-loam-manifest>'
+    )
+    if _MANIFEST_LINK_RE.search(text):
+        updated = _MANIFEST_LINK_RE.sub(tag, text, count=1)
+        return updated.encode("utf-8")
+    match = _HEAD_CLOSE_RE.search(text)
+    if not match:
+        return html_bytes
+    updated = text[:match.start()] + f"  {tag}\n" + text[match.start():]
+    return updated.encode("utf-8")
+
+
+def allow_manifest_csp(value: str) -> str:
+    """Allow same-origin manifest fetches when a plugin's CSP sets default-src 'none'."""
+    if _CSP_MANIFEST_RE.search(value) or not _CSP_DEFAULT_NONE_RE.search(value):
+        return value
+    return value.rstrip("; ") + "; manifest-src 'self'"
+
+
+def _merge_vary(headers: list[str], token: str = "Sec-Fetch-Dest") -> list[str]:
+    out = []
+    merged = False
+    for line in headers:
+        if ":" in line and line.split(":", 1)[0].strip().lower() == "vary":
+            name, val = line.split(":", 1)
+            parts = [p.strip() for p in val.split(",") if p.strip()]
+            lows = {p.lower() for p in parts}
+            if "*" not in lows and token.lower() not in lows:
+                parts.append(token)
+            out.append(f"{name}: {', '.join(parts)}")
+            merged = True
+        else:
+            out.append(line)
+    if not merged:
+        out.append(f"Vary: {token}")
+    return out
+
+
+async def _relay_with_manifest(
+    up_reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    pid: str,
+    on_activity: Callable[[], None] | None = None,
+) -> None:
+    """Inspect a top-level app plugin response; inject the manifest link into uncompressed
+    200 text/html documents up to HTML_INJECT_MAX and stream everything else untouched."""
+    try:
+        raw_head = await up_reader.readuntil(b"\r\n\r\n")
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+        await pipe(up_reader, writer, on_activity=on_activity)
+        return
+    if on_activity is not None:
+        on_activity()
+    head_lines = raw_head.decode("latin-1").split("\r\n")
+    status_line = head_lines[0] if head_lines else ""
+    parts = status_line.split(" ", 2)
+    try:
+        status_code = int(parts[1])
+    except (IndexError, ValueError):
+        status_code = 0
+    resp_headers = [ln for ln in head_lines[1:] if ln]
+    ctype = ""
+    cenc = ""
+    te = ""
+    clen: int | None = None
+    for ln in resp_headers:
+        if ":" not in ln:
+            continue
+        k, v = ln.split(":", 1)
+        low = k.strip().lower()
+        val = v.strip()
+        if low == "content-type":
+            ctype = val.lower()
+        elif low == "content-encoding":
+            cenc = val.lower()
+        elif low == "transfer-encoding":
+            te = val.lower()
+        elif low == "content-length" and val.isdigit():
+            clen = int(val)
+
+    is_html = status_code == 200 and ctype.startswith("text/html") and not cenc
+    if not is_html or (clen is not None and clen > HTML_INJECT_MAX):
+        writer.write(raw_head)
+        await writer.drain()
+        await pipe(up_reader, writer, on_activity=on_activity)
+        return
+
+    body: bytes | None = None
+    if "chunked" in te or clen is not None:
+        body, err = await _read_bounded_body(up_reader, resp_headers, HTML_INJECT_MAX)
+        if err is not None or body is None:
+            writer.write(raw_head)
+            if body:
+                writer.write(body)
+            await writer.drain()
+            await pipe(up_reader, writer, on_activity=on_activity)
+            return
+    else:
+        chunks = []
+        total = 0
+        overflow = False
+        while True:
+            chunk = await up_reader.read(65536)
+            if not chunk:
+                break
+            if on_activity is not None:
+                on_activity()
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > HTML_INJECT_MAX:
+                overflow = True
+                break
+        if overflow:
+            writer.write(raw_head)
+            for chunk in chunks:
+                writer.write(chunk)
+            await writer.drain()
+            await pipe(up_reader, writer, on_activity=on_activity)
+            return
+        body = b"".join(chunks)
+
+    updated = inject_app_manifest(body, pid)
+    new_headers: list[str] = []
+    for ln in resp_headers:
+        if ":" not in ln:
+            continue
+        k, v = ln.split(":", 1)
+        low = k.strip().lower()
+        if low in ("content-length", "transfer-encoding", "etag"):
+            continue
+        if low == "content-security-policy":
+            new_headers.append(f"{k}: {allow_manifest_csp(v.strip())}")
+            continue
+        new_headers.append(ln)
+    new_headers = _merge_vary(new_headers, "Sec-Fetch-Dest")
+    new_headers.append(f"Content-Length: {len(updated)}")
+    out_head = (status_line + "\r\n" + "\r\n".join(new_headers) + "\r\n\r\n").encode("latin-1")
+    writer.write(out_head + updated)
+    await writer.drain()
 
 PLUGIN_IDLE_S = float(os.environ.get("LOAM_PLUGIN_IDLE_S") or 600)
 WAKE_TIMEOUT_S = float(os.environ.get("LOAM_PLUGIN_WAKE_TIMEOUT_S") or 30)
@@ -502,13 +682,21 @@ class GatewaySupervisor:
             fport = servers.read_ports().get(pid)
             if fport is None:
                 return None
+            want_spec = _load_gateway_state().get("wanted", {}).get(pid)
             return _Slot(pid=pid, front_port=fport, backend_port=None,
-                         spec=None, on_demand=False, awake=True)
+                         spec=want_spec if isinstance(want_spec, dict) else None,
+                         on_demand=False, awake=True)
         slot = self.slots.get(pid)
         if slot is None:
             await self.sync(bind_direct=True)
             slot = self.slots.get(pid)
         return slot
+
+    async def is_app(self, pid: str) -> bool:
+        slot = await self.resolve_slot(pid)
+        if slot is not None and isinstance(slot.spec, dict):
+            return bool(slot.spec.get("is_app"))
+        return False
 
     async def connect(
         self,
@@ -773,6 +961,14 @@ async def handle(
             if name in HOP:
                 continue
             headers.append(line)
+        inject_manifest = should_inject_manifest(method, lines[1:], await sup.is_app(pid), upgrade)
+        if inject_manifest:
+            # Ask the loopback plugin server for a fresh, uncompressed HTML body so a
+            # cached iframe response never skips top-level manifest injection.
+            headers = [
+                h for h in headers
+                if h.split(":", 1)[0].strip().lower() not in ("if-none-match", "if-modified-since", "accept-encoding")
+            ]
         headers.append("Connection: upgrade" if upgrade else "Connection: close")
         headers.append(f"X-Forwarded-Prefix: /x/{pid}")
         up_head = f"{method} {rest}{query} {version}\r\n" + "\r\n".join(headers) + "\r\n\r\n"
@@ -794,7 +990,10 @@ async def handle(
         # open by Caddy's keep-alive and would never end on its own.
         touch = lambda: sup.touch(slot)  # noqa: E731
         upward = asyncio.create_task(pipe(reader, up_writer, on_activity=touch))
-        await pipe(up_reader, writer, on_activity=touch)
+        if inject_manifest:
+            await _relay_with_manifest(up_reader, writer, pid, on_activity=touch)
+        else:
+            await pipe(up_reader, writer, on_activity=touch)
         upward.cancel()
         try:
             await upward

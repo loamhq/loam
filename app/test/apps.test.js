@@ -204,7 +204,7 @@ test('Refresh reloads same-origin iframes in place, remounts blank/errored/cross
     firstFrame.contentWindow = { location: { href: 'https://app.example.com/x/notes/page/2?filter=open', reload() { reloads++ } } }
     all(find(root, 'apps-toolbar'), 'iconbtn').find(node => node.getAttribute('aria-label') === 'App actions').fire('click')
     const menu = find(root, 'apps-actions-menu')
-    assert.deepEqual(all(menu, 'setrow').map(text), ['Refresh', 'Open in browser', 'Copy link'])
+    assert.deepEqual(all(menu, 'setrow').map(text), ['Refresh', 'Open in browser', 'Install as app', 'Copy link'])
     all(menu, 'setrow')[0].fire('click')
     assert.equal(find(root, 'apps-actions-menu'), null, 'Refresh closes the menu immediately')
     assert.equal(reloads, 1)
@@ -346,6 +346,60 @@ test('plugin app URLs preserve sub-paths, queries and hashes, normalize bare ids
   assert.equal(find(listView, 'apps-notice'), null)
   assert.doesNotMatch(text(listView), /Try again/)
   assert.match(text(listView), /Property Search/)
+})
+
+test('Install as app appears in menus for plugins and subdomain apps with manifests, links to root top-level, and shows a short hint', async () => {
+  installDom()
+  const plugin = { name: 'Notes', kind: 'plugin', source: 'installed', plugin: 'notes', on: true, state: 'running', url: '/x/notes/', access: 'private' }
+  const withManifest = { name: 'Board', kind: 'project', source: 'yours', owner: 'owner', url: 'https://board.example.com/', access: 'private', frame: false, serves: 'container' }
+  const withoutManifest = { name: 'Landing', kind: 'site', source: 'yours', owner: 'sprout', url: 'https://landing.example.com/', access: 'public', frame: false, serves: 'container' }
+  const apps = createApps({
+    api: async (method, path) => {
+      if (path === '/apps/media') {
+        return {
+          apps: [
+            { url: withManifest.url, preview: null, icon: null, pending: false, manifest: true },
+            { url: withoutManifest.url, preview: null, icon: null, pending: false, manifest: false },
+          ],
+        }
+      }
+      return { sources: ['yours', 'installed'], apps: [plugin, withManifest, withoutManifest] }
+    },
+    redraw() {}, wide: () => true, avatar: () => h('span'), agentName: id => id, newThread() {}, copy: async () => true,
+  })
+  await apps.load()
+
+  // Plugin details popover shows Install as app linking to /x/notes/ top-level in a new tab.
+  let view = apps.view({ list: true })
+  all(view, 'apps-details-button').find(btn => btn.getAttribute('data-app-details') === plugin.url).fire('click')
+  view = apps.view({ list: true })
+  const pluginInstall = all(find(view, 'apps-details'), 'pillbtn').find(node => text(node) === 'Install as app')
+  assert.ok(pluginInstall, 'plugin details should offer Install as app')
+  assert.equal(pluginInstall.getAttribute('href'), '/x/notes/')
+  assert.equal(pluginInstall.getAttribute('target'), '_blank')
+  assert.equal(pluginInstall.getAttribute('rel'), 'noopener noreferrer')
+  pluginInstall.fire('click')
+  assert.match(text(apps.view({ list: true })), /Use Chrome’s menu › Install app/)
+
+  // Subdomain app WITH manifest shows Install as app; subdomain app WITHOUT manifest omits it.
+  all(apps.view({ list: true }), 'apps-details-button').find(btn => btn.getAttribute('data-app-details') === withManifest.url).fire('click')
+  const subInstall = all(find(apps.view({ list: true }), 'apps-details'), 'pillbtn').find(node => text(node) === 'Install as app')
+  assert.ok(subInstall, 'subdomain app with manifest should offer Install as app')
+  assert.equal(subInstall.getAttribute('href'), withManifest.url)
+
+  all(apps.view({ list: true }), 'apps-details-button').find(btn => btn.getAttribute('data-app-details') === withoutManifest.url).fire('click')
+  const noSubInstall = all(find(apps.view({ list: true }), 'apps-details'), 'pillbtn').find(node => text(node) === 'Install as app')
+  assert.equal(noSubInstall, undefined, 'subdomain app without manifest should omit Install as app')
+
+  // Viewer App actions on a deep plugin sub-route still points Install as app to the root /x/notes/.
+  apps.open(plugin, null, { routed: true })
+  const frame = apps.view({ embedded: true, url: '/x/notes/book/42' })
+  all(find(frame, 'apps-toolbar'), 'iconbtn')[1].fire('click')
+  const actions = find(apps.view({ embedded: true, url: '/x/notes/book/42' }), 'apps-actions-menu')
+  const frameInstall = all(actions, 'setrow').find(node => text(node) === 'Install as app')
+  assert.ok(frameInstall)
+  assert.equal(frameInstall.getAttribute('href'), '/x/notes/')
+  assert.equal(frameInstall.getAttribute('target'), '_blank')
 })
 
 test('App actions Refresh reloads same-origin, cross-origin, waking, and side-panel apps cleanly in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {

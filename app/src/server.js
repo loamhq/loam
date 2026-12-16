@@ -25,6 +25,13 @@ import { createStatic, matchesIfNoneMatch, strongEtag } from './static.js'
 import { createLog, requestId, loggedQuery } from './log.js'
 import { appearanceBoot } from './appearance.js'
 import { renderLoamAppCSS, appAppearanceBoot, renderLoamAppJS } from './app-page.js'
+import {
+  buildPluginManifest,
+  createAppManifestIcons,
+  isInstallableAppPlugin,
+  resolveThemeGround,
+  safeIconPath,
+} from './app-manifest.js'
 import { loadThemes, marketThemeCSS, themeFontsCSS } from './themes.js'
 import { INSTALLATION_DEFAULTS } from '../public/installation.js'
 import { createAppMedia } from './app-media.js'
@@ -66,6 +73,11 @@ export function createApp({
 } = {}) {
   const serveStatic = createStatic(publicDir)
   appMedia ??= createAppMedia(config.appMedia, { log })
+  const renderManifestIcon = createAppManifestIcons({
+    publicDir,
+    chrome: config.appMedia?.chrome,
+    oomScoreAdj: config.appMedia?.oomScoreAdj ?? null,
+  })
   const installation = config.installation ?? INSTALLATION_DEFAULTS
   const securityHeaders = { ...SECURITY_HEADERS, 'content-security-policy': SECURITY_HEADERS['content-security-policy'].replace("frame-src 'self' blob:", `frame-src 'self' blob: https://*.${installation.appsDomain}${config.filesContentOrigin ? ` ${config.filesContentOrigin}` : ''}`) }
   const fallbackThemes = loadThemes()
@@ -116,6 +128,57 @@ export function createApp({
       const body = JSON.parse(out.body)
       return extractShareTargets(body.plugins)
     } catch { return [] }
+  }
+  async function findAppPlugin(id) {
+    try {
+      const out = await fetchPlugins()
+      if (out.status !== 200) return null
+      const body = JSON.parse(out.body)
+      if (!Array.isArray(body.plugins)) return null
+      return body.plugins.find((row) => row?.id === id && isInstallableAppPlugin(row)) ?? null
+    } catch { return null }
+  }
+  async function ownerThemeGround() {
+    try {
+      const [tokensCss, themes] = await Promise.all([
+        readFile(path.join(publicDir, 'tokens.css'), 'utf8').catch(() => ''),
+        installedThemes(),
+      ])
+      const boot = await appAppearanceBoot(broker, themes.themes, installation)
+      const pref = boot.values?.desktop || boot.values?.phone || {}
+      return resolveThemeGround(themes.css, tokensCss, {
+        look: pref.theme || 'latte',
+        mode: pref.mode === 'dark' ? 'dark' : 'light',
+      })
+    } catch {
+      return undefined
+    }
+  }
+  async function readPluginIconBytes(row) {
+    if (!safeIconPath(row?.icon)) return null
+    try {
+      const segments = row.icon.split('/').map(encodeURIComponent).join('/')
+      const out = await broker.file(`/v1/plugins/${encodeURIComponent(row.id)}/files/${segments}`, {
+        signal: AbortSignal.timeout(5000),
+      })
+      if (out.status !== 200 || !out.stream) {
+        out.stream?.destroy()
+        return null
+      }
+      const chunks = []
+      let size = 0
+      for await (const chunk of out.stream) {
+        size += chunk.length
+        if (size > 512 * 1024) {
+          out.stream.destroy()
+          return null
+        }
+        chunks.push(chunk)
+      }
+      return Buffer.concat(chunks)
+    } catch {
+      return null
+    }
   }
   function sendRevalidated(req, res, contentType, body) {
     const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8')
@@ -271,6 +334,33 @@ export function createApp({
           ? JSON.stringify(mergeManifest(JSON.parse(raw), targets), null, 2) + '\n'
           : raw
         return sendRevalidated(req, res, 'application/manifest+json; charset=utf-8', body)
+      }
+
+      // Per-plugin PWA manifests and rasterised PNG icons so every app plugin
+      // (`/x/<id>/`) can be installed on its own on Android (WebAPK) and desktop.
+      const appManifestRoute = /^\/app-manifests\/([a-z][a-z0-9-]*)\/(manifest\.webmanifest|icon-(?:maskable-)?(?:192|512)\.png)$/.exec(pathname)
+      if (appManifestRoute && ['GET', 'HEAD'].includes(req.method)) {
+        const [, pid, asset] = appManifestRoute
+        const row = await findAppPlugin(pid)
+        if (!row) return sendJson(res, 404, { error: 'No installable app plugin with that id.' })
+        const ground = await ownerThemeGround()
+        if (asset === 'manifest.webmanifest') {
+          const manifest = buildPluginManifest(row, { backgroundColor: ground, themeColor: ground })
+          return sendRevalidated(req, res, 'application/manifest+json; charset=utf-8', JSON.stringify(manifest, null, 2) + '\n')
+        }
+        const iconSpec = /^icon-(maskable-)?(192|512)\.png$/.exec(asset)
+        const maskable = Boolean(iconSpec[1])
+        const size = Number(iconSpec[2])
+        const iconBytes = await readPluginIconBytes(row)
+        const png = await renderManifestIcon({
+          iconBytes,
+          name: row.name,
+          id: row.id,
+          size,
+          maskable,
+          backgroundColor: ground,
+        })
+        return sendRevalidated(req, res, 'image/png', png)
       }
 
       if (pathname === SHARE_ACTION) {

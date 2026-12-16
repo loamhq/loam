@@ -63,7 +63,7 @@ export function createAppIcons({ fetcher = fetch } = {}) {
     }
     throw new Error('Too many icon redirects.')
   }
-  async function resolve(href, { icon = null, rewrite = value => value } = {}) {
+  async function resolve(href, { icon = null, rewrite = value => value, onManifest = null } = {}) {
     const pageURL = imageURL(href)
     if (!pageURL) return null
     const origin = new URL(pageURL).origin, signal = AbortSignal.timeout(7000), declared = []
@@ -77,11 +77,17 @@ export function createAppIcons({ fetcher = fetch } = {}) {
         const manifest = tags.find(t => t.rel?.toLowerCase().split(/\s+/).includes('manifest'))
         const manifestLink = manifest && mappedURL(manifest.href, page.url, rewrite)
         const manifestURL = manifestLink && sameSite(manifestLink, page.url, origin)
+        let hasManifest = false
         if (manifestURL) try {
           const data = await read(manifestURL, origin, MANIFEST_LIMIT, signal, 'application/manifest+json, application/json', rewrite)
-          const icons = JSON.parse(data.body.toString('utf8')).icons
+          const parsed = JSON.parse(data.body.toString('utf8'))
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed.name || parsed.short_name || parsed.start_url || Array.isArray(parsed.icons))) {
+            hasManifest = true
+          }
+          const icons = parsed?.icons
           if (Array.isArray(icons)) for (const item of icons.filter(i => typeof i?.src === 'string').sort((a, b) => (parseInt(b.sizes) || 0) - (parseInt(a.sizes) || 0))) add(item.src, data.url)
         } catch { /* A broken manifest does not hide a declared favicon. */ }
+        onManifest?.(hasManifest)
         for (const tag of tags.filter(t => t.rel?.toLowerCase().split(/\s+/).includes('icon'))) add(tag.href, page.url)
       }
       for (const candidate of [...new Set(declared)].slice(0, 6)) try {

@@ -78,7 +78,7 @@ import { markdown, strip } from './markdown.js'
 import { copyText } from './clipboard.js'
 import { appFrame, sameFrame } from './viewport.js'
 import { layoutPixels, uiScale } from './scale.js'
-import { createAppHostBridge, openSurface, consumePendingAppDraft } from './app-bridge.js'
+import { createAppHostBridge, openSurface, consumePendingAppDraft, parseLoamLaunchURL } from './app-bridge.js'
 import { renderPanel, itemDescriptor, itemHref, itemFromURL, placeHref, placeFromURL, panelAncestors, sideFromURL, withSide, migratePanelURL } from './panel-items.js'
 import { createPanels, panelDOM, itemKey, readPanels } from './panels.js'
 import { mount as mountConversation } from './page/conversation.js'
@@ -2137,6 +2137,22 @@ appHostBridge = createAppHostBridge({
 
 const pendingAppDraft = !onboarding.needed && landingURL.pathname === '/' ? consumePendingAppDraft() : null
 if (pendingAppDraft) openAppHostDraft(pendingAppDraft)
+
+// Handle links captured into an existing installed Loam window (`launch_handler: focus-existing`).
+if (globalThis.launchQueue?.setConsumer) {
+  globalThis.launchQueue.setConsumer((params) => {
+    const raw = params?.targetURL
+    if (typeof raw !== 'string' || !raw) return
+    let parsed
+    try { parsed = new URL(raw, window.location.origin) } catch { return }
+    if (parsed.origin !== window.location.origin) return
+    const rel = `${parsed.pathname}${parsed.search}${parsed.hash}`
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    if (rel === '/' || rel === current) return
+    const target = parseLoamLaunchURL(raw, window.location.origin)
+    if (target) openAppHostTarget(target, { where: 'main' })
+  })
+}
 
 function activeVisibleThreads() {
   if (document.visibilityState !== 'visible') return []

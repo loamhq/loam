@@ -21,6 +21,8 @@ An app you build is judged the way the owner judges every app on their phone. Th
 
 **One moment of delight.** Decide the one place it should make them smile, and make that.
 
+**Installable on its own.** A plugin app under `/x/<id>/` gets a web app manifest and PNG icons from Loam automatically. A subdomain or container app serves its own HTML, so include a web app manifest (`crossorigin="use-credentials"`, `display: standalone`, and 192 and 512 px PNG icons including a maskable one) to make it installable on its own.
+
 **Use it before they do.** Built is not done; used is. Open it where they will (in Apps, on a phone-width and a desktop-width screen, light and dark) and use it for its job on their real things, operating every control and every state rather than looking at screens. Then, because nobody sees their own gaps, give it to a fresh agent that has not seen the code, ask it to use it as the owner would and try to break it, fix what it finds, and send another. It is ready when a pass finds nothing. Say plainly to the owner what was never tried.
 
 **Keep learning from it.** Decide what you want to learn from its use, have the app keep that in its own data, and improve it once you have seen how it is really used.

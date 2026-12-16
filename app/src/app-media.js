@@ -7,8 +7,8 @@ import { previewTarget, createPreviewFetch } from './app-preview-route.js'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 const HOUR = 3600000
-// Refresh entries skipped by the former framing gate or full-budget waits.
-const CAPTURE_REVISION = 2
+// Refresh entries skipped by the former framing gate, full-budget waits, or pre-manifest checks.
+const CAPTURE_REVISION = 3
 export function previewable(app, appsDomain) {
   if (app.kind === 'plugin') return /^\/x\/[a-z0-9][a-z0-9_-]*\/$/i.test(app.url) && app.on && app.state === 'running'
   try { const url = new URL(app.url); return url.protocol === 'https:' && !url.port && !url.username && !url.password && url.hostname.endsWith(`.${appsDomain}`) } catch { return false }
@@ -27,7 +27,8 @@ export function createAppMedia({ dir = '/storage/app-media', chrome = 'chromium'
   const descriptor = (app, note, pending = false) => {
     const base = `/api/apps/media/image?url=${encodeURIComponent(app.url)}`
     return { url: app.url, pending, refresh_after_ms: note?.until ? Math.max(0, note.until - now()) : null,
-      preview: note?.preview ? `${base}&kind=preview&v=${note.preview}` : null, icon: note?.icon ? `${base}&kind=icon&v=${note.icon}` : null }
+      preview: note?.preview ? `${base}&kind=preview&v=${note.preview}` : null, icon: note?.icon ? `${base}&kind=icon&v=${note.icon}` : null,
+      ...(typeof note?.manifest === 'boolean' ? { manifest: note.manifest } : {}) }
   }
   // One read of an app's note at a time, and a read never replaces a note
   // a capture has set meanwhile: two resolves at once used to read twice,
@@ -77,12 +78,14 @@ export function createAppMedia({ dir = '/storage/app-media', chrome = 'chromium'
     await mkdir(folder, { recursive: true })
     const target = previewTarget(app, { origin, base: previewBase, addr: previewAddr })
     const eligible = previewable(app, appsDomain)
+    let hasManifest = null
     const [picture, mark] = await Promise.allSettled([
       eligible ? photograph({ url: target.url, dir: path.join(dir, 'tmp'), executable: chrome, ...(oomScoreAdj !== null ? { oomScoreAdj } : {}), ...(target.hostResolverRules ? { hostResolverRules: target.hostResolverRules } : {}) }) : Promise.resolve(null),
-      icons(target.url, { icon: app.icon ? target.rewrite(new URL(app.icon, app.kind === 'plugin' ? origin : app.url).href) : null, rewrite: target.rewrite }),
+      icons(target.url, { icon: app.icon ? target.rewrite(new URL(app.icon, app.kind === 'plugin' ? origin : app.url).href) : null, rewrite: target.rewrite, onManifest: value => { hasManifest = Boolean(value) } }),
     ])
     const note = { fingerprint: fingerprint(app), checked: now(), until: now() + ttlHours * HOUR,
-      preview: previous?.preview ?? null, icon: null, iconType: null }
+      preview: previous?.preview ?? null, icon: null, iconType: null,
+      manifest: app.kind === 'plugin' ? true : (hasManifest ?? (typeof previous?.manifest === 'boolean' ? previous.manifest : null)) }
     if (picture.status === 'fulfilled' && picture.value?.body) {
       await atomic(path.join(folder, 'preview.jpg'), picture.value.body)
       note.preview = hash(picture.value.body)
