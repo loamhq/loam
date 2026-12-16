@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { oneProductFixture } from './one-product-fixture.mjs'
-import { shippedPlugins } from '../src/shipped-plugins.js'
+import { shippedManifest, shippedPlugins } from '../src/shipped-plugins.js'
 import { observeAudio } from './audio-probe.mjs'
 
 const out = process.env.COMPOSER_EDGE_EVIDENCE
@@ -13,7 +13,7 @@ await mkdir(out, { recursive: true })
 const engine = process.env.EDGE_ENGINE || 'chromium'
 const playback = engine === 'chromium' || process.env.EDGE_PLAYBACK === '1'
 const playwright = await import(process.env.LOAM_PLAYWRIGHT || 'playwright')
-const browser = await playwright[engine].launch({ headless: true, args: engine === 'chromium' ? ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'] : [] })
+const browser = await playwright[engine].launch({ ...(engine === 'chromium' && process.env.LOAM_CHROME ? { executablePath: process.env.LOAM_CHROME } : {}), headless: true, args: engine === 'chromium' ? ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'] : [] })
 // Some headless WebKit builds accept backdrop-filter but never paint it.
 // Measure a standalone reference before attributing that limitation to the app.
 const sharp = (await import(process.env.LOAM_SHARP || 'sharp')).default
@@ -34,13 +34,21 @@ try {
   for (const width of [390, 1440].filter(w => !process.env.EDGE_WIDTH || w === +process.env.EDGE_WIDTH)) for (const theme of ['light', 'dark'].filter(t => !process.env.EDGE_THEME || t === process.env.EDGE_THEME)) {
     const app = await oneProductFixture(), errors = [], captures = [], checks = []
     const plugins = await shippedPlugins(path.resolve('public'))
-    app.routes['GET /v1/plugins'] = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ plugins })) }
-    for (const plugin of ['dictation', 'read-aloud']) for (const file of await readdir(`../plugins/_listed/${plugin}/page`)) {
-      app.routes[`GET /v1/plugins/${plugin}/files/page/${file}`] = async (req, res) => {
-        res.writeHead(200, { 'content-type': file.endsWith('.css') ? 'text/css' : 'text/javascript', 'cache-control': 'no-store' })
-        res.end(await readFile(`../plugins/_listed/${plugin}/page/${file}`))
+    for (const plugin of ['dictation', 'read-aloud']) {
+      const manifest = shippedManifest(await readFile(`../plugins/_listed/${plugin}/PLUGIN.md`, 'utf8'))
+      plugins.push({
+        ...manifest, layer: 'shipped', folder: plugin, source: { kind: 'loam' }, effective: true, on: true, switch: 'plugin',
+        broken: null, warnings: [], has: { page_main: true, theme: false },
+        declaration: { touches: manifest.touches, overrides: manifest.overrides, page_code: true },
+      })
+      for (const file of await readdir(`../plugins/_listed/${plugin}/page`)) {
+        app.routes[`GET /v1/plugins/${plugin}/files/page/${file}`] = async (req, res) => {
+          res.writeHead(200, { 'content-type': file.endsWith('.css') ? 'text/css' : 'text/javascript', 'cache-control': 'no-store' })
+          res.end(await readFile(`../plugins/_listed/${plugin}/page/${file}`))
+        }
       }
     }
+    app.routes['GET /v1/plugins'] = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ plugins })) }
     const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 }, colorScheme: theme, serviceWorkers: 'block', isMobile: width === 390, hasTouch: width === 390 })
     await observeAudio(context)
     await context.addInitScript(() => {

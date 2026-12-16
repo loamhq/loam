@@ -32,7 +32,6 @@ import { recordFaceSlots } from './face-identity.js'
 import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName, PROVIDER_CHOICE_NOTE } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
-import { readField, caretPoint, setMarkdown } from './compose.js'
 import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, saidStepText, messageNumber, latestMessageId, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
 
 const button = (text, onclick, props = {}) => h('button', { class: 'pillbtn', type: 'button', onclick, ...props }, text)
@@ -258,9 +257,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   // The shared field and composer, supplied by the app.
   const draft = {
     get value() { return compose.field().value }, set value(text) { compose.field().value = text },
-    get selectionStart() { return readField(compose.field(), caretPoint(compose.field())).caret },
+    get selectionStart() { return compose.field().selectionStart ?? null },
     focus: () => compose.field().focus(),
-    setSelectionRange: (at) => setMarkdown(compose.field(), draft.value, at),
+    setSelectionRange: (at, end = at) => compose.field().setSelectionRange?.(at, end),
   }
   function mentionKey(e) {
     if (!st.mention) return false
@@ -450,7 +449,6 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       for (const drafts of [st.drafts, visits]) drafts.delete(id)
       transferred = null
     }
-    compose.field().__paintMention = null
     compose.leave()
     generation++; stopStream()
     cards.questionDrafts.clear()
@@ -2699,8 +2697,6 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const composerTitle = defaultMember?.engine
       ? chosenModel.title ?? `${name(defaultMember.persona)} · ${providerName(defaultMember)} · ${composerModelTip}${chosenModel.effort ? ` · Thinking: ${chosenModel.effort}` : ''} · Settings for this thread`
       : 'Providers & models'
-    compose.field().__paintMention = decorateMention
-    for (const node of compose.field().querySelectorAll?.('.mention') ?? []) decorateMention(node, node.textContent)
     const renderedComposer = compose.render({ sharedThread: true, record: { session_id: `thread:${o.thread.id}` }, agentId: o.thread.default,
       disabled: o.sending || o.loading || o.refreshing || o.readFailed || o.createFailed,
       readOnly: o.readFailed || o.sending || o.createFailed,
@@ -2850,17 +2846,30 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (st.open?.tasksOpen || st.open?.configuration) body.setAttribute('inert', '')
     return [body, ...(st.open?.tasksOpen ? taskPanel() : []), ...(st.open?.configuration ? configurationSheet() : [])]
   }
+  let measureCtx = null
   function leanFaces() {
-    // A DOM Range measures the real caret, including wrapped markdown and
-    // mention decorations. Selection changes also call this after rendering.
-    const field = compose.field(), selection = globalThis.getSelection?.()
+    const field = compose.field()
     const shelf = dom.querySelector('.tt-listeners')
-    if (shelf && selection?.rangeCount && field.contains?.(selection.focusNode)) {
-      const range = document.createRange()
-      range.setStart(selection.focusNode, selection.focusOffset); range.collapse(true)
-      const rect = range.getClientRects()[0], box = field.getBoundingClientRect()
-      if (rect && box.width) shelf.style.setProperty('--listener-lean', `${Math.max(-3, Math.min(3, ((rect.x - box.x) / box.width - .5) * 6))}px`)
+    if (!shelf || !field || typeof field.selectionStart !== 'number') return
+    const box = field.getBoundingClientRect?.()
+    if (!box?.width) return
+    const text = String(field.value ?? '')
+    const at = Math.max(0, Math.min(field.selectionStart, text.length))
+    const line = text.slice(text.slice(0, at).lastIndexOf('\n') + 1, at)
+    const style = globalThis.getComputedStyle?.(field)
+    const padL = parseFloat(style?.paddingLeft) || 0
+    const padR = parseFloat(style?.paddingRight) || 0
+    const inner = Math.max(1, box.width - padL - padR)
+    let x = line.length * 8
+    if (globalThis.document?.createElement) {
+      measureCtx ??= document.createElement('canvas').getContext?.('2d') ?? null
+      if (measureCtx && style?.font) {
+        measureCtx.font = style.font
+        x = measureCtx.measureText(line).width
+      }
     }
+    const pos = padL + (x > inner ? x % inner : x)
+    shelf.style.setProperty('--listener-lean', `${Math.max(-3, Math.min(3, (pos / box.width - .5) * 6))}px`)
   }
   function afterRender() {
     let systemChanged = false

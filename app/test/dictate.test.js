@@ -948,20 +948,10 @@ test('the words go in at the caret: before text, into the middle of it, and into
   // Into the middle, at a caret the page reads from the selection at the press.
   f.value = 'see you tomorrow'
   f.fire('input')
-  const textNode = (function first(node) {
-    if (node.nodeType === 3) return node
-    for (const child of node.childNodes ?? []) {
-      const hit = first(child)
-      if (hit) return hit
-    }
-    return null
-  })(f)
-  assert.ok(textNode, 'the field drew no text')
-  globalThis.getSelection = () => ({ focusNode: textNode, focusOffset: 8 })
+  f.setSelectionRange(8, 8)
   answers.push(words('at the office'))
   mic().fire('click')
   await until(() => FakeRecorder.last?.state === 'recording' && keep())
-  delete globalThis.getSelection
   keep().fire('click')
   await until(() => !take())
   assert.equal(f.value, 'see you at the office tomorrow')

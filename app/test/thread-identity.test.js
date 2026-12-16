@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { listeningRecipients, threadGlyph, paintMention, listeningInset } from '../public/thread-identity.js'
-import { nodesFor, readField } from '../public/compose.js'
 import { createThreads } from '../public/threads.js'
 import { applyThreadEvent } from '../public/thread-record.js'
 import { mentionChoices } from '../public/thread-experience.js'
@@ -158,17 +157,15 @@ for (const reduced of [false, true]) test(`recipient faces have no listening lab
   f.field.value = ''; f.dictate(true); check(1)
   f.dictate(false); check(0)
 })
-test('inline avatar drawing leaves the exact markdown, selection offsets and code unchanged', () => {
+test('inline avatar drawing on mention spans leaves mention text unchanged', () => {
   installDom()
-  const md = 'Hi @quill, **words** and `@scout`'
-  const field = h('div', {}, ...nodesFor(md, (node) => paintMention(node, { initial: 'Q', color: 'red', shape: '50%' })))
-  const mention = all(field, 'mention')[0]
+  const mention = h('span', { class: 'mention' }, '@quill')
+  paintMention(mention, { initial: 'Q', color: 'red', shape: '50%' })
   assert.equal(mention.getAttribute('data-face'), 'Q')
   assert.equal(text(mention), '@quill')
-  const read = readField(field, { node: mention.firstChild, offset: 3 })
-  assert.equal(read.md, md)
-  assert.equal(read.caret, 6)
-  assert.equal(all(field, 'mention').length, 1)
+  paintMention(mention, null)
+  assert.equal(mention.getAttribute('data-face'), null)
+  assert.equal(text(mention), '@quill')
 })
 test('a held touch reveals the recipient name; a quick tap does not and the hint settles away', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })

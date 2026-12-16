@@ -11,7 +11,6 @@ import { createTheme } from '../public/theme.js'
 import { createAgents, agentLook, setAvatarColours } from '../public/sessions.js'
 import { avatarLook, blob } from '../public/ui.js'
 import { paintMention } from '../public/thread-identity.js'
-import { readField } from '../public/compose.js'
 import { contrast, resolvedTheme } from '../tools/theme-contrast.mjs'
 import { installDom } from './fakedom.js'
 import { allRoots, readThemeCSS } from './listed-themes.mjs'
@@ -127,8 +126,6 @@ test('the avatar component owns images, initials, shape and colours, including t
   paintMention(mention, look)
   assert.equal(mention.textContent, '@sample-0')
   assert.equal(mention.childNodes[1].getAttribute('data-initial'), look.initial)
-  const field = document.createElement('div'); field.appendChild(mention)
-  assert.equal(readField(field).md, '@sample-0')
   paintMention(mention, null); assert.equal(mention.childNodes.length, 1)
 })
 

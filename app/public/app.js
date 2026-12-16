@@ -43,7 +43,6 @@ import { authenticatedFetch as fetch, authExpired, expireAuth, failureSentence }
 // moves rather than being rebuilt around whatever is at that position.
 
 import { blockView, toolSummary, foldFacts, foldsAsStep, contextWords, compactionWords, modelShortName } from './transcript.js'
-import { richField, readField, caretPoint, setMarkdown } from './compose.js'
 import { createFiles, folderView, fileView, fitPreviewTables, addSheet, parseFilesPath, listFromURL, filesHref, FILES_LOCATION_HIDDEN, isFolder, nameOf as fileNameOf, resolveOf, missingSentence, externalHref, vaultUrlRef, formatText, uploadAccept, ROOT_LOOK, parentOf, drawnTypeOf, bytesAre, downloadHref, sameFileAddress, linkTarget } from './files.js'
 import { createActivity } from './activity.js'
 import { createApps, canFrame, buildAppThread, appURL, pluginAppRoot, findAppByURL, missingAppMessage } from './apps.js'
@@ -339,6 +338,20 @@ const whatsNew = createWhatsNew({
   showMe: target => whatsNewActions.showMe(target),
   askAgent: prompt => whatsNewActions.askAgent(prompt),
 })
+// Native textarea shims kept on `shell` for installed Dictation plugins that
+// still call `host.readField`, `host.caretPoint` and `host.setMarkdown`.
+const caretPoint = (el) => (typeof el?.selectionEnd === 'number' ? el.selectionEnd : typeof el?.selectionStart === 'number' ? el.selectionStart : null)
+const readField = (el, point = null) => {
+  const md = String(el?.value ?? '')
+  const caret = typeof point === 'number' ? point : caretPoint(el)
+  return { md, text: md, caret }
+}
+const setMarkdown = (el, md, caret = null) => {
+  if (!el) return
+  const text = String(md ?? '')
+  if (el.value !== text) el.value = text
+  if (typeof caret === 'number') el.setSelectionRange?.(caret, caret)
+}
 const shell = Object.defineProperties({}, {
   sendKeys: { get: () => sendKeys },
   notifications: { get: () => notifications },

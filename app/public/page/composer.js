@@ -1,6 +1,6 @@
 import { listeningRecipients } from "../thread-identity.js"
 import { isMac } from "../keys.js"
-import { richField } from "../compose.js"
+import { composeField } from "../compose.js"
 import { h, icon, kept } from "../ui.js"
 import { removeAttachment, bytes, uploading, stored, heldFiles, isVideoName } from "../attach.js"
 import { formatBytes, formatRate, formatEta } from "../uploads.js"
@@ -34,30 +34,25 @@ const MAC = isMac(globalThis.navigator)
 
 
 
-// Row one is a rich field and not a `<textarea>`, since 2026-09-22. The owner:
-// "please make sure bullet points and numbered lists render as MD in the text
-// input" — a bullet is a bullet as it is typed, `**bold**` is bold the moment
-// it closes, and what is sent is the markdown underneath, which the bubble on
-// the other side renders with the same `markdown.js`.
+// Row one is a plain `<textarea>` with auto-lists (`composeField`), not a
+// `contenteditable` rich field. It was a rich field from 2026-09-22 to
+// 2026-12-15, which broke native undo, fought Android IME composition, and
+// complicated RTL and Enter-to-send. The owner, 2026-12-15: "the bold doesn't
+// matter as much, but being able to have a bullet list and then to newline
+// into another bullet is very useful. Same with numbered list. It is more
+// about the auto listing than about the design."
 //
-// Everything outside `compose.js` still talks to it as the textarea it was:
-// `draft.value` is the markdown it holds, `draft.placeholder` is what it says
-// when empty. The draft store, dictation and `submitDraft()` below are
-// unchanged because of that, and are the reason the accessors exist.
-const draft = richField(
-  h('div', {
+// Formatting still renders in the sent message (`markdown.js`). Keeping row
+// one as a `<textarea>` gives native undo, IME, RTL, spellcheck and
+// autocorrect from the browser — do not rebuild a `contenteditable` field here.
+const draft = composeField(
+  h('textarea', {
     id: host.panelId === 'side' ? 'side-draft' : 'draft',
     class: 'draft',
-    // Row one carries a key and the textarea did not, because it is now a
-    // `div` in a box whose other children are `div`s: the reconciler matches an
-    // unkeyed node by position and tag, so a chip strip appearing above row one
-    // matched *this* node and patched the field into an attachment strip — the
-    // draft, its listeners' node identity and the caret in it, gone on the
-    // first file chosen. Caught by `test/app.test.js`, 2026-09-22.
+    // Keyed so `morph()` always keeps this node's identity, selection and
+    // listeners when a chip strip or notice appears above row one.
     key: 'draft',
-    contenteditable: 'true',
-    role: 'textbox',
-    'aria-multiline': 'true',
+    rows: '1',
     enterkeyhint: 'enter',
     // The keyboard animates in, and a phone reports the viewport it is going to
     // leave part way through rather than at the moment of focus. The browser's
@@ -116,17 +111,14 @@ const draft = richField(
 // The alternative, a string held here and handed back on Done, is two copies of
 // one thing and a lost draft on every way out that is not Done.
 //
-// It is the same `richField` for the same reason: the markdown-as-you-type is
-// the composer's behaviour and a big box that drew asterisks would be a
-// different editor.
-const editorDraft = richField(
-  h('div', {
+// It is the same `composeField` `<textarea>` for the same reason: auto-lists
+// and send keys behave identically in both views.
+const editorDraft = composeField(
+  h('textarea', {
     id: host.panelId === 'side' ? 'side-editor-draft' : 'editor-draft',
     class: 'draft editor-draft',
     key: 'editor-draft',
-    contenteditable: 'true',
-    role: 'textbox',
-    'aria-multiline': 'true',
+    'aria-label': 'Message thread',
     enterkeyhint: 'enter',
   }),
   {
@@ -480,10 +472,10 @@ function builtinComposer(ctx) {
   // control in it disabled and the send gone — so the only two things that can
   // be pressed are the ✕ and the ✓ inside the field.
   const take = host.fieldActivity('draft')
-  draft.placeholder = ctx.changePrompt ?? ctx.placeholder ?? `Message ${ctx.agentName}`
-  const editable = String(!ctx.readOnly), label = ctx.changePrompt ?? 'Message thread'
-  if (draft.getAttribute('contenteditable') !== editable) draft.setAttribute('contenteditable', editable)
-  if (draft.getAttribute('aria-readonly') !== String(Boolean(ctx.readOnly))) draft.setAttribute('aria-readonly', String(Boolean(ctx.readOnly)))
+  const placeholder = ctx.changePrompt ?? ctx.placeholder ?? `Message ${ctx.agentName}`
+  if (draft.placeholder !== placeholder) draft.placeholder = placeholder
+  const readOnly = Boolean(ctx.readOnly), label = ctx.changePrompt ?? 'Message thread'
+  if (Boolean(draft.readOnly) !== readOnly) draft.readOnly = readOnly
   if (draft.getAttribute('aria-label') !== label) draft.setAttribute('aria-label', label)
   return h(
     'form',

@@ -57,19 +57,16 @@ try {
           })
           await page.evaluate(persona ? id => { void __focusThreads.create(id) } : () => { void __focusThreads.create(null) }, persona)
           await page.waitForFunction(() => document.activeElement?.id === 'draft' && !document.querySelector('#draft').disabled)
+          assert.equal(await draft.evaluate(node => node.tagName), 'TEXTAREA')
           await draft.fill(persona ? 'Typed with agent' : 'Typed without agent')
-          await draft.evaluate(node => {
-            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), text = walker.nextNode()
-            const range = document.createRange(); range.setStart(text, 5); range.collapse(true)
-            const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range)
-          })
-          assert.equal(await draft.evaluate(() => getSelection().anchorOffset), 5)
+          await draft.evaluate(node => { node.setSelectionRange(5, 5) })
+          assert.equal(await draft.evaluate(node => node.selectionStart), 5)
           release()
           await page.waitForFunction(() => __focusThreads.st.open?.thread.id !== 'new-thread')
           await page.waitForFunction(() => document.activeElement?.id === 'draft' && !__focusThreads.st.open?.creating)
-          assert.equal(await draft.evaluate(node => node.textContent), persona ? 'Typed with agent' : 'Typed without agent')
-          assert.equal(await draft.evaluate(() => getSelection().anchorOffset), 5, 'caret survives the temporary-to-real thread transition')
-          assert.equal(await draft.evaluate(() => getSelection().focusOffset), 5)
+          assert.equal(await draft.evaluate(node => node.value), persona ? 'Typed with agent' : 'Typed without agent')
+          assert.equal(await draft.evaluate(node => node.selectionStart), 5, 'caret survives the temporary-to-real thread transition')
+          assert.equal(await draft.evaluate(node => node.selectionEnd), 5)
           await page.unroute('**/api/threads')
         }
         await createPath(null)
@@ -77,9 +74,9 @@ try {
         await createPath('sprout')
         screenshots.push(await shot('new-thread-with-agent'))
         await page.evaluate(() => { void __focusThreads.create('sprout', { draft: 'A ready note' }) })
-        await page.waitForFunction(() => document.activeElement?.id === 'draft' && document.querySelector('#draft')?.textContent === 'A ready note'
+        await page.waitForFunction(() => document.activeElement?.id === 'draft' && document.querySelector('#draft')?.value === 'A ready note'
           && __focusThreads.st.open?.thread.id !== 'new-thread' && !__focusThreads.st.open?.creating)
-        assert.equal(await draft.evaluate(node => getSelection().anchorOffset), 'A ready note'.length, 'preset draft remains focused with its caret at the end')
+        assert.equal(await draft.evaluate(node => node.selectionStart), 'A ready note'.length, 'preset draft remains focused with its caret at the end')
       }
       assert.deepEqual(errors, [])
       results.push({ width, theme, openFocused: width === 1440, touchStayedUnfocused: width === 390,

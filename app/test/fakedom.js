@@ -122,9 +122,12 @@ class FakeElement extends FakeNode {
     this.style = styleOf(this)
     this.dataset = {}
     this.disabled = false
+    this.readOnly = false
     // What a field holds and what it says when empty: the composer reads both
     // off the node, as it would in a browser.
-    this.value = ''
+    this._value = ''
+    this.selectionStart = 0
+    this.selectionEnd = 0
     this.placeholder = ''
     // There is no layout here, so every box is zero and nothing scrolls. They
     // are declared because the page's scroll bookkeeping reads them, and
@@ -133,6 +136,32 @@ class FakeElement extends FakeNode {
     this.scrollHeight = 0
     this.clientHeight = 0
     this.offsetTop = 0
+  }
+
+  get value() { return this._value }
+  set value(v) {
+    this._value = String(v ?? '')
+    this.selectionStart = this._value.length
+    this.selectionEnd = this._value.length
+  }
+
+  setSelectionRange(start, end = start) {
+    const len = this._value.length
+    const from = Math.max(0, Math.min(Number(start) || 0, len))
+    const to = Math.max(from, Math.min(Number(end) || 0, len))
+    this.selectionStart = from
+    this.selectionEnd = to
+  }
+
+  setRangeText(replacement, start = this.selectionStart, end = this.selectionEnd, selectMode = 'preserve') {
+    const text = String(replacement ?? '')
+    const len = this._value.length
+    const from = Math.max(0, Math.min(Number(start) || 0, len))
+    const to = Math.max(from, Math.min(Number(end) || 0, len))
+    this._value = this._value.slice(0, from) + text + this._value.slice(to)
+    if (selectMode === 'select') { this.selectionStart = from; this.selectionEnd = from + text.length }
+    else if (selectMode === 'start') { this.selectionStart = from; this.selectionEnd = from }
+    else if (selectMode === 'end') { this.selectionStart = from + text.length; this.selectionEnd = from + text.length }
   }
 
   focus() { globalThis.document.activeElement = this; this.fire('focus') }
