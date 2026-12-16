@@ -85,6 +85,28 @@ class StubHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/sub/page":
+            body = (
+                b'<!doctype html><html><head>'
+                b'<link rel="manifest" href="custom/app.webmanifest">'
+                b'</head><body>Nested</body></html>'
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/escape":
+            body = (
+                b'<!doctype html><html><head>'
+                b'<link rel="manifest" href="../other-app/manifest.webmanifest">'
+                b'</head><body>Escape</body></html>'
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/strict":
             body = b"<!doctype html><html><head><title>Strict</title></head><body>Strict</body></html>"
             self.send_response(200)
@@ -185,10 +207,30 @@ def run_tests():
     check("top-level app HTML strips stale upstream ETag",
           "etag" not in hdrs, hdrs.get("etag", ""))
 
-    # Existing plugin manifest link (e.g. SVG-only) is replaced cleanly.
+    # Existing plugin manifest link is routed through Loam with ?src= so its fields are preserved.
+    expected_legacy_tag = (
+        '<link rel="manifest" href="/app-manifests/demo-app/manifest.webmanifest?src=manifest.webmanifest" '
+        'crossorigin="use-credentials" data-loam-manifest>'
+    )
     st, hdrs, body = get("/x/demo-app/legacy", {"Sec-Fetch-Dest": "document"})
-    check("existing plugin manifest link is replaced with Loam manifest link",
-          st == 200 and expected_tag in body and 'href="manifest.webmanifest"' not in body,
+    check("existing plugin manifest link preserves plugin manifest path via ?src=",
+          st == 200 and expected_legacy_tag in body and 'href="manifest.webmanifest"' not in body,
+          body)
+
+    # Nested page relative manifest href resolves cleanly under /x/<id>/.
+    expected_nested_tag = (
+        '<link rel="manifest" href="/app-manifests/demo-app/manifest.webmanifest?src=sub/custom/app.webmanifest" '
+        'crossorigin="use-credentials" data-loam-manifest>'
+    )
+    st, hdrs, body = get("/x/demo-app/sub/page", {"Sec-Fetch-Dest": "document"})
+    check("nested page relative manifest href resolves under /x/<id>/",
+          st == 200 and expected_nested_tag in body,
+          body)
+
+    # Cross-plugin / path-traversal manifest href is stripped to bare Loam manifest link.
+    st, hdrs, body = get("/x/demo-app/escape", {"Sec-Fetch-Dest": "document"})
+    check("cross-plugin manifest href drops ?src= safely",
+          st == 200 and expected_tag in body and "?src=" not in body,
           body)
 
     # Restrictive default-src 'none' CSP gets manifest-src 'self'.

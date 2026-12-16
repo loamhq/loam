@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import html
 import http.client
 import json
 import os
@@ -41,7 +42,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
@@ -128,9 +129,37 @@ _MANIFEST_LINK_RE = re.compile(
     r"""<link\b(?=(?:[^>"']|"[^"]*"|'[^']*')*\brel\s*=\s*(?:"[^"]*\bmanifest\b[^"]*"|'[^']*\bmanifest\b[^']*'|manifest(?:\s|>|/)))[^>]*>""",
     re.IGNORECASE,
 )
+_LINK_HREF_RE = re.compile(
+    r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+?)(?=\s|/?>|$))""",
+    re.IGNORECASE,
+)
 _HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
 _CSP_MANIFEST_RE = re.compile(r"(?:^|;)\s*manifest-src\b", re.IGNORECASE)
 _CSP_DEFAULT_NONE_RE = re.compile(r"(?:^|;)\s*default-src\s+'none'(?:\s*;|\s*$)", re.IGNORECASE)
+
+
+def _plugin_manifest_src(href: str, pid: str, req_path: str) -> str | None:
+    """Resolve an existing plugin `<link rel="manifest" href>` to a safe subpath
+    under `/x/<pid>/`, or None when it points elsewhere or is malformed."""
+    raw = html.unescape(href).strip()
+    if not raw:
+        return None
+    base = f"/x/{pid}{req_path if req_path.startswith('/') else '/' + req_path}"
+    resolved = urljoin(base, raw)
+    parts = urlsplit(resolved)
+    if parts.scheme or parts.netloc:
+        return None
+    prefix = f"/x/{pid}/"
+    if not parts.path.startswith(prefix):
+        return None
+    sub = parts.path[len(prefix):]
+    if not sub or len(sub) > 256 or "\\" in sub:
+        return None
+    if any(seg in ("", ".", "..") for seg in sub.split("/")):
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in sub):
+        return None
+    return sub
 
 
 def should_inject_manifest(method: str, req_lines: list[str], is_app: bool, upgrade: bool) -> bool:
@@ -155,19 +184,31 @@ def should_inject_manifest(method: str, req_lines: list[str], is_app: bool, upgr
     return "text/html" in accept
 
 
-def inject_app_manifest(html_bytes: bytes, pid: str) -> bytes:
-    """Ensure a top-level plugin app HTML document links to Loam's per-plugin manifest."""
+def inject_app_manifest(html_bytes: bytes, pid: str, req_path: str = "/") -> bytes:
+    """Ensure a top-level plugin app HTML document links to Loam's per-plugin manifest,
+    preserving any plugin-declared manifest path via `?src=` so Loam merges its fields."""
     try:
         text = html_bytes.decode("utf-8")
     except UnicodeDecodeError:
         return html_bytes
+    existing = _MANIFEST_LINK_RE.search(text)
+    if existing:
+        hm = _LINK_HREF_RE.search(existing.group(0))
+        href = next((g for g in hm.groups() if g is not None), "") if hm else ""
+        src = _plugin_manifest_src(href, pid, req_path)
+        manifest_url = f"/app-manifests/{pid}/manifest.webmanifest"
+        if src:
+            manifest_url += f"?src={quote(src, safe='/')}"
+        tag = (
+            f'<link rel="manifest" href="{manifest_url}" '
+            f'crossorigin="use-credentials" data-loam-manifest>'
+        )
+        updated = text[:existing.start()] + tag + text[existing.end():]
+        return updated.encode("utf-8")
     tag = (
         f'<link rel="manifest" href="/app-manifests/{pid}/manifest.webmanifest" '
         f'crossorigin="use-credentials" data-loam-manifest>'
     )
-    if _MANIFEST_LINK_RE.search(text):
-        updated = _MANIFEST_LINK_RE.sub(tag, text, count=1)
-        return updated.encode("utf-8")
     match = _HEAD_CLOSE_RE.search(text)
     if not match:
         return html_bytes
@@ -205,6 +246,7 @@ async def _relay_with_manifest(
     up_reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     pid: str,
+    req_path: str = "/",
     on_activity: Callable[[], None] | None = None,
 ) -> None:
     """Inspect a top-level app plugin response; inject the manifest link into uncompressed
@@ -284,7 +326,7 @@ async def _relay_with_manifest(
             return
         body = b"".join(chunks)
 
-    updated = inject_app_manifest(body, pid)
+    updated = inject_app_manifest(body, pid, req_path=req_path)
     new_headers: list[str] = []
     for ln in resp_headers:
         if ":" not in ln:
@@ -991,7 +1033,7 @@ async def handle(
         touch = lambda: sup.touch(slot)  # noqa: E731
         upward = asyncio.create_task(pipe(reader, up_writer, on_activity=touch))
         if inject_manifest:
-            await _relay_with_manifest(up_reader, writer, pid, on_activity=touch)
+            await _relay_with_manifest(up_reader, writer, pid, req_path=rest, on_activity=touch)
         else:
             await pipe(up_reader, writer, on_activity=touch)
         upward.cancel()

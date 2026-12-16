@@ -55,6 +55,22 @@ export function safeIconPath(value) {
   return !value.split('/').some((part) => !part || part === '.' || part === '..')
 }
 
+export function safeManifestSubpath(value) {
+  if (
+    typeof value !== 'string'
+    || !value
+    || value.length > 256
+    || value.startsWith('/')
+    || value.includes('\\')
+    || value.includes('?')
+    || value.includes('#')
+    || /[\u0000-\u001f\u007f]/.test(value)
+  ) {
+    return false
+  }
+  return !value.split('/').some((part) => !part || part === '.' || part === '..')
+}
+
 export function shortAppName(name) {
   const clean = String(name || '').trim().replace(/\s+/g, ' ')
   if (clean.length <= 15) return clean || 'App'
@@ -108,13 +124,106 @@ export function resolveThemeGround(themesCss = '', tokensCss = '', { look = 'lat
   return dark ? DEFAULT_DARK_GROUND : DEFAULT_LIGHT_GROUND
 }
 
+const RESOLVE_ORIGIN = 'https://loam.invalid'
+
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export function defaultPluginIcons(id) {
+  const base = `/app-manifests/${encodeURIComponent(id)}`
+  return [
+    { src: `${base}/icon-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: `${base}/icon-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: `${base}/icon-maskable-192.png`, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+    { src: `${base}/icon-maskable-512.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ]
+}
+
+export function resolveManifestUrl(value, basePath) {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  if (!trimmed) return value
+  if (trimmed.startsWith('/') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return value
+  try {
+    const resolved = new URL(trimmed, `${RESOLVE_ORIGIN}${basePath}`)
+    if (resolved.origin !== RESOLVE_ORIGIN) return value
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`
+  } catch {
+    return value
+  }
+}
+
+function parseIconSizes(sizes) {
+  if (typeof sizes !== 'string') return []
+  const out = []
+  for (const token of sizes.trim().split(/\s+/)) {
+    const m = /^(\d+)[xX](\d+)$/.exec(token)
+    if (!m) continue
+    const w = Number(m[1])
+    const h = Number(m[2])
+    if (w > 0 && h > 0) out.push(Math.min(w, h))
+  }
+  return out
+}
+
+function parseIconPurposes(purpose) {
+  if (typeof purpose !== 'string' || !purpose.trim()) return new Set(['any'])
+  return new Set(purpose.trim().toLowerCase().split(/\s+/).filter(Boolean))
+}
+
+function isSvgIcon(icon) {
+  const type = typeof icon?.type === 'string' ? icon.type.trim().toLowerCase() : ''
+  if (type === 'image/svg+xml' || type.includes('svg')) return true
+  const sizes = typeof icon?.sizes === 'string' ? icon.sizes.trim().toLowerCase() : ''
+  if (sizes === 'any') return true
+  const src = typeof icon?.src === 'string' ? icon.src.trim().toLowerCase() : ''
+  if (src.startsWith('data:image/svg+xml')) return true
+  const pathPart = src.split(/[?#]/)[0]
+  return pathPart.endsWith('.svg')
+}
+
+function isUsableRasterIcon(icon) {
+  if (!icon || typeof icon !== 'object' || Array.isArray(icon) || !nonEmptyString(icon.src)) return false
+  if (isSvgIcon(icon)) return false
+  const type = typeof icon.type === 'string' ? icon.type.trim().toLowerCase() : ''
+  if (type && !['image/png', 'image/webp'].includes(type)) return false
+  if (!type) {
+    const trimmed = icon.src.trim().toLowerCase()
+    const pathPart = trimmed.split(/[?#]/)[0]
+    if (
+      !pathPart.endsWith('.png')
+      && !pathPart.endsWith('.webp')
+      && !trimmed.startsWith('data:image/png')
+      && !trimmed.startsWith('data:image/webp')
+    ) {
+      return false
+    }
+  }
+  return parseIconSizes(icon.sizes).length > 0
+}
+
+function resolveIconList(icons, basePath) {
+  if (!Array.isArray(icons)) return icons
+  return icons.map((icon) => {
+    if (!icon || typeof icon !== 'object' || Array.isArray(icon)) return icon
+    if (typeof icon.src !== 'string') return { ...icon }
+    const nextSrc = resolveManifestUrl(icon.src, basePath)
+    return nextSrc === icon.src ? { ...icon } : { ...icon, src: nextSrc }
+  })
+}
+
+export function manifestBackgroundHex(manifest) {
+  const bg = typeof manifest?.background_color === 'string' ? manifest.background_color.trim() : ''
+  return HEX_RE.test(bg) ? bg : null
+}
+
 export function buildPluginManifest(row, { backgroundColor = DEFAULT_LIGHT_GROUND, themeColor = backgroundColor } = {}) {
   const id = row.id
   const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : id
   const description = typeof row.description === 'string' && row.description.trim() ? row.description.trim() : ''
   const bg = HEX_RE.test(backgroundColor || '') ? backgroundColor : DEFAULT_LIGHT_GROUND
   const theme = HEX_RE.test(themeColor || '') ? themeColor : bg
-  const base = `/app-manifests/${encodeURIComponent(id)}`
   return {
     name,
     short_name: shortAppName(name),
@@ -125,13 +234,143 @@ export function buildPluginManifest(row, { backgroundColor = DEFAULT_LIGHT_GROUN
     display: 'standalone',
     background_color: bg,
     theme_color: theme,
-    icons: [
-      { src: `${base}/icon-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: `${base}/icon-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: `${base}/icon-maskable-192.png`, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-      { src: `${base}/icon-maskable-512.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-    ],
+    icons: defaultPluginIcons(id),
   }
+}
+
+export function mergePluginManifest(
+  pluginManifest,
+  row,
+  { backgroundColor = DEFAULT_LIGHT_GROUND, themeColor = backgroundColor, manifestBase = null } = {},
+) {
+  if (!pluginManifest || typeof pluginManifest !== 'object' || Array.isArray(pluginManifest)) {
+    return buildPluginManifest(row, { backgroundColor, themeColor })
+  }
+  const pid = row.id
+  const defaultRoot = `/x/${pid}/`
+  const basePath = typeof manifestBase === 'string' && manifestBase.startsWith('/')
+    ? manifestBase
+    : `/x/${pid}/manifest.webmanifest`
+
+  const merged = { ...pluginManifest }
+
+  if (!nonEmptyString(merged.name) && !nonEmptyString(merged.short_name)) {
+    const fallbackName = nonEmptyString(row.name) ? row.name.trim() : pid
+    merged.name = fallbackName
+    merged.short_name = shortAppName(fallbackName)
+  }
+
+  if (nonEmptyString(merged.start_url)) {
+    merged.start_url = resolveManifestUrl(merged.start_url, basePath)
+  } else {
+    merged.start_url = defaultRoot
+  }
+
+  if (!nonEmptyString(merged.id)) {
+    merged.id = merged.start_url
+  }
+
+  if (nonEmptyString(merged.scope)) {
+    merged.scope = resolveManifestUrl(merged.scope, basePath)
+  } else if (typeof merged.start_url === 'string' && merged.start_url.startsWith(defaultRoot)) {
+    merged.scope = defaultRoot
+  } else if (typeof merged.start_url === 'string' && merged.start_url.startsWith('/')) {
+    try {
+      merged.scope = new URL('.', `${RESOLVE_ORIGIN}${merged.start_url}`).pathname
+    } catch {
+      merged.scope = defaultRoot
+    }
+  } else {
+    merged.scope = defaultRoot
+  }
+
+  if (!nonEmptyString(merged.display)) {
+    merged.display = 'standalone'
+  }
+
+  if (merged.share_target && typeof merged.share_target === 'object' && !Array.isArray(merged.share_target)) {
+    if (nonEmptyString(merged.share_target.action)) {
+      const nextAction = resolveManifestUrl(merged.share_target.action, basePath)
+      if (nextAction !== merged.share_target.action) {
+        merged.share_target = { ...merged.share_target, action: nextAction }
+      }
+    }
+  }
+
+  if (Array.isArray(merged.screenshots)) {
+    merged.screenshots = resolveIconList(merged.screenshots, basePath)
+  }
+
+  if (Array.isArray(merged.shortcuts)) {
+    merged.shortcuts = merged.shortcuts.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+      const next = { ...item }
+      if (typeof next.url === 'string') next.url = resolveManifestUrl(next.url, basePath)
+      if (Array.isArray(next.icons)) next.icons = resolveIconList(next.icons, basePath)
+      return next
+    })
+  }
+
+  if (Array.isArray(merged.file_handlers)) {
+    merged.file_handlers = merged.file_handlers.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+      const next = { ...item }
+      if (typeof next.action === 'string') next.action = resolveManifestUrl(next.action, basePath)
+      if (Array.isArray(next.icons)) next.icons = resolveIconList(next.icons, basePath)
+      return next
+    })
+  }
+
+  if (Array.isArray(merged.protocol_handlers)) {
+    merged.protocol_handlers = merged.protocol_handlers.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+      if (typeof item.url !== 'string') return { ...item }
+      return { ...item, url: resolveManifestUrl(item.url, basePath) }
+    })
+  }
+
+  if (merged.note_taking && typeof merged.note_taking === 'object' && !Array.isArray(merged.note_taking)) {
+    if (typeof merged.note_taking.new_note_url === 'string') {
+      const nextUrl = resolveManifestUrl(merged.note_taking.new_note_url, basePath)
+      if (nextUrl !== merged.note_taking.new_note_url) {
+        merged.note_taking = { ...merged.note_taking, new_note_url: nextUrl }
+      }
+    }
+  }
+
+  const defaults = defaultPluginIcons(pid)
+  const resolvedIcons = Array.isArray(pluginManifest.icons) ? resolveIconList(pluginManifest.icons, basePath) : []
+  const usableRaster = resolvedIcons.filter(isUsableRasterIcon)
+
+  if (usableRaster.length === 0) {
+    merged.icons = defaults
+  } else {
+    let hasAny192 = false
+    let hasAny512 = false
+    let hasMaskable192 = false
+    let hasMaskable512 = false
+    for (const icon of usableRaster) {
+      const purposes = parseIconPurposes(icon.purpose)
+      const sizes = parseIconSizes(icon.sizes)
+      const maxDim = Math.max(...sizes)
+      if (purposes.has('any')) {
+        if (maxDim >= 192) hasAny192 = true
+        if (maxDim >= 512) hasAny512 = true
+      }
+      if (purposes.has('maskable')) {
+        if (maxDim >= 192) hasMaskable192 = true
+        if (maxDim >= 512) hasMaskable512 = true
+      }
+    }
+    const nextIcons = [...resolvedIcons]
+    if (!hasAny192) nextIcons.push(defaults[0])
+    if (!hasAny512) nextIcons.push(defaults[1])
+    if (!hasMaskable192) nextIcons.push(defaults[2])
+    if (!hasMaskable512) nextIcons.push(defaults[3])
+    merged.icons = nextIcons
+  }
+
+  return merged
 }
 
 function pigmentFor(id) {
