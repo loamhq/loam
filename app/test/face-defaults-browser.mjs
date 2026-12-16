@@ -85,6 +85,7 @@ try {
         if (row.id === 'latte') await page.getByRole('switch', { name: 'In a mug', exact: true }).click()
         await saved(page)
         await page.getByRole('button', { name: shapeLabel(row.id), exact: true }).click()
+        await page.getByRole('group', { name: 'Inside', exact: true }).waitFor({ state: 'detached' })
         assert.equal(await page.getByRole('group', { name: 'Inside', exact: true }).count(), 0)
         assert.equal(await page.getByRole('switch', { name: 'In a mug', exact: true }).count(), 0)
         await page.getByRole('button', { name: row.id === 'latte' ? 'Latte art' : 'Signature', exact: true }).click()

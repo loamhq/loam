@@ -68,7 +68,7 @@ try {
     }
     try {
       await page.goto(app.url); await page.locator('.tt-row').first().waitFor()
-      await page.waitForFunction(() => __latte.state.agents.list.length === 7)
+      await page.waitForFunction(() => globalThis.__latte && globalThis.__latte.state.agents.list.length === 7)
       const people = await faces(page, '.tt-personas .blob'), rows = await faces(page, '.tt-row .blob')
       assert.equal(people.length, 7); assert.equal(new Set(people.map(f => f.background)).size, 7)
       await shot('chats')
