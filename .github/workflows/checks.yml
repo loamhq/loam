@@ -3,7 +3,7 @@ name: Checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'loam-finish/**']
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   sign-off:
     name: Commit sign-off & CLA
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/loam-finish/'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,15 +23,21 @@ jobs:
           fetch-depth: 0
       - name: Check DCO sign-off and contributor agreement on every commit
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           PR_USER: ${{ github.event.pull_request.user.login }}
           PR_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
           BASE_REPO: ${{ github.repository }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 lib/loam_pr_terms.py check-pr
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            BASE_SHA="$(git rev-parse "${HEAD_SHA}^")"
+            export BASE_SHA
+          fi
+          python3 lib/loam_pr_terms.py check-pr
 
   app-tests:
     name: App tests (npm test)
