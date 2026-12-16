@@ -320,3 +320,43 @@ foreign-authored commit and the push gate keeps zero carve-outs:
   `--no-overwrite-ignore` flag on `sync_with_origin`. Contributor commits already
   on `origin/main` are outside `origin/main..main`, so later ordinary landings
   never rewrite them.
+
+### Finishing an outside pull request (`bin/loam-accept-pr --finish`)
+
+When a pull request is otherwise ready to land — either because `main` moved
+under it (needing a three-way merge tested before landing) or because a small
+maintainer patch (dropping a piece or fixing a line, written in a scratch
+checkout) finishes it — `bin/loam-accept-pr --finish` carries it onto `main`
+as one commit authored by the contributor without ever checking out or running
+contributed code on the host:
+
+1. **Inert bare-ODB combination:** All contributor and maintainer patch guards
+   run first (disallowed paths, file modes, symlinks/submodules, CRLF/hidden
+   Unicode, binary/size caps, single merge base, opener authorship, DCO+CLA
+   against `main:CLA.md`, and `loam.pushDeny` with the exact verified-trailer
+   exemption plus the maintainer's verified GitHub noreply `Co-authored-by:`).
+   PR-changed blobs are fetched individually via GitHub's Git Blobs API, hash-
+   and byte-checked, and combined with `expected_main` and the optional patch
+   purely inside a throwaway bare ODB (`git merge-tree --write-tree` and
+   `git apply --cached` with an isolated `GIT_INDEX_FILE`, zero working tree).
+2. **GitHub Actions verification on a temporary branch:** The combined blobs,
+   tree (verified equal to the computed SHA-1 `T`), and candidate commit `C`
+   (authored by the contributor, committed by the repository owner's GitHub
+   noreply identity, carrying the contributor's verified DCO+CLA trailers plus
+   `Co-authored-by:` for the owner) are uploaded via GitHub's Git Data API to a
+   temporary branch `loam-finish/pr-<N>-<sha8>-<rand4>`. `.github/workflows/checks.yml`
+   runs on `push` to `loam-finish/**`, including `Commit sign-off & CLA` with
+   zero maintainer exemptions plus `App tests (npm test)` and
+   `Runtime tests (tests/run-all)`.
+3. **Exact-tree landing under the write-ahead hold:** Once all required checks
+   pass on `C`, under the live lock and behind `.git/loam-sync-hold.json`:
+   - With no patch and a mergeable PR, GitHub's squash merge closes the PR as
+     merged (`PUT /pulls/<N>/merge`), then post-merge verification confirms
+     sole parent `expected_main` and `tree == T`. If GitHub refuses squash
+     while confirmed unmerged, it falls back to atomic fast-forward.
+   - With a patch (or when GitHub cannot squash-merge), `PATCH /git/refs/heads/main`
+     with `force: false` atomically fast-forwards `main` to `C` (retrying on a
+     fresh candidate if `main` moved while checks ran), posts the thanks
+     comment naming the one-line change note and commit link, and closes the PR.
+   - The temporary `loam-finish/...` branch is always deleted (on success,
+     failure, retry, or crash recovery via `--check-hold`).

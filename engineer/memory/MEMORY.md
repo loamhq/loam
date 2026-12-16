@@ -4500,3 +4500,34 @@ listener for immediate notification in an open page.
   (1,663 JSON parses per call). Hoisting those reads once per `listing()` call
   (no cross-request cache) cut `listing(archived=True)` ~20× with identical
   output. See `tests/test_broker_threads_async.py`.
+
+## 2026-12-15 — Finishing outside PRs under the contributor's name without local execution
+
+- **Inert bare-ODB merge + patch (`lib/loam_pr_accept.py:finish_pr`,
+  `.github/workflows/checks.yml`):**
+  To finish a stale PR (3-way merge onto moved `main`) or apply a small
+  maintainer patch without ever checking out or executing contributed code on
+  the box, `finish_pr` constructs the combined tree `T` inside a throwaway
+  `git init --bare` ODB whose `objects/info/alternates` points read-only at
+  canonical's `objects/` directory (`(canonical / common_dir / "objects").resolve()`
+  — note `git rev-parse --git-common-dir` returns a relative `.git` path, so it
+  must be joined to `canonical`). PR blobs are fetched individually via
+  `GET /git/blobs/<sha>` (never `git fetch` from forks), validated for SHA-1
+  and bytes, merged via `git merge-tree --write-tree --name-only -z`, and
+  patched via `git apply --cached` with an isolated `GIT_INDEX_FILE` (zero
+  working tree).
+- **GitHub Git Data API & branch CI behavior (empirically verified):**
+  Uploading `POST /git/blobs`, `POST /git/trees` (with `sha: None` deleting
+  paths and pruning empty directories), `POST /git/commits` (with contributor
+  `author` and owner noreply `committer` + `Co-authored-by:`), and
+  `POST /git/refs` for `refs/heads/loam-finish/...` preserves exact GitHub
+  author attribution (`author.login` resolves to the contributor), triggers
+  `.github/workflows/checks.yml` on `push` (including the `sign-off` job with
+  no maintainer exemptions, comparing `${HEAD_SHA}^..${HEAD_SHA}`), and lets
+  `PATCH /git/refs/heads/main` with `force: false` land the exact tested commit
+  atomically (returning HTTP 422 `Update is not a fast forward` if `main` moved
+  during CI). For no-patch 3-way merges where GitHub allows squash,
+  `PUT /pulls/<N>/merge` closes the PR as merged and is verified against the
+  exact `T` tested on the temporary branch. Any watcher reading `push` runs for
+  `main` must filter by `head_branch == "main"` so temporary `loam-finish/**`
+  push runs are never mistaken for post-merge `main` runs.

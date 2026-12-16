@@ -202,12 +202,67 @@ def commits(s, n):
     return out
 
 
-def runs_for(s, sha):
+def runs_for(s, sha, event=""):
     custom = (s.get("runs") or {}).get(sha)
-    if custom is not None: return custom
+    if custom is not None:
+        if event:
+            return [r for r in custom if not r.get("event") or r.get("event") == event]
+        return custom
+    if event == "push":
+        if s.get("no_auto_push_runs") or s.get("no_auto_runs"):
+            return []
+        refs = g("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/loam-finish", check=False).splitlines()
+        branch = ""
+        for ln in refs:
+            parts = ln.split()
+            if len(parts) == 2 and parts[1] == sha:
+                branch = parts[0].removeprefix("refs/heads/")
+                break
+        if not branch:
+            return []
+        return [{"id": int(sha[:7], 16) + 1000000, "path": ".github/workflows/checks.yml", "event": "push",
+                 "head_branch": branch, "head_sha": sha, "status": "completed", "conclusion": "success", "run_attempt": 1}]
     if s.get("no_auto_runs"): return []
     return [{"id": int(sha[:7], 16), "path": ".github/workflows/checks.yml", "event": "pull_request", "head_sha": sha,
              "status": "completed", "conclusion": "success", "run_attempt": 1}]
+
+
+def build_tree_from_spec(base_tree, entries):
+    flat = {}
+    if base_tree:
+        raw = g("ls-tree", "-r", "-z", base_tree, text=False)
+        for rec in raw.split(b"\0"):
+            if not rec: continue
+            meta, path = rec.split(b"\t", 1)
+            mode, typ, osha = meta.decode().split()
+            if typ != "tree":
+                flat[path.decode("utf-8", "replace")] = (mode, typ, osha)
+    for ent in (entries or []):
+        p = str(ent.get("path") or "")
+        if not p: continue
+        if ent.get("sha") is None:
+            flat.pop(p, None)
+        else:
+            flat[p] = (str(ent.get("mode") or "100644"), str(ent.get("type") or "blob"), str(ent["sha"]))
+    def _write_dir(prefix):
+        children = {}
+        subdirs = set()
+        plen = len(prefix)
+        for path, val in flat.items():
+            if prefix and not path.startswith(prefix): continue
+            rem = path[plen:]
+            if "/" in rem:
+                subdirs.add(rem.split("/", 1)[0])
+            else:
+                children[rem] = val
+        for sd in sorted(subdirs):
+            sub_sha = _write_dir(prefix + sd + "/")
+            children[sd] = ("040000", "tree", sub_sha)
+        lines = []
+        for name, (mode, typ, osha) in sorted(children.items()):
+            lines.append(f"{mode} {typ} {osha}\t{name}\0".encode("utf-8"))
+        return g("mktree", "-z", inp=b"".join(lines), text=False).decode("ascii").strip()
+    return _write_dir("")
 
 
 def jobs_for(s, rid):
@@ -258,7 +313,7 @@ def do_merge(s, n, payload):
 def route(s, method, ep, payload, accept):
     u = urllib.parse.urlsplit(ep); path = u.path.lstrip("/"); q = urllib.parse.parse_qs(u.query)
     slug = s["slug"]
-    if path == "user": return 200, s.get("viewer") or {"login": "sam-owner", "type": "User", "name": "Owner"}
+    if path == "user": return 200, s.get("viewer") or {"id": 100, "login": "sam-owner", "type": "User", "name": "Owner"}
     pre = f"repos/{slug}/"
     if not path.startswith(pre): return 404, {"message": "Not Found"}
     rest = path[len(pre):]
@@ -315,6 +370,70 @@ def route(s, method, ep, payload, accept):
         if drop_f:
             fl = [f for f in fl if f["filename"] != drop_f]
         return 200, {"merge_base_commit": {"sha": mb}, "files": fl[:300], "total_commits": len(g("rev-list", f"{a}..{b}", check=False).split())}
+    if rest == "git/blobs" and method == "POST":
+        enc = str((payload or {}).get("encoding") or "utf-8").lower()
+        raw_c = base64.b64decode((payload or {}).get("content") or "") if enc == "base64" else str((payload or {}).get("content") or "").encode("utf-8")
+        bsha = g("hash-object", "-w", "--stdin", inp=raw_c, text=False).decode("ascii").strip()
+        return 201, {"sha": bsha}
+    if rest == "git/trees" and method == "POST":
+        tsha = build_tree_from_spec((payload or {}).get("base_tree"), (payload or {}).get("tree") or [])
+        return 201, {"sha": tsha}
+    if rest == "git/commits" and method == "POST":
+        tr_sha = str((payload or {}).get("tree") or "")
+        msg = str((payload or {}).get("message") or "")
+        pars = [str(p) for p in ((payload or {}).get("parents") or [])]
+        au = (payload or {}).get("author") or {}
+        cm = (payload or {}).get("committer") or {}
+        cenv = {
+            "GIT_AUTHOR_NAME": str(au.get("name") or "Owner"),
+            "GIT_AUTHOR_EMAIL": str(au.get("email") or "100+sam-owner@users.noreply.github.com"),
+            "GIT_COMMITTER_NAME": str(cm.get("name") or au.get("name") or "Owner"),
+            "GIT_COMMITTER_EMAIL": str(cm.get("email") or au.get("email") or "100+sam-owner@users.noreply.github.com"),
+        }
+        if au.get("date"): cenv["GIT_AUTHOR_DATE"] = str(au["date"])
+        if cm.get("date"): cenv["GIT_COMMITTER_DATE"] = str(cm["date"])
+        cmd = ["commit-tree", tr_sha]
+        for psha in pars: cmd += ["-p", psha]
+        cmd += ["-m", msg]
+        csha = g(*cmd, env=cenv)
+        return 201, {"sha": csha, "tree": {"sha": tr_sha}}
+    if rest == "git/refs" and method == "POST":
+        ref = str((payload or {}).get("ref") or "")
+        rsha = str((payload or {}).get("sha") or "")
+        if not ref.startswith("refs/"): return 422, {"message": "Invalid ref"}
+        exists = subprocess.run(["git", "-C", ORIGIN, "rev-parse", "--verify", "-q", ref], capture_output=True, env=GENV).returncode == 0
+        if exists: return 422, {"message": "Reference already exists"}
+        g("update-ref", ref, rsha)
+        s.setdefault("created_refs", []).append({"ref": ref, "sha": rsha})
+        return 201, {"ref": ref, "object": {"sha": rsha}}
+    m = re.fullmatch(r"git/ref/(.+)", rest)
+    if m and method == "GET":
+        ref = "refs/" + m.group(1)
+        p = subprocess.run(["git", "-C", ORIGIN, "rev-parse", "--verify", "-q", ref], capture_output=True, text=True, env=GENV)
+        if p.returncode != 0: return 404, {"message": "Not Found"}
+        return 200, {"ref": ref, "object": {"sha": p.stdout.strip()}}
+    m = re.fullmatch(r"git/refs/(.+)", rest)
+    if m and method == "PATCH":
+        ref = "refs/" + m.group(1)
+        new_sha = str((payload or {}).get("sha") or "")
+        force = bool((payload or {}).get("force"))
+        p = subprocess.run(["git", "-C", ORIGIN, "rev-parse", "--verify", "-q", ref], capture_output=True, text=True, env=GENV)
+        if p.returncode != 0: return 404, {"message": "Not Found"}
+        cur_sha = p.stdout.strip()
+        if not force:
+            anc = subprocess.run(["git", "-C", ORIGIN, "merge-base", "--is-ancestor", cur_sha, new_sha], capture_output=True, env=GENV)
+            if anc.returncode != 0:
+                return 422, {"message": "Update is not a fast forward"}
+        g("update-ref", ref, new_sha, cur_sha)
+        s.setdefault("ff_pushes", []).append({"ref": ref, "old": cur_sha, "new": new_sha, "at": time.time()})
+        return 200, {"ref": ref, "object": {"sha": new_sha}}
+    if m and method == "DELETE":
+        ref = "refs/" + m.group(1)
+        p = subprocess.run(["git", "-C", ORIGIN, "rev-parse", "--verify", "-q", ref], capture_output=True, text=True, env=GENV)
+        if p.returncode != 0: return 422, {"message": "Reference does not exist"}
+        g("update-ref", "-d", ref)
+        s.setdefault("deleted_refs", []).append(ref)
+        return 204, ""
     m = re.fullmatch(r"git/trees/([0-9a-f]{40})", rest)
     if m: return 200, {"sha": m.group(1), "tree": tree(m.group(1)), "truncated": bool(s.get("truncate_trees"))}
     m = re.fullmatch(r"git/blobs/([0-9a-f]{40})", rest)
@@ -323,7 +442,9 @@ def route(s, method, ep, payload, accept):
         return 200, {"sha": m.group(1), "encoding": "base64", "content": base64.b64encode(raw_b).decode("ascii")}
     if rest == "actions/runs":
         sha = (q.get("head_sha") or [""])[0]
-        return 200, {"total_count": len(runs_for(s, sha)), "workflow_runs": page(runs_for(s, sha))}
+        ev = (q.get("event") or [""])[0]
+        rs = runs_for(s, sha, ev)
+        return 200, {"total_count": len(rs), "workflow_runs": page(rs)}
     m = re.fullmatch(r"actions/runs/(\d+)/jobs", rest)
     if m: return 200, {"jobs": page(jobs_for(s, int(m.group(1))))}
     m = re.fullmatch(r"pulls/(\d+)/merge", rest)
@@ -334,6 +455,9 @@ def route(s, method, ep, payload, accept):
         if not lg:
             for _, pr in s["prs"].items():
                 if pr.get("merge_commit_sha") == m.group(1): lg = pr["opener"]
+        if not lg:
+            ae = g("show", "-s", "--format=%ae", m.group(1), check=False)
+            if ae: lg = login_for(s, ae)
         return 200, {"sha": m.group(1), "author": {"login": lg or "someone"}}
     m = re.fullmatch(r"issues/(\d+)/comments", rest)
     if m and method == "GET":
@@ -598,7 +722,7 @@ class AcceptLab:
         self.state_path = self.dir / "gh" / "state.json"
         self.state_path.write_text(json.dumps({
             "slug": slug, "prs": {}, "faults": [], "directory_renames": "false",
-            "viewer": {"login": "sam-owner", "type": "User", "name": "Owner"},
+            "viewer": {"id": 100, "login": "sam-owner", "type": "User", "name": "Owner"},
         }), encoding="utf-8")
         self.base = self.g(self.origin, "rev-parse", "main")
 
@@ -877,6 +1001,38 @@ class AcceptLab:
             f"--result-file={self.result_path(n)}",
             *extra,
         ]
+        return self.cli(*args, env=env, timeout=timeout, killat=killat)
+
+    def finish(self, n: int = 7, *, note: str = "Merged cleanly onto latest main.",
+               patch_file: Path | str | None = None, head: str | None = None, digest: str | None = None,
+               title: str | None = None, thanks: str = "", poll_interval: float = 0.05,
+               ci_timeout: float = 30.0, status_file: Path | str | None = None,
+               extra: tuple[str, ...] = (), env: dict[str, str] | None = None,
+               timeout: int = 120, killat: tuple[str, int] | None = None) -> tuple[int, dict[str, Any] | None, str, str]:
+        st = self.state()["prs"][str(n)]
+        if digest is None:
+            digest = self.engine_digest(n).get("digest") or ""
+        args = [
+            "--finish",
+            "--pr", str(n),
+            f"--head-sha={head or self.head(n)}",
+            f"--diff-sha256={digest}",
+            "--base=main",
+            f"--repo={self.slug}",
+            "--notify-agent=iris",
+            f"--expected-title={title if title is not None else st['title']}",
+            f"--note={note}",
+            f"--poll-interval={poll_interval}",
+            f"--ci-timeout={ci_timeout}",
+            f"--result-file={self.result_path(n)}",
+        ]
+        if patch_file is not None:
+            args.append(f"--patch-file={patch_file}")
+        if thanks:
+            args.append(f"--thanks={thanks}")
+        if status_file is not None:
+            args.append(f"--status-file={status_file}")
+        args.extend(extra)
         return self.cli(*args, env=env, timeout=timeout, killat=killat)
 
     def result_path(self, n: int = 7) -> Path:

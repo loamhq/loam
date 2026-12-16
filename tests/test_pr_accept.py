@@ -1876,9 +1876,398 @@ def test_tracked_tree_has_no_refused_chars() -> None:
           hits == [], hits)
 
 
+def test_finish_pr_end_to_end_and_guards() -> None:
+    """Real-CLI, real-git-object end-to-end tests for `bin/loam-accept-pr --finish`."""
+
+    # 1. No-patch 3-way merge (main moved in same file, non-conflicting — #29 case).
+    with AcceptLab("finish_nopatch_3way") as lab:
+        base_lines = BASE40.splitlines(True)
+        pr_lines = list(base_lines)
+        pr_lines[4] = "line 5 from contributor\n"
+        lab.fork_from()
+        lab.fork_commit({"docs/guide.txt": "".join(pr_lines)}, msg="Update line 5")
+        lab.open_pr(title="Update line 5")
+        # main moves ahead modifying line 35 of the same file.
+        main_lines = list(base_lines)
+        main_lines[34] = "line 35 from main\n"
+        before_main = lab.main_commit({"docs/guide.txt": "".join(main_lines)}, msg="Update line 35")
+
+        sf = lab.dir / "finish_status.json"
+        rc, res, out, err = lab.finish(
+            note="Merged cleanly onto latest main.",
+            status_file=sf,
+        )
+        landed_sha = (res or {}).get("sha") or ""
+        guide_after = (lab.canon / "docs/guide.txt").read_text(encoding="utf-8") if rc == 0 else ""
+        au_name = lab.g(lab.canon, "show", "-s", "--format=%an", landed_sha) if landed_sha else ""
+        au_email = lab.g(lab.canon, "show", "-s", "--format=%ae", landed_sha) if landed_sha else ""
+        msg_body = lab.g(lab.canon, "show", "-s", "--format=%B", landed_sha) if landed_sha else ""
+        st = lab.state()
+        temp_refs_left = lab.g(lab.origin, "for-each-ref", "refs/heads/loam-finish")
+        comments = st.get("comments") or []
+        check("finish 1: no-patch 3-way merge tests on GitHub, closes PR as merged, exact tree & trailers",
+              rc == 0 and (res or {}).get("state") == "landed"
+              and (res or {}).get("finish_method") == "squash"
+              and (res or {}).get("merged_on_github") is True
+              and (res or {}).get("pr_closed") is True
+              and lab.local_main() == landed_sha and lab.tip() == landed_sha
+              and lab.g(lab.canon, "rev-parse", f"{landed_sha}^") == before_main
+              and "line 5 from contributor\n" in guide_after
+              and "line 35 from main\n" in guide_after
+              and au_name == lab.author[0] and au_email == lab.author[1]
+              and f"Signed-off-by: {lab.author[0]} <{lab.author[1]}>" in msg_body
+              and f"Contributor-agreement: CLA-1.0 {lab.author[0]} <{lab.author[1]}>" in msg_body
+              and "Co-authored-by: Owner <100+sam-owner@users.noreply.github.com>" in msg_body
+              and st["prs"]["7"].get("merged") is True
+              and len(comments) == 1 and "Merged cleanly onto latest main." in comments[0]["body"]
+              and len(st.get("created_refs") or []) == 1
+              and len(st.get("deleted_refs") or []) == 1
+              and temp_refs_left == ""
+              and lab.hold() is None
+              and sf.is_file(),
+              (rc, res, err, au_name, au_email, msg_body, comments, temp_refs_left))
+
+    # 2. With a small maintainer patch (drop README tweak + refine pkg/a.py).
+    with AcceptLab("finish_with_patch") as lab:
+        lab.fork_from()
+        lab.fork_commit({
+            "pkg/a.py": "X = 2\nY = 3\n",
+            "README.md": "# Demo Loam\nhello world\nunwanted extra line\n",
+        }, msg="Add Y and tweak README")
+        lab.open_pr(title="Add Y")
+        before_main = lab.tip()
+        patch_text = (
+            "diff --git a/README.md b/README.md\n"
+            "--- a/README.md\n"
+            "+++ b/README.md\n"
+            "@@ -1,3 +1,2 @@\n"
+            " # Demo Loam\n"
+            " hello world\n"
+            "-unwanted extra line\n"
+            "diff --git a/pkg/a.py b/pkg/a.py\n"
+            "--- a/pkg/a.py\n"
+            "+++ b/pkg/a.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " X = 2\n"
+            "-Y = 3\n"
+            "+Y = 4\n"
+        )
+        pf = lab.dir / "maint.patch"
+        pf.write_text(patch_text, encoding="utf-8")
+        rc, res, out, err = lab.finish(
+            note="Kept the pkg/a.py fix (Y=4) and dropped the README tweak.",
+            patch_file=pf,
+        )
+        landed_sha = (res or {}).get("sha") or ""
+        au_name = lab.g(lab.canon, "show", "-s", "--format=%an", landed_sha) if landed_sha else ""
+        au_email = lab.g(lab.canon, "show", "-s", "--format=%ae", landed_sha) if landed_sha else ""
+        cm_email = lab.g(lab.canon, "show", "-s", "--format=%ce", landed_sha) if landed_sha else ""
+        msg_body = lab.g(lab.canon, "show", "-s", "--format=%B", landed_sha) if landed_sha else ""
+        st = lab.state()
+        comments = st.get("comments") or []
+        temp_refs_left = lab.g(lab.origin, "for-each-ref", "refs/heads/loam-finish")
+        check("finish 2: with-patch lands exact tested commit via ff_ref, contributor author, PR closed with commit link",
+              rc == 0 and (res or {}).get("state") == "landed"
+              and (res or {}).get("finish_method") == "ff_ref"
+              and (res or {}).get("pr_closed") is True
+              and (res or {}).get("has_finish_patch") is True
+              and lab.local_main() == landed_sha and lab.tip() == landed_sha
+              and lab.g(lab.canon, "rev-parse", f"{landed_sha}^") == before_main
+              and (lab.canon / "pkg/a.py").read_text(encoding="utf-8") == "X = 2\nY = 4\n"
+              and (lab.canon / "README.md").read_text(encoding="utf-8") == "# Demo Loam\nhello world\n"
+              and au_name == lab.author[0] and au_email == lab.author[1]
+              and cm_email == "100+sam-owner@users.noreply.github.com"
+              and f"Signed-off-by: {lab.author[0]} <{lab.author[1]}>" in msg_body
+              and f"Contributor-agreement: CLA-1.0 {lab.author[0]} <{lab.author[1]}>" in msg_body
+              and "Co-authored-by: Owner <100+sam-owner@users.noreply.github.com>" in msg_body
+              and st["prs"]["7"].get("state") == "closed"
+              and len(comments) == 1
+              and "Kept the pkg/a.py fix (Y=4) and dropped the README tweak." in comments[0]["body"]
+              and f"https://github.com/{lab.slug}/commit/{landed_sha}" in comments[0]["body"]
+              and len(st.get("ff_pushes") or []) == 1
+              and temp_refs_left == ""
+              and lab.hold() is None,
+              (rc, res, err, au_name, au_email, cm_email, msg_body, comments, st["prs"]["7"]))
+
+    # 3a. Conflicting PR with NO patch refused as conflict with zero temp branches.
+    with AcceptLab("finish_conflict_nopatch") as lab:
+        lab.fork_from()
+        lab.fork_commit({"README.md": "# Demo Loam\ncontributor line\n"}, msg="Edit README")
+        lab.open_pr(title="Edit README")
+        lab.main_commit({"README.md": "# Demo Loam\nmain line\n"}, msg="Main edit README")
+        rc, res, _, _ = lab.finish(note="Tried no-patch finish.")
+        check("finish 3a: conflicting PR without patch refused as conflict with zero temp branches",
+              rc != 0 and (res or {}).get("state") == "needs_update"
+              and (res or {}).get("code") == "conflict"
+              and len(lab.state().get("created_refs") or []) == 0,
+              (rc, res))
+
+    # 3b. Conflicting PR resolved by a maintainer patch dropping the conflicting file (on-head strategy).
+    with AcceptLab("finish_conflict_drop_on_head") as lab:
+        lab.fork_from()
+        lab.fork_commit({
+            "README.md": "# Demo Loam\ncontributor line\n",
+            "pkg/a.py": "X = 9\n",
+        }, msg="Edit README and pkg/a.py")
+        lab.open_pr(title="Update pkg/a.py")
+        lab.main_commit({"README.md": "# Demo Loam\nmain line\n"}, msg="Main edit README")
+        pf = lab.dir / "drop_readme.patch"
+        pf.write_text(
+            "diff --git a/README.md b/README.md\n"
+            "--- a/README.md\n"
+            "+++ b/README.md\n"
+            "@@ -1,2 +1,2 @@\n"
+            " # Demo Loam\n"
+            "-contributor line\n"
+            "+hello world\n",
+            encoding="utf-8",
+        )
+        rc, res, _, err = lab.finish(note="Dropped the conflicting README change and kept pkg/a.py.", patch_file=pf)
+        check("finish 3b: conflicting PR resolved via on-head drop patch lands cleanly",
+              rc == 0 and (res or {}).get("state") == "landed"
+              and (lab.canon / "README.md").read_text(encoding="utf-8") == "# Demo Loam\nmain line\n"
+              and (lab.canon / "pkg/a.py").read_text(encoding="utf-8") == "X = 9\n"
+              and lab.hold() is None,
+              (rc, res, err))
+
+    # 3c. Conflicting PR resolved directly on main's conflicting file (on-conflict-resolved strategy).
+    with AcceptLab("finish_conflict_resolve_direct") as lab:
+        lab.fork_from()
+        lab.fork_commit({
+            "README.md": "# Demo Loam\ncontributor line\n",
+            "pkg/a.py": "X = 11\n",
+        }, msg="Edit README and pkg/a.py")
+        lab.open_pr(title="Update README + pkg/a.py")
+        lab.main_commit({"README.md": "# Demo Loam\nmain line\n"}, msg="Main edit README")
+        pf = lab.dir / "resolve_readme.patch"
+        pf.write_text(
+            "diff --git a/README.md b/README.md\n"
+            "--- a/README.md\n"
+            "+++ b/README.md\n"
+            "@@ -1,2 +1,3 @@\n"
+            " # Demo Loam\n"
+            " main line\n"
+            "+contributor line\n",
+            encoding="utf-8",
+        )
+        rc, res, _, err = lab.finish(note="Resolved README conflict keeping both lines.", patch_file=pf)
+        check("finish 3c: conflicting PR resolved directly via on-conflict-resolved patch lands cleanly",
+              rc == 0 and (res or {}).get("state") == "landed"
+              and (lab.canon / "README.md").read_text(encoding="utf-8") == "# Demo Loam\nmain line\ncontributor line\n"
+              and (lab.canon / "pkg/a.py").read_text(encoding="utf-8") == "X = 11\n"
+              and lab.hold() is None,
+              (rc, res, err))
+
+    # 4. Guards on the maintainer patch, note, and pushDeny (including b22fdcc + owner Co-authored-by).
+    with _fresh_pr("finish_patch_guards") as lab:
+        bad_patches = [
+            ("github_path", "diff --git a/.github/x.yml b/.github/x.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/x.yml\n@@ -0,0 +1 @@\n+x: 1\n", "touches_github"),
+            ("gitignore", "diff --git a/.gitignore b/.gitignore\nnew file mode 100644\n--- /dev/null\n+++ b/.gitignore\n@@ -0,0 +1 @@\n+*.tmp\n", "touches_gitignore"),
+            ("gitattributes", "diff --git a/.gitattributes b/.gitattributes\nnew file mode 100644\n--- /dev/null\n+++ b/.gitattributes\n@@ -0,0 +1 @@\n+* text=auto\n", "touches_gitattributes"),
+            ("harness", "diff --git a/engineer/x.md b/engineer/x.md\nnew file mode 100644\n--- /dev/null\n+++ b/engineer/x.md\n@@ -0,0 +1 @@\n+hi\n", "touches_local_ignored_path"),
+            ("symlink", "diff --git a/link.txt b/link.txt\nnew file mode 120000\n--- /dev/null\n+++ b/link.txt\n@@ -0,0 +1 @@\n+README.md\n", "touches_symlink"),
+            ("submodule", "diff --git a/sub b/sub\nnew file mode 160000\n--- /dev/null\n+++ b/sub\n@@ -0,0 +1 @@\n+Subproject commit " + "a" * 40 + "\n", "touches_submodule"),
+            ("crlf", "diff --git a/pkg/a.py b/pkg/a.py\n--- a/pkg/a.py\n+++ b/pkg/a.py\n@@ -1 +1 @@\n-X = 1\n+X = 2\r\n", "crlf_line_endings"),
+            ("hidden_unicode", "diff --git a/pkg/a.py b/pkg/a.py\n--- a/pkg/a.py\n+++ b/pkg/a.py\n@@ -1 +1 @@\n-X = 1\n+X = 2  # \u202ehi\n", "hidden_unicode_content"),
+            ("binary", "diff --git a/bin.dat b/bin.dat\nnew file mode 100644\nBinary files /dev/null and b/bin.dat differ\n", "binary_or_incomplete"),
+        ]
+        all_ok = True
+        bad_detail = None
+        for tag, ptxt, exp_code in bad_patches:
+            pf = lab.dir / f"bad_{tag}.patch"
+            pf.write_bytes(ptxt.encode("utf-8"))
+            rc, res, _, _ = lab.finish(note="Small cleanup.", patch_file=pf)
+            if rc == 0 or (res or {}).get("code") != exp_code:
+                all_ok = False
+                bad_detail = (tag, exp_code, rc, res)
+                break
+        # Bad notes: empty & multiline
+        rc_empty, res_empty, _, _ = lab.finish(note="   ")
+        rc_multi, res_multi, _, _ = lab.finish(note="line 1\nline 2")
+        check("finish 4a: all disallowed patch kinds and invalid notes refused pre-upload with zero temp branches",
+              all_ok and rc_empty != 0 and (res_empty or {}).get("code") == "missing_note"
+              and rc_multi != 0 and (res_multi or {}).get("code") == "invalid_note"
+              and len(lab.state().get("created_refs") or []) == 0,
+              (bad_detail, res_empty, res_multi))
+
+    # 4b. pushDeny with BOTH contributor name AND owner name denied:
+    #     - verified trailers + verified owner Co-authored-by PASS;
+    #     - denied owner name in the maintainer patch body is REFUSED.
+    with AcceptLab("finish_push_deny_exemption") as lab:
+        deny_file = lab.dir / "deny.txt"
+        deny_file.write_text("Ada Sample\nOwner\n", encoding="utf-8")
+        lab.g(lab.canon, "config", "loam.pushDeny", str(deny_file))
+        lab.fork_from()
+        lab.fork_commit({"pkg/a.py": "X = 7\n"}, msg="Update X to 7")
+        lab.open_pr(title="Update X to 7")
+        # Denied token inside the maintainer patch body must be refused!
+        pf_bad = lab.dir / "deny_body.patch"
+        pf_bad.write_text(
+            "diff --git a/pkg/a.py b/pkg/a.py\n"
+            "--- a/pkg/a.py\n"
+            "+++ b/pkg/a.py\n"
+            "@@ -1 +1,2 @@\n"
+            " X = 7\n"
+            "+# Owner note\n",
+            encoding="utf-8",
+        )
+        rc_bad, res_bad, _, _ = lab.finish(note="Clean patch.", patch_file=pf_bad)
+        # Clean patch with BOTH contributor DCO+CLA and Owner Co-authored-by must PASS!
+        pf_ok = lab.dir / "clean_ok.patch"
+        pf_ok.write_text(
+            "diff --git a/pkg/a.py b/pkg/a.py\n"
+            "--- a/pkg/a.py\n"
+            "+++ b/pkg/a.py\n"
+            "@@ -1 +1 @@\n"
+            "-X = 7\n"
+            "+X = 8\n",
+            encoding="utf-8",
+        )
+        rc_ok, res_ok, _, err_ok = lab.finish(note="Bumped value to 8.", patch_file=pf_ok)
+        check("finish 4b: pushDeny refuses denied owner name in patch body, exempts verified DCO+CLA+owner Co-authored-by",
+              rc_bad != 0 and (res_bad or {}).get("code") == "push_deny"
+              and rc_ok == 0 and (res_ok or {}).get("state") == "landed"
+              and (lab.canon / "pkg/a.py").read_text(encoding="utf-8") == "X = 8\n",
+              (rc_bad, res_bad, rc_ok, res_ok, err_ok))
+
+    # 5. GitHub CI fails on candidate branch -> temp branch deleted, main untouched, code=checks_failed.
+    with _fresh_pr("finish_ci_failed") as lab:
+        before_main = lab.tip()
+        lab.fault("GET", r"actions/runs\?head_sha=[0-9a-f]{40}&event=push", "status", arg=200,
+                  body={"total_count": 1, "workflow_runs": [{
+                      "id": 99001, "path": ".github/workflows/checks.yml", "event": "push",
+                      "status": "completed", "conclusion": "failure", "run_attempt": 1,
+                  }]})
+        # Also make sure matching head_sha is populated via then_body or runs map: easier — set no_auto_push_runs + post_hook on POST git/refs!
+        lab.set_state(lambda s: (s["faults"].clear(), s.__setitem__("no_auto_push_runs", True)))
+        set_fail_hook = lab.write_hook("fail_push_ci", f"""
+            import json, pathlib
+            p = pathlib.Path({str(lab.state_path)!r})
+            s = json.loads(p.read_text())
+            cr = (s.get("created_refs") or [])[-1]
+            sha = cr["sha"]
+            s.setdefault("runs", {{}})[sha] = [{{
+                "id": 99001, "path": ".github/workflows/checks.yml", "event": "push",
+                "head_branch": cr["ref"].removeprefix("refs/heads/"), "head_sha": sha,
+                "status": "completed", "conclusion": "failure", "run_attempt": 1,
+                "jobs": [{{"id": 1, "name": "App tests (npm test)", "status": "completed", "conclusion": "failure"}}],
+            }}]
+            p.write_text(json.dumps(s, indent=1))
+        """)
+        lab.fault("POST", r"git/refs$", "none", post_hook=set_fail_hook)
+        rc, res, _, _ = lab.finish(note="Testing failing CI.")
+        temp_refs_left = lab.g(lab.origin, "for-each-ref", "refs/heads/loam-finish")
+        check("finish 5: failed CI on candidate branch deletes temp branch, keeps main untouched, returns checks_failed",
+              rc != 0 and (res or {}).get("code") == "checks_failed"
+              and lab.tip() == before_main and lab.local_main() == before_main
+              and lab.state()["prs"]["7"].get("state") == "open"
+              and temp_refs_left == ""
+              and lab.hold() is None,
+              (rc, res, temp_refs_left))
+
+    # 6. main moves during CI -> 422 on PATCH git/refs/heads/main -> deletes temp branch, retries on new main, lands!
+    with AcceptLab("finish_retry_on_main_moved") as lab:
+        lab.fork_from()
+        lab.fork_commit({"pkg/a.py": "X = 20\n"}, msg="Set X = 20")
+        lab.open_pr(title="Set X = 20")
+        pf = lab.dir / "bump21.patch"
+        pf.write_text(
+            "diff --git a/pkg/a.py b/pkg/a.py\n"
+            "--- a/pkg/a.py\n"
+            "+++ b/pkg/a.py\n"
+            "@@ -1 +1 @@\n"
+            "-X = 20\n"
+            "+X = 21\n",
+            encoding="utf-8",
+        )
+        # Advance origin/main on an unrelated file right before the first PATCH /git/refs/heads/main!
+        advance_hook = lab.write_hook("advance_main", f"""
+            import os, pathlib, subprocess, tempfile
+            origin = {str(lab.origin)!r}
+            env = {{**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C",
+                    "GIT_AUTHOR_NAME": "Sam", "GIT_AUTHOR_EMAIL": "100+sam-owner@users.noreply.github.com",
+                    "GIT_COMMITTER_NAME": "Sam", "GIT_COMMITTER_EMAIL": "100+sam-owner@users.noreply.github.com"}}
+            with tempfile.TemporaryDirectory() as td:
+                subprocess.run(["git", "clone", "-q", origin, td], check=True, env=env)
+                (pathlib.Path(td) / "extra_main.txt").write_text("concurrent main\\n", encoding="utf-8")
+                subprocess.run(["git", "-C", td, "add", "extra_main.txt"], check=True, env=env)
+                subprocess.run(["git", "-C", td, "commit", "-q", "-m", "concurrent main"], check=True, env=env)
+                subprocess.run(["git", "-C", td, "push", "-q", "origin", "main"], check=True, env=env)
+        """)
+        lab.fault("PATCH", r"git/refs/heads/main", "none", pre_hook=advance_hook, times=1)
+        rc, res, _, err = lab.finish(note="Adjusted X to 21.", patch_file=pf)
+        st = lab.state()
+        temp_refs_left = lab.g(lab.origin, "for-each-ref", "refs/heads/loam-finish")
+        check("finish 6: concurrent main move causes 422 -> automatic retry on new main succeeds cleanly",
+              rc == 0 and (res or {}).get("state") == "landed"
+              and (lab.canon / "pkg/a.py").read_text(encoding="utf-8") == "X = 21\n"
+              and (lab.canon / "extra_main.txt").read_text(encoding="utf-8") == "concurrent main\n"
+              and len(st.get("created_refs") or []) == 2
+              and len(st.get("deleted_refs") or []) == 2
+              and temp_refs_left == ""
+              and lab.hold() is None,
+              (rc, res, err, st.get("created_refs"), st.get("deleted_refs")))
+
+    # 7. SIGKILL right after PATCH /git/refs/heads/main -> --check-hold settles ff, thanks, PR close, temp branch delete!
+    with AcceptLab("finish_kill_recovery") as lab:
+        lab.fork_from()
+        lab.fork_commit({"pkg/a.py": "X = 30\n"}, msg="Set X = 30")
+        lab.open_pr(title="Set X = 30")
+        pf = lab.dir / "bump31.patch"
+        pf.write_text(
+            "diff --git a/pkg/a.py b/pkg/a.py\n"
+            "--- a/pkg/a.py\n"
+            "+++ b/pkg/a.py\n"
+            "@@ -1 +1 @@\n"
+            "-X = 30\n"
+            "+X = 31\n",
+            encoding="utf-8",
+        )
+        lab.fault("PATCH", r"git/refs/heads/main", "kill_parent_after", times=1)
+        rc_k, _, _, _ = lab.finish(note="Bumped X to 31.", patch_file=pf)
+        hold_mid = lab.hold()
+        gate_mid = lab.landing_gate()
+        rc_r, res_r, _, err_r = lab.cli("--check-hold")
+        st = lab.state()
+        comments = st.get("comments") or []
+        temp_refs_left = lab.g(lab.origin, "for-each-ref", "refs/heads/loam-finish")
+        rj = lab.result_json(7)
+        check("finish 7: SIGKILL after ff_ref settles completely on --check-hold (ff, thanks+link, close PR, delete branch)",
+              rc_k != 0 and hold_mid is not None and hold_mid.get("mode") == "finish"
+              and gate_mid["ready"] is False
+              and rc_r == 0 and (res_r or {}).get("hold_active") is False
+              and (lab.canon / "pkg/a.py").read_text(encoding="utf-8") == "X = 31\n"
+              and st["prs"]["7"].get("state") == "closed"
+              and len(comments) == 1 and "Bumped X to 31." in comments[0]["body"]
+              and f"https://github.com/{lab.slug}/commit/{lab.tip()}" in comments[0]["body"]
+              and temp_refs_left == ""
+              and lab.hold() is None
+              and (rj or {}).get("state") == "landed" and (rj or {}).get("mode") == "finish",
+              (rc_k, hold_mid, gate_mid, rc_r, res_r, err_r, comments, rj))
+
+    # 8. No-patch squash 405 confirmed unmerged -> falls back to ff_ref cleanly!
+    with AcceptLab("finish_squash_fallback_ff") as lab:
+        lab.fork_from()
+        lab.fork_commit({"pkg/a.py": "X = 40\n"}, msg="Set X = 40")
+        lab.open_pr(title="Set X = 40")
+        lab.fault("PUT", r"pulls/7/merge", "status", arg=405, body={"message": "Method Not Allowed"}, times=1)
+        rc, res, _, err = lab.finish(note="Merged onto latest main.")
+        st = lab.state()
+        check("finish 8: no-patch squash 405 unmerged falls back to ff_ref, closes PR & deletes temp branch",
+              rc == 0 and (res or {}).get("state") == "landed"
+              and (res or {}).get("finish_method") == "ff_ref"
+              and (lab.canon / "pkg/a.py").read_text(encoding="utf-8") == "X = 40\n"
+              and st["prs"]["7"].get("state") == "closed"
+              and len(st.get("ff_pushes") or []) == 1
+              and lab.g(lab.origin, "for-each-ref", "refs/heads/loam-finish") == ""
+              and lab.hold() is None,
+              (rc, res, err, st["prs"]["7"]))
+
+
 def main() -> int:
     groups = [
         test_tracked_tree_has_no_refused_chars,
+        test_finish_pr_end_to_end_and_guards,
         test_eighth_review_protections,
         test_seventh_review_protections,
         test_kill_at_every_critical_line,

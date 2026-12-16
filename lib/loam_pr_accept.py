@@ -22,7 +22,7 @@
 """
 from __future__ import annotations
 
-import argparse, base64, hashlib, json, os, re, stat, subprocess, time, tomllib, unicodedata
+import argparse, base64, hashlib, json, os, re, secrets, stat, subprocess, tempfile, time, tomllib, unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,12 +39,15 @@ SHA_RE, SHA256_RE = re.compile(r"^[0-9a-f]{40}$"), re.compile(r"^[0-9a-f]{64}$")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 NOREPLY_LOGIN_RE = re.compile(r"^(?:\d+\+)?([a-z0-9-]+)@users\.noreply\.github\.com$", re.IGNORECASE)
+COAUTHOR_PARSE_RE = re.compile(r"^Co-authored-by:\s+(\S.*?)\s+<([^<>\s]+@[^<>\s]+)>\s*$", re.IGNORECASE)
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 SKIP_CI_RE = re.compile(r"\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks\s*:\s*(?:true|yes)", re.IGNORECASE)
 _INVISIBLE_CP = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180E, 0x180F, 0x2800, 0x3164, 0xFFA0})
 MAX_PR_FILES, MAX_PR_COMMITS, MAX_PR_PATCH_BYTES = 300, 250, 400 * 1024
 GITHUB_TIMEOUT_S, THANKS_TIMEOUT_S, INERT_GIT_TIMEOUT_S = 60, 15, 60
 AMBIGUOUS_HOLD_BOUND_S, MAX_MERGE_RETRIES = 600, 2
+FINISH_BRANCH_PREFIX = "loam-finish/"
+FINISH_CI_TIMEOUT_S, FINISH_POLL_INTERVAL_S, MAX_FINISH_RETRIES, MAX_FINISH_NOTE_LEN = 1800, 10.0, 2, 300
 _STRIP_GIT_ENV = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG", "GIT_SSH", "GIT_SSH_COMMAND",
@@ -232,10 +235,14 @@ def _inert_git_env(*, allow_protocol: str = "") -> dict[str, str]:
 
 
 def _inert_git(repo: Path, *args: str, check: bool = True, timeout: int = INERT_GIT_TIMEOUT_S,
-               input_bytes: bytes | None = None, text: bool = True) -> subprocess.CompletedProcess:
+               input_bytes: bytes | None = None, text: bool = True,
+               extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    env = _inert_git_env()
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(["git", "-C", str(repo), *_INERT_GIT_CONFIG_ARGS, *args],
                           input=input_bytes, capture_output=True, text=text, check=check,
-                          timeout=timeout, env=_inert_git_env())
+                          timeout=timeout, env=env)
 
 
 def _inert_rev(repo: Path, ref: str) -> str | None:
@@ -345,14 +352,15 @@ def _fetch_git_tree_map(repo_slug: str, sha: str) -> dict[str, dict[str, str]]:
 
 
 def select_checks_workflow_run(workflow_runs: list[dict[str, Any]], *, head_sha: str,
-                               workflow_path: str = REQUIRED_WORKFLOW_PATH) -> dict[str, Any] | None:
-    """Newest `checks.yml` `pull_request` run with exact non-empty `head_sha`, sorted by `(id, run_attempt)`."""
-    want_sha, want_path = head_sha.strip().lower(), workflow_path.strip().lower()
+                               workflow_path: str = REQUIRED_WORKFLOW_PATH,
+                               event: str = "pull_request") -> dict[str, Any] | None:
+    """Newest `checks.yml` run for `event` with exact non-empty `head_sha`, sorted by `(id, run_attempt)`."""
+    want_sha, want_path, want_event = head_sha.strip().lower(), workflow_path.strip().lower(), event.strip().lower()
     if not want_sha: return None
     matches = [
         wr for wr in workflow_runs if isinstance(wr, dict)
         and str(wr.get("path") or "").strip().lower() == want_path
-        and str(wr.get("event") or "").strip().lower() == "pull_request"
+        and str(wr.get("event") or "").strip().lower() == want_event
         and str(wr.get("head_sha") or "").strip().lower() == want_sha
     ]
     return max(matches, key=lambda r: (int(r.get("id") or 0), int(r.get("run_attempt") or 1)), default=None)
@@ -360,9 +368,10 @@ def select_checks_workflow_run(workflow_runs: list[dict[str, Any]], *, head_sha:
 
 def verify_github_checks(workflow_runs: list[dict[str, Any]], run_jobs: list[dict[str, Any]], *,
                          head_sha: str, required_checks: tuple[str, ...] = DEFAULT_REQUIRED_CHECKS,
-                         workflow_path: str = REQUIRED_WORKFLOW_PATH) -> tuple[bool, str, str]:
-    run = select_checks_workflow_run(workflow_runs, head_sha=head_sha, workflow_path=workflow_path)
-    if run is None: return False, "checks_pending", f"No `{workflow_path}` pull_request run found for `{head_sha[:10]}`."
+                         workflow_path: str = REQUIRED_WORKFLOW_PATH,
+                         event: str = "pull_request") -> tuple[bool, str, str]:
+    run = select_checks_workflow_run(workflow_runs, head_sha=head_sha, workflow_path=workflow_path, event=event)
+    if run is None: return False, "checks_pending", f"No `{workflow_path}` {event} run found for `{head_sha[:10]}`."
     r_st, r_concl = str(run.get("status") or "").lower(), str(run.get("conclusion") or "").lower()
     if r_st == "action_required" or (r_st == "completed" and r_concl == "action_required"):
         return False, "checks_waiting_approval", "GitHub checks are waiting for workflow approval."
@@ -427,16 +436,23 @@ def verify_pr_commits_and_compose_message(
     return True, "ok", "", commit_title, commit_msg, trailers
 
 
-def _strip_verified_identity_trailers(commit_message: str, exempt_trailers: list[str] | tuple[str, ...] = ()) -> str:
+def _strip_verified_identity_trailers(commit_message: str, exempt_trailers: list[str] | tuple[str, ...] = (),
+                                      *, maintainer_coauthor: str = "") -> str:
     """Return `commit_message` without exact verified `Signed-off-by:` or
-    `Contributor-agreement:` lines in its final non-empty paragraph (after a blank line)."""
-    if not commit_message or not exempt_trailers:
+    `Contributor-agreement:` lines (and optional verified noreply `Co-authored-by:`)
+    in its final non-empty paragraph (after a blank line)."""
+    if not commit_message or (not exempt_trailers and not maintainer_coauthor):
         return commit_message
     exempt = {
         t for raw in exempt_trailers
         if (t := str(raw or "").strip()) and "\n" not in t and "\r" not in t
         and (pr_terms.DCO_PARSE_RE.match(t) or pr_terms.CLA_PARSE_RE.match(t))
     }
+    mc = str(maintainer_coauthor or "").strip()
+    if mc and "\n" not in mc and "\r" not in mc:
+        m_ca = COAUTHOR_PARSE_RE.match(mc)
+        if m_ca and NOREPLY_LOGIN_RE.match(m_ca.group(2).strip()):
+            exempt.add(mc)
     if not exempt:
         return commit_message
     lines = commit_message.splitlines()
@@ -460,12 +476,15 @@ def _strip_verified_identity_trailers(commit_message: str, exempt_trailers: list
 
 def _scan_text_against_deny(*, commit_title: str, commit_message: str, paths: list[str],
                             added_lines: list[tuple[str, str]], canonical: Path,
-                            exempt_trailers: list[str] | tuple[str, ...] = ()) -> list[str]:
+                            exempt_trailers: list[str] | tuple[str, ...] = (),
+                            maintainer_coauthor: str = "") -> list[str]:
     _, _, _, wt = _rt()
     big, allows, problems = wt.deny_rules(canonical)
     hits = list(problems)
     if big is None: return hits
-    scanned_message = _strip_verified_identity_trailers(commit_message, exempt_trailers)
+    scanned_message = _strip_verified_identity_trailers(
+        commit_message, exempt_trailers, maintainer_coauthor=maintainer_coauthor,
+    )
     if big.search(f"{commit_title}\n{scanned_message}"): hits.append("commit_message_denied")
     if any(big.search(p) for p in paths): hits.append("path_denied")
     if any(big.search(ln) and not any(ap == p and rx.search(ln) for ap, rx in allows) for p, ln in added_lines):
@@ -586,7 +605,8 @@ def _find_existing_thanks(repo_slug: str, pr_number: int, message: str, *, since
 
 
 def _validate_pr_snapshot(pr: dict[str, Any], *, pr_number: int, repo_slug: str, expected_head_sha: str,
-                          expected_title: str | None, recheck: bool = False) -> tuple[bool, str, str, str]:
+                          expected_title: str | None, recheck: bool = False,
+                          allow_conflict: bool = False) -> tuple[bool, str, str, str]:
     base, head, live_title = pr.get("base") or {}, pr.get("head") or {}, str(pr.get("title") or "").strip()
     for bad, code, msg, st in (
         (str(pr.get("state") or "").lower() != "open", "not_open", f"PR #{pr_number} is no longer open.", "failed"),
@@ -597,7 +617,7 @@ def _validate_pr_snapshot(pr: dict[str, Any], *, pr_number: int, repo_slug: str,
         (expected_title is not None and live_title != expected_title, "title_changed", f"PR #{pr_number} title changed since it was read — needs a fresh read.", "failed"),
         (bool(detect_hidden_unicode(live_title)), "hidden_unicode_title", f"PR #{pr_number} title contains hidden or bidirectional Unicode.", "failed"),
         (has_skip_ci(live_title), "skip_ci_directive", f"PR #{pr_number} title contains a skip-CI directive.", "failed"),
-        (pr.get("mergeable") is False or str(pr.get("mergeable_state") or "").lower() == "dirty", "conflict", "Loam changed in the same place. Send this pull request back to its author to update.", "needs_update"),
+        ((not allow_conflict) and (pr.get("mergeable") is False or str(pr.get("mergeable_state") or "").lower() == "dirty"), "conflict", "Loam changed in the same place. Send this pull request back to its author to update.", "needs_update"),
     ):
         if bad: return False, code, msg, st
     return True, "ok", live_title, ""
@@ -702,6 +722,8 @@ def _settle_hold_locked(canonical: Path, hold: dict[str, Any], *, notify_agent: 
     twice) -> write result -> clear hold last. Only wrong parent/tree or `ff_failed` is terminal.
     """
     h, state = dict(hold), str(hold.get("state") or "")
+    is_finish = (str(h.get("mode") or "") == "finish")
+    land_method = str(h.get("land_method") or ("ff_ref" if is_finish else "squash"))
     code, pr_num, slug = _safe_code(h.get("code") or state or "orphaned_hold"), _pos_int(h.get("pr_number")), _safe_repo_slug(h.get("repo"))
     expected_main, expected_tree = str(h.get("expected_main_sha") or "").strip().lower(), str(h.get("expected_tree_sha") or "").strip().lower()
     expected_opener, thanks_msg = _safe_login(h.get("expected_opener")), str(h.get("thanks_message") or "").strip()
@@ -748,6 +770,8 @@ def _settle_hold_locked(canonical: Path, hold: dict[str, Any], *, notify_agent: 
     def _maybe_release(wait_code: str) -> dict[str, Any]:
         if time.time() < int(h.get("resolve_deadline_epoch") or (int(h.get("created_epoch") or 0) + AMBIGUOUS_HOLD_BOUND_S)):
             return _waiting(wait_code, allow_overdue_tell=False)
+        if h.get("temp_branch") and slug:
+            _delete_temp_branch(slug, str(h["temp_branch"]))
         _write_result_file(result_file, {"ok": False, "state": "failed", "code": "merge_unresolved_released",
                                          "message": f"Merge call for PR #{pr_num} was released unresolved after timeout.",
                                          "hold_written": False, "merged_on_github": False})
@@ -771,6 +795,18 @@ def _settle_hold_locked(canonical: Path, hold: dict[str, Any], *, notify_agent: 
         if SHA_RE.fullmatch(recorded_sha):
             if origin_tip == expected_main or not _inert_rev(canonical, f"{recorded_sha}^{{commit}}"): return _waiting("merge_tip_pending")
             cand_sha = recorded_sha
+        elif is_finish and land_method == "ff_ref":
+            target_sha = str(h.get("candidate_sha") or "").strip().lower()
+            if origin_tip == expected_main:
+                return _maybe_release(code)
+            if SHA_RE.fullmatch(target_sha) and (
+                origin_tip == target_sha
+                or (_inert_rev(canonical, f"{target_sha}^{{commit}}")
+                    and _inert_git(canonical, "merge-base", "--is-ancestor", target_sha, origin_tip, check=False).returncode == 0)
+            ):
+                cand_sha = target_sha
+            else:
+                return _maybe_release("origin_moved_pending")
         else:
             _, pr_data = _gh_dict(f"repos/{slug}/pulls/{pr_num}")
             if pr_data is None: return _waiting("github_unreachable")
@@ -799,6 +835,9 @@ def _settle_hold_locked(canonical: Path, hold: dict[str, Any], *, notify_agent: 
         except Exception: pass  # noqa: BLE001
         _save({"meta_checked": True, "meta_note": meta_note})
 
+    if "{commit_url}" in thanks_msg:
+        thanks_msg = thanks_msg.replace("{commit_url}", f"https://github.com/{slug}/commit/{cand_sha}")
+
     comment_id, comment_err = h.get("thanks_comment_id"), str(h.get("thanks_error") or "")
     if thanks_msg and comment_id is None and not comment_err:
         if h.get("thanks_attempted"):
@@ -809,11 +848,27 @@ def _settle_hold_locked(canonical: Path, hold: dict[str, Any], *, notify_agent: 
             comment_id, comment_err = _post_thanks(slug, pr_num, thanks_msg)
         _save({"thanks_comment_id": comment_id, "thanks_error": comment_err})
 
+    if h.get("close_pr") and not h.get("pr_closed") and not h.get("close_error"):
+        pr_closed_ok, close_err = _close_pr_idempotent(slug, pr_num)
+        _save({"pr_closed": pr_closed_ok, "close_error": close_err})
+    if h.get("temp_branch") and not h.get("temp_branch_deleted"):
+        _delete_temp_branch(slug, str(h["temp_branch"]))
+        _save({"temp_branch_deleted": True})
+
     out = {"ok": True, "state": "landed", "sha": cand_sha, "head_sha": str(h.get("expected_head_sha") or ""),
            "expected_main": expected_main, "expected_tree_sha": expected_tree, "pr_number": pr_num,
-           "opener": expected_opener, "merged_on_github": True, "verified": True, "hold_written": False,
+           "opener": expected_opener, "merged_on_github": (land_method != "ff_ref"), "verified": True, "hold_written": False,
            "comment_id": comment_id, "comment_error": comment_err, "metadata_note": str(h.get("meta_note") or ""),
            "message": f"Added PR #{pr_num} on {MAIN} at {cand_sha[:10]}." + (f" (Thanks uncertain: {comment_err}.)" if comment_err else "")}
+    if is_finish:
+        out.update({
+            "mode": "finish",
+            "finish_method": land_method,
+            "pr_closed": bool(h.get("pr_closed")) if h.get("close_pr") else (land_method == "squash"),
+            "close_error": str(h.get("close_error") or ""),
+            "finish_note": str(h.get("finish_note") or ""),
+            "has_finish_patch": bool(h.get("has_finish_patch")),
+        })
     _write_result_file(result_file, out)
     clear_sync_hold_file(canonical)
     return out
@@ -1120,6 +1175,8 @@ def clear_sync_hold(*, confirm_origin_main: str, reason: str = "", project_name:
                     "hold_written": False, "merged_on_github": False, "origin_main": origin_main,
                     "message": f"Sync hold for PR #{pr_n} was manually cleared before verification completed (origin/{MAIN} at {origin_main[:10]}).",
                 })
+            if hold.get("temp_branch") and _safe_repo_slug(hold.get("repo")):
+                _delete_temp_branch(_safe_repo_slug(hold.get("repo")), str(hold["temp_branch"]))
             clear_sync_hold_file(canonical)
             return {"ok": True, "cleared": True, "origin_main": origin_main, "reason": reason.strip(),
                     "forced_resolving": bool(force_resolving and state in ("merge_in_flight", "merge_uncertain")),
@@ -1128,16 +1185,1071 @@ def clear_sync_hold(*, confirm_origin_main: str, reason: str = "", project_name:
         return {"ok": False, "cleared": False, "code": "busy", "message": "Another landing or accept is running right now — try again in a moment."}
 
 
+# ---------------------------------------------------------------------------
+# Finish a contribution (3-way merge + optional maintainer patch, CI on GitHub)
+# ---------------------------------------------------------------------------
+
+_MODE_HDR_RE = re.compile(r"^(?:old mode|new mode|new file mode|deleted file mode) ([0-7]{6})$")
+_PATCH_DIFF_HDR_RE = re.compile(r"^diff --git (.+)$")
+
+
+def _delete_temp_branch(repo_slug: str, branch: str) -> bool:
+    b = str(branch or "").strip().removeprefix("refs/heads/")
+    if not repo_slug or not b.startswith(FINISH_BRANCH_PREFIX) or ".." in b or any(c.isspace() for c in b):
+        return False
+    st, _, _ = _gh_api(f"repos/{repo_slug}/git/refs/heads/{b}", method="DELETE", timeout=THANKS_TIMEOUT_S)
+    return st in (200, 204, 404, 422)
+
+
+def _close_pr_idempotent(repo_slug: str, pr_number: int) -> tuple[bool, str]:
+    st, pr_data = _gh_dict(f"repos/{repo_slug}/pulls/{pr_number}", timeout=THANKS_TIMEOUT_S)
+    if pr_data is not None and str(pr_data.get("state") or "").lower() == "closed":
+        return True, ""
+    st_p, data, err = _gh_api(f"repos/{repo_slug}/pulls/{pr_number}", method="PATCH",
+                              payload={"state": "closed"}, timeout=THANKS_TIMEOUT_S)
+    if 200 <= st_p < 300 and isinstance(data, dict):
+        return True, ""
+    return False, ("close_timeout" if (st_p == 0 and "timed out" in (err or "").lower()) else f"HTTP {st_p}")
+
+
+def _resolve_viewer_identity() -> tuple[bool, str, str, dict[str, str]]:
+    st, data = _gh_dict("user", timeout=20)
+    if data is None:
+        return False, "github_auth_failed", f"Could not verify GitHub user account (HTTP {st}).", {}
+    login = _safe_login(data.get("login"))
+    utype = str(data.get("type") or "").strip().lower()
+    uid = _pos_int(data.get("id"))
+    if not login or utype != "user" or str(data.get("login") or "").endswith("[bot]"):
+        return False, "auth_refused", "GitHub CLI must be signed into a personal user account (never a bot).", {}
+    if not uid:
+        return False, "github_auth_failed", "GitHub /user response did not include a numeric account id.", {}
+    name = " ".join(str(data.get("name") or login).split()).strip() or login
+    if any(ch in name for ch in "<>\r\n") or find_disallowed_chars(name, allow_tab_lf=False, allow_cr=False):
+        name = login
+    email = f"{uid}+{login}@users.noreply.github.com"
+    return True, "ok", "", {"login": login, "name": name, "email": email}
+
+
+def _extract_contributor_author(commits_api: list[dict[str, Any]], opener_login: str) -> tuple[str, str]:
+    opener_low = opener_login.strip().lower()
+    fallback: tuple[str, str] | None = None
+    for c in commits_api:
+        if len(c.get("parents") or []) > 1:
+            continue
+        ameta = (c.get("commit") or {}).get("author") or {}
+        name = str(ameta.get("name") or "").strip()
+        email = str(ameta.get("email") or "").strip()
+        if not name or not email:
+            continue
+        if fallback is None:
+            fallback = (name, email)
+        gh_login = str(((c.get("author") or {}).get("login")) or "").strip().lower()
+        m_nr = NOREPLY_LOGIN_RE.match(email)
+        if gh_login == opener_low or (m_nr and m_nr.group(1).lower() == opener_low):
+            return name, email
+    return fallback or ("", "")
+
+
+def validate_finish_note(note: str) -> tuple[bool, str, str]:
+    raw = str(note or "")
+    if "\n" in raw or "\r" in raw:
+        return False, "invalid_note", "Finish note must be one plain line without line breaks."
+    clean = raw.strip()
+    if not clean:
+        return False, "missing_note", "A one-line --note explaining what changed is required."
+    if len(clean) > MAX_FINISH_NOTE_LEN:
+        return False, "invalid_note", f"Finish note must be at most {MAX_FINISH_NOTE_LEN} characters."
+    if find_disallowed_chars(clean, allow_tab_lf=False, allow_cr=False):
+        return False, "hidden_unicode_content", "Finish note contains non-printable or hidden Unicode characters."
+    if has_skip_ci(clean):
+        return False, "skip_ci_directive", "Finish note contains a skip-CI directive."
+    return True, "ok", clean
+
+
+def _compose_finish_thanks(*, note: str, thanks_message: str = "", include_commit_url: bool = False) -> str:
+    clean_note = note.strip()
+    custom = (thanks_message or "").strip()
+    if include_commit_url:
+        if custom:
+            base = custom if clean_note.lower() in custom.lower() else f"{custom} ({clean_note})"
+            return base if "{commit_url}" in base else f"{base} Landed in {{commit_url}}."
+        return f"Thanks for sending this — added to Loam in {{commit_url}} under your name. ({clean_note})"
+    if custom:
+        return custom if clean_note.lower() in custom.lower() else f"{custom} ({clean_note})"
+    return f"Thanks for sending this — added to Loam. ({clean_note})"
+
+
+def _validate_patch_path(raw: str) -> tuple[bool, str, str, str]:
+    p = str(raw or "")
+    if not p or p.startswith('"') or p.endswith('"') or p.startswith("/") or "\\" in p:
+        return False, "unsupported_filename", "Unsupported or quoted filename in patch.", ""
+    if any(ch in p for ch in ("\x00", "\r", "\n", "\t", "\ufffd")):
+        return False, "unsupported_filename", "Unsupported filename characters in patch.", ""
+    if find_disallowed_chars(p, allow_tab_lf=False, allow_cr=False):
+        return False, "hidden_unicode_content", "Patch filename contains non-printable or invisible Unicode characters.", ""
+    parts = p.split("/")
+    if any(seg in ("", ".", "..") for seg in parts):
+        return False, "unsupported_filename", "Patch filename contains invalid path segments.", ""
+    for pred, code, msg in (
+        (is_github_path, "touches_github", "Patch changes files under `.github/`."),
+        (is_gitattributes_path, "touches_gitattributes", "Patch changes `.gitattributes`."),
+        (is_gitignore_path, "touches_gitignore", "Patch changes `.gitignore`."),
+        (is_per_install_harness_path, "touches_local_ignored_path", "Patch touches a per-install harness path."),
+    ):
+        if pred(p):
+            return False, code, msg, ""
+    return True, "ok", "", p
+
+
+def _split_diff_git_header(rest: str) -> tuple[str, str]:
+    """Parse `<a/old> <b/new>` from `diff --git ...` without allowing quoted paths."""
+    if not rest.startswith("a/") or rest.startswith('"'):
+        return "", ""
+    # Find unambiguous ` b/` separator.
+    hits = [m.start() for m in re.finditer(r" b/", rest)]
+    if len(hits) == 1:
+        i = hits[0]
+        return rest[2:i], rest[i + 3:]
+    # Identical paths containing ` b/` (rare): midpoint match.
+    for i in hits:
+        left, right = rest[2:i], rest[i + 3:]
+        if left == right:
+            return left, right
+    return "", ""
+
+
+def parse_and_validate_patch(raw_bytes: bytes, *, max_bytes: int = MAX_PR_PATCH_BYTES) -> tuple[bool, str, str, dict[str, Any]]:
+    """Strictly validate a unified git diff patch for finish_pr (same guards as PR diffs)."""
+    if not raw_bytes:
+        return False, "empty_patch", "Patch is empty.", {}
+    if len(raw_bytes) > max_bytes:
+        return False, "too_large", f"Patch exceeds {max_bytes // 1024} KiB cap.", {}
+    if b"\x00" in raw_bytes:
+        return False, "binary_or_incomplete", "Patch contains a NUL byte.", {}
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, "unsupported_patch_encoding", "Patch is not valid UTF-8.", {}
+    if "\r" in text:
+        return False, "crlf_line_endings", "Patch contains Windows (CR/CRLF) line endings — convert to LF.", {}
+    bad_chars = [ch for ch in text if _is_disallowed_char(ch, allow_tab_lf=True, allow_cr=False)]
+    if bad_chars:
+        if any(unicodedata.category(ch) == "Cc" for ch in bad_chars):
+            return False, "unsupported_patch_encoding", "Patch contains non-printable control characters.", {}
+        return False, "hidden_unicode_content", "Patch contains hidden, invisible, or bidirectional Unicode characters.", {}
+
+    lines = (text[:-1] if text.endswith("\n") else text).split("\n")
+    sections: list[list[str]] = []
+    cur: list[str] | None = None
+    for ln in lines:
+        if ln.startswith("diff --git "):
+            if cur is not None:
+                sections.append(cur)
+            cur = [ln]
+        elif cur is None:
+            if ln.strip():
+                return False, "invalid_patch", "Patch must be a unified `git diff` starting with `diff --git `.", {}
+        else:
+            cur.append(ln)
+    if cur is not None:
+        sections.append(cur)
+    if not sections:
+        return False, "empty_patch", "Patch contains no `diff --git` sections.", {}
+    if len(sections) > MAX_PR_FILES:
+        return False, "too_large", f"Patch exceeds {MAX_PR_FILES}-file limit.", {}
+
+    all_paths: set[str] = set()
+    created_paths: set[str] = set()
+    added_lines: list[tuple[str, str]] = []
+    total_add = total_del = 0
+
+    for sec in sections:
+        m_hdr = _PATCH_DIFF_HDR_RE.match(sec[0])
+        if not m_hdr:
+            return False, "invalid_patch", "Malformed `diff --git` header in patch.", {}
+        h_old, h_new = _split_diff_git_header(m_hdr.group(1))
+        meta_lines: list[str] = []
+        hunk_idx = None
+        for idx in range(1, len(sec)):
+            if sec[idx].startswith("@@ "):
+                hunk_idx = idx
+                break
+            meta_lines.append(sec[idx])
+
+        old_p, new_p = h_old, h_new
+        is_new_file = is_del_file = is_mode_change = is_rename = is_copy = False
+        for ml in meta_lines:
+            if ml == "GIT binary patch" or ml.startswith("Binary files "):
+                return False, "binary_or_incomplete", "Patch includes a binary file change.", {}
+            if (mm := _MODE_HDR_RE.match(ml)):
+                mode = mm.group(1)
+                if mode == "120000":
+                    return False, "touches_symlink", "Patch adds or changes a symlink.", {}
+                if mode == "160000":
+                    return False, "touches_submodule", "Patch adds or changes a submodule.", {}
+                if mode not in ALLOWED_FILE_MODES:
+                    return False, "unsupported_file_mode", f"Patch uses unsupported file mode `{mode}`.", {}
+                if ml.startswith("new file mode "): is_new_file = True
+                elif ml.startswith("deleted file mode "): is_del_file = True
+                elif ml.startswith("new mode "): is_mode_change = True
+            elif ml.startswith("rename from "):
+                old_p = ml[len("rename from "):]; is_rename = True
+            elif ml.startswith("rename to "):
+                new_p = ml[len("rename to "):]; is_rename = True
+            elif ml.startswith("copy from "):
+                old_p = ml[len("copy from "):]; is_copy = True
+            elif ml.startswith("copy to "):
+                new_p = ml[len("copy to "):]; is_copy = True
+            elif ml.startswith("--- "):
+                raw_o = ml[4:]
+                if raw_o == "/dev/null":
+                    is_new_file = True
+                elif raw_o.startswith("a/"):
+                    old_p = raw_o[2:]
+                else:
+                    return False, "invalid_patch", "Unsupported `---` header in patch.", {}
+            elif ml.startswith("+++ "):
+                raw_n = ml[4:]
+                if raw_n == "/dev/null":
+                    is_del_file = True
+                elif raw_n.startswith("b/"):
+                    new_p = raw_n[2:]
+                else:
+                    return False, "invalid_patch", "Unsupported `+++` header in patch.", {}
+            elif ml.startswith(("index ", "similarity index ", "dissimilarity index ")):
+                continue
+            else:
+                return False, "invalid_patch", "Unrecognized header line in patch.", {}
+
+        if not old_p and not new_p:
+            return False, "invalid_patch", "Could not determine target path in patch section.", {}
+        for p_raw in (x for x in (old_p, new_p) if x):
+            ok_p, p_code, p_msg, _ = _validate_patch_path(p_raw)
+            if not ok_p:
+                return False, p_code, p_msg, {}
+            all_paths.add(p_raw)
+        target_p = new_p or old_p
+        if not is_del_file and target_p:
+            created_paths.add(target_p)
+
+        if hunk_idx is not None:
+            hunk_block = "\n".join(sec[hunk_idx:])
+            try:
+                sec_added = _extract_added_lines(hunk_block)
+            except ValueError:
+                return False, "invalid_patch", "Patch hunk could not be parsed cleanly.", {}
+            for ln in sec_added:
+                added_lines.append((target_p, ln))
+            total_add += len(sec_added)
+            # Count deletions cleanly across parsed hunks.
+            in_h = False
+            for hl in sec[hunk_idx:]:
+                if hl.startswith("@@ "): in_h = True; continue
+                if in_h and hl.startswith("-"): total_del += 1
+        elif not (is_new_file or is_del_file or is_mode_change or is_rename or is_copy):
+            return False, "invalid_patch", "Patch section contains no hunks or file operation.", {}
+
+    return True, "ok", "", {
+        "paths": sorted(all_paths),
+        "all_paths": all_paths,
+        "created_paths": sorted(created_paths),
+        "added_lines": added_lines,
+        "stats": {"files": len(sections), "additions": total_add, "deletions": total_del},
+        "text": text,
+    }
+
+
+def _write_tree_from_map(bare: Path, idx_path: Path, tree_map: dict[str, dict[str, str]]) -> str:
+    idx_path.unlink(missing_ok=True)
+    env = {"GIT_INDEX_FILE": str(idx_path)}
+    lines = [
+        f"{str(ent['mode']).lstrip('0') or '100644'} {str(ent['sha']).lower()}\t{path}".encode("utf-8", errors="surrogateescape")
+        for path, ent in sorted(tree_map.items())
+    ]
+    payload = (b"\x00".join(lines) + b"\x00") if lines else b""
+    _inert_git(bare, "update-index", "-z", "--index-info", input_bytes=payload, text=False, extra_env=env)
+    return _inert_git(bare, "write-tree", extra_env=env).stdout.strip().lower()
+
+
+def _inert_merge_tree(bare: Path, base_commit: str, main_commit: str, other_commit: str) -> tuple[bool, str, list[str]]:
+    p = _inert_git(
+        bare, "-c", "merge.directoryRenames=false",
+        "merge-tree", "--write-tree", "--name-only", "-z",
+        f"--merge-base={base_commit}", main_commit, other_commit,
+        check=False, text=False,
+    )
+    out = p.stdout or b""
+    first_nul = out.find(b"\x00")
+    tree_sha = (out[:first_nul] if first_nul >= 0 else out).decode("ascii", errors="replace").strip().lower()
+    if not SHA_RE.fullmatch(tree_sha):
+        raise RuntimeError(f"git merge-tree failed (rc={p.returncode})")
+    if p.returncode == 0:
+        return True, tree_sha, []
+    if p.returncode == 1:
+        rest = out[first_nul + 1:] if first_nul >= 0 else b""
+        sep = rest.find(b"\x00\x00")
+        names_b = rest[:sep] if sep >= 0 else rest
+        conflicts = sorted({x.decode("utf-8", errors="surrogateescape") for x in names_b.split(b"\x00") if x})
+        return False, tree_sha, conflicts
+    raise RuntimeError(f"git merge-tree failed (rc={p.returncode})")
+
+
+def _inert_apply_patch_to_tree(bare: Path, idx_path: Path, tree_sha: str, patch_bytes: bytes) -> tuple[bool, str]:
+    idx_path.unlink(missing_ok=True)
+    env = {"GIT_INDEX_FILE": str(idx_path)}
+    _inert_git(bare, "read-tree", tree_sha, extra_env=env)
+    ap = _inert_git(bare, "apply", "--cached", input_bytes=patch_bytes, text=False, check=False, extra_env=env)
+    if ap.returncode != 0:
+        return False, ""
+    new_tree = _inert_git(bare, "write-tree", extra_env=env).stdout.strip().lower()
+    return (True, new_tree) if SHA_RE.fullmatch(new_tree) else (False, "")
+
+
+def _inert_commit_tree(bare: Path, tree_sha: str, parent_sha: str) -> str:
+    meta = _inert_git(bare, "show", "-s", "--format=%an%n%ae%n%aI", parent_sha).stdout.splitlines()
+    name = (meta[0] if len(meta) > 0 and meta[0].strip() else "loam").strip()
+    email = (meta[1] if len(meta) > 1 and meta[1].strip() else "").strip()
+    date = (meta[2] if len(meta) > 2 and meta[2].strip() else "2026-01-01T00:00:00Z").strip()
+    synth_env = {
+        "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": date,
+        "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email, "GIT_COMMITTER_DATE": date,
+    }
+    return _inert_git(bare, "commit-tree", tree_sha, "-p", parent_sha, "-m", "synth", extra_env=synth_env).stdout.strip().lower()
+
+
+def _build_combined_tree_inert(
+    *,
+    canonical: Path,
+    slug: str,
+    expected_main: str,
+    expected_main_tree_sha: str,
+    merge_base_sha: str,
+    manifest: dict[str, Any],
+    mb_tree: dict[str, dict[str, str]],
+    head_tree: dict[str, dict[str, str]],
+    main_tree: dict[str, dict[str, str]],
+    patch_bytes: bytes | None,
+    patch_info: dict[str, Any] | None,
+) -> tuple[bool, str, str, dict[str, Any]]:
+    """Build combined tree `T = merge(mb, main, pr_head) + patch` purely in a throwaway bare ODB.
+
+    ZERO working tree, ZERO PR checkout, ZERO hooks/filters/attributes, ZERO code execution.
+    """
+    added_or_mod, deleted, all_paths = manifest["added_or_mod"], manifest["deleted"], manifest["all_paths"]
+    if any(head_tree.get(p) != mb_tree.get(p) for p in (set(head_tree) | set(mb_tree)) - all_paths):
+        return False, "tree_mismatch", "PR file list did not cover all tree differences.", {}
+    if compute_tree_sha(main_tree) != expected_main_tree_sha:
+        return False, "tree_hash_mismatch", "Local tree hash self-check disagreed with git.", {}
+
+    # Reconstruct PR head tree map & verify exact match against GitHub's head_tree.
+    pr_tree_map = {k: v for k, v in mb_tree.items() if k not in deleted}
+    for p, meta in added_or_mod.items():
+        pr_tree_map[p] = {"mode": meta["head_mode"], "type": "blob", "sha": meta["head_blob"]}
+    pr_dirs = _parent_dirs(pr_tree_map)
+    if (set(pr_tree_map) & _parent_dirs(mb_tree)) or (set(mb_tree) & pr_dirs):
+        return False, "path_kind_change", "Pull request changes a file into a directory or vice versa.", {}
+    try:
+        want_head_tree = compute_tree_sha(head_tree)
+        calc_head_tree = compute_tree_sha(pr_tree_map)
+    except ValueError:
+        return False, "path_kind_change", "Pull request has a file/directory path collision.", {}
+    if calc_head_tree != want_head_tree:
+        return False, "tree_mismatch", "Reconstructed PR head tree disagreed with GitHub head tree.", {}
+
+    # Fetch and validate every PR-changed blob bytes (never git-fetching untrusted fork refs).
+    fetched_blobs: dict[str, bytes] = {}
+    for p, meta in added_or_mod.items():
+        bsha = str(meta["head_blob"]).lower()
+        if bsha in fetched_blobs:
+            continue
+        if bsha == EMPTY_BLOB_SHA:
+            raw_b = b""
+        elif _inert_git(canonical, "cat-file", "-e", f"{bsha}^{{blob}}", check=False).returncode == 0:
+            raw_b = _inert_git(canonical, "cat-file", "blob", bsha, text=False).stdout or b""
+        else:
+            st_b, bdata = _gh_dict(f"repos/{slug}/git/blobs/{bsha}")
+            if bdata is None:
+                return False, "github_read_failed", f"Could not fetch PR blob `{bsha[:10]}` from GitHub (HTTP {st_b}).", {}
+            try:
+                raw_b = base64.b64decode(str(bdata.get("content") or ""))
+            except ValueError:
+                return False, "binary_or_incomplete", f"Could not decode PR blob `{bsha[:10]}`.", {}
+        calc_bsha = hashlib.sha1(f"blob {len(raw_b)}\x00".encode("ascii") + raw_b).hexdigest()
+        if calc_bsha != bsha:
+            return False, "tree_mismatch", f"Fetched blob `{bsha[:10]}` hash mismatch.", {}
+        ok_b, b_code, b_msg = check_raw_blob_bytes(raw_b)
+        if not ok_b:
+            return False, b_code, b_msg, {}
+        fetched_blobs[bsha] = raw_b
+
+    common_dir = _inert_git(canonical, "rev-parse", "--git-common-dir").stdout.strip()
+    canon_objects = (canonical / common_dir / "objects").resolve()
+    if not canon_objects.is_dir():
+        return False, "no_gitdir", "Canonical checkout objects directory not found.", {}
+
+    with tempfile.TemporaryDirectory(prefix="loam-finish-odb-") as td:
+        tdir = Path(td)
+        bare = tdir / "bare.git"
+        _inert_git(tdir, "init", "--bare", "-q", str(bare))
+        (bare / "objects" / "info" / "alternates").write_text(str(canon_objects) + "\n", encoding="utf-8")
+        for bsha, raw_b in fetched_blobs.items():
+            got = _inert_git(bare, "hash-object", "-w", "--stdin", input_bytes=raw_b, text=False).stdout.decode("ascii").strip().lower()
+            if got != bsha:
+                return False, "tree_mismatch", f"Bare ODB blob hash mismatch for `{bsha[:10]}`.", {}
+
+        written_head_tree = _write_tree_from_map(bare, tdir / "idx_head", pr_tree_map)
+        if written_head_tree != want_head_tree:
+            return False, "tree_hash_mismatch", "Bare ODB head tree disagreed with expected PR head tree.", {}
+        pr_synth = _inert_commit_tree(bare, written_head_tree, merge_base_sha)
+
+        ok_mt, mt_tree, mt_conflicts = _inert_merge_tree(bare, merge_base_sha, expected_main, pr_synth)
+        final_tree = ""
+        patch_strategy = "none"
+
+        if not patch_bytes:
+            if not ok_mt:
+                return False, "conflict", f"PR conflicts with {MAIN} ({', '.join(mt_conflicts[:5])}).", {"conflicts": mt_conflicts, "state": "needs_update"}
+            final_tree = mt_tree
+        else:
+            # Strategy 1: clean 3-way merge, apply maintainer's patch on top of (main + PR).
+            if ok_mt:
+                ok_s1, t_s1 = _inert_apply_patch_to_tree(bare, tdir / "idx_s1", mt_tree, patch_bytes)
+                if ok_s1:
+                    final_tree, patch_strategy = t_s1, "on_merged"
+            # Strategy 2: patch written against PR head before 3-way merge (e.g. drops conflicting part).
+            if not final_tree:
+                ok_s2, t_s2 = _inert_apply_patch_to_tree(bare, tdir / "idx_s2", written_head_tree, patch_bytes)
+                if ok_s2:
+                    pr_patched = _inert_commit_tree(bare, t_s2, merge_base_sha)
+                    ok_mt2, t_mt2, _ = _inert_merge_tree(bare, merge_base_sha, expected_main, pr_patched)
+                    if ok_mt2:
+                        final_tree, patch_strategy = t_mt2, "on_head"
+            # Strategy 3: PR conflicted with main on `mt_conflicts`, and maintainer's patch explicitly
+            # touches EVERY conflicting file (resolving them against main while keeping clean 3-way files).
+            if not final_tree and (not ok_mt) and mt_conflicts:
+                p_paths = (patch_info or {}).get("all_paths") or set()
+                if all(c in p_paths for c in mt_conflicts):
+                    mt_map = _local_tree_map(bare, mt_tree)
+                    for c in mt_conflicts:
+                        if c in main_tree:
+                            mt_map[c] = main_tree[c]
+                        else:
+                            mt_map.pop(c, None)
+                    base_t3 = _write_tree_from_map(bare, tdir / "idx_s3_base", mt_map)
+                    ok_s3, t_s3 = _inert_apply_patch_to_tree(bare, tdir / "idx_s3", base_t3, patch_bytes)
+                    if ok_s3:
+                        final_tree, patch_strategy = t_s3, "on_conflict_resolved"
+            if not final_tree:
+                if not ok_mt and mt_conflicts:
+                    p_paths = (patch_info or {}).get("all_paths") or set()
+                    uncovered = [c for c in mt_conflicts if c not in p_paths]
+                    if uncovered:
+                        return False, "conflict", f"PR conflicts with {MAIN} in {', '.join(uncovered[:5])} (not resolved by patch).", {"conflicts": mt_conflicts, "state": "needs_update"}
+                return False, "patch_apply_failed", "Patch did not apply cleanly to the combined PR tree.", {}
+
+        if final_tree == expected_main_tree_sha:
+            return False, "empty_result", "Combined PR and patch produce no changes on main.", {}
+
+        final_map = _local_tree_map(bare, final_tree)
+        try:
+            if compute_tree_sha(final_map) != final_tree:
+                return False, "tree_hash_mismatch", "Final combined tree hash self-check disagreed with git.", {}
+        except ValueError:
+            return False, "path_kind_change", "Combined tree has a file/directory path collision.", {}
+        if (set(final_map) & _parent_dirs(main_tree)) or (set(main_tree) & _parent_dirs(final_map)):
+            return False, "path_kind_change", "Combined result changes a file into a directory or vice versa.", {}
+
+        added_or_mod_final: dict[str, dict[str, str]] = {}
+        for p, ent in final_map.items():
+            prev = main_tree.get(p)
+            if prev is None or prev.get("mode") != ent.get("mode") or prev.get("sha") != ent.get("sha"):
+                added_or_mod_final[p] = ent
+        deleted_final = sorted(p for p in main_tree if p not in final_map)
+        final_paths = sorted(set(added_or_mod_final) | set(deleted_final))
+        if len(final_paths) > MAX_PR_FILES:
+            return False, "too_large", f"Combined result exceeds {MAX_PR_FILES}-file limit.", {}
+
+        for p in final_paths:
+            ok_p, p_code, p_msg, _ = _validate_patch_path(p)
+            if not ok_p:
+                return False, p_code, p_msg, {}
+
+        main_blob_shas = {str(e.get("sha") or "").lower() for e in main_tree.values()}
+        upload_blobs: dict[str, bytes] = {}
+        final_added_lines: list[tuple[str, str]] = []
+        for p, ent in sorted(added_or_mod_final.items()):
+            mode, bsha = str(ent.get("mode") or ""), str(ent.get("sha") or "").lower()
+            if mode == "120000":
+                return False, "touches_symlink", "Combined result adds or changes a symlink.", {}
+            if mode == "160000":
+                return False, "touches_submodule", "Combined result adds or changes a submodule.", {}
+            if mode not in ALLOWED_FILE_MODES or not SHA_RE.fullmatch(bsha):
+                return False, "unsupported_file_mode", "Combined result has an unsupported file mode.", {}
+            raw_b = _inert_git(bare, "cat-file", "blob", bsha, text=False).stdout or b""
+            ok_b, b_code, b_msg = check_raw_blob_bytes(raw_b)
+            if not ok_b:
+                return False, b_code, b_msg, {}
+            if bsha not in main_blob_shas:
+                upload_blobs[bsha] = raw_b
+            # Extract added lines in final diff against expected_main for scrub-deny check.
+            if p not in main_tree:
+                for ln in raw_b.decode("utf-8").splitlines():
+                    final_added_lines.append((p, ln))
+            else:
+                dp = _inert_git(bare, "diff", "--no-renames", "-U0", expected_main_tree_sha, final_tree, "--", p, text=False).stdout.decode("utf-8", errors="replace")
+                h_idx = dp.find("\n@@ ")
+                if h_idx >= 0:
+                    try:
+                        for ln in _extract_added_lines(dp[h_idx + 1:]):
+                            final_added_lines.append((p, ln))
+                    except ValueError:
+                        for ln in raw_b.decode("utf-8").splitlines():
+                            final_added_lines.append((p, ln))
+
+        try:
+            if check_local_ignored_paths(canonical, sorted(added_or_mod_final)):
+                return False, "touches_local_ignored_path", "Combined result touches a locally ignored, excluded, or colliding path.", {}
+        except Exception:  # noqa: BLE001
+            return False, "local_ignore_check_failed", "Could not verify local ignored paths.", {}
+
+        tree_delta: list[dict[str, Any]] = [
+            {"path": p, "mode": ent["mode"], "type": "blob", "sha": ent["sha"]}
+            for p, ent in sorted(added_or_mod_final.items())
+        ] + [
+            {"path": p, "mode": "100644", "type": "blob", "sha": None}
+            for p in deleted_final
+        ]
+        return True, "ok", "", {
+            "final_tree": final_tree,
+            "tree_delta": tree_delta,
+            "upload_blobs": upload_blobs,
+            "final_paths": final_paths,
+            "final_added_lines": final_added_lines,
+            "patch_strategy": patch_strategy,
+            "had_conflicts": not ok_mt,
+        }
+
+
+def _upload_candidate_commit_and_branch(
+    *,
+    slug: str,
+    pr_number: int,
+    expected_main: str,
+    expected_main_tree_sha: str,
+    final_tree: str,
+    tree_delta: list[dict[str, Any]],
+    upload_blobs: dict[str, bytes],
+    commit_title: str,
+    commit_msg: str,
+    contributor_author: tuple[str, str],
+    viewer: dict[str, str],
+) -> tuple[bool, str, str, str, str]:
+    """Upload blobs, tree (verified == final_tree), commit C, and temp branch on GitHub."""
+    for bsha, raw_b in sorted(upload_blobs.items()):
+        st_b, bdata, _ = _gh_api(
+            f"repos/{slug}/git/blobs", method="POST",
+            payload={"content": base64.b64encode(raw_b).decode("ascii"), "encoding": "base64"},
+        )
+        got_sha = str((bdata or {}).get("sha") or "").strip().lower() if isinstance(bdata, dict) else ""
+        if not (200 <= st_b < 300) or got_sha != bsha:
+            return False, "github_write_failed", f"Could not upload blob `{bsha[:10]}` to GitHub (HTTP {st_b}).", "", ""
+
+    st_t, tdata, _ = _gh_api(
+        f"repos/{slug}/git/trees", method="POST",
+        payload={"base_tree": expected_main_tree_sha, "tree": tree_delta},
+    )
+    got_tree = str((tdata or {}).get("sha") or "").strip().lower() if isinstance(tdata, dict) else ""
+    if not (200 <= st_t < 300) or not SHA_RE.fullmatch(got_tree):
+        return False, "github_write_failed", f"Could not create tree on GitHub (HTTP {st_t}).", "", ""
+    if got_tree != final_tree:
+        return False, "tree_hash_mismatch", f"GitHub tree `{got_tree[:10]}` disagreed with computed tree `{final_tree[:10]}`.", "", ""
+
+    ts = now_iso()
+    st_c, cdata, _ = _gh_api(
+        f"repos/{slug}/git/commits", method="POST",
+        payload={
+            "message": f"{commit_title}\n\n{commit_msg}",
+            "tree": final_tree,
+            "parents": [expected_main],
+            "author": {"name": contributor_author[0], "email": contributor_author[1], "date": ts},
+            "committer": {"name": viewer["name"], "email": viewer["email"], "date": ts},
+        },
+    )
+    cand_sha = str((cdata or {}).get("sha") or "").strip().lower() if isinstance(cdata, dict) else ""
+    if not (200 <= st_c < 300) or not SHA_RE.fullmatch(cand_sha):
+        return False, "github_write_failed", f"Could not create candidate commit on GitHub (HTTP {st_c}).", "", ""
+
+    temp_branch = f"{FINISH_BRANCH_PREFIX}pr-{pr_number}-{cand_sha[:8]}-{secrets.token_hex(2)}"
+    st_r, _, _ = _gh_api(
+        f"repos/{slug}/git/refs", method="POST",
+        payload={"ref": f"refs/heads/{temp_branch}", "sha": cand_sha},
+    )
+    if not (200 <= st_r < 300):
+        return False, "github_write_failed", f"Could not create staging branch `{temp_branch}` on GitHub (HTTP {st_r}).", "", ""
+    return True, "ok", "", cand_sha, temp_branch
+
+
+def _check_finish_ci_once(
+    slug: str, candidate_sha: str, *, required_checks: tuple[str, ...] = DEFAULT_REQUIRED_CHECKS,
+) -> tuple[bool, str, str]:
+    try:
+        wf_runs, wf_trunc = _gh_api_paginated(
+            f"repos/{slug}/actions/runs?head_sha={candidate_sha}&event=push", list_key="workflow_runs",
+        )
+        sel_run = select_checks_workflow_run(wf_runs, head_sha=candidate_sha, event="push")
+        run_jobs, j_trunc = (
+            _gh_api_paginated(f"repos/{slug}/actions/runs/{int(sel_run['id'])}/jobs", list_key="jobs")
+            if (sel_run and sel_run.get("id")) else ([], False)
+        )
+        if wf_trunc or j_trunc:
+            return False, "github_read_failed", "GitHub workflow response was truncated."
+    except Exception:  # noqa: BLE001
+        return False, "github_read_failed", "Could not read GitHub Actions runs for candidate commit."
+    return verify_github_checks(wf_runs, run_jobs, head_sha=candidate_sha, required_checks=required_checks, event="push")
+
+
+def _wait_for_finish_checks(
+    slug: str, candidate_sha: str, expected_main: str, *,
+    required_checks: tuple[str, ...] = DEFAULT_REQUIRED_CHECKS,
+    ci_timeout_s: float = FINISH_CI_TIMEOUT_S,
+    poll_interval_s: float = FINISH_POLL_INTERVAL_S,
+) -> tuple[bool, str, str]:
+    deadline = time.monotonic() + max(1.0, float(ci_timeout_s))
+    interval = max(0.05, float(poll_interval_s))
+    polls = 0
+    while True:
+        ok, code, msg = _check_finish_ci_once(slug, candidate_sha, required_checks=required_checks)
+        if ok:
+            return True, "ok", msg
+        if code == "checks_failed":
+            return False, "checks_failed", msg
+        if polls > 0:
+            _, ref_data = _gh_dict(f"repos/{slug}/git/ref/heads/{MAIN}", timeout=20)
+            live_main = str(((ref_data or {}).get("object") or {}).get("sha") or "").strip().lower()
+            if SHA_RE.fullmatch(live_main) and live_main != expected_main:
+                return False, "main_moved", f"{MAIN} moved while GitHub checks were running."
+        if time.monotonic() >= deadline:
+            return False, "checks_timeout", f"Timed out waiting for `{REQUIRED_WORKFLOW_PATH}` on `{candidate_sha[:10]}`."
+        polls += 1
+        time.sleep(min(interval, max(0.05, deadline - time.monotonic())))
+
+
+def _write_status_file(status_file: str | None, payload: dict[str, Any]) -> None:
+    if status_file:
+        try: _atomic_write_json(Path(status_file), {**payload, "updated_at": now_iso()})
+        except OSError: pass
+
+
+def finish_pr(
+    pr_number: int, *, expected_head_sha: str, expected_diff_sha256: str,
+    note: str, patch_bytes: bytes | None = None,
+    expected_base: str = MAIN, expected_title: str | None = None,
+    project_name: str = "Loam", repo_slug: str | None = None, thanks_message: str = "",
+    notify_agent: str | None = None, result_file: str | None = None, status_file: str | None = None,
+    required_checks: tuple[str, ...] = DEFAULT_REQUIRED_CHECKS, lock_wait_s: float = 15.0,
+    ci_timeout_s: float = FINISH_CI_TIMEOUT_S, poll_interval_s: float = FINISH_POLL_INTERVAL_S,
+) -> dict[str, Any]:
+    """Finish an outside PR under its author's name (3-way merge + optional patch, tested on GitHub).
+
+    Zero contributed code runs on this box before landing: tree `T` is built in a throwaway bare ODB,
+    uploaded to `loam-finish/pr-<N>-...`, tested by `.github/workflows/checks.yml` on GitHub, and then
+    landed onto `main` behind a write-ahead sync hold — via PR squash merge when there is no patch and
+    GitHub allows it, or via atomic `PATCH /git/refs/heads/main` (`force: false`) closing the PR with
+    thanks + commit link otherwise.
+    """
+    def _fail(code: str, msg: str, *, state: str = "failed", **extra: Any) -> dict[str, Any]:
+        out = {"ok": False, "state": state, "code": _safe_code(code), "mode": "finish", "message": msg, **extra}
+        if state in ("needs_update", "merge_uncertain") or (
+            state == "failed" and code not in ("accept_disabled", "busy", "sync_hold_active", "sync_hold_resolving")
+        ):
+            _write_result_file(result_file, out)
+        return out
+
+    expected_head_sha = (expected_head_sha or "").strip().lower()
+    expected_diff_sha256 = str(expected_diff_sha256 or "").strip().lower()
+    expected_title = None if expected_title is None else str(expected_title).strip()
+    ok_n, n_code, n_clean = validate_finish_note(note)
+    if not ok_n:
+        return _fail(n_code, n_clean)
+    clean_note = n_clean
+
+    for bad, code, msg in (
+        (not accept_enabled(), "accept_disabled", "Accepting outside contributions is not switched on yet (set `feedback.accept_enabled = true` in `/etc/loam/loam.toml` to enable)."),
+        (not SHA_RE.fullmatch(expected_head_sha), "invalid_head_sha", "A valid 40-character --head-sha is required."),
+        (expected_base != MAIN, "base_not_main", f"Only pull requests targeting `{MAIN}` can be finished."),
+        (not SHA256_RE.fullmatch(expected_diff_sha256), "invalid_diff_sha256", "Expected --diff-sha256 must be a valid 64-character SHA-256 hex digest."),
+        (expected_title is not None and not expected_title, "missing_expected_title", "Expected PR title must not be empty."),
+        (expected_title is not None and bool(detect_hidden_unicode(expected_title)), "hidden_unicode_title", "Expected PR title contains hidden or bidirectional Unicode."),
+        (expected_title is not None and has_skip_ci(expected_title), "skip_ci_directive", "Expected PR title contains a skip-CI directive."),
+    ):
+        if bad:
+            return _fail(code, msg)
+
+    patch_info: dict[str, Any] | None = None
+    if patch_bytes is not None:
+        ok_p, p_code, p_msg, patch_info = parse_and_validate_patch(patch_bytes)
+        if not ok_p:
+            return _fail(p_code, p_msg)
+
+    _, _, loam_lock, wt = _rt()
+    proj, canonical = _resolve_project_and_canonical(project_name)
+    if proj.pull_request:
+        return _fail("project_unsupported", f"Project `{proj.name}` lands via pull requests and is not supported here.")
+    if wt.sync_hold_path(canonical) is None:
+        return _fail("no_gitdir", "Canonical checkout has no gitdir.")
+    if not (slug := _repo_slug(canonical, repo_slug)):
+        return _fail("invalid_repo_slug", "Repository slug must match `owner/name`.")
+    if (hold_now := read_sync_hold(canonical)) is not None:
+        hc, hm = _hold_busy_error(hold_now)
+        return _fail(hc, hm)
+
+    ok_v, v_code, v_msg, viewer = _resolve_viewer_identity()
+    if not ok_v:
+        return _fail(v_code, v_msg)
+    coauthor_trailer = f"Co-authored-by: {viewer['name']} <{viewer['email']}>"
+
+    for attempt in range(MAX_FINISH_RETRIES + 1):
+        temp_branch = ""
+        hold_owns_branch = False
+        try:
+            _write_status_file(status_file, {"state": "checking", "message": f"Checking PR #{pr_number} and preparing combined tree…"})
+            ok_r, r_code, r_msg, expected_main = _check_canonical_ready(canonical)
+            if not ok_r:
+                return _fail(r_code, r_msg)
+
+            st, pr = _gh_dict(f"repos/{slug}/pulls/{pr_number}")
+            if pr is None:
+                return _fail("github_read_failed", f"Could not read PR #{pr_number} from GitHub (HTTP {st}).")
+            ok_s, s_code, s_msg, s_state = _validate_pr_snapshot(
+                pr, pr_number=pr_number, repo_slug=slug, expected_head_sha=expected_head_sha,
+                expected_title=expected_title, allow_conflict=bool(patch_bytes),
+            )
+            if not ok_s:
+                return _fail(s_code, s_msg, state=s_state or "failed")
+            live_title = s_msg
+
+            user = pr.get("user") or {}
+            opener_login = _safe_login(user.get("login"))
+            if not opener_login or str(user.get("type") or "").lower() == "bot" or str(user.get("login") or "").endswith("[bot]"):
+                return _fail("bot_opener", f"PR #{pr_number} opener is not a human GitHub account.")
+
+            st_cmp, cmp_data = _gh_dict(f"repos/{slug}/compare/{expected_main}...{expected_head_sha}")
+            if cmp_data is None:
+                return _fail("github_read_failed", f"Could not compare `{expected_main[:10]}...{expected_head_sha[:10]}` (HTTP {st_cmp}).")
+            merge_base_sha = str(((cmp_data.get("merge_base_commit") or {}).get("sha")) or "").strip().lower()
+            if not SHA_RE.fullmatch(merge_base_sha):
+                return _fail("github_read_failed", "GitHub compare did not return a valid merge_base_commit SHA.")
+            files = [f for f in (cmp_data.get("files") or []) if isinstance(f, dict)]
+            reported_count = int(pr.get("changed_files") or len(files))
+            if reported_count >= MAX_PR_FILES or len(files) >= MAX_PR_FILES or (pr.get("changed_files") is not None and len(files) != reported_count):
+                return _fail("too_large", f"PR #{pr_number} exceeds file cap ({MAX_PR_FILES}).")
+
+            try:
+                commits_api, c_trunc = _gh_api_paginated(f"repos/{slug}/pulls/{pr_number}/commits")
+                reported_commits = int(pr.get("commits") or len(commits_api))
+                if c_trunc or reported_commits > MAX_PR_COMMITS or len(commits_api) > MAX_PR_COMMITS or (pr.get("commits") is not None and len(commits_api) != reported_commits):
+                    return _fail("too_large", f"PR #{pr_number} has too many commits to verify completely.")
+                head_tree, mb_tree = _fetch_git_tree_map(slug, expected_head_sha), _fetch_git_tree_map(slug, merge_base_sha)
+                main_tree, expected_main_tree_sha = _local_tree_map(canonical, expected_main), (_inert_rev(canonical, f"{expected_main}^{{tree}}") or "")
+                if not expected_main_tree_sha:
+                    return _fail("github_read_failed", "Could not resolve local main tree SHA.")
+            except Exception:  # noqa: BLE001
+                return _fail("github_read_failed", f"Could not inspect PR #{pr_number} metadata on GitHub.")
+
+            ok_mb, mb_code, mb_msg = verify_single_merge_base(canonical, expected_main, expected_head_sha, merge_base_sha, commits_api)
+            if not ok_mb:
+                return _fail(mb_code, mb_msg, state="needs_update")
+            ok_f, f_code, f_msg, manifest = check_pr_files_and_modes(files, head_tree, mb_tree)
+            if not ok_f:
+                return _fail(f_code, f_msg)
+            for _, blob_sha in (manifest.get("raw_blob_suspects") or ()):
+                _, bdata = _gh_dict(f"repos/{slug}/git/blobs/{blob_sha}")
+                try:
+                    raw_b = base64.b64decode(str((bdata or {}).get("content") or "")) if bdata else None
+                except ValueError:
+                    raw_b = None
+                if raw_b is None:
+                    return _fail("binary_or_incomplete", "Could not verify raw blob bytes for caret-escaped patch.")
+                ok_b, b_code, b_msg = check_raw_blob_bytes(raw_b)
+                if not ok_b:
+                    return _fail(b_code, b_msg)
+            if manifest["diff_sha256"] != expected_diff_sha256:
+                return _fail("diff_mismatch", "Live PR diff digest does not match the diff served to the reader.")
+            try:
+                if check_local_ignored_paths(canonical, manifest["created_paths"]):
+                    return _fail("touches_local_ignored_path", f"PR #{pr_number} touches a locally ignored, excluded, or colliding path.")
+            except Exception:  # noqa: BLE001
+                return _fail("local_ignore_check_failed", "Could not verify local ignored paths.")
+
+            cla_show = _inert_git(canonical, "show", f"refs/heads/{MAIN}:CLA.md", check=False)
+            cla_meta = pr_terms.parse_cla_metadata(cla_show.stdout if cla_show.returncode == 0 else "")
+            ok_t, t_code, t_msg, commit_title, base_commit_msg, contrib_trailers = verify_pr_commits_and_compose_message(
+                pr_number=pr_number, pr_title=live_title, opener_login=opener_login,
+                pr_author_association=str(pr.get("author_association") or ""), base_repo=slug,
+                head_repo=str((((pr.get("head") or {}).get("repo")) or {}).get("full_name") or ""), commits_api=commits_api,
+                cla_version=cla_meta.get("version") or pr_terms.CLA_VERSION, cla_owner_login=cla_meta.get("owner_login"),
+            )
+            if not ok_t:
+                return _fail(t_code, t_msg)
+            contrib_author = _extract_contributor_author(commits_api, opener_login)
+            if not contrib_author[0] or not contrib_author[1]:
+                return _fail("author_mismatch", f"Could not resolve contributor commit author for PR #{pr_number}.")
+
+            # Contributor part must pass scrub-deny (with b22fdcc verified own trailer exemption).
+            pre_added = [(p, ln) for p, meta in manifest["added_or_mod"].items() for ln in (meta.get("added_lines") or [])]
+            if _scan_text_against_deny(commit_title=commit_title, commit_message=base_commit_msg,
+                                       paths=sorted(manifest["all_paths"]), added_lines=pre_added,
+                                       canonical=canonical, exempt_trailers=contrib_trailers):
+                return _fail("push_deny", f"PR #{pr_number} refused by push deny list.")
+
+            # Compose final commit message keeping contributor DCO+CLA + adding Co-authored-by: owner.
+            all_trailers = list(contrib_trailers)
+            if coauthor_trailer.lower() not in {t.lower() for t in all_trailers}:
+                all_trailers.append(coauthor_trailer)
+            commit_msg = "\n".join([f"Pull request #{pr_number} by @{opener_login}."] + (["", *all_trailers] if all_trailers else [])) + "\n"
+            if has_skip_ci(commit_title) or has_skip_ci(commit_msg):
+                return _fail("skip_ci_directive", "Composed commit message contains a skip-CI directive.")
+
+            # Patch part checks (ignored paths + scrub-deny).
+            if patch_info is not None:
+                try:
+                    if check_local_ignored_paths(canonical, patch_info["created_paths"]):
+                        return _fail("touches_local_ignored_path", "Patch touches a locally ignored, excluded, or colliding path.")
+                except Exception:  # noqa: BLE001
+                    return _fail("local_ignore_check_failed", "Could not verify local ignored paths for patch.")
+                if _scan_text_against_deny(commit_title=commit_title, commit_message=commit_msg,
+                                           paths=patch_info["paths"], added_lines=patch_info["added_lines"],
+                                           canonical=canonical, exempt_trailers=contrib_trailers,
+                                           maintainer_coauthor=coauthor_trailer):
+                    return _fail("push_deny", "Maintainer patch refused by push deny list.")
+
+            # Build combined tree T inertly (zero working tree, zero PR code execution).
+            ok_comb, comb_code, comb_msg, comb = _build_combined_tree_inert(
+                canonical=canonical, slug=slug, expected_main=expected_main,
+                expected_main_tree_sha=expected_main_tree_sha, merge_base_sha=merge_base_sha,
+                manifest=manifest, mb_tree=mb_tree, head_tree=head_tree, main_tree=main_tree,
+                patch_bytes=patch_bytes, patch_info=patch_info,
+            )
+            if not ok_comb:
+                return _fail(comb_code, comb_msg, state=str(comb.get("state") or "failed"))
+            final_tree = comb["final_tree"]
+
+            # Scrub-deny scan on the final combined diff as well.
+            if _scan_text_against_deny(commit_title=commit_title, commit_message=commit_msg,
+                                       paths=comb["final_paths"], added_lines=comb["final_added_lines"],
+                                       canonical=canonical, exempt_trailers=contrib_trailers,
+                                       maintainer_coauthor=coauthor_trailer):
+                return _fail("push_deny", f"Combined result for PR #{pr_number} refused by push deny list.")
+
+            # Upload candidate commit C and staging branch `loam-finish/pr-<N>-...` for GitHub Actions.
+            ok_up, up_code, up_msg, cand_sha, temp_branch = _upload_candidate_commit_and_branch(
+                slug=slug, pr_number=pr_number, expected_main=expected_main,
+                expected_main_tree_sha=expected_main_tree_sha, final_tree=final_tree,
+                tree_delta=comb["tree_delta"], upload_blobs=comb["upload_blobs"],
+                commit_title=commit_title, commit_msg=commit_msg,
+                contributor_author=contrib_author, viewer=viewer,
+            )
+            if not ok_up:
+                return _fail(up_code, up_msg)
+
+            _write_status_file(status_file, {
+                "state": "testing",
+                "candidate_sha": cand_sha,
+                "temp_branch": temp_branch,
+                "message": f"Testing combined change for PR #{pr_number} on GitHub ({cand_sha[:10]})…",
+            })
+
+            # Phase 2 (unlocked): wait for `.github/workflows/checks.yml` push run on candidate_sha.
+            ok_ci, ci_code, ci_msg = _wait_for_finish_checks(
+                slug, cand_sha, expected_main,
+                required_checks=required_checks, ci_timeout_s=ci_timeout_s, poll_interval_s=poll_interval_s,
+            )
+            if not ok_ci:
+                if ci_code == "main_moved" and attempt < MAX_FINISH_RETRIES:
+                    continue
+                return _fail(ci_code, ci_msg)
+
+            # Phase 3 (under live lock): re-verify main unmoved, write sync-hold, land, settle.
+            _write_status_file(status_file, {
+                "state": "merging",
+                "candidate_sha": cand_sha,
+                "message": f"Checks passed — landing PR #{pr_number} onto {MAIN} and verifying…",
+            })
+            try:
+                with loam_lock.live(proj.live_lock, f"finish-pr:{pr_number}", wait_seconds=lock_wait_s):
+                    if not accept_enabled():
+                        return _fail("accept_disabled", "Accepting outside contributions was switched off before merge; nothing merged.")
+                    ok_r2, r2_code, r2_msg, live_main = _check_canonical_ready(canonical)
+                    if not ok_r2:
+                        return _fail(r2_code, r2_msg)
+                    if live_main != expected_main:
+                        if attempt < MAX_FINISH_RETRIES:
+                            continue
+                        return _fail("main_moved", f"{MAIN} moved while GitHub checks were running — try again.")
+
+                    st_l, lpr = _gh_dict(f"repos/{slug}/pulls/{pr_number}")
+                    if lpr is None:
+                        return _fail("github_read_failed", f"Could not recheck PR #{pr_number} before landing (HTTP {st_l}).")
+                    ok_l, l_code, l_msg, l_state = _validate_pr_snapshot(
+                        lpr, pr_number=pr_number, repo_slug=slug, expected_head_sha=expected_head_sha,
+                        expected_title=live_title, recheck=True, allow_conflict=bool(patch_bytes),
+                    )
+                    if not ok_l:
+                        return _fail(l_code, l_msg, state=l_state or "failed")
+
+                    ok_ci2, ci2_code, ci2_msg = _check_finish_ci_once(slug, cand_sha, required_checks=required_checks)
+                    if not ok_ci2:
+                        return _fail(ci2_code, ci2_msg)
+
+                    # Close as merged via GitHub squash when there is no patch and GitHub allows it;
+                    # otherwise land C via atomic `PATCH /git/refs/heads/main` (`force: false`) and close PR.
+                    pr_squashable = (
+                        not patch_bytes
+                        and lpr.get("mergeable") is not False
+                        and str(lpr.get("mergeable_state") or "").lower() != "dirty"
+                    )
+                    land_method = "squash" if pr_squashable else "ff_ref"
+                    final_thanks = _compose_finish_thanks(
+                        note=clean_note, thanks_message=thanks_message, include_commit_url=(land_method == "ff_ref"),
+                    )
+
+                    now_ep = int(time.time())
+                    hold_base: dict[str, Any] = {
+                        "mode": "finish", "land_method": land_method, "candidate_sha": cand_sha,
+                        "temp_branch": temp_branch, "close_pr": (land_method == "ff_ref"),
+                        "finish_note": clean_note, "has_finish_patch": bool(patch_bytes),
+                        "state": "merge_in_flight", "code": "merge_in_flight",
+                        "pid": os.getpid(), "pid_start_ticks": _pid_start_ticks(os.getpid()),
+                        "notify_agent": notify_agent or "", "repo": slug, "pr_number": pr_number,
+                        "expected_head_sha": expected_head_sha, "expected_main_sha": expected_main,
+                        "expected_tree_sha": final_tree, "expected_opener": opener_login,
+                        "thanks_message": final_thanks, "result_file": result_file or "",
+                        "created_at": now_iso(), "created_epoch": now_ep,
+                        "resolve_deadline_epoch": now_ep + AMBIGUOUS_HOLD_BOUND_S, "merge_sha": "", "told_codes": [],
+                    }
+                    try:
+                        write_sync_hold(canonical, hold_base)
+                        hold_owns_branch = True
+                    except (OSError, RuntimeError):
+                        return _fail("hold_write_failed", "Could not write pre-merge sync hold; nothing was landed.")
+
+                    if land_method == "squash":
+                        st_m, m_data, m_err = _gh_api(
+                            f"repos/{slug}/pulls/{pr_number}/merge", method="PUT",
+                            payload={"merge_method": "squash", "sha": expected_head_sha, "commit_title": commit_title, "commit_message": commit_msg},
+                        )
+                        if 200 <= st_m < 300 and isinstance(m_data, dict) and m_data.get("merged"):
+                            m_sha = str(m_data.get("sha") or "").strip().lower()
+                            hold_base["merge_sha"] = m_sha if SHA_RE.fullmatch(m_sha) else ""
+                            try: write_sync_hold(canonical, hold_base)
+                            except OSError: pass
+                            return _settle_hold_locked(canonical, hold_base, notify_agent=notify_agent)
+                        if 400 <= st_m < 500:
+                            try:
+                                _, pr_now = _gh_dict(f"repos/{slug}/pulls/{pr_number}")
+                                if pr_now is not None and pr_now.get("merged") is False:
+                                    _fetch_origin_main(canonical)
+                                    origin_now = _inert_rev(canonical, f"refs/remotes/origin/{MAIN}") or ""
+                                    if origin_now == expected_main:
+                                        live_head = str(((pr_now.get("head") or {}).get("sha")) or "").strip().lower()
+                                        if live_head and live_head != expected_head_sha:
+                                            clear_sync_hold_file(canonical)
+                                            hold_owns_branch = False
+                                            return _fail("head_moved", f"PR #{pr_number} head moved before landing.", hold_written=False)
+                                        # GitHub refused squash merge even though C is clean and green on expected_main;
+                                        # fall back to atomic ff_ref on C and close the PR with thanks + commit link.
+                                        land_method = "ff_ref"
+                                        hold_base["land_method"] = "ff_ref"
+                                        hold_base["close_pr"] = True
+                                        hold_base["thanks_message"] = _compose_finish_thanks(
+                                            note=clean_note, thanks_message=thanks_message, include_commit_url=True,
+                                        )
+                                        write_sync_hold(canonical, hold_base)
+                                    else:
+                                        clear_sync_hold_file(canonical)
+                                        hold_owns_branch = False
+                                        if attempt < MAX_FINISH_RETRIES:
+                                            continue
+                                        return _fail("main_moved", f"{MAIN} moved before landing PR #{pr_number}.", hold_written=False)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        if land_method == "squash":
+                            sc = _safe_code(f"merge_http_{st_m}")
+                            try: write_sync_hold(canonical, {**hold_base, "state": "merge_uncertain", "code": sc, "pid": 0, "pid_start_ticks": 0})
+                            except OSError: pass
+                            return _fail(sc, f"Merge call for PR #{pr_number} returned an ambiguous result ({sc}); hold kept for resolver.",
+                                         state="merge_uncertain", hold_written=True, merged_on_github=False)
+
+                    # `land_method == "ff_ref"`: atomic fast-forward of refs/heads/main -> cand_sha.
+                    st_ff, ff_data, ff_err = _gh_api(
+                        f"repos/{slug}/git/refs/heads/{MAIN}", method="PATCH",
+                        payload={"sha": cand_sha, "force": False},
+                    )
+                    if 200 <= st_ff < 300:
+                        hold_base["merge_sha"] = cand_sha
+                        try: write_sync_hold(canonical, hold_base)
+                        except OSError: pass
+                        return _settle_hold_locked(canonical, hold_base, notify_agent=notify_agent)
+
+                    if 400 <= st_ff < 500:
+                        try:
+                            _fetch_origin_main(canonical)
+                            origin_now = _inert_rev(canonical, f"refs/remotes/origin/{MAIN}") or ""
+                            if origin_now and origin_now != cand_sha:
+                                clear_sync_hold_file(canonical)
+                                hold_owns_branch = False
+                                msg_low = ((str(ff_data.get("message") or "") if isinstance(ff_data, dict) else "") + " " + (ff_err or "")).lower()
+                                if st_ff == 422 and ("not a fast forward" in msg_low or origin_now != expected_main):
+                                    if attempt < MAX_FINISH_RETRIES:
+                                        continue
+                                    return _fail("main_moved", f"{MAIN} moved while landing PR #{pr_number} — try again.", hold_written=False)
+                                return _fail(f"ff_refused_{st_ff}", f"GitHub refused fast-forward on {MAIN} for PR #{pr_number} (HTTP {st_ff}), confirmed unlanded.", hold_written=False)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    sc = _safe_code(f"ff_http_{st_ff}")
+                    try: write_sync_hold(canonical, {**hold_base, "state": "merge_uncertain", "code": sc, "pid": 0, "pid_start_ticks": 0})
+                    except OSError: pass
+                    return _fail(sc, f"Fast-forward call for PR #{pr_number} returned an ambiguous result ({sc}); hold kept for resolver.",
+                                 state="merge_uncertain", hold_written=True, merged_on_github=False)
+            except loam_lock.Busy:
+                return _fail("busy", "Another landing or accept is running right now — try again in a moment.")
+        finally:
+            if temp_branch and not hold_owns_branch:
+                _delete_temp_branch(slug, temp_branch)
+
+    return _fail("main_moved", f"{MAIN} kept moving while testing PR #{pr_number} — try again.", hold_written=False)
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Carry an accepted outside PR into Loam via GitHub squash merge.")
-    for fl in ("--head-sha", "--confirm-origin-main", "--reason", "--thanks"): ap.add_argument(fl, default="")
-    for fl in ("--diff-sha256", "--expected-title", "--repo", "--notify-agent", "--result-file"): ap.add_argument(fl, default=None)
+    ap = argparse.ArgumentParser(description="Carry an accepted or finished outside PR into Loam.")
+    for fl in ("--head-sha", "--confirm-origin-main", "--reason", "--thanks", "--note"): ap.add_argument(fl, default="")
+    for fl in ("--diff-sha256", "--expected-title", "--repo", "--notify-agent", "--result-file", "--patch-file", "--status-file"): ap.add_argument(fl, default=None)
     ap.add_argument("--pr", type=int); ap.add_argument("--base", default=MAIN); ap.add_argument("--project", default="Loam")
-    for fl in ("--inspect-hold", "--check-hold", "--clear-hold", "--force-resolving"): ap.add_argument(fl, action="store_true")
+    ap.add_argument("--ci-timeout", type=float, default=FINISH_CI_TIMEOUT_S)
+    ap.add_argument("--poll-interval", type=float, default=FINISH_POLL_INTERVAL_S)
+    for fl in ("--inspect-hold", "--check-hold", "--clear-hold", "--force-resolving", "--finish"): ap.add_argument(fl, action="store_true")
     a = ap.parse_args(argv)
     if a.inspect_hold: res = inspect_sync_hold(project_name=a.project, repo_slug=a.repo)
     elif a.check_hold: res = resolve_hold(project_name=a.project, notify_agent=a.notify_agent)
     elif a.clear_hold: res = clear_sync_hold(confirm_origin_main=a.confirm_origin_main, reason=a.reason, project_name=a.project, force_resolving=a.force_resolving)
+    elif a.pr and a.finish:
+        patch_raw: bytes | None = None
+        if a.patch_file is not None and str(a.patch_file).strip():
+            pf = Path(a.patch_file)
+            if not pf.is_file():
+                res = {"ok": False, "state": "failed", "code": "missing_patch_file", "mode": "finish",
+                       "message": f"Patch file not found: {pf}"}
+                print(json.dumps(res, indent=2))
+                return 1
+            patch_raw = pf.read_bytes()
+        res = finish_pr(a.pr, expected_head_sha=a.head_sha,
+                        expected_diff_sha256="" if a.diff_sha256 is None else a.diff_sha256,
+                        note=a.note, patch_bytes=patch_raw, expected_base=a.base,
+                        expected_title="" if a.expected_title is None else a.expected_title,
+                        project_name=a.project, repo_slug=a.repo, thanks_message=a.thanks,
+                        notify_agent=a.notify_agent, result_file=a.result_file, status_file=a.status_file,
+                        ci_timeout_s=a.ci_timeout, poll_interval_s=a.poll_interval)
     elif a.pr:
         res = carry_over_pr(a.pr, expected_head_sha=a.head_sha, expected_base=a.base,
                             expected_diff_sha256="" if a.diff_sha256 is None else a.diff_sha256,
