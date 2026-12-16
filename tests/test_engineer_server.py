@@ -281,6 +281,26 @@ def main() -> int:
             check("`thread` branch hands bin/thread its arguments",
                   got.get("argv"), ["branch", "t-1", "m4", "--persona", "ada",
                                     "--text", "Opening:", "--by", "iris"])
+            thread_tool = next((t for t in tools if t["name"] == "thread"), None)
+            thread_desc = (thread_tool or {}).get("description") or ""
+            check("`thread` description documents `start` and says nothing about Hello",
+                  ("`start`" in thread_desc, "hello" not in thread_desc.lower()),
+                  (True, True))
+            rid = server.send("tools/call", {"name": "thread", "arguments": {
+                "action": "start", "title": "Disk space",
+                "text": "- /var/log is full", "by": "iris"}})
+            got = tool_result(server.replies({rid}, 30).get(rid) or {})
+            if isinstance(got.get("result"), str):
+                got = json.loads(got["result"])
+            check("`thread` start hands bin/thread its arguments with -- before positional text",
+                  got.get("argv"), ["start", "--by", "iris", "--", "Disk space", "- /var/log is full"])
+            rid = server.send("tools/call", {"name": "thread", "arguments": {
+                "action": "start", "title": "Quick note", "text": "Body"}})
+            got = tool_result(server.replies({rid}, 30).get(rid) or {})
+            if isinstance(got.get("result"), str):
+                got = json.loads(got["result"])
+            check("`thread` start without by omits --by",
+                  got.get("argv"), ["start", "--", "Quick note", "Body"])
             site_tool = next((t for t in tools if t["name"] == "site"), None)
             check("`site` schema includes `hidden`",
                   "hidden" in (site_tool or {}).get("inputSchema", {}).get("properties", {}), True)

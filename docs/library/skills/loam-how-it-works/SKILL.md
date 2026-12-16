@@ -101,7 +101,7 @@ the vault, a workspace, `/tmp`, or the browser tool's shared output folder
 (`/var/lib/loam/browser`) — Loam saves a copy in the vault's attachments
 folder and shows it where the agent wrote it. The image stays with the thread
 after the working file is removed. If a referenced local image cannot be kept,
-`thread post` refuses the post at call time and a thread reply immediately
+`thread start`/`post` refuses the post at call time and a thread reply immediately
 notifies the agent so it can fix or retake it; an unavailable image keeps its
 caption and shows **Image no longer available**.
 
