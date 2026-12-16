@@ -801,19 +801,24 @@ try {
     assert.equal(allowHref, 'https://github.com/login/device')
     const fallbackHref = await page.locator('.report-card-fallback-link').getAttribute('href')
     assert.ok(fallbackHref?.includes('/compare/main...'), fallbackHref)
-    const copyBtn = page.locator('.report-card-code-copy')
-    await copyBtn.waitFor({ state: 'visible' })
-    const copyRect = await copyBtn.evaluate((el) => {
-      const r = el.getBoundingClientRect()
-      return { width: r.width, height: r.height }
+    await page.waitForFunction(() => {
+      const c = document.querySelector('.report-card-code-copy')
+      const a = document.querySelector('.report-card.is-grant a.report-card-btn.primary')
+      return Boolean(c && c.getBoundingClientRect().height > 0 && a && a.getBoundingClientRect().height > 0)
+    }, { timeout: 10000 })
+    const { copyRect, allowRect } = await page.evaluate(() => {
+      const box = (sel) => {
+        const el = document.querySelector(sel)
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { width: r.width, height: r.height }
+      }
+      return {
+        copyRect: box('.report-card-code-copy'),
+        allowRect: box('.report-card.is-grant a.report-card-btn.primary'),
+      }
     })
     assert.ok(copyRect && copyRect.height >= 43.5, `Copy code touch target < 44px: ${JSON.stringify(copyRect)}`)
-    const allowBtn = page.locator('.report-card.is-grant a.report-card-btn.primary')
-    await allowBtn.waitFor({ state: 'visible' })
-    const allowRect = await allowBtn.evaluate((el) => {
-      const r = el.getBoundingClientRect()
-      return { width: r.width, height: r.height }
-    })
     assert.ok(allowRect && allowRect.height >= 43.5, `Allow button touch target < 44px: ${JSON.stringify(allowRect)}`)
     await checkNoOverflow(page, 'grant-interactive-390-light')
     // Now simulate the owner approving on GitHub -> card finishes automatically with zero extra click!

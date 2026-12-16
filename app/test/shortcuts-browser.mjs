@@ -509,7 +509,10 @@ try {
         await page.locator('.shortcuts-page').waitFor()
         await page.locator('.dictation-talk-card').waitFor()
         await page.evaluate(() => document.fonts.ready)
-        await page.waitForTimeout(260)
+        await page.waitForFunction(() => {
+          const imgs = [...document.querySelectorAll('.shortcut-icon')]
+          return imgs.length === 5 && imgs.every((img) => img.complete && img.naturalWidth > 0)
+        }, { timeout: 10000 })
 
         // Verify all 5 shortcut icon images loaded cleanly and zero horizontal overflow.
         const layout = await page.evaluate(() => {
