@@ -44,7 +44,11 @@ test('owner relay preserves runtime identity, authentication, no-store and refus
 
 test('installation settings reach the pre-paint script and CSP without credentials; invalid settings fail startup', async t => {
   assert.deepEqual(readConfig({}).installation, INSTALLATION_DEFAULTS)
-  for (const env of [{ APPS_DOMAIN: 'https://example.org' }, { APPS_DOMAIN: 'example.org; script-src *' }, { APP_TIME_ZONE: 'not/a-zone' }, { VAULT_INBOX_FOLDER: '../elsewhere' }]) assert.throws(() => readConfig(env))
+  for (const env of [{ APPS_DOMAIN: 'https://example.org' }, { APPS_DOMAIN: 'example.org; script-src *' }, { APP_TIME_ZONE: 'not/a-zone' }, { VAULT_INBOX_FOLDER: '../elsewhere' }, { APP_ALIAS_PREFIX: 'Bad_' }, { APP_MAIN_ORIGIN: 'https://example.org/path' }]) assert.throws(() => readConfig(env))
+  const withAliases = readConfig({ ...settings, APP_ALIASES: '1', APP_MAIN_ORIGIN: 'https://apps.example.org' })
+  assert.equal(withAliases.installation.appAliases, true)
+  assert.equal(withAliases.installation.appAliasPrefix, 'app-')
+  assert.equal(withAliases.mainOrigin, 'https://apps.example.org')
   const broker = await fakeBroker({}), app = await appAgainst(broker, settings)
   t.after(closing(app, broker))
   const out = await fetch(app.url + '/appearance-state.js')

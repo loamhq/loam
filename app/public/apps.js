@@ -69,6 +69,38 @@ export function canFrame(app) {
   return url.protocol === 'https:' && url.hostname.endsWith(`.${installation().appsDomain}`) && !url.port
 }
 
+const ALIAS_PLUGIN_ID_RE = /^[a-z](?:[a-z0-9-]{0,57}[a-z0-9])?$/
+
+export function isAndroidBrowser(ua = globalThis.navigator?.userAgent ?? '') {
+  return /\bAndroid\b/i.test(String(ua))
+}
+
+export function pluginAliasURL(pluginId, install = installation()) {
+  const pid = typeof pluginId === 'string' ? pluginId.trim().toLowerCase() : ''
+  const domain = typeof install?.appsDomain === 'string' ? install.appsDomain.trim().toLowerCase() : ''
+  const prefix = typeof install?.appAliasPrefix === 'string' ? install.appAliasPrefix.trim().toLowerCase() : 'app-'
+  if (!install?.appAliases || !domain || domain === 'example.com' || !prefix) return null
+  if (!ALIAS_PLUGIN_ID_RE.test(pid) || (prefix.length + pid.length) > 63) return null
+  return `https://${prefix}${pid}.${domain}/x/${pid}/`
+}
+
+export function appInstallURL(app, install = installation(), { android = isAndroidBrowser(), media = null } = {}) {
+  if (!app || appUnavailable(app)) return null
+  if (app.kind === 'plugin') {
+    const root = pluginAppRoot(app.url)
+    const pid = app.plugin || (root ? root.slice(3, -1) : null)
+    const alias = pid ? pluginAliasURL(pid, install) : null
+    if (alias) return alias
+    // Without per-app subdomain aliases, desktop Chrome still installs /x/<id>/
+    // separately by manifest id, whereas Android treats every path on Loam's
+    // origin as Loam's own installed app.
+    if (android) return null
+    return appURL(app.url)
+  }
+  if (media?.manifest !== true) return null
+  return appURL(app.url)
+}
+
 export function appUnavailable(app) {
   if (app.kind !== 'plugin') return null
   if (!app.on) return 'Off'
@@ -280,14 +312,14 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     return { label: days < 0 ? 'Ended' : days === 0 ? 'Ends today' : `${days}d left`, date: formatCalendarDate(expiry, { month: 'short', day: 'numeric', year: 'numeric' }) }
   }
   const accessLabel = app => ({ private: 'Private', public: 'Public', shared: 'Shared' }[app.access] || app.access)
-  const canInstall = app => !appUnavailable(app) && (app.kind === 'plugin' || st.media.get(app.url)?.manifest === true)
+  const installURLFor = app => appInstallURL(app, installation(), { media: st.media.get(app.url) })
   function showDetails(app) { st.details = app; resetCopy(); redraw() }
   function actionItems(app, className, onBrowse = null, address = app.url) {
     const href = appURL(address) ?? appURL(app.url)
-    const rootHref = appURL(app.url) ?? href
+    const installHref = installURLFor(app)
     return [
       !appUnavailable(app) ? h('a', { class: className, href, target: '_blank', rel: 'noopener noreferrer', onclick: onBrowse }, icon.external(16), 'Open in browser') : null,
-      canInstall(app) ? h('a', { class: className, href: rootHref, target: '_blank', rel: 'noopener noreferrer', onclick: () => { resetCopy(); st.installHint = true; redraw() } }, icon.download(16), 'Install as app') : null,
+      installHref ? h('a', { class: className, href: installHref, target: '_blank', rel: 'noopener noreferrer', onclick: () => { resetCopy(); st.installHint = true; redraw() } }, icon.download(16), 'Install as app') : null,
       h('button', { class: className, type: 'button', onclick: () => copyLink(app, href) }, icon.copy(16), 'Copy link'),
     ]
   }

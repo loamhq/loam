@@ -52,7 +52,8 @@ Loam records one durable event; read counts and recent events with
 mockup, slides, a prototype and its backend) on `<name>.<domain>` in under
 a minute: `up` with a `name` and `by`, then write files into the folder it
 names, or give the `port` of a container on 127.0.0.1. It is behind the
-owner's login. A `duration` makes it remove itself; `down` removes it now.
+owner's login. The `app-` name prefix is reserved for installable plugin app
+aliases (`app-<id>.<domain>`). A `duration` makes it remove itself; `down` removes it now.
 Pass `hidden: true` (or `bin/site up --hidden`) for a background or API-only
 endpoint so it stays live on its subdomain without showing up in Apps or
 taking Apps previews (`hidden: false` / `--no-hidden` shows it again).

@@ -165,15 +165,37 @@ export function openSurface({ where = 'auto', originPanel = 'main', canSide = fa
   return canSide ? 'side' : 'main'
 }
 
-export function consumePendingAppDraft(storage = globalThis.sessionStorage, now = Date.now()) {
+export const APP_DRAFT_HASH_PREFIX = '#loam-draft='
+
+function parsePendingDraftPayload(raw, now) {
+  const parsed = JSON.parse(raw)
+  if (!parsed || typeof parsed !== 'object') return null
+  if (!Number.isFinite(parsed.at) || Math.abs(now - parsed.at) > APP_DRAFT_TTL_MS) return null
+  return resolveDraftTarget(parsed)
+}
+
+export function consumePendingAppDraft(
+  storage = globalThis.sessionStorage,
+  now = Date.now(),
+  loc = globalThis.location,
+  hist = globalThis.history,
+) {
   try {
     const raw = storage?.getItem?.(APP_DRAFT_STORAGE_KEY)
-    if (!raw) return null
-    storage.removeItem(APP_DRAFT_STORAGE_KEY)
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return null
-    if (!Number.isFinite(parsed.at) || Math.abs(now - parsed.at) > APP_DRAFT_TTL_MS) return null
-    return resolveDraftTarget(parsed)
+    if (raw) {
+      storage.removeItem(APP_DRAFT_STORAGE_KEY)
+      return parsePendingDraftPayload(raw, now)
+    }
+  } catch { /* fall through to cross-origin hash handoff */ }
+  try {
+    const hash = typeof loc?.hash === 'string' ? loc.hash : ''
+    if (!hash.startsWith(APP_DRAFT_HASH_PREFIX)) return null
+    const encoded = hash.slice(APP_DRAFT_HASH_PREFIX.length)
+    try {
+      hist?.replaceState?.(null, '', `${loc.pathname || '/'}${loc.search || ''}`)
+    } catch {}
+    if (!encoded) return null
+    return parsePendingDraftPayload(decodeURIComponent(encoded), now)
   } catch {
     return null
   }

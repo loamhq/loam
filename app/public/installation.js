@@ -2,6 +2,8 @@
 // Keep defaults shared with the server; never put credentials in this object.
 export const INSTALLATION_DEFAULTS = Object.freeze({
   appsDomain: 'example.com',
+  appAliases: false,
+  appAliasPrefix: 'app-',
   timeZone: 'America/Los_Angeles',
   inbox: '00_INBOX',
   boards: 'Boards',

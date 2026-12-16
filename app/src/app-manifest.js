@@ -16,6 +16,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { iconType } from './app-icons.js'
 
 export const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/
+export const APP_ALIAS_ID_RE = /^[a-z](?:[a-z0-9-]{0,57}[a-z0-9])?$/
 export const ICON_SIZES = new Set([192, 512])
 export const DEFAULT_LIGHT_GROUND = '#E6E1DA'
 export const DEFAULT_DARK_GROUND = '#1A1917'
@@ -130,8 +131,52 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-export function defaultPluginIcons(id) {
-  const base = `/app-manifests/${encodeURIComponent(id)}`
+export function pluginAliasHost(
+  hostHeader,
+  { appsDomain = '', appAliasPrefix = 'app-', proto = 'https' } = {},
+) {
+  if (typeof hostHeader !== 'string' || !hostHeader.trim()) return null
+  const raw = hostHeader.trim().toLowerCase()
+  if (/\s/.test(raw)) return null
+  let hostname = raw
+  let port = ''
+  const colon = raw.indexOf(':')
+  if (colon >= 0) {
+    hostname = raw.slice(0, colon)
+    port = raw.slice(colon + 1)
+    if (!/^\d{1,5}$/.test(port)) return null
+  }
+  const dom = String(appsDomain || '').trim().toLowerCase()
+  const prefix = String(appAliasPrefix || 'app-').trim().toLowerCase()
+  if (!dom || dom === 'example.com' || !prefix || !hostname.endsWith(`.${dom}`)) return null
+  const label = hostname.slice(0, -(dom.length + 1))
+  if (!label || label.includes('.') || !label.startsWith(prefix) || label.length > 63) return null
+  const pid = label.slice(prefix.length)
+  if (!APP_ALIAS_ID_RE.test(pid)) return null
+  const scheme = proto === 'http' ? 'http' : 'https'
+  const omitPort = !port || (scheme === 'https' && port === '443') || (scheme === 'http' && port === '80')
+  return {
+    pid,
+    label,
+    hostname,
+    origin: `${scheme}://${hostname}${omitPort ? '' : `:${port}`}`,
+  }
+}
+
+function normalizeOrigin(origin) {
+  if (typeof origin !== 'string' || !origin.trim()) return null
+  try {
+    const u = new URL(origin.trim())
+    if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password) return null
+    return u.origin
+  } catch {
+    return null
+  }
+}
+
+export function defaultPluginIcons(id, origin = null) {
+  const cleanOrigin = normalizeOrigin(origin)
+  const base = `${cleanOrigin ?? ''}/app-manifests/${encodeURIComponent(id)}`
   return [
     { src: `${base}/icon-192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' },
     { src: `${base}/icon-512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -140,13 +185,32 @@ export function defaultPluginIcons(id) {
   ]
 }
 
-export function resolveManifestUrl(value, basePath) {
+export function resolveManifestUrl(value, basePath, origin = null, mainOrigin = null) {
   if (typeof value !== 'string') return value
   const trimmed = value.trim()
   if (!trimmed) return value
-  if (trimmed.startsWith('/') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return value
+  const cleanOrigin = normalizeOrigin(origin)
+  const cleanMain = normalizeOrigin(mainOrigin)
+  if (trimmed.startsWith('/')) {
+    return cleanOrigin ? `${cleanOrigin}${trimmed}` : value
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    if (cleanOrigin && cleanMain) {
+      try {
+        const u = new URL(trimmed)
+        if (u.origin === cleanMain) {
+          return `${cleanOrigin}${u.pathname}${u.search}${u.hash}`
+        }
+      } catch { /* leave unchanged */ }
+    }
+    return value
+  }
   try {
-    const resolved = new URL(trimmed, `${RESOLVE_ORIGIN}${basePath}`)
+    const resolved = new URL(trimmed, `${cleanOrigin ?? RESOLVE_ORIGIN}${basePath}`)
+    if (cleanOrigin) {
+      if (resolved.origin !== cleanOrigin) return value
+      return `${cleanOrigin}${resolved.pathname}${resolved.search}${resolved.hash}`
+    }
     if (resolved.origin !== RESOLVE_ORIGIN) return value
     return `${resolved.pathname}${resolved.search}${resolved.hash}`
   } catch {
@@ -203,12 +267,12 @@ function isUsableRasterIcon(icon) {
   return parseIconSizes(icon.sizes).length > 0
 }
 
-function resolveIconList(icons, basePath) {
+function resolveIconList(icons, basePath, origin = null, mainOrigin = null) {
   if (!Array.isArray(icons)) return icons
   return icons.map((icon) => {
     if (!icon || typeof icon !== 'object' || Array.isArray(icon)) return icon
     if (typeof icon.src !== 'string') return { ...icon }
-    const nextSrc = resolveManifestUrl(icon.src, basePath)
+    const nextSrc = resolveManifestUrl(icon.src, basePath, origin, mainOrigin)
     return nextSrc === icon.src ? { ...icon } : { ...icon, src: nextSrc }
   })
 }
@@ -218,36 +282,50 @@ export function manifestBackgroundHex(manifest) {
   return HEX_RE.test(bg) ? bg : null
 }
 
-export function buildPluginManifest(row, { backgroundColor = DEFAULT_LIGHT_GROUND, themeColor = backgroundColor } = {}) {
+export function buildPluginManifest(
+  row,
+  { backgroundColor = DEFAULT_LIGHT_GROUND, themeColor = backgroundColor, origin = null } = {},
+) {
   const id = row.id
   const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : id
   const description = typeof row.description === 'string' && row.description.trim() ? row.description.trim() : ''
   const bg = HEX_RE.test(backgroundColor || '') ? backgroundColor : DEFAULT_LIGHT_GROUND
   const theme = HEX_RE.test(themeColor || '') ? themeColor : bg
+  const cleanOrigin = normalizeOrigin(origin)
+  const root = `${cleanOrigin ?? ''}/x/${id}/`
   return {
     name,
     short_name: shortAppName(name),
     ...(description ? { description } : {}),
-    id: `/x/${id}/`,
-    start_url: `/x/${id}/`,
-    scope: `/x/${id}/`,
+    id: root,
+    start_url: root,
+    scope: root,
     display: 'standalone',
     background_color: bg,
     theme_color: theme,
-    icons: defaultPluginIcons(id),
+    icons: defaultPluginIcons(id, cleanOrigin),
   }
+}
+
+function ensureOriginMember(value, fallback, origin) {
+  if (!origin) return value
+  if (typeof value === 'string' && value.startsWith(`${origin}/`)) return value
+  return fallback
 }
 
 export function mergePluginManifest(
   pluginManifest,
   row,
-  { backgroundColor = DEFAULT_LIGHT_GROUND, themeColor = backgroundColor, manifestBase = null } = {},
+  { backgroundColor = DEFAULT_LIGHT_GROUND, themeColor = backgroundColor, manifestBase = null, origin = null, mainOrigin = null } = {},
 ) {
+  const cleanOrigin = normalizeOrigin(origin)
+  const cleanMain = normalizeOrigin(mainOrigin)
   if (!pluginManifest || typeof pluginManifest !== 'object' || Array.isArray(pluginManifest)) {
-    return buildPluginManifest(row, { backgroundColor, themeColor })
+    return buildPluginManifest(row, { backgroundColor, themeColor, origin: cleanOrigin })
   }
   const pid = row.id
-  const defaultRoot = `/x/${pid}/`
+  const defaultPath = `/x/${pid}/`
+  const defaultRoot = `${cleanOrigin ?? ''}${defaultPath}`
   const basePath = typeof manifestBase === 'string' && manifestBase.startsWith('/')
     ? manifestBase
     : `/x/${pid}/manifest.webmanifest`
@@ -261,22 +339,42 @@ export function mergePluginManifest(
   }
 
   if (nonEmptyString(merged.start_url)) {
-    merged.start_url = resolveManifestUrl(merged.start_url, basePath)
+    merged.start_url = ensureOriginMember(
+      resolveManifestUrl(merged.start_url, basePath, cleanOrigin, cleanMain),
+      defaultRoot,
+      cleanOrigin,
+    )
   } else {
     merged.start_url = defaultRoot
   }
 
-  if (!nonEmptyString(merged.id)) {
+  if (nonEmptyString(merged.id)) {
+    if (cleanOrigin) {
+      merged.id = ensureOriginMember(
+        resolveManifestUrl(merged.id, basePath, cleanOrigin, cleanMain),
+        merged.start_url,
+        cleanOrigin,
+      )
+    }
+  } else {
     merged.id = merged.start_url
   }
 
   if (nonEmptyString(merged.scope)) {
-    merged.scope = resolveManifestUrl(merged.scope, basePath)
+    merged.scope = ensureOriginMember(
+      resolveManifestUrl(merged.scope, basePath, cleanOrigin, cleanMain),
+      defaultRoot,
+      cleanOrigin,
+    )
+    if (cleanOrigin && !merged.start_url.startsWith(merged.scope)) {
+      merged.scope = defaultRoot
+    }
   } else if (typeof merged.start_url === 'string' && merged.start_url.startsWith(defaultRoot)) {
     merged.scope = defaultRoot
-  } else if (typeof merged.start_url === 'string' && merged.start_url.startsWith('/')) {
+  } else if (typeof merged.start_url === 'string' && (cleanOrigin ? merged.start_url.startsWith(`${cleanOrigin}/`) : merged.start_url.startsWith('/'))) {
     try {
-      merged.scope = new URL('.', `${RESOLVE_ORIGIN}${merged.start_url}`).pathname
+      const u = new URL('.', cleanOrigin ? merged.start_url : `${RESOLVE_ORIGIN}${merged.start_url}`)
+      merged.scope = cleanOrigin ? `${cleanOrigin}${u.pathname}` : u.pathname
     } catch {
       merged.scope = defaultRoot
     }
@@ -290,7 +388,7 @@ export function mergePluginManifest(
 
   if (merged.share_target && typeof merged.share_target === 'object' && !Array.isArray(merged.share_target)) {
     if (nonEmptyString(merged.share_target.action)) {
-      const nextAction = resolveManifestUrl(merged.share_target.action, basePath)
+      const nextAction = resolveManifestUrl(merged.share_target.action, basePath, cleanOrigin, cleanMain)
       if (nextAction !== merged.share_target.action) {
         merged.share_target = { ...merged.share_target, action: nextAction }
       }
@@ -298,15 +396,15 @@ export function mergePluginManifest(
   }
 
   if (Array.isArray(merged.screenshots)) {
-    merged.screenshots = resolveIconList(merged.screenshots, basePath)
+    merged.screenshots = resolveIconList(merged.screenshots, basePath, cleanOrigin, cleanMain)
   }
 
   if (Array.isArray(merged.shortcuts)) {
     merged.shortcuts = merged.shortcuts.map((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item
       const next = { ...item }
-      if (typeof next.url === 'string') next.url = resolveManifestUrl(next.url, basePath)
-      if (Array.isArray(next.icons)) next.icons = resolveIconList(next.icons, basePath)
+      if (typeof next.url === 'string') next.url = resolveManifestUrl(next.url, basePath, cleanOrigin, cleanMain)
+      if (Array.isArray(next.icons)) next.icons = resolveIconList(next.icons, basePath, cleanOrigin, cleanMain)
       return next
     })
   }
@@ -315,8 +413,8 @@ export function mergePluginManifest(
     merged.file_handlers = merged.file_handlers.map((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item
       const next = { ...item }
-      if (typeof next.action === 'string') next.action = resolveManifestUrl(next.action, basePath)
-      if (Array.isArray(next.icons)) next.icons = resolveIconList(next.icons, basePath)
+      if (typeof next.action === 'string') next.action = resolveManifestUrl(next.action, basePath, cleanOrigin, cleanMain)
+      if (Array.isArray(next.icons)) next.icons = resolveIconList(next.icons, basePath, cleanOrigin, cleanMain)
       return next
     })
   }
@@ -325,21 +423,23 @@ export function mergePluginManifest(
     merged.protocol_handlers = merged.protocol_handlers.map((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item
       if (typeof item.url !== 'string') return { ...item }
-      return { ...item, url: resolveManifestUrl(item.url, basePath) }
+      return { ...item, url: resolveManifestUrl(item.url, basePath, cleanOrigin, cleanMain) }
     })
   }
 
   if (merged.note_taking && typeof merged.note_taking === 'object' && !Array.isArray(merged.note_taking)) {
     if (typeof merged.note_taking.new_note_url === 'string') {
-      const nextUrl = resolveManifestUrl(merged.note_taking.new_note_url, basePath)
+      const nextUrl = resolveManifestUrl(merged.note_taking.new_note_url, basePath, cleanOrigin, cleanMain)
       if (nextUrl !== merged.note_taking.new_note_url) {
         merged.note_taking = { ...merged.note_taking, new_note_url: nextUrl }
       }
     }
   }
 
-  const defaults = defaultPluginIcons(pid)
-  const resolvedIcons = Array.isArray(pluginManifest.icons) ? resolveIconList(pluginManifest.icons, basePath) : []
+  const defaults = defaultPluginIcons(pid, cleanOrigin)
+  const resolvedIcons = Array.isArray(pluginManifest.icons)
+    ? resolveIconList(pluginManifest.icons, basePath, cleanOrigin, cleanMain)
+    : []
   const usableRaster = resolvedIcons.filter(isUsableRasterIcon)
 
   if (usableRaster.length === 0) {

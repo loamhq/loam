@@ -38,6 +38,7 @@ export async function appAppearanceBoot(
   broker,
   themes = [{ id: 'latte', name: 'Latte' }, { id: 'plain', name: 'Plain' }],
   installation = {},
+  { mainOrigin = null } = {},
 ) {
   let raw = null
   try {
@@ -52,6 +53,7 @@ export async function appAppearanceBoot(
     values: appearanceValues(raw, themes),
     themes: minimalThemes,
     timeZone: typeof installation?.timeZone === 'string' && installation.timeZone ? installation.timeZone : 'UTC',
+    ...(typeof mainOrigin === 'string' && mainOrigin ? { mainOrigin } : {}),
   }
 }
 
@@ -81,7 +83,18 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
   var MARKET_THEME_RE = /^\\/api\\/marketplace\\/[a-z][a-z0-9-]*\\/theme\\.css$/
   var MARKET_FONTS_RE = /^\\/api\\/marketplace\\/[a-z][a-z0-9-]*\\/fonts\\.css$/
   var DRAFT_KEY = 'loam.app.draft'
+  var DRAFT_HASH_PREFIX = '#loam-draft='
   var DRAFT_MAX = 4000
+
+  function isAliasOrigin() {
+    try {
+      return Boolean(!framed && BOOT.mainOrigin && window.location && window.location.origin && window.location.origin !== BOOT.mainOrigin)
+    } catch { return false }
+  }
+
+  function mainHref(path) {
+    return isAliasOrigin() ? BOOT.mainOrigin + path : path
+  }
 
   function sameOriginParent() {
     try {
@@ -518,7 +531,7 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
 
   function hrefOf(target) {
     var resolved = normalizeTarget(target)
-    return resolved ? resolved.href : null
+    return resolved ? mainHref(resolved.href) : null
   }
 
   function open(target, event) {
@@ -533,8 +546,9 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
     var where = ['auto', 'main', 'side', 'tab'].includes(target.where)
       ? target.where
       : (modified ? (framed ? 'main' : 'tab') : 'auto')
+    var dest = mainHref(resolved.href)
     if (where === 'tab') {
-      window.open(resolved.href, '_blank', 'noopener,noreferrer')
+      window.open(dest, '_blank', 'noopener,noreferrer')
       return true
     }
     if (framed && hostWin) {
@@ -543,10 +557,10 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
     }
     var standaloneDisplay = Boolean(globalThis.matchMedia && globalThis.matchMedia('(display-mode: standalone)').matches)
     if (standaloneDisplay) {
-      var opened = window.open(resolved.href, '_blank', 'noopener,noreferrer')
+      var opened = window.open(dest, '_blank', 'noopener,noreferrer')
       if (opened) return true
     }
-    window.location.assign(resolved.href)
+    window.location.assign(dest)
     return true
   }
 
@@ -564,8 +578,19 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
       hostWin.postMessage({ loamApp: 'draft', agent: agent, text: input.text }, window.location.origin)
       return true
     }
+    var payload = JSON.stringify({ agent: agent, text: input.text, at: Date.now() })
+    if (isAliasOrigin()) {
+      var draftUrl = BOOT.mainOrigin + '/' + DRAFT_HASH_PREFIX + encodeURIComponent(payload)
+      var standaloneDisplay = Boolean(globalThis.matchMedia && globalThis.matchMedia('(display-mode: standalone)').matches)
+      if (standaloneDisplay) {
+        var opened = window.open(draftUrl, '_blank', 'noopener,noreferrer')
+        if (opened) return true
+      }
+      window.location.assign(draftUrl)
+      return true
+    }
     try {
-      sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ agent: agent, text: input.text, at: Date.now() }))
+      sessionStorage.setItem(DRAFT_KEY, payload)
     } catch {}
     window.location.assign('/')
     return true
@@ -641,6 +666,19 @@ export function renderLoamAppJS({ boot, sunSource = '' } = {}) {
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) refreshStandalone()
     })
+    if (isAliasOrigin()) {
+      document.addEventListener('click', function (event) {
+        if (event.defaultPrevented || event.button !== 0 || event.shiftKey || event.altKey) return
+        var a = event.target && event.target.closest ? event.target.closest('a[href]') : null
+        if (!a || a.hasAttribute('download') || (a.target && a.target !== '_self')) return
+        var url
+        try { url = new URL(a.href, window.location.href) } catch { return }
+        if (url.origin !== window.location.origin) return
+        var parsed = parseLoamHref(url)
+        if (!parsed) return
+        open(Object.assign({}, parsed, { where: event.metaKey || event.ctrlKey ? 'tab' : 'auto' }), event)
+      })
+    }
   }
 
   var api = {

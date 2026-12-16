@@ -610,10 +610,20 @@ its own web app manifest and rasterised PNG icons (`/app-manifests/<id>/`,
 linked on top-level opens only, never inside Apps' frame; when a plugin ships
 its own manifest, Loam keeps the plugin's own fields — `id`, `share_target`,
 `shortcuts`, `orientation`, colours, and so on — and fills in only missing
-fields or PNG icons Chrome requires) so it can be
-installed on Android or desktop Chrome separately from Loam through
-**Install as app** in Apps' menu; subdomain apps become installable the same
-way when they ship their own web app manifest. New installs start with Garden enabled in Apps, pinned
+fields or PNG icons Chrome requires). On installs with wildcard DNS, each
+enabled app plugin is also reachable on its own subdomain alias
+(`app-<id>.<domain>/x/<id>/`, behind the same login, with on-demand TLS gated
+by `plugin-gateway` so only enabled app plugins receive certificates; `/`
+redirects to `/x/<id>/`, manifest `id`/`start_url`/`scope` live on the alias
+origin, and `loam.open`, `loam.draft`, and Loam routes hand off cleanly to
+main Loam). Because `app-<id>.<domain>` is a separate origin from Loam's own
+scope, **Install as app** in Apps' menu leaves Loam's scope and lets both
+Android Chrome and desktop Chrome install the plugin as its own app; installs
+without wildcard DNS still offer separate desktop installs at `/x/<id>/` and
+hide the button on Android where same-origin installs would collapse into
+Loam. The `app-` subdomain prefix is reserved across agent sites and
+deployment records so aliases cannot collide with other hosts. Subdomain apps
+become installable the same way when they ship their own web app manifest. New installs start with Garden enabled in Apps, pinned
 to its reviewed Market release. During the first two weeks, Garden can show
 a line in Chats when something grows or an agent has an idea. You can turn
 Garden off or remove it in Settings › Plugins. On an existing install you

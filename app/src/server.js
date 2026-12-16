@@ -32,6 +32,7 @@ import {
   isInstallableAppPlugin,
   manifestBackgroundHex,
   mergePluginManifest,
+  pluginAliasHost,
   resolveThemeGround,
   safeIconPath,
   safeManifestSubpath,
@@ -84,6 +85,7 @@ export function createApp({
     oomScoreAdj: config.appMedia?.oomScoreAdj ?? null,
   })
   const installation = config.installation ?? INSTALLATION_DEFAULTS
+  const mainOrigin = config.mainOrigin ?? (installation.appsDomain && installation.appsDomain !== 'example.com' ? `https://${installation.appsDomain}` : null)
   const securityHeaders = { ...SECURITY_HEADERS, 'content-security-policy': SECURITY_HEADERS['content-security-policy'].replace("frame-src 'self' blob:", `frame-src 'self' blob: https://*.${installation.appsDomain}${config.filesContentOrigin ? ` ${config.filesContentOrigin}` : ''}`) }
   const fallbackThemes = loadThemes()
   // Single-flight coalescing for concurrent launch-burst reads of /v1/plugins
@@ -283,11 +285,11 @@ export function createApp({
     }
     return await readStaticPluginManifest(pid)
   }
-  function sendRevalidated(req, res, contentType, body) {
+  function sendRevalidated(req, res, contentType, body, extraHeaders = null) {
     const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8')
     const etag = strongEtag(buf)
     if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
-      res.writeHead(304, { etag, 'cache-control': 'no-cache' })
+      res.writeHead(304, { etag, 'cache-control': 'no-cache', ...(extraHeaders ?? {}) })
       return res.end()
     }
     res.writeHead(200, {
@@ -295,6 +297,7 @@ export function createApp({
       'content-length': buf.length,
       etag,
       'cache-control': 'no-cache',
+      ...(extraHeaders ?? {}),
     })
     return res.end(req.method === 'HEAD' ? '' : buf)
   }
@@ -333,6 +336,38 @@ export function createApp({
       // moment this app can serve — it is not a claim about the broker.
       if (pathname === '/up') {
         return send(res, 200, 'text/plain; charset=utf-8', 'ok')
+      }
+
+      // Per-plugin app alias host (`app-<id>.<domain>`): serves only that
+      // plugin's manifest/icons, shared theme/boot assets, and same-origin
+      // `/api/*` relay. Never serves Loam's own SPA shell or PWA manifest/SW;
+      // plain `/` enters `/x/<id>/` and Loam shell links hand off to mainOrigin.
+      const alias = pluginAliasHost(req.headers.host, {
+        appsDomain: installation.appsDomain,
+        appAliasPrefix: installation.appAliasPrefix,
+        proto: req.headers['x-forwarded-proto'] === 'http' ? 'http' : 'https',
+      })
+      let aliasPlugin = null
+      if (alias) {
+        aliasPlugin = await findAppPlugin(alias.pid)
+        if (!aliasPlugin) {
+          return sendJson(res, 404, { error: 'No installable app plugin for this host.' })
+        }
+        if (ALIAS_BLOCKED_PATHS.has(pathname)) {
+          return send(res, 404, 'text/plain; charset=utf-8', 'not found\n')
+        }
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          const isShellNav = isLoamShellRoute(pathname)
+            || (pathname === '/' && (url.searchParams.has('modal') || url.searchParams.has('screen') || url.searchParams.has('chats') || url.searchParams.has('shortcut')))
+          if (isShellNav && mainOrigin) {
+            res.writeHead(302, { location: `${mainOrigin}${pathname}${url.search}`, 'cache-control': 'no-store' })
+            return res.end()
+          }
+          if (pathname === '/' || pathname === '/index.html') {
+            res.writeHead(302, { location: `/x/${alias.pid}/${url.search}`, 'cache-control': 'no-store' })
+            return res.end()
+          }
+        }
       }
 
       // Sealed iframe host for inline agent visuals in replies: its own opaque
@@ -423,7 +458,7 @@ export function createApp({
           readFile(path.join(publicDir, 'sun.js'), 'utf8'),
           installedThemes(),
         ])
-        const boot = await appAppearanceBoot(broker, themes.themes, installation)
+        const boot = await appAppearanceBoot(broker, themes.themes, installation, { mainOrigin })
         return send(res, 200, 'text/javascript; charset=utf-8', renderLoamAppJS({ boot, sunSource }))
       }
 
@@ -448,7 +483,10 @@ export function createApp({
       const appManifestRoute = /^\/app-manifests\/([a-z][a-z0-9-]*)\/(manifest\.webmanifest|icon-(?:maskable-)?(?:192|512)\.png)$/.exec(pathname)
       if (appManifestRoute && ['GET', 'HEAD'].includes(req.method)) {
         const [, pid, asset] = appManifestRoute
-        const row = await findAppPlugin(pid)
+        if (alias && pid !== alias.pid) {
+          return sendJson(res, 404, { error: 'No installable app plugin with that id on this host.' })
+        }
+        const row = alias ? aliasPlugin : await findAppPlugin(pid)
         if (!row) return sendJson(res, 404, { error: 'No installable app plugin with that id.' })
         if (asset === 'manifest.webmanifest') {
           const srcParam = url.searchParams.get('src')
@@ -457,9 +495,25 @@ export function createApp({
             readPluginManifest(pid, srcParam),
           ])
           const manifest = own
-            ? mergePluginManifest(own.manifest, row, { backgroundColor: ground, themeColor: ground, manifestBase: own.base })
-            : buildPluginManifest(row, { backgroundColor: ground, themeColor: ground })
-          return sendRevalidated(req, res, 'application/manifest+json; charset=utf-8', JSON.stringify(manifest, null, 2) + '\n')
+            ? mergePluginManifest(own.manifest, row, {
+                backgroundColor: ground,
+                themeColor: ground,
+                manifestBase: own.base,
+                origin: alias?.origin ?? null,
+                mainOrigin,
+              })
+            : buildPluginManifest(row, {
+                backgroundColor: ground,
+                themeColor: ground,
+                origin: alias?.origin ?? null,
+              })
+          return sendRevalidated(
+            req,
+            res,
+            'application/manifest+json; charset=utf-8',
+            JSON.stringify(manifest, null, 2) + '\n',
+            { vary: 'Host' },
+          )
         }
         const iconSpec = /^icon-(maskable-)?(192|512)\.png$/.exec(asset)
         const maskable = Boolean(iconSpec[1])
@@ -498,12 +552,19 @@ export function createApp({
       }
 
       if (req.method === 'GET' || req.method === 'HEAD') {
+        if (alias) {
+          if ((ALIAS_STATIC_ALLOWED.has(pathname) || pathname.startsWith('/fonts/')) && await serveStatic(req, res, pathname)) {
+            note.static = true
+            return
+          }
+          return send(res, 404, 'text/plain; charset=utf-8', 'not found\n')
+        }
         // Where GitHub sends the browser back to, with a query the page reads
         // and hands to the broker. The page itself, at a path of GitHub's.
         // A Files address — `/files/<root>/<path>` — is the page, which reads
         // the rest of it. Loaded directly, refreshed or come back to, it lands
         // on the same folder or file.
-        if (GITHUB_RETURNS.has(pathname) || ['/apps', '/panel', '/activity', '/settings', '/market'].includes(pathname) || pathname === '/files' || pathname.startsWith('/files/') || pathname.startsWith('/settings/') || pathname.startsWith('/market/') || /^\/(?:threads|sessions)\/[^/]+\/?$/.test(pathname)) {
+        if (isLoamShellRoute(pathname)) {
           await serveStatic(req, res, '/')
           note.static = true
           return
@@ -1856,6 +1917,18 @@ async function readLeading(stream, minBytes = 1024) {
 }
 
 const GITHUB_RETURNS = new Set(['/integrations/github/registered', '/integrations/github/installed'])
+const ALIAS_BLOCKED_PATHS = new Set(['/manifest.webmanifest', '/sw.js', SHARE_ACTION, '/share.html', '/visual-frame.html', '/card-host.html', '/card-frame.html'])
+const ALIAS_STATIC_ALLOWED = new Set(['/sun.js', '/size.js', '/theme-fonts.js', '/theme-boot.js', '/tokens.css', '/favicon.svg'])
+
+function isLoamShellRoute(pathname) {
+  return GITHUB_RETURNS.has(pathname)
+    || ['/apps', '/panel', '/activity', '/settings', '/market'].includes(pathname)
+    || pathname === '/files'
+    || pathname.startsWith('/files/')
+    || pathname.startsWith('/settings/')
+    || pathname.startsWith('/market/')
+    || /^\/(?:threads|sessions)\/[^/]+\/?$/.test(pathname)
+}
 
 // `.`, `..` and their percent-encoded spellings, as a whole path segment.
 const DOT_SEGMENT = /(^|\/)(\.|%2e){1,2}(\/|$)/i

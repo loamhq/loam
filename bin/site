@@ -247,6 +247,9 @@ def cmd_up(args) -> int:
     name = args.name
     if not dep.NAME_RE.match(name):
         return say({"ok": False, "error": f"{name!r}: a lowercase label, letters, digits and -"})
+    if name.startswith(dep.APP_ALIAS_PREFIX):
+        return say({"ok": False, "error": f"{name!r}: the {dep.APP_ALIAS_PREFIX!r} prefix is reserved "
+                    f"for installable plugin app aliases; pick another name"})
     if not args.by or not dep.NAME_RE.match(args.by):
         return say({"ok": False, "error": "--by <your agent name> is required"})
     if args.root and args.port:

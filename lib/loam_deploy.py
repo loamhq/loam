@@ -212,6 +212,17 @@ SITES_DIR = lc.STATE / "sites"
 # reserved, unrouted hostname so actual apps keep their configured policy.
 SECOND_FACTOR_HOST = "second-factor"
 
+# Installable plugin apps get their own per-plugin subdomain origin
+# (`app-<plugin-id>.<domain>`) behind the same Authelia login so Android Chrome
+# treats each installed plugin as a distinct origin from Loam (`<domain>`).
+# The prefix is reserved across deployment records and agent sites so no site
+# or record can collide with a plugin app alias.
+APP_ALIAS_PREFIX = "app-"
+APP_ALIAS_LOG = "app-aliases"
+APP_ALIAS_TLS_PATH = "/internal/app-alias-tls"
+# RFC 1035 label ceiling: len("app-") + 59 == 63, no trailing hyphen.
+APP_ALIAS_ID_RE = re.compile(r"^[a-z](?:[a-z0-9-]{0,57}[a-z0-9])?$")
+
 SHARE_COOKIE = "loam_share"
 SHARE_COOKIE_MAX_AGE = 30 * 24 * 3600   # the deadline matcher bounds it anyway
 EXPOSURES = ("private", "shared")
@@ -279,6 +290,8 @@ def config() -> dict:
     without one, deploy/loam.toml does, as it always has."""
     if EDGE.get("domain"):
         data = {"domain": EDGE["domain"], "auth_host": EDGE.get("auth_host", "auth")}
+        if "app_aliases" in EDGE:
+            data["app_aliases"] = EDGE["app_aliases"]
         where = lc.CONFIG_FILE
     else:
         data = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -1030,6 +1043,9 @@ def records() -> list[App]:
         name = path.parent.name
         if not NAME_RE.match(name):
             raise DeployError(f"{path}: {name!r} is not a valid app name")
+        if name.startswith(APP_ALIAS_PREFIX):
+            raise DeployError(f"{path}: {name!r} uses the {APP_ALIAS_PREFIX!r} prefix, "
+                              f"reserved for installable plugin app aliases")
         if isinstance(served, list) and name not in served:
             continue   # an install serves the records its edge names, no others
         rec = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -1044,6 +1060,9 @@ def records() -> list[App]:
         if host == SECOND_FACTOR_HOST:
             raise DeployError(f"{path}: host {host!r} is reserved for the "
                               f"two_factor rule that unlocks passkey enrolment")
+        if host.startswith(APP_ALIAS_PREFIX):
+            raise DeployError(f"{path}: host {host!r} uses the {APP_ALIAS_PREFIX!r} prefix, "
+                              f"reserved for installable plugin app aliases")
         policy = rec.get("policy", "one_factor")
         if policy not in ("one_factor", "two_factor"):
             raise DeployError(f"{path}: policy {policy!r}")
@@ -1109,6 +1128,10 @@ def records() -> list[App]:
                                   f"container; a static host has nothing to dispatch on it")
             if content_host == SECOND_FACTOR_HOST:
                 raise DeployError(f"{path}: content_host {content_host!r} is reserved")
+            if content_host.startswith(APP_ALIAS_PREFIX):
+                raise DeployError(f"{path}: content_host {content_host!r} uses the "
+                                  f"{APP_ALIAS_PREFIX!r} prefix, reserved for installable "
+                                  f"plugin app aliases")
             if content_host in seen_hosts:
                 raise DeployError(f"{path}: content_host {content_host!r} already "
                                   f"used by {seen_hosts[content_host]}")
@@ -1214,6 +1237,10 @@ def sites(apps: list[App] | None = None) -> list[App]:
         name = path.stem
         if not NAME_RE.match(name):
             raise DeployError(f"{path}: {name!r} is not a valid site name")
+        if name.startswith(APP_ALIAS_PREFIX):
+            raise DeployError(f"{path}: {name}.{cfg['domain']} uses the "
+                              f"{APP_ALIAS_PREFIX!r} prefix, reserved for installable "
+                              f"plugin app aliases")
         if name in taken:
             raise DeployError(f"{path}: {name}.{cfg['domain']} is already {taken[name]}")
         try:
@@ -1348,6 +1375,110 @@ def box_addresses() -> set[str]:
         return {a["local"] for i in json.loads(run.stdout) for a in i.get("addr_info", [])}
     except (ValueError, KeyError, TypeError):
         return set()
+
+
+def _box_global_addresses() -> set[str]:
+    """This box's global-scope IPv4 and IPv6 addresses, from the kernel."""
+    addrs = box_addresses()
+    run = subprocess.run(["ip", "-j", "-6", "addr", "show", "scope", "global"],
+                         capture_output=True, text=True, check=False)
+    if run.returncode == 0:
+        try:
+            addrs |= {a["local"] for i in json.loads(run.stdout) for a in i.get("addr_info", [])}
+        except (ValueError, KeyError, TypeError):
+            pass
+    return addrs
+
+
+def valid_app_alias_id(pid: str) -> bool:
+    """Whether a plugin id can form a valid RFC 1035 subdomain label under APP_ALIAS_PREFIX."""
+    return isinstance(pid, str) and bool(APP_ALIAS_ID_RE.match(pid)) and (len(APP_ALIAS_PREFIX) + len(pid)) <= 63
+
+
+def app_alias_label(pid: str) -> str:
+    """The subdomain label (`app-<pid>`) for an installable plugin app."""
+    if not valid_app_alias_id(pid):
+        raise DeployError(f"plugin id {pid!r} cannot form a valid alias label under {APP_ALIAS_PREFIX!r}")
+    return f"{APP_ALIAS_PREFIX}{pid}"
+
+
+def primary_app_shell(apps: list[App] | None = None) -> App | None:
+    """The primary app-shell record that backs plugin app aliases: the apex app shell
+    when present, otherwise the first app shell sorted by name."""
+    apps = records() if apps is None else apps
+    shells = [a for a in apps if a.app_shell and a.port is not None]
+    if not shells:
+        return None
+    for a in shells:
+        if a.apex:
+            return a
+    return sorted(shells, key=lambda a: a.name)[0]
+
+
+def taken_host_labels(apps: list[App] | None = None,
+                      agent_sites: list[App] | None = None) -> set[str]:
+    """Every host label already claimed under `domain()` by the login portal,
+    two-factor sentinel, deployment records, or agent sites."""
+    apps = records() if apps is None else apps
+    agent_sites = sites(apps) if agent_sites is None else agent_sites
+    cfg = config()
+    taken = {cfg["auth_host"], SECOND_FACTOR_HOST}
+    for a in apps:
+        taken.add(a.name)
+        taken.add(a.host)
+        if a.content_host:
+            taken.add(a.content_host)
+    for s in agent_sites:
+        taken.add(s.name)
+        taken.add(s.host)
+    return taken
+
+
+def app_aliases_enabled(apps: list[App] | None = None) -> bool:
+    """Whether the Caddyfile should emit the on-demand plugin app alias listener.
+    Deterministic from config and records alone so check-drift never depends on DNS."""
+    cfg = config()
+    explicit = EDGE.get("app_aliases") if "app_aliases" in EDGE else cfg.get("app_aliases")
+    if explicit is False:
+        return False
+    if not edge_ready() or unclaimed():
+        return False
+    return primary_app_shell(apps) is not None
+
+
+def wildcard_dns_ready(dom: str | None = None) -> bool:
+    """Whether `app-<id>.<domain>` wildcard DNS resolves to this box right now.
+    Used by bin/deploy to tell the web app whether separate per-plugin alias
+    origins are reachable; installs without wildcard DNS fall back gracefully."""
+    import socket  # noqa: PLC0415
+    cfg = config()
+    explicit = EDGE.get("app_aliases") if "app_aliases" in EDGE else cfg.get("app_aliases")
+    if isinstance(explicit, bool):
+        return explicit
+    dom = dom or cfg["domain"]
+    if EDGE.get("tls") == "internal":
+        return edge_ready()
+    state = edge_state()
+    if state.get("domain") == dom and "wildcard" in state:
+        wc = state.get("wildcard")
+        if not wc:
+            return False
+        here = _box_global_addresses()
+        expected = {EDGE["address"]} if EDGE.get("address") else here
+        if expected:
+            return bool(set(wc) & expected)
+        return True
+    probe = f"{APP_ALIAS_PREFIX}loam-check.{dom}"
+    try:
+        resolved = {ai[4][0] for ai in socket.getaddrinfo(probe, 443, type=socket.SOCK_STREAM)}
+    except OSError:
+        return False
+    if not resolved:
+        return False
+    here = _box_global_addresses()
+    if here:
+        return bool(resolved & here)
+    return True
 
 
 def unresolved_hosts(apps: list[App] | None = None) -> list[tuple[str, str]]:
@@ -1908,6 +2039,38 @@ def caddy_portal_block(fq: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def caddy_app_aliases_block(app: App, dom: str) -> str:
+    """Serve each enabled installable plugin app on `app-<id>.<domain>` behind the
+    same Authelia login with on-demand TLS gated by plugin-gateway's loopback ask
+    endpoint. Strictly private: no share door, no unauthenticated bypasses."""
+    backend = (f"reverse_proxy /x/* 127.0.0.1:{PLUGIN_GATEWAY_PORT}\n\t\t"
+               + app.backend)
+    dom_re = dom.replace(".", "\\\\.")
+    host_re = f"^(?i){APP_ALIAS_PREFIX}[a-z](?:[a-z0-9-]{{0,57}}[a-z0-9])?\\\\.{dom_re}$"
+    lines = [
+        f"# Installable plugin app aliases ({APP_ALIAS_PREFIX}<id>.{dom}): each enabled",
+        "# app plugin gets its own origin behind the same Authelia login so Android",
+        "# installs it separately from Loam's scope. On-demand TLS asks plugin-gateway",
+        f"# ({APP_ALIAS_TLS_PATH}) so only enabled app plugins receive certificates.",
+        "https:// {",
+        access_log_line(APP_ALIAS_LOG),
+        "\ttls {",
+        "\t\ton_demand",
+        "\t}",
+        f'\t@not_plugin_app_alias not expression `{{http.request.host}}.matches("{host_re}")`',
+        "\thandle @not_plugin_app_alias {",
+        '\t\trespond "not found" 404',
+        "\t}",
+        *sight_lines(backend),
+        "\thandle {",
+        "\t\timport gate",
+        f"\t\t{backend}",
+        "\t}",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def caddyfile(today: dt.date | None = None) -> str:
     """The whole live Caddyfile. Deterministic for a given day and set of
     inputs, which is what lets check-drift diff it."""
@@ -1917,6 +2080,9 @@ def caddyfile(today: dt.date | None = None) -> str:
     apps = records()
     public = public_names()
     unknown = public - {a.name for a in apps}
+    ready = edge_ready()
+    claim = unclaimed()
+    aliases_shell = primary_app_shell(apps) if (ready and not claim and app_aliases_enabled(apps)) else None
     out = [
         "# GENERATED by agents/bin/gen-deploy from agents/deploy/ and",
         f"# {PUBLIC_FILE}. Do not edit: a hand edit is drift and bin/check-drift",
@@ -1925,16 +2091,25 @@ def caddyfile(today: dt.date | None = None) -> str:
         "# box's only listener on the internet.",
         "",
     ]
+    global_opts: list[str] = []
     if EDGE.get("tls") == "internal":
         out += ["# A rehearsal install: certificates from Caddy's own authority, never",
-                "# Let's Encrypt (edge.tls = \"internal\" in /etc/loam/loam.toml).",
-                "{", "\tlocal_certs", "}", ""]
+                "# Let's Encrypt (edge.tls = \"internal\" in /etc/loam/loam.toml)."]
+        global_opts.append("\tlocal_certs")
+    if aliases_shell is not None:
+        global_opts += [
+            "\ton_demand_tls {",
+            f"\t\task http://127.0.0.1:{PLUGIN_GATEWAY_PORT}{APP_ALIAS_TLS_PATH}",
+            "\t}",
+        ]
+    if global_opts:
+        out += ["{", *global_opts, "}", ""]
     out += [
         GATE_SNIPPET,
         ACCESS_LOG_SNIPPET,
         COMPRESS_SNIPPET,
     ]
-    if not edge_ready():
+    if not ready:
         out += [f"# No host yet: {dom} does not resolve to this box. loam-await-dns",
                 "# renders the hosts once it does; a block for a name that does not",
                 "# resolve here would fail Let's Encrypt on every load.", ""]
@@ -1946,7 +2121,6 @@ def caddyfile(today: dt.date | None = None) -> str:
     for extra in extra_domains(apps):
         out += [f"# The login portal on {extra}, for the hosts below that carry it.",
                 caddy_portal_block(f"{auth}.{extra}")]
-    claim = unclaimed()
     for app in apps:
         for fq in app.hostnames:
             if claim and app.apex and fq == app.fqdn:
@@ -1973,6 +2147,8 @@ def caddyfile(today: dt.date | None = None) -> str:
             out.append(caddy_forward_block(f))
     for e in landings():
         out.append(caddy_landing_block(e))
+    if aliases_shell is not None:
+        out.append(caddy_app_aliases_block(aliases_shell, dom))
     out.append(caddy_preview_block(previewable(apps, agent_sites)))
     if unknown:
         out.append(f"# {PUBLIC_FILE} names {', '.join(sorted(unknown))}, which "
@@ -2012,6 +2188,8 @@ def _live_blocks(text: str) -> list[tuple[str, str]]:
             m = re.match(r"^([a-z0-9.-]+\.[a-z]{2,})\s*\{$", stripped)
             if m:
                 current, depth, body = m.group(1), 1, []
+            elif re.match(r"^https://\s*\{$", stripped):
+                current, depth, body = APP_ALIAS_LOG, 1, []
             continue
         depth += stripped.count("{") - stripped.count("}")
         body.append(stripped)

@@ -14,6 +14,23 @@ export function readConfig(env = process.env) {
   }
   installation.appsDomain = installation.appsDomain.toLowerCase()
   if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(installation.appsDomain)) throw new Error('APPS_DOMAIN must be a domain without a scheme, port or path.')
+  installation.appAliases = /^(?:1|true|yes)$/i.test((env.APP_ALIASES ?? '').trim())
+  const rawAliasPrefix = (env.APP_ALIAS_PREFIX ?? '').trim().toLowerCase()
+  if (rawAliasPrefix) {
+    if (!/^[a-z][a-z0-9-]{0,19}$/.test(rawAliasPrefix)) throw new Error('APP_ALIAS_PREFIX must be a lowercase DNS label prefix.')
+    installation.appAliasPrefix = rawAliasPrefix
+  }
+  const rawMainOrigin = (env.APP_MAIN_ORIGIN ?? '').trim().replace(/\/+$/, '')
+  let mainOrigin = null
+  if (rawMainOrigin) {
+    const u = new URL(rawMainOrigin)
+    if (u.origin !== rawMainOrigin || u.username || u.password || !['https:', 'http:'].includes(u.protocol)) {
+      throw new Error('APP_MAIN_ORIGIN must be an HTTP(S) origin without path, query or credentials.')
+    }
+    mainOrigin = u.origin
+  } else if (installation.appAliases && installation.appsDomain !== 'example.com') {
+    mainOrigin = `https://${installation.appsDomain}`
+  }
   try { new Intl.DateTimeFormat('en', { timeZone: installation.timeZone }) } catch { throw new Error('APP_TIME_ZONE must be an IANA time zone.') }
   for (const key of ['inbox', 'boards', 'attachments']) {
     if (installation[key].split('/').some(part => !part || part === '.' || part === '..') || /[\\\u0000-\u001f\u007f]/.test(installation[key])) throw new Error(`Invalid vault-relative path: ${key}`)
@@ -62,6 +79,7 @@ export function readConfig(env = process.env) {
   }
   return {
     installation,
+    mainOrigin,
     port,
     host,
     avatarColours: readAvatarColours(env.AVATAR_COLOURS ?? {}),

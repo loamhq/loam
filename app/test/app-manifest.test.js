@@ -12,10 +12,11 @@ import {
   resolveThemeGround,
   buildPluginManifest,
   mergePluginManifest,
+  pluginAliasHost,
   safeManifestSubpath,
 } from '../src/app-manifest.js'
 import { renderLoamAppJS } from '../src/app-page.js'
-import { parseLoamLaunchURL } from '../public/app-bridge.js'
+import { parseLoamLaunchURL, consumePendingAppDraft, APP_DRAFT_HASH_PREFIX } from '../public/app-bridge.js'
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public')
 const SAMPLE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#AE4A24"/><circle cx="32" cy="32" r="16" fill="#FFFBF5"/></svg>'
@@ -576,4 +577,195 @@ test('GET /app-manifests/<id>/manifest.webmanifest merges static and gateway-ser
   assert.equal(fallbackRes.status, 200)
   const fallbackDoc = await fallbackRes.json()
   assert.deepEqual(fallbackDoc.share_target, staticManifest.share_target)
+})
+
+test('per-plugin alias origin serves alias-scoped manifest, redirects / and shell routes, blocks Loam PWA assets, and hands off loam.open/draft cross-origin', async (t) => {
+  // 1. pluginAliasHost parsing and boundary validation.
+  assert.deepEqual(pluginAliasHost('app-reading.example.test', { appsDomain: 'example.test' }), {
+    pid: 'reading',
+    label: 'app-reading',
+    hostname: 'app-reading.example.test',
+    origin: 'https://app-reading.example.test',
+  })
+  assert.equal(pluginAliasHost('APP-Reading.Example.Test:443', { appsDomain: 'example.test' })?.origin, 'https://app-reading.example.test')
+  assert.equal(pluginAliasHost('app-reading.example.com', { appsDomain: 'example.com' }), null)
+  assert.equal(pluginAliasHost('reading.example.test', { appsDomain: 'example.test' }), null)
+  assert.equal(pluginAliasHost('x.app-reading.example.test', { appsDomain: 'example.test' }), null)
+  assert.equal(pluginAliasHost('app-reading-.example.test', { appsDomain: 'example.test' }), null)
+  assert.equal(pluginAliasHost(`app-${'a'.repeat(60)}.example.test`, { appsDomain: 'example.test' }), null)
+
+  // 2. mergePluginManifest and buildPluginManifest on an alias origin.
+  const aliasOrigin = 'https://app-book-app.example.test'
+  const mergedAlias = mergePluginManifest(
+    {
+      name: 'Book Shelf',
+      id: '/x/book-app/',
+      start_url: 'https://example.test/x/book-app/',
+      scope: '/x/book-app/',
+      orientation: 'portrait',
+      background_color: '#16140f',
+      theme_color: '#16140f',
+      icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+      share_target: { action: 'share', method: 'POST', enctype: 'multipart/form-data' },
+      shortcuts: [{ name: 'Add', url: 'add' }],
+    },
+    { id: 'book-app', name: 'Book Shelf' },
+    { origin: aliasOrigin, mainOrigin: 'https://example.test' },
+  )
+  assert.equal(mergedAlias.id, `${aliasOrigin}/x/book-app/`)
+  assert.equal(mergedAlias.start_url, `${aliasOrigin}/x/book-app/`)
+  assert.equal(mergedAlias.scope, `${aliasOrigin}/x/book-app/`)
+  assert.equal(mergedAlias.orientation, 'portrait')
+  assert.equal(mergedAlias.background_color, '#16140f')
+  assert.equal(mergedAlias.share_target.action, `${aliasOrigin}/x/book-app/share`)
+  assert.equal(mergedAlias.shortcuts[0].url, `${aliasOrigin}/x/book-app/add`)
+  assert.ok(mergedAlias.icons.every((ic) => ic.src.startsWith(`${aliasOrigin}/app-manifests/book-app/`) && ic.type === 'image/png'))
+
+  // 3. HTTP routing on an alias host via raw http.request (so Host header is controlled).
+  const bookManifest = {
+    name: 'Book Reader',
+    short_name: 'Reader',
+    id: '/x/book-app/',
+    start_url: '/x/book-app/',
+    scope: '/x/book-app/',
+    orientation: 'portrait',
+    background_color: '#16140f',
+    theme_color: '#16140f',
+    icons: [{ src: '/x/book-app/icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+    share_target: { action: '/x/book-app/share', method: 'POST', enctype: 'multipart/form-data' },
+  }
+  const broker = await fakeBroker({
+    'GET /v1/plugins': (_, res) => res.end(JSON.stringify({
+      plugins: [
+        { id: 'book-app', name: 'Book Reader', kind: ['app'], icon: null, effective: true, on: true, broken: null },
+        { id: 'garden-app', name: 'Garden', kind: ['app'], icon: null, effective: true, on: true, broken: null },
+        { id: 'off-app', name: 'Off App', kind: ['app'], icon: null, effective: true, on: false, broken: null },
+      ],
+    })),
+    'GET /v1/plugins/book-app/files/assets/manifest.webmanifest': (_, res) => {
+      res.writeHead(200, { 'content-type': 'application/manifest+json' })
+      res.end(JSON.stringify(bookManifest))
+    },
+    'GET /v1/settings/appearance': (_, res) => res.end(JSON.stringify({
+      desktop: { mode: 'dark', theme: 'latte' },
+      phone: { mode: 'dark', theme: 'latte' },
+    })),
+  })
+  const app = await appAgainst(broker, {
+    APPS_DOMAIN: 'example.test',
+    APP_ALIASES: '1',
+    APP_MAIN_ORIGIN: 'https://example.test',
+  })
+  t.after(closing(app, broker))
+
+  const addr = new URL(app.url)
+  const reqHost = (host, reqPath, headers = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ hostname: addr.hostname, port: addr.port, path: reqPath, method: 'GET', headers: { host, ...headers } }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  // Plain `/` redirects to `/x/<id>/` keeping query; Loam shell routes redirect to mainOrigin.
+  const rootRedir = await reqHost('app-book-app.example.test', '/?book=7')
+  assert.equal(rootRedir.status, 302)
+  assert.equal(rootRedir.headers.location, '/x/book-app/?book=7')
+
+  const settingsRedir = await reqHost('app-book-app.example.test', '/?modal=settings&section=api-keys')
+  assert.equal(settingsRedir.status, 302)
+  assert.equal(settingsRedir.headers.location, 'https://example.test/?modal=settings&section=api-keys')
+
+  const filesRedir = await reqHost('app-book-app.example.test', '/files/vault/Notes/a.md')
+  assert.equal(filesRedir.status, 302)
+  assert.equal(filesRedir.headers.location, 'https://example.test/files/vault/Notes/a.md')
+
+  const threadRedir = await reqHost('app-book-app.example.test', '/threads/t-123')
+  assert.equal(threadRedir.status, 302)
+  assert.equal(threadRedir.headers.location, 'https://example.test/threads/t-123')
+
+  // Manifest on alias host emits alias-origin URLs and Vary: Host, while preserving share_target.
+  const aliasMan = await reqHost('app-book-app.example.test', '/app-manifests/book-app/manifest.webmanifest')
+  assert.equal(aliasMan.status, 200)
+  assert.match(String(aliasMan.headers.vary || ''), /\bHost\b/i)
+  const aliasDoc = JSON.parse(aliasMan.body)
+  assert.equal(aliasDoc.id, 'https://app-book-app.example.test/x/book-app/')
+  assert.equal(aliasDoc.start_url, 'https://app-book-app.example.test/x/book-app/')
+  assert.equal(aliasDoc.scope, 'https://app-book-app.example.test/x/book-app/')
+  assert.equal(aliasDoc.share_target.action, 'https://app-book-app.example.test/x/book-app/share')
+  assert.equal(aliasDoc.orientation, 'portrait')
+  assert.equal(aliasDoc.icons[0].src, 'https://app-book-app.example.test/app-manifests/book-app/icon-192.png')
+
+  // Generated manifest (no plugin manifest) on alias host also uses alias origin.
+  const gardenMan = await reqHost('app-garden-app.example.test', '/app-manifests/garden-app/manifest.webmanifest')
+  assert.equal(gardenMan.status, 200)
+  const gardenDoc = JSON.parse(gardenMan.body)
+  assert.equal(gardenDoc.id, 'https://app-garden-app.example.test/x/garden-app/')
+  assert.equal(gardenDoc.start_url, 'https://app-garden-app.example.test/x/garden-app/')
+  assert.equal(gardenDoc.scope, 'https://app-garden-app.example.test/x/garden-app/')
+
+  // Cross-plugin manifest, Loam's own PWA files, and disabled plugin aliases return 404.
+  assert.equal((await reqHost('app-book-app.example.test', '/app-manifests/garden-app/manifest.webmanifest')).status, 404)
+  for (const blocked of ['/manifest.webmanifest', '/sw.js', '/_share', '/share.html', '/app.js']) {
+    assert.equal((await reqHost('app-book-app.example.test', blocked)).status, 404, `${blocked} must be 404 on alias`)
+  }
+  assert.equal((await reqHost('app-off-app.example.test', '/')).status, 404)
+  assert.equal((await reqHost('app-off-app.example.test', '/api/plugins')).status, 404)
+
+  // API, theme assets, and bridge script all work on alias host.
+  for (const okPath of ['/api/plugins', '/loam-app.css', '/loam-app.js', '/appearance-state.js', '/tokens.css', '/themes.css', '/theme-boot.js', '/fonts/fonts.css']) {
+    const r = await reqHost('app-book-app.example.test', okPath, { 'sec-fetch-site': 'same-origin' })
+    assert.equal(r.status, 200, `${okPath} should answer 200 on alias host`)
+  }
+
+  // 4. loam-app.js cross-origin loam.href, loam.open, and loam.draft reach mainOrigin cleanly.
+  const loamJs = (await reqHost('app-book-app.example.test', '/loam-app.js')).body
+  const openedTabs = []
+  const assigned = []
+  const rootEl = { dataset: {}, attributes: [], style: { setProperty() {}, removeProperty() {} }, setAttribute() {}, removeAttribute() {}, getAttribute: () => null }
+  const doc = {
+    documentElement: rootEl,
+    head: { appendChild() {} },
+    readyState: 'complete',
+    currentScript: null,
+    hidden: false,
+    querySelector: () => null,
+    createElement: (tag) => ({ tag, setAttribute() {}, getAttribute: () => null }),
+    addEventListener() {},
+  }
+  const win = {
+    location: { origin: 'https://app-book-app.example.test', pathname: '/x/book-app/', href: 'https://app-book-app.example.test/x/book-app/', assign: (u) => assigned.push(u) },
+    open: (u, target, features) => { openedTabs.push({ u, target, features }); return {} },
+    frameElement: null,
+    addEventListener() {},
+  }
+  win.parent = win
+  const sandbox = {
+    window: win, document: doc,
+    matchMedia: (q) => ({ matches: q === '(display-mode: standalone)', addEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => '#1A1917' }),
+    fetch: () => Promise.resolve({ ok: false }),
+    URL, Set, Object, Array, JSON, Date, Number, Math, setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent,
+  }
+  new Function('globalThis', 'window', 'document', 'getComputedStyle', 'fetch', loamJs)(sandbox, win, doc, sandbox.getComputedStyle, sandbox.fetch)
+  assert.equal(sandbox.loam.href({ thread: 't-abc' }), 'https://example.test/threads/t-abc')
+  assert.equal(sandbox.loam.open({ file: 'Notes/a.md' }), true)
+  assert.deepEqual(openedTabs, [{ u: 'https://example.test/files/vault/Notes/a.md', target: '_blank', features: 'noopener,noreferrer' }])
+  assert.equal(sandbox.loam.draft({ agent: 'quill', text: 'Check this note' }), true)
+  assert.equal(openedTabs.length, 2)
+  assert.ok(openedTabs[1].u.startsWith(`https://example.test/${APP_DRAFT_HASH_PREFIX}`))
+
+  // Main Loam consumes the #loam-draft hash and strips it via history.replaceState.
+  const draftUrl = new URL(openedTabs[1].u)
+  const replaced = []
+  const consumed = consumePendingAppDraft(
+    { getItem: () => null, removeItem() {} },
+    Date.now(),
+    { pathname: draftUrl.pathname, search: draftUrl.search, hash: draftUrl.hash },
+    { replaceState: (_s, _t, u) => replaced.push(u) },
+  )
+  assert.deepEqual(consumed, { agent: 'quill', text: 'Check this note' })
+  assert.deepEqual(replaced, ['/'])
 })

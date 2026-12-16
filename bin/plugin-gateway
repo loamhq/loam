@@ -110,6 +110,58 @@ def _services_from_state(interface: str | None = None) -> list[dict]:
         return [dict(s) for s in svcs if isinstance(s, dict)]
     return [dict(s) for s in svcs if isinstance(s, dict) and s.get("interface") == interface]
 
+
+APP_ALIAS_ID_RE = re.compile(r"^[a-z](?:[a-z0-9-]{0,57}[a-z0-9])?$")
+
+
+def _app_aliases_from_state(*, force_refresh: bool = False) -> dict:
+    doc = _load_gateway_state(force_refresh=force_refresh)
+    aliases = doc.get("app_aliases")
+    if not isinstance(aliases, dict) and not force_refresh:
+        doc = _load_gateway_state(force_refresh=True)
+        aliases = doc.get("app_aliases")
+    return dict(aliases) if isinstance(aliases, dict) else {}
+
+
+def _parse_app_alias_host(host: str, cfg: dict, *, allow_port: bool = True) -> str | None:
+    """If `host` is a valid plugin app alias (`app-<pid>.<domain>`) under `cfg`
+    and not a taken host label, return `<pid>`; otherwise return None."""
+    raw = (host or "").strip().lower()
+    if not raw or any(c.isspace() for c in raw):
+        return None
+    if ":" in raw:
+        if not allow_port:
+            return None
+        hostname, _, port = raw.partition(":")
+        if not port.isdigit():
+            return None
+    else:
+        hostname = raw
+    dom = (cfg.get("domain") or "").strip().lower()
+    prefix = (cfg.get("prefix") or servers.APP_ALIAS_PREFIX).strip().lower()
+    if not dom or not prefix or not hostname.endswith("." + dom):
+        return None
+    label = hostname[: -(len(dom) + 1)]
+    if "." in label or not label.startswith(prefix) or len(label) > 63:
+        return None
+    taken = {str(h).lower() for h in (cfg.get("taken_hosts") or ()) if isinstance(h, str)}
+    if label in taken:
+        return None
+    pid = label[len(prefix):]
+    if not APP_ALIAS_ID_RE.match(pid):
+        return None
+    return pid
+
+
+def _header_value(lines: list[str], name: str) -> str:
+    want = name.lower()
+    for line in lines:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            if k.strip().lower() == want:
+                return v.strip()
+    return ""
+
 DOOR_PATH = re.compile(r"^/s/([A-Za-z0-9_-]{32,64})(/[^?#]*)?(\?[^#]*)?$")
 DOOR_METHODS = {"GET", "HEAD", "POST", "PATCH", "DELETE"}
 DOOR_HEADERS = {"host", "content-type", "content-length", "accept", "accept-language",
@@ -583,6 +635,7 @@ class GatewaySupervisor:
         self.slots: dict[str, _Slot] = {}
         self._sync_lock = asyncio.Lock()
         self._last_sync = 0.0
+        self._last_alias_refresh = 0.0
 
     def _is_managed(self) -> bool:
         try:
@@ -739,6 +792,18 @@ class GatewaySupervisor:
         if slot is not None and isinstance(slot.spec, dict):
             return bool(slot.spec.get("is_app"))
         return False
+
+    async def is_installable_app(self, pid: str, *, allow_refresh: bool = False) -> bool:
+        if await self.is_app(pid):
+            return True
+        if not allow_refresh or not self._is_managed():
+            return False
+        now = time.monotonic()
+        if now - self._last_alias_refresh < 5.0:
+            return False
+        self._last_alias_refresh = now
+        await self.sync(bind_direct=True, force_refresh=True)
+        return await self.is_app(pid)
 
     async def connect(
         self,
@@ -948,6 +1013,26 @@ async def handle(
             svcs = await asyncio.to_thread(_services_from_state, iface)
             writer.write(json_answer(200, "OK", {"services": svcs}))
             return
+        if path_only == servers.APP_ALIAS_TLS_PATH:
+            if not _service_request_allowed(lines[1:]):
+                writer.write(answer(403, "Forbidden", "loopback client request required"))
+                return
+            if method not in ("GET", "HEAD"):
+                writer.write(answer(405, "Method Not Allowed", "use GET or HEAD",
+                                    "Allow: GET, HEAD\r\n"))
+                return
+            qs = parse_qs(query_str, keep_blank_values=True)
+            asked = (qs.get("domain") or [""])[0].strip()
+            alias_cfg = await asyncio.to_thread(_app_aliases_from_state)
+            alias_pid = _parse_app_alias_host(asked, alias_cfg, allow_port=False)
+            if alias_pid is None and not alias_cfg.get("domain"):
+                alias_cfg = await asyncio.to_thread(_app_aliases_from_state, force_refresh=True)
+                alias_pid = _parse_app_alias_host(asked, alias_cfg, allow_port=False)
+            if alias_pid and await sup.is_installable_app(alias_pid, allow_refresh=True):
+                writer.write(answer(200, "OK", "ok"))
+            else:
+                writer.write(answer(403, "Forbidden", "not an installable app alias"))
+            return
         cm = CARDS_PATH_RE.match(path_only)
         if cm:
             if not _service_request_allowed(lines[1:]):
@@ -992,6 +1077,27 @@ async def handle(
                                 "a plugin's server takes changes from its own origin's pages only",
                                 "Vary: Sec-Fetch-Site, Origin\r\n"))
             return
+        req_host = _header_value(lines[1:], "host")
+        alias_cfg = (
+            await asyncio.to_thread(_app_aliases_from_state)
+            if req_host and not _LOOPBACK_HOST.match(req_host)
+            else {}
+        )
+        alias_pid = _parse_app_alias_host(req_host, alias_cfg, allow_port=True) if alias_cfg else None
+        if alias_pid is not None:
+            if not await sup.is_installable_app(alias_pid, allow_refresh=False):
+                if not await sup.is_installable_app(alias_pid, allow_refresh=True):
+                    writer.write(answer(404, "Not Found", "no installable app plugin for this host"))
+                    return
+            if (alias_pid != pid and method.upper() in ("GET", "HEAD")
+                    and _header_value(lines[1:], "sec-fetch-dest").lower() == "document"
+                    and await sup.is_app(pid)):
+                dom = (alias_cfg.get("domain") or "").strip().lower()
+                prefix = (alias_cfg.get("prefix") or servers.APP_ALIAS_PREFIX).strip().lower()
+                if dom and APP_ALIAS_ID_RE.match(pid):
+                    loc = f"https://{prefix}{pid}.{dom}/x/{pid}{rest}{query}"
+                    writer.write(answer(302, "Found", loc, f"Location: {loc}\r\n"))
+                    return
         headers = []
         upgrade = False
         for line in lines[1:]:
@@ -1003,7 +1109,10 @@ async def handle(
             if name in HOP:
                 continue
             headers.append(line)
-        inject_manifest = should_inject_manifest(method, lines[1:], await sup.is_app(pid), upgrade)
+        inject_manifest = (
+            should_inject_manifest(method, lines[1:], await sup.is_app(pid), upgrade)
+            and (alias_pid is None or alias_pid == pid)
+        )
         if inject_manifest:
             # Ask the loopback plugin server for a fresh, uncompressed HTML body so a
             # cached iframe response never skips top-level manifest injection.

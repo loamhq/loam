@@ -31,6 +31,8 @@ GATEWAY_PORT = 8933                 # bin/plugin-gateway, on 127.0.0.1
 DOOR_PORT = 8936                    # its share door, /s/*, without the login (2026-11-16)
 SERVICES_PATH = "/v1/plugin-services"  # token-free loopback plugin.service discovery (2026-12-04)
 CARDS_PATH = "/v1/plugin-cards"        # token-free plugin-scoped cards proxy (2026-12-04)
+APP_ALIAS_TLS_PATH = "/internal/app-alias-tls"  # Caddy on_demand_tls ask endpoint for app-<id>.<domain>
+APP_ALIAS_PREFIX = "app-"
 
 
 def services_url(port: int = GATEWAY_PORT) -> str:
@@ -158,10 +160,26 @@ def read_gateway_running() -> dict | None:
         return None
 
 
+def _app_aliases_meta() -> dict | None:
+    """Resolve the install's domain, alias prefix, and taken host labels for
+    plugin-gateway's on-demand TLS ask endpoint without importing loam_deploy
+    into the resident gateway daemon."""
+    try:
+        import loam_deploy as dep  # noqa: PLC0415
+        return {
+            "domain": dep.domain(),
+            "prefix": dep.APP_ALIAS_PREFIX,
+            "taken_hosts": sorted(dep.taken_host_labels()),
+        }
+    except Exception:  # noqa: BLE001 -- never break gateway state in minimal test harnesses
+        return None
+
+
 def write_gateway_state(
     want: dict[str, dict],
     door_owner: str | None,
     services: list[dict] | None = None,
+    app_aliases: dict | None = None,
 ) -> dict:
     """Persist lightweight gateway routing/wake/discovery state so bin/plugin-gateway
     never needs to import PyYAML or loam_plugins into its resident heap."""
@@ -170,6 +188,9 @@ def write_gateway_state(
     doc: dict = {"wanted": want, "door_owner": door_owner}
     if services is not None:
         doc["services"] = list(services)
+    aliases = app_aliases if app_aliases is not None else _app_aliases_meta()
+    if isinstance(aliases, dict) and aliases.get("domain"):
+        doc["app_aliases"] = aliases
     tmp = gateway_state_path().with_suffix(".tmp")
     tmp.write_text(json.dumps(doc, indent=2, sort_keys=True, default=str) + "\n",
                    encoding="utf-8")

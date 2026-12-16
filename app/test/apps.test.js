@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
 import { h, morph } from '../public/ui.js'
-import { createApps, appURL, pluginAppRoot, findAppByURL, sameAppURL, missingAppMessage, canFrame, readApps, appLetter } from '../public/apps.js'
+import { createApps, appURL, pluginAppRoot, findAppByURL, sameAppURL, missingAppMessage, canFrame, readApps, appLetter, appInstallURL, pluginAliasURL } from '../public/apps.js'
 import { fakeBroker, appAgainst, closing, TOKEN } from './harness.js'
 
 export const catalog = { sources: ['yours'], apps: [
@@ -400,6 +400,50 @@ test('Install as app appears in menus for plugins and subdomain apps with manife
   assert.ok(frameInstall)
   assert.equal(frameInstall.getAttribute('href'), '/x/notes/')
   assert.equal(frameInstall.getAttribute('target'), '_blank')
+})
+
+test('Install as app uses per-plugin alias origin when wildcard aliases are enabled and hides on Android without aliases', async t => {
+  installDom()
+  const plugin = { name: 'Notes', kind: 'plugin', source: 'installed', plugin: 'notes', on: true, state: 'running', url: '/x/notes/', access: 'private' }
+  const longIdPlugin = { name: 'Long', kind: 'plugin', source: 'installed', plugin: 'a'.repeat(60), on: true, state: 'running', url: `/x/${'a'.repeat(60)}/`, access: 'private' }
+  const subApp = { name: 'Board', kind: 'project', source: 'yours', owner: 'owner', url: 'https://board.example.test/', access: 'private', frame: false, serves: 'container' }
+
+  const withAliases = { appsDomain: 'example.test', appAliases: true, appAliasPrefix: 'app-' }
+  const withoutAliases = { appsDomain: 'example.test', appAliases: false, appAliasPrefix: 'app-' }
+
+  // Wildcard aliases ON: desktop, plain Android Chrome, and installed Loam on Android all get the cross-origin alias URL.
+  assert.equal(pluginAliasURL('notes', withAliases), 'https://app-notes.example.test/x/notes/')
+  assert.equal(appInstallURL(plugin, withAliases, { android: false }), 'https://app-notes.example.test/x/notes/')
+  assert.equal(appInstallURL(plugin, withAliases, { android: true }), 'https://app-notes.example.test/x/notes/')
+
+  // Wildcard aliases OFF: desktop still installs at /x/<id>/; Android hides the button for plugins while keeping subdomain apps.
+  assert.equal(appInstallURL(plugin, withoutAliases, { android: false }), '/x/notes/')
+  assert.equal(appInstallURL(plugin, withoutAliases, { android: true }), null)
+  assert.equal(appInstallURL(subApp, withoutAliases, { android: true, media: { manifest: true } }), 'https://board.example.test/')
+
+  // Plugin id >59 chars cannot form an RFC 1035 alias label under app-: desktop falls back to /x/<id>/, Android hides.
+  assert.equal(pluginAliasURL(longIdPlugin.plugin, withAliases), null)
+  assert.equal(appInstallURL(longIdPlugin, withAliases, { android: false }), longIdPlugin.url)
+  assert.equal(appInstallURL(longIdPlugin, withAliases, { android: true }), null)
+
+  // Live Apps UI with aliases enabled points Install as app to https://app-notes.example.test/x/notes/ while Open in browser keeps /x/notes/book/42.
+  globalThis.LOAM_INSTALLATION = withAliases
+  t.after(() => { delete globalThis.LOAM_INSTALLATION })
+  const apps = createApps({
+    api: async (_, p) => (p === '/apps/media' ? { apps: [] } : { sources: ['installed'], apps: [plugin] }),
+    redraw() {}, wide: () => true, avatar: () => h('span'), agentName: id => id, newThread() {}, copy: async () => true,
+  })
+  await apps.load()
+  apps.open(plugin, null, { routed: true })
+  const frame = apps.view({ embedded: true, url: '/x/notes/book/42' })
+  all(find(frame, 'apps-toolbar'), 'iconbtn')[1].fire('click')
+  const actions = find(apps.view({ embedded: true, url: '/x/notes/book/42' }), 'apps-actions-menu')
+  const openInBrowser = all(actions, 'setrow').find(node => text(node) === 'Open in browser')
+  const installAsApp = all(actions, 'setrow').find(node => text(node) === 'Install as app')
+  assert.equal(openInBrowser.getAttribute('href'), '/x/notes/book/42')
+  assert.equal(installAsApp.getAttribute('href'), 'https://app-notes.example.test/x/notes/')
+  assert.equal(installAsApp.getAttribute('target'), '_blank')
+  assert.equal(installAsApp.getAttribute('rel'), 'noopener noreferrer')
 })
 
 test('App actions Refresh reloads same-origin, cross-origin, waking, and side-panel apps cleanly in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {

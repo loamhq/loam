@@ -799,6 +799,9 @@ def service_env(app: dep.App) -> dict:
         # their previews are taken through, and the browser that takes them,
         # at the agents' OOM score so a capture is what goes first.
         "APPS_DOMAIN": origins["LOAM_DOMAIN"],
+        "APP_MAIN_ORIGIN": f"https://{app.fqdn}",
+        "APP_ALIAS_PREFIX": dep.APP_ALIAS_PREFIX,
+        "APP_ALIASES": "1" if (app.app_shell and dep.app_aliases_enabled() and dep.wildcard_dns_ready()) else "0",
         "APPS_PREVIEW_BASE": origins["LOAM_PREVIEW_BASE"],
         # On the host, the route's loopback address: one on the bridge's
         # would arrive from the box's public address and be refused.
