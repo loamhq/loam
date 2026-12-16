@@ -75,6 +75,31 @@ export function isAndroidBrowser(ua = globalThis.navigator?.userAgent ?? '') {
   return /\bAndroid\b/i.test(String(ua))
 }
 
+export function isStandaloneDisplay(win = globalThis.window, nav = globalThis.navigator) {
+  try {
+    if (nav?.standalone === true) return true
+    if (typeof win?.matchMedia === 'function') {
+      for (const mode of ['standalone', 'minimal-ui', 'fullscreen', 'window-controls-overlay']) {
+        if (win.matchMedia(`(display-mode: ${mode})`).matches) return true
+      }
+    }
+  } catch {}
+  return false
+}
+
+export function withInstallFlag(href, { overlay = false } = {}) {
+  if (typeof href !== 'string' || !href) return href
+  const value = overlay ? 'overlay' : '1'
+  const relative = href.startsWith('/')
+  try {
+    const u = new URL(href, 'https://loam.invalid')
+    u.searchParams.set('loam-install', value)
+    return relative ? `${u.pathname}${u.search}${u.hash}` : u.href
+  } catch {
+    return href
+  }
+}
+
 export function pluginAliasURL(pluginId, install = installation()) {
   const pid = typeof pluginId === 'string' ? pluginId.trim().toLowerCase() : ''
   const domain = typeof install?.appsDomain === 'string' ? install.appsDomain.trim().toLowerCase() : ''
@@ -82,6 +107,35 @@ export function pluginAliasURL(pluginId, install = installation()) {
   if (!install?.appAliases || !domain || domain === 'example.com' || !prefix) return null
   if (!ALIAS_PLUGIN_ID_RE.test(pid) || (prefix.length + pid.length) > 63) return null
   return `https://${prefix}${pid}.${domain}/x/${pid}/`
+}
+
+export function appWebInstallParams(app, install = installation(), { origin = globalThis.location?.origin ?? null } = {}) {
+  if (!app || app.kind !== 'plugin' || appUnavailable(app)) return null
+  const root = pluginAppRoot(app.url)
+  const pid = app.plugin || (root ? root.slice(3, -1) : null)
+  if (!pid) return null
+  const alias = pluginAliasURL(pid, install)
+  if (alias) {
+    const u = new URL(alias)
+    return {
+      manifest: `${u.origin}/app-manifests/${encodeURIComponent(pid)}/manifest.webmanifest`,
+      manifestId: alias,
+    }
+  }
+  if (typeof origin === 'string' && /^https?:\/\//i.test(origin)) {
+    try {
+      const base = new URL(origin)
+      return {
+        manifest: `${base.origin}/app-manifests/${encodeURIComponent(pid)}/manifest.webmanifest`,
+        manifestId: `${base.origin}/x/${encodeURIComponent(pid)}/`,
+      }
+    } catch { return null }
+  }
+  return null
+}
+
+export function canUseWebInstall({ android = isAndroidBrowser(), nav = globalThis.navigator } = {}) {
+  return !android && typeof nav?.install === 'function'
 }
 
 export function appInstallURL(app, install = installation(), { android = isAndroidBrowser(), media = null } = {}) {
@@ -143,7 +197,7 @@ export function buildAppThread(threads, agents = []) {
 export function createApps({ registry = createCoreRegistry(), api, redraw, wide, avatar, agentName, newThread,
   openBrowser = url => globalThis.open(url, '_blank', 'noopener,noreferrer'), copy, side = () => null, navigate = null, isCurrent = () => true, leave = null,
   historyButton = () => null, panel = 'main', panelControls = null }) {
-  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', frameError: '', gatewayError: null, selected: null, copied: false, copyError: '', installHint: false, reload: 0 }
+  const st = { details: null, actionsFor: null, media: new Map(), readyImages: new Set(), failedImages: new Set(), apps: [], loaded: false, loading: false, error: '', frameError: '', gatewayError: null, selected: null, copied: false, copyError: '', installStatus: '', directInstallFailed: new Set(), reload: 0 }
   let request = 0, copyRequest = 0, refreshRequest = 0, returnTo = null, mediaRequest = 0, mediaTimer, pressTimer, press, suppressedURL, suppressedUntil = 0
   async function load({ list = false } = {}) {
     const ticket = ++request
@@ -231,7 +285,7 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
     }
   }
   function resetCopy() {
-    st.copyError = ''; st.copied = false; st.installHint = false
+    st.copyError = ''; st.copied = false; st.installStatus = ''
     return ++copyRequest
   }
   async function copyLink(app = st.details ?? st.selected, address = app?.url) {
@@ -313,18 +367,65 @@ export function createApps({ registry = createCoreRegistry(), api, redraw, wide,
   }
   const accessLabel = app => ({ private: 'Private', public: 'Public', shared: 'Shared' }[app.access] || app.access)
   const installURLFor = app => appInstallURL(app, installation(), { media: st.media.get(app.url) })
+  function installTargetFor(app) {
+    const base = installURLFor(app)
+    if (!base) return null
+    if (app.kind !== 'plugin') return { href: base, webInstall: null }
+    const overlay = isAndroidBrowser() && isStandaloneDisplay()
+    return {
+      href: withInstallFlag(base, { overlay }),
+      webInstall: appWebInstallParams(app, installation()),
+    }
+  }
+  async function triggerWebInstall(app, target, onBrowse) {
+    const ticket = resetCopy()
+    redraw()
+    try {
+      await globalThis.navigator.install(target.webInstall)
+      if (ticket !== copyRequest) return
+      st.installStatus = 'Installed'
+      redraw()
+    } catch (err) {
+      if (ticket !== copyRequest) return
+      if (err?.name === 'AbortError') return
+      st.directInstallFailed.add(app.url)
+      const opened = openBrowser(target.href)
+      if (!opened) {
+        st.installStatus = 'Click Install as app again to open'
+        redraw()
+      } else {
+        onBrowse?.()
+      }
+    }
+  }
   function showDetails(app) { st.details = app; resetCopy(); redraw() }
   function actionItems(app, className, onBrowse = null, address = app.url) {
     const href = appURL(address) ?? appURL(app.url)
-    const installHref = installURLFor(app)
+    const installTarget = installTargetFor(app)
     return [
       !appUnavailable(app) ? h('a', { class: className, href, target: '_blank', rel: 'noopener noreferrer', onclick: onBrowse }, icon.external(16), 'Open in browser') : null,
-      installHref ? h('a', { class: className, href: installHref, target: '_blank', rel: 'noopener noreferrer', onclick: () => { resetCopy(); st.installHint = true; redraw() } }, icon.download(16), 'Install as app') : null,
+      installTarget ? h('a', {
+        class: className,
+        href: installTarget.href,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        onclick: event => {
+          const modified = Boolean(event && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || (typeof event.button === 'number' && event.button !== 0)))
+          if (!modified && installTarget.webInstall && canUseWebInstall() && !st.directInstallFailed.has(app.url)) {
+            event?.preventDefault?.()
+            triggerWebInstall(app, installTarget, onBrowse)
+            return
+          }
+          resetCopy()
+          onBrowse?.()
+          redraw()
+        },
+      }, icon.download(16), 'Install as app') : null,
       h('button', { class: className, type: 'button', onclick: () => copyLink(app, href) }, icon.copy(16), 'Copy link'),
     ]
   }
   function copyStatus() {
-    if (!st.copyError) return h('p', { class: 'apps-copy-status', role: 'status', text: st.copied ? 'Copied' : st.installHint ? 'Use Chrome’s menu › Install app' : '' })
+    if (!st.copyError) return h('p', { class: 'apps-copy-status', role: 'status', text: st.copied ? 'Copied' : st.installStatus })
     return h('p', { class: 'apps-copy-status', role: 'status' }, st.copyError, ' ', askAgentButton({ message: st.copyError, surface: 'apps-copy', page: 'Apps', inThread: false, variant: 'inline', compact: true }))
   }
   function row(app) {

@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { installDom } from './fakedom.js'
 import { all, find, text } from './browser.js'
 import { h, morph } from '../public/ui.js'
-import { createApps, appURL, pluginAppRoot, findAppByURL, sameAppURL, missingAppMessage, canFrame, readApps, appLetter, appInstallURL, pluginAliasURL } from '../public/apps.js'
+import { createApps, appURL, pluginAppRoot, findAppByURL, sameAppURL, missingAppMessage, canFrame, readApps, appLetter, appInstallURL, pluginAliasURL, withInstallFlag, appWebInstallParams, canUseWebInstall } from '../public/apps.js'
 import { fakeBroker, appAgainst, closing, TOKEN } from './harness.js'
 
 export const catalog = { sources: ['yours'], apps: [
@@ -348,7 +348,7 @@ test('plugin app URLs preserve sub-paths, queries and hashes, normalize bare ids
   assert.match(text(listView), /Property Search/)
 })
 
-test('Install as app appears in menus for plugins and subdomain apps with manifests, links to root top-level, and shows a short hint', async () => {
+test('Install as app appears in menus for plugins and subdomain apps with manifests, marks plugin links with loam-install=1, and drops the old Chrome hint', async () => {
   installDom()
   const plugin = { name: 'Notes', kind: 'plugin', source: 'installed', plugin: 'notes', on: true, state: 'running', url: '/x/notes/', access: 'private' }
   const withManifest = { name: 'Board', kind: 'project', source: 'yours', owner: 'owner', url: 'https://board.example.com/', access: 'private', frame: false, serves: 'container' }
@@ -369,17 +369,17 @@ test('Install as app appears in menus for plugins and subdomain apps with manife
   })
   await apps.load()
 
-  // Plugin details popover shows Install as app linking to /x/notes/ top-level in a new tab.
+  // Plugin details popover shows Install as app linking to /x/notes/?loam-install=1 top-level in a new tab.
   let view = apps.view({ list: true })
   all(view, 'apps-details-button').find(btn => btn.getAttribute('data-app-details') === plugin.url).fire('click')
   view = apps.view({ list: true })
   const pluginInstall = all(find(view, 'apps-details'), 'pillbtn').find(node => text(node) === 'Install as app')
   assert.ok(pluginInstall, 'plugin details should offer Install as app')
-  assert.equal(pluginInstall.getAttribute('href'), '/x/notes/')
+  assert.equal(pluginInstall.getAttribute('href'), '/x/notes/?loam-install=1')
   assert.equal(pluginInstall.getAttribute('target'), '_blank')
   assert.equal(pluginInstall.getAttribute('rel'), 'noopener noreferrer')
   pluginInstall.fire('click')
-  assert.match(text(apps.view({ list: true })), /Use Chrome’s menu › Install app/)
+  assert.doesNotMatch(text(apps.view({ list: true })), /Use Chrome’s menu › Install app/)
 
   // Subdomain app WITH manifest shows Install as app; subdomain app WITHOUT manifest omits it.
   all(apps.view({ list: true }), 'apps-details-button').find(btn => btn.getAttribute('data-app-details') === withManifest.url).fire('click')
@@ -391,14 +391,14 @@ test('Install as app appears in menus for plugins and subdomain apps with manife
   const noSubInstall = all(find(apps.view({ list: true }), 'apps-details'), 'pillbtn').find(node => text(node) === 'Install as app')
   assert.equal(noSubInstall, undefined, 'subdomain app without manifest should omit Install as app')
 
-  // Viewer App actions on a deep plugin sub-route still points Install as app to the root /x/notes/.
+  // Viewer App actions on a deep plugin sub-route still points Install as app to the root /x/notes/?loam-install=1.
   apps.open(plugin, null, { routed: true })
   const frame = apps.view({ embedded: true, url: '/x/notes/book/42' })
   all(find(frame, 'apps-toolbar'), 'iconbtn')[1].fire('click')
   const actions = find(apps.view({ embedded: true, url: '/x/notes/book/42' }), 'apps-actions-menu')
   const frameInstall = all(actions, 'setrow').find(node => text(node) === 'Install as app')
   assert.ok(frameInstall)
-  assert.equal(frameInstall.getAttribute('href'), '/x/notes/')
+  assert.equal(frameInstall.getAttribute('href'), '/x/notes/?loam-install=1')
   assert.equal(frameInstall.getAttribute('target'), '_blank')
 })
 
@@ -415,6 +415,8 @@ test('Install as app uses per-plugin alias origin when wildcard aliases are enab
   assert.equal(pluginAliasURL('notes', withAliases), 'https://app-notes.example.test/x/notes/')
   assert.equal(appInstallURL(plugin, withAliases, { android: false }), 'https://app-notes.example.test/x/notes/')
   assert.equal(appInstallURL(plugin, withAliases, { android: true }), 'https://app-notes.example.test/x/notes/')
+  assert.equal(withInstallFlag('https://app-notes.example.test/x/notes/'), 'https://app-notes.example.test/x/notes/?loam-install=1')
+  assert.equal(withInstallFlag('https://app-notes.example.test/x/notes/', { overlay: true }), 'https://app-notes.example.test/x/notes/?loam-install=overlay')
 
   // Wildcard aliases OFF: desktop still installs at /x/<id>/; Android hides the button for plugins while keeping subdomain apps.
   assert.equal(appInstallURL(plugin, withoutAliases, { android: false }), '/x/notes/')
@@ -426,7 +428,17 @@ test('Install as app uses per-plugin alias origin when wildcard aliases are enab
   assert.equal(appInstallURL(longIdPlugin, withAliases, { android: false }), longIdPlugin.url)
   assert.equal(appInstallURL(longIdPlugin, withAliases, { android: true }), null)
 
-  // Live Apps UI with aliases enabled points Install as app to https://app-notes.example.test/x/notes/ while Open in browser keeps /x/notes/book/42.
+  // Web Install params resolve manifest URL and manifestId on the alias origin.
+  assert.deepEqual(appWebInstallParams(plugin, withAliases), {
+    manifest: 'https://app-notes.example.test/app-manifests/notes/manifest.webmanifest',
+    manifestId: 'https://app-notes.example.test/x/notes/',
+  })
+  assert.deepEqual(appWebInstallParams(plugin, withoutAliases, { origin: 'https://loam.example.test' }), {
+    manifest: 'https://loam.example.test/app-manifests/notes/manifest.webmanifest',
+    manifestId: 'https://loam.example.test/x/notes/',
+  })
+
+  // Live Apps UI with aliases enabled points Install as app to https://app-notes.example.test/x/notes/?loam-install=1 while Open in browser keeps /x/notes/book/42.
   globalThis.LOAM_INSTALLATION = withAliases
   t.after(() => { delete globalThis.LOAM_INSTALLATION })
   const apps = createApps({
@@ -441,9 +453,85 @@ test('Install as app uses per-plugin alias origin when wildcard aliases are enab
   const openInBrowser = all(actions, 'setrow').find(node => text(node) === 'Open in browser')
   const installAsApp = all(actions, 'setrow').find(node => text(node) === 'Install as app')
   assert.equal(openInBrowser.getAttribute('href'), '/x/notes/book/42')
-  assert.equal(installAsApp.getAttribute('href'), 'https://app-notes.example.test/x/notes/')
+  assert.equal(installAsApp.getAttribute('href'), 'https://app-notes.example.test/x/notes/?loam-install=1')
   assert.equal(installAsApp.getAttribute('target'), '_blank')
   assert.equal(installAsApp.getAttribute('rel'), 'noopener noreferrer')
+})
+
+test('Desktop navigator.install installs the alias app in one click and falls back cleanly on rejection; Android standalone marks overlay', async t => {
+  installDom()
+  const plugin = { name: 'Garden', kind: 'plugin', source: 'installed', plugin: 'garden', on: true, state: 'running', url: '/x/garden/', access: 'private' }
+  const withAliases = { appsDomain: 'example.test', appAliases: true, appAliasPrefix: 'app-' }
+  globalThis.LOAM_INSTALLATION = withAliases
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevWinDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const setNavigator = value => Object.defineProperty(globalThis, 'navigator', { value, configurable: true, writable: true })
+  t.after(() => {
+    delete globalThis.LOAM_INSTALLATION
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    else delete globalThis.navigator
+    if (prevWinDesc) Object.defineProperty(globalThis, 'window', prevWinDesc)
+    else delete globalThis.window
+  })
+
+  // 1. Desktop navigator.install succeeds directly in one click with alias manifest & manifestId.
+  const installCalls = []
+  const opened = []
+  setNavigator({
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0 Safari/537.36',
+    install: async params => { installCalls.push(params); return {} },
+  })
+  assert.equal(canUseWebInstall(), true)
+  const apps = createApps({
+    api: async (_, p) => (p === '/apps/media' ? { apps: [] } : { sources: ['installed'], apps: [plugin] }),
+    redraw() {}, wide: () => true, avatar: () => h('span'), agentName: id => id, newThread() {},
+    openBrowser: url => { opened.push(url); return {} }, copy: async () => true,
+  })
+  await apps.load()
+  all(apps.view({ list: true }), 'apps-details-button')[0].fire('click')
+  const btn = all(find(apps.view({ list: true }), 'apps-details'), 'pillbtn').find(node => text(node) === 'Install as app')
+  let prevented = false
+  btn.fire('click', { button: 0, preventDefault() { prevented = true } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(prevented, true)
+  assert.deepEqual(installCalls, [{
+    manifest: 'https://app-garden.example.test/app-manifests/garden/manifest.webmanifest',
+    manifestId: 'https://app-garden.example.test/x/garden/',
+  }])
+  assert.deepEqual(opened, [])
+  assert.match(text(apps.view({ list: true })), /Installed/)
+
+  // 2. AbortError (user cancelled dialog) does NOT open the fallback link.
+  setNavigator({
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0 Safari/537.36',
+    install: async () => { throw new DOMException('Cancelled', 'AbortError') },
+  })
+  btn.fire('click', { button: 0, preventDefault() {} })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(opened, [])
+
+  // 3. DataError (e.g. cookieless manifest fetch redirected by login) falls back to opening the alias install URL.
+  setNavigator({
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0 Safari/537.36',
+    install: async () => { throw new DOMException('Redirected', 'DataError') },
+  })
+  btn.fire('click', { button: 0, preventDefault() {} })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(opened, ['https://app-garden.example.test/x/garden/?loam-install=1'])
+
+  // 4. Installed Loam on Android marks the link with ?loam-install=overlay and never calls navigator.install.
+  setNavigator({
+    userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/158.0.0.0 Mobile Safari/537.36',
+    install: async () => { throw new Error('must not call on Android') },
+  })
+  Object.defineProperty(globalThis, 'window', {
+    value: { matchMedia: q => ({ matches: q === '(display-mode: standalone)' }) },
+    configurable: true,
+    writable: true,
+  })
+  assert.equal(canUseWebInstall(), false)
+  const androidBtn = all(find(apps.view({ list: true }), 'apps-details'), 'pillbtn').find(node => text(node) === 'Install as app')
+  assert.equal(androidBtn.getAttribute('href'), 'https://app-garden.example.test/x/garden/?loam-install=overlay')
 })
 
 test('App actions Refresh reloads same-origin, cross-origin, waking, and side-panel apps cleanly in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
