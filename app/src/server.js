@@ -20,6 +20,7 @@ import { renderCardHost, cardHostHeaders, renderCardFrame, cardFrameHeaders, car
 import { classifyCardUrl } from '../public/card-doc.js'
 import { createContent } from './content.js'
 import { fileLink } from './file-links.js'
+import { withFingerprintedStyles } from './style-release.js'
 import { createBroker, BrokerNotConfigured } from './broker.js'
 import { createStatic, matchesIfNoneMatch, strongEtag } from './static.js'
 import { createLog, requestId, loggedQuery } from './log.js'
@@ -71,7 +72,7 @@ export function createApp({
   publicDir = path.join(ROOT, 'public'),
   log = createLog({ level: config.logLevel }),
 } = {}) {
-  const serveStatic = createStatic(publicDir)
+  const serveStatic = withFingerprintedStyles(publicDir, createStatic(publicDir))
   appMedia ??= createAppMedia(config.appMedia, { log })
   const renderManifestIcon = createAppManifestIcons({
     publicDir,

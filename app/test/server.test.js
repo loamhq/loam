@@ -302,6 +302,33 @@ test('the manifest meets Chrome’s install criteria, and every icon in it is wh
   }
 })
 
+test('the app pins bundled styles and their font URLs, while dynamic assets stay stable', async t => {
+  const broker = await fakeBroker()
+  const app = await appAgainst(broker); t.after(closing(app, broker))
+  const shell = await fetch(app.url + '/threads/example')
+  const html = await shell.text()
+  const style = html.match(/href="(\/static\/styles\/[a-f0-9]{64}\/fonts\/fonts\.css)"/)?.[1]
+  assert.ok(style)
+  assert.equal(shell.headers.get('cache-control'), 'no-cache')
+  const refreshed = await fetch(app.url + '/', { headers: { 'if-none-match': `W/${shell.headers.get('etag')}` } })
+  assert.equal(refreshed.status, 304)
+  const prefix = style.slice(0, -'fonts/fonts.css'.length)
+  assert.match(html, /href="\/themes\.css"/)
+  assert.match(html, /src="\/app\.js"/)
+  const sheet = await fetch(app.url + style)
+  assert.equal(sheet.status, 200)
+  assert.equal(sheet.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+  const css = await sheet.text()
+  const font = css.match(/url\(([^)]+\.woff2)\)/)?.[1]
+  assert.ok(font?.startsWith(prefix))
+  const typeface = await fetch(app.url + font, { method: 'HEAD' })
+  assert.equal(typeface.headers.get('content-type'), 'font/woff2')
+  assert.equal(typeface.headers.get('cache-control'), 'private, max-age=31536000, immutable')
+  assert.ok(Number(typeface.headers.get('content-length')) > 0)
+  assert.equal((await fetch(app.url + '/fonts/fonts.css')).headers.get('cache-control'), 'no-cache')
+  assert.equal((await fetch(app.url + '/static/styles/unknown/style.css')).status, 404)
+})
+
 test('the head links the manifest with credentials, the favicon and the home-screen icon', async (t) => {
   const broker = await fakeBroker()
   const app = await appAgainst(broker)
