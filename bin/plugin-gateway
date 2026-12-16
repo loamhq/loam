@@ -186,8 +186,15 @@ _LINK_HREF_RE = re.compile(
     re.IGNORECASE,
 )
 _HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
-_CSP_MANIFEST_RE = re.compile(r"(?:^|;)\s*manifest-src\b", re.IGNORECASE)
+_INSTALL_SCRIPT_TAG = '<script defer src="/loam-install.js" data-loam-install></script>'
 _CSP_DEFAULT_NONE_RE = re.compile(r"(?:^|;)\s*default-src\s+'none'(?:\s*;|\s*$)", re.IGNORECASE)
+_CSP_INSTALL_DIRECTIVES = (
+    ("manifest-src", re.compile(r"(?:^|;)\s*manifest-src\b", re.IGNORECASE)),
+    ("script-src", re.compile(r"(?:^|;)\s*script-src\b", re.IGNORECASE)),
+    ("style-src", re.compile(r"(?:^|;)\s*style-src\b", re.IGNORECASE)),
+    ("img-src", re.compile(r"(?:^|;)\s*img-src\b", re.IGNORECASE)),
+    ("connect-src", re.compile(r"(?:^|;)\s*connect-src\b", re.IGNORECASE)),
+)
 
 
 def _plugin_manifest_src(href: str, pid: str, req_path: str) -> str | None:
@@ -237,12 +244,14 @@ def should_inject_manifest(method: str, req_lines: list[str], is_app: bool, upgr
 
 
 def inject_app_manifest(html_bytes: bytes, pid: str, req_path: str = "/") -> bytes:
-    """Ensure a top-level plugin app HTML document links to Loam's per-plugin manifest,
-    preserving any plugin-declared manifest path via `?src=` so Loam merges its fields."""
+    """Ensure a top-level plugin app HTML document links to Loam's per-plugin manifest
+    (preserving any plugin-declared manifest path via `?src=`) and loads the lightweight
+    install card script (which stays dormant unless reached from Install as app)."""
     try:
         text = html_bytes.decode("utf-8")
     except UnicodeDecodeError:
         return html_bytes
+    has_install = "data-loam-install" in text
     existing = _MANIFEST_LINK_RE.search(text)
     if existing:
         hm = _LINK_HREF_RE.search(existing.group(0))
@@ -255,7 +264,8 @@ def inject_app_manifest(html_bytes: bytes, pid: str, req_path: str = "/") -> byt
             f'<link rel="manifest" href="{manifest_url}" '
             f'crossorigin="use-credentials" data-loam-manifest>'
         )
-        updated = text[:existing.start()] + tag + text[existing.end():]
+        addition = tag if has_install else f"{tag}\n  {_INSTALL_SCRIPT_TAG}"
+        updated = text[:existing.start()] + addition + text[existing.end():]
         return updated.encode("utf-8")
     tag = (
         f'<link rel="manifest" href="/app-manifests/{pid}/manifest.webmanifest" '
@@ -264,15 +274,19 @@ def inject_app_manifest(html_bytes: bytes, pid: str, req_path: str = "/") -> byt
     match = _HEAD_CLOSE_RE.search(text)
     if not match:
         return html_bytes
-    updated = text[:match.start()] + f"  {tag}\n" + text[match.start():]
+    block = f"  {tag}\n" if has_install else f"  {tag}\n  {_INSTALL_SCRIPT_TAG}\n"
+    updated = text[:match.start()] + block + text[match.start():]
     return updated.encode("utf-8")
 
 
 def allow_manifest_csp(value: str) -> str:
-    """Allow same-origin manifest fetches when a plugin's CSP sets default-src 'none'."""
-    if _CSP_MANIFEST_RE.search(value) or not _CSP_DEFAULT_NONE_RE.search(value):
+    """Allow same-origin manifest and install card assets when a plugin's CSP sets default-src 'none'."""
+    if not _CSP_DEFAULT_NONE_RE.search(value):
         return value
-    return value.rstrip("; ") + "; manifest-src 'self'"
+    additions = [f"{name} 'self'" for name, pat in _CSP_INSTALL_DIRECTIVES if not pat.search(value)]
+    if not additions:
+        return value
+    return value.rstrip("; ") + "; " + "; ".join(additions)
 
 
 def _merge_vary(headers: list[str], token: str = "Sec-Fetch-Dest") -> list[str]:

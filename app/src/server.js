@@ -26,6 +26,7 @@ import { createStatic, matchesIfNoneMatch, strongEtag } from './static.js'
 import { createLog, requestId, loggedQuery } from './log.js'
 import { appearanceBoot } from './appearance.js'
 import { renderLoamAppCSS, appAppearanceBoot, renderLoamAppJS } from './app-page.js'
+import { renderLoamInstallCSS, renderLoamInstallJS } from './install-card.js'
 import {
   buildPluginManifest,
   createAppManifestIcons,
@@ -474,6 +475,18 @@ export function createApp({
         ])
         const boot = await appAppearanceBoot(broker, themes.themes, installation, { mainOrigin })
         return send(res, 200, 'text/javascript; charset=utf-8', renderLoamAppJS({ boot, sunSource }))
+      }
+
+      if (pathname === '/loam-install.js' && ['GET', 'HEAD'].includes(req.method)) {
+        return sendRevalidated(req, res, 'text/javascript; charset=utf-8', renderLoamInstallJS())
+      }
+
+      if (pathname === '/loam-install.css' && ['GET', 'HEAD'].includes(req.method)) {
+        const [tokensCss, themes] = await Promise.all([
+          readFile(path.join(publicDir, 'tokens.css'), 'utf8'),
+          installedThemes(),
+        ])
+        return sendRevalidated(req, res, 'text/css; charset=utf-8', renderLoamInstallCSS({ tokensCss, themesCss: themes.css }))
       }
 
       // Dynamic PWA manifest: merges enabled plugins' `contributes["web.share_target"]`

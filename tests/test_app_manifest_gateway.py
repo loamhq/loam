@@ -199,11 +199,16 @@ def run_tests():
         'crossorigin="use-credentials" data-loam-manifest>'
     )
 
-    # Top-level document request injects manifest link and Vary: Sec-Fetch-Dest.
+    expected_script = '<script defer src="/loam-install.js" data-loam-install></script>'
+
+    # Top-level document request injects manifest link, install card script, and Vary: Sec-Fetch-Dest.
     st, hdrs, body = get("/x/demo-app/", {"Sec-Fetch-Dest": "document"})
     check("top-level app HTML gets manifest link with use-credentials",
           st == 200 and expected_tag in body and "Sec-Fetch-Dest" in hdrs.get("vary", ""),
           f"st={st} vary={hdrs.get('vary')} body={body}")
+    check("top-level app HTML gets deferred /loam-install.js script",
+          st == 200 and expected_script in body,
+          body)
     check("top-level app HTML strips stale upstream ETag",
           "etag" not in hdrs, hdrs.get("etag", ""))
 
@@ -213,8 +218,8 @@ def run_tests():
         'crossorigin="use-credentials" data-loam-manifest>'
     )
     st, hdrs, body = get("/x/demo-app/legacy", {"Sec-Fetch-Dest": "document"})
-    check("existing plugin manifest link preserves plugin manifest path via ?src=",
-          st == 200 and expected_legacy_tag in body and 'href="manifest.webmanifest"' not in body,
+    check("existing plugin manifest link preserves plugin manifest path via ?src= and adds install script",
+          st == 200 and expected_legacy_tag in body and expected_script in body and 'href="manifest.webmanifest"' not in body,
           body)
 
     # Nested page relative manifest href resolves cleanly under /x/<id>/.
@@ -233,22 +238,23 @@ def run_tests():
           st == 200 and expected_tag in body and "?src=" not in body,
           body)
 
-    # Restrictive default-src 'none' CSP gets manifest-src 'self'.
+    # Restrictive default-src 'none' CSP gets manifest-src and install-card directives for top-level app.
     st, hdrs, body = get("/x/demo-app/strict", {"Sec-Fetch-Dest": "document"})
+    csp = hdrs.get("content-security-policy", "")
     check("default-src none CSP gets manifest-src self for top-level app",
-          st == 200 and "manifest-src 'self'" in hdrs.get("content-security-policy", ""),
-          hdrs.get("content-security-policy", ""))
+          st == 200 and "manifest-src 'self'" in csp and "style-src 'self'" in csp and "img-src 'self'" in csp and "connect-src 'self'" in csp,
+          csp)
 
     # Framed request inside Apps leaves HTML completely untouched.
     st, hdrs, body = get("/x/demo-app/", {"Sec-Fetch-Dest": "iframe"})
-    check("framed app HTML (Sec-Fetch-Dest: iframe) gets NO injected manifest link",
-          st == 200 and "data-loam-manifest" not in body and "/app-manifests/" not in body,
+    check("framed app HTML (Sec-Fetch-Dest: iframe) gets NO injected manifest link or install script",
+          st == 200 and "data-loam-manifest" not in body and "data-loam-install" not in body and "/app-manifests/" not in body,
           body)
 
     # Non-app server plugin HTML is never rewritten even top-level.
     st, hdrs, body = get("/x/bg-ext/", {"Sec-Fetch-Dest": "document"})
     check("non-app plugin HTML is not rewritten",
-          st == 200 and "data-loam-manifest" not in body and "/app-manifests/" not in body,
+          st == 200 and "data-loam-manifest" not in body and "data-loam-install" not in body and "/app-manifests/" not in body,
           body)
 
     # JSON response on an app plugin passes through untouched.

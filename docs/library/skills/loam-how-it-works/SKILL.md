@@ -620,8 +620,7 @@ by `plugin-gateway` so only enabled app plugins receive certificates; `/`
 redirects to `/x/<id>/`, manifest `id`/`start_url`/`scope` live on the alias
 origin, and `loam.open`, `loam.draft`, and Loam routes hand off cleanly to
 main Loam). Because `app-<id>.<domain>` is a separate origin from Loam's own
-scope, **Install as app** in Apps' menu leaves Loam's scope and lets both
-Android Chrome and desktop Chrome install the plugin as its own app; installs
+scope, **Install as app** in Apps' menu leaves Loam's scope (or uses desktop `navigator.install()` with the alias manifest and `manifestId` when available, falling back to the alias page if unavailable or rejected by login) and marks the link (`?loam-install=1`, or `?loam-install=overlay` from installed Android Loam, stripped immediately with `history.replaceState`). On top-level opens, `plugin-gateway` injects `/loam-install.js` beside the manifest link so every plugin app shows a compact, theme-matched install card at the top: one tap triggers the browser's native install dialog when `beforeinstallprompt` (or same-origin desktop `navigator.install()`) is available, transitions to an installed confirmation on `appinstalled`, or shows exact context-specific menu steps (such as `⋮ › Install app` in Android's out-of-scope WebAPK overlay where Chromium disables app banners, or Share › Add to Home Screen on iOS) when the prompt is unavailable; the card never appears on normal visits, inside Apps' frame, or once installed. Installs
 without wildcard DNS still offer separate desktop installs at `/x/<id>/` and
 hide the button on Android where same-origin installs would collapse into
 Loam. The `app-` subdomain prefix is reserved across agent sites and
