@@ -320,6 +320,9 @@ def loop_cases(jobs_root: Path) -> None:
 
 def broker_cases() -> None:
     os.environ.pop(usage_store.OFF_ENV, None)
+    # Isolate from codex_cases(): with a kept reading already on disk,
+    # on_fetch() refreshes in the background instead of inline.
+    codex.USAGE_PATH.unlink(missing_ok=True)
     server = broker_mod.Server(broker_mod.Broker())
     reads = []
     stamp = {"provider": "codex", "account": "m@x", "source": "read",
