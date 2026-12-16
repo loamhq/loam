@@ -604,7 +604,10 @@ works (`loam-filing-a-bug-or-feature`).
 Plugins can add a single update line above the agents in Chats and draw
 their own icon in Apps. Every enabled app plugin (`/x/<id>/`) is also served
 its own web app manifest and rasterised PNG icons (`/app-manifests/<id>/`,
-linked on top-level opens only, never inside Apps' frame) so it can be
+linked on top-level opens only, never inside Apps' frame; when a plugin ships
+its own manifest, Loam keeps the plugin's own fields — `id`, `share_target`,
+`shortcuts`, `orientation`, colours, and so on — and fills in only missing
+fields or PNG icons Chrome requires) so it can be
 installed on Android or desktop Chrome separately from Loam through
 **Install as app** in Apps' menu; subdomain apps become installable the same
 way when they ship their own web app manifest. New installs start with Garden enabled in Apps, pinned
