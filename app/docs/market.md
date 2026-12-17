@@ -263,11 +263,13 @@ under reduced motion.
   the sync listing, no match → nothing, so the build-it panel), the lead
   story, sections, the tile rows, the fine line, a maker's count, the empty list, the button by install state, plain words,
   and a listed theme's CSS held to the installed themes' rules.
-- `test/market-browser.mjs`: the whole walk in a real browser at 390 and
-  1440, light and dark, against `test/market-fixture.mjs` (an invented list:
-  nothing in it is in the public marketplace), with colour families, control
-  styles, Browse/Installed switch, search results, and no sideways scroll
-  checked. [Front-page before/after screenshots](evidence/market-front-page/README.md).
+- `test/journey-market-browser.mjs`: core Chromium journey at 390 dark and
+  1440 light against `test/market-fixture.mjs` (an invented list: nothing in it
+  is in the public marketplace), verifying desktop rail and phone Settings
+  entry, dense front-page order and theme strip, `Browse` / `Installed` switch,
+  dense search results, listing page, install confirmation sheet, and chat
+  reply cards with no horizontal overflow or page errors.
+  [Front-page before/after screenshots](evidence/market-front-page/README.md).
 - `tools/capture-market.mjs`: the pictures, in Latte and Autumn, with
   whole-page captures of the front page and of a theme's and an
   extension's listing, a lead story with a photograph, and a phone's docked

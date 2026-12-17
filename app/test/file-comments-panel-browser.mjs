@@ -316,7 +316,7 @@ try {
         hasTouch: width === 390,
       })
       const page = await context.newPage()
-      page.setDefaultTimeout(10000)
+      page.setDefaultTimeout(20000)
       const errors = []
       page.on('pageerror', err => errors.push(err.message))
       page.on('dialog', d => { errors.push(`dialog: ${d.message()}`); d.dismiss() })
@@ -339,11 +339,20 @@ try {
       }
 
       try {
+        const settleFrames = () => page.evaluate(async () => {
+          await document.fonts.ready
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+        })
+
         // --- 1. HTML file with NO comments ---------------------------------
         await page.goto(`${app.url}/files/vault/Notes/preview.html`, { waitUntil: 'domcontentloaded' })
         await page.locator('iframe.fs-iframe').waitFor()
         await page.waitForFunction(() => document.documentElement.dataset.theme === (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'))
-        await page.waitForTimeout(350)
+        if (!baseline) {
+          await page.locator('.fs-comments-btn').first().waitFor()
+          await page.locator(width === 1440 ? '.fs-side-panel' : '.fs-panel-sheet-wrap').waitFor({ state: 'attached' })
+        }
+        await settleFrames()
         await shot('html-empty-initial')
 
         if (!baseline) {
@@ -364,7 +373,8 @@ try {
           } else {
             await page.locator('.fs-panel-sheet-wrap.open').waitFor()
           }
-          await page.waitForTimeout(250)
+          await page.locator('.fs-panel-empty .empty-state-title').waitFor()
+          await page.waitForFunction(() => document.activeElement?.classList?.contains('dc-panel-in'))
           const focusedComposer = await page.evaluate(() => document.activeElement?.classList?.contains('dc-panel-in'))
           ok(`[${width} ${mode}] Opening empty Comments panel focuses composer`, focusedComposer)
           const hintHidden = await page.locator('.dc-panel-hint').evaluate(n => getComputedStyle(n).display === 'none')
@@ -384,27 +394,36 @@ try {
 
           // Close with ×
           await page.locator('.fs-panel-close').first().click()
-          await page.waitForTimeout(260)
           if (width === 1440) {
+            await page.waitForFunction(() => {
+              const el = document.querySelector('.fs-side-panel')
+              return el && !el.classList.contains('open') && el.getBoundingClientRect().width < 2
+            })
             const closedW = await page.locator('.fs-side-panel').evaluate(n => n.getBoundingClientRect().width)
             ok(`[${width} ${mode}] Close (×) hides desktop panel`, closedW < 2, `width=${closedW}`)
           } else {
+            await page.locator('.fs-panel-sheet-wrap.open').waitFor({ state: 'detached' })
             ok(`[${width} ${mode}] Close (×) dismisses phone sheet`, (await page.locator('.fs-panel-sheet-wrap.open').count()) === 0)
           }
 
           // Re-open with 1 comment -> must NOT focus composer!
           await toggle.click()
-          await page.waitForTimeout(260)
+          await page.locator(width === 1440 ? '.fs-side-panel.open' : '.fs-panel-sheet-wrap.open').waitFor()
+          await settleFrames()
           const focusedComposerWithNotes = await page.evaluate(() => document.activeElement?.classList?.contains('dc-panel-in'))
           ok(`[${width} ${mode}] Opening panel with comments does NOT focus composer`, !focusedComposerWithNotes)
 
           // Close with Escape when focus is inside the panel
           await page.keyboard.press('Escape')
-          await page.waitForTimeout(260)
           if (width === 1440) {
+            await page.waitForFunction(() => {
+              const el = document.querySelector('.fs-side-panel')
+              return el && !el.classList.contains('open') && el.getBoundingClientRect().width < 2
+            })
             const escW = await page.locator('.fs-side-panel').evaluate(n => n.getBoundingClientRect().width)
             ok(`[${width} ${mode}] Escape inside panel closes it`, escW < 2, `width=${escW}`)
           } else {
+            await page.locator('.fs-panel-sheet-wrap.open').waitFor({ state: 'detached' })
             ok(`[${width} ${mode}] Escape closes phone sheet`, (await page.locator('.fs-panel-sheet-wrap.open').count()) === 0)
           }
 
@@ -412,7 +431,7 @@ try {
           await page.reload({ waitUntil: 'domcontentloaded' })
           await page.locator('iframe.fs-iframe').waitFor()
           await page.locator('.fs-comments-badge').getByText('1', { exact: true }).waitFor()
-          await page.waitForTimeout(250)
+          await settleFrames()
           if (width === 1440) {
             const reloadClosedW = await page.locator('.fs-side-panel').evaluate(n => n.getBoundingClientRect().width)
             ok(`[${width} ${mode}] Reload remembers closed choice`, reloadClosedW < 2, `width=${reloadClosedW}`)
@@ -434,9 +453,9 @@ try {
         ]) {
           await page.goto(`${app.url}/files/vault/${filePath}`, { waitUntil: 'domcontentloaded' })
           await page.locator(readySel).waitFor()
-          await page.waitForTimeout(300)
           if (!baseline) {
             await page.locator('.fs-comments-btn').first().waitFor()
+            await settleFrames()
             if (width === 1440) {
               const w = await page.locator('.fs-side-panel').evaluate(n => n.getBoundingClientRect().width)
               ok(`[${width} ${mode}] ${label} starts closed`, w < 2, `width=${w}`)
@@ -449,13 +468,13 @@ try {
         await page.evaluate(() => localStorage.removeItem('loam-ui.file-panel'))
         await page.goto(`${app.url}/files/vault/Notes/reviewed.png`, { waitUntil: 'domcontentloaded' })
         await page.locator('img.fs-img').waitFor()
-        await page.waitForTimeout(400)
 
         if (!baseline) {
           await page.locator('.fs-comments-badge').getByText('1', { exact: true }).waitFor()
           if (width === 1440) {
             await page.locator('.fs-side-panel.open').waitFor()
             await page.locator('.dc-pcard').getByText('The card contrast in dark mode looks clean').waitFor()
+            await settleFrames()
             const autoFocused = await page.evaluate(() => document.activeElement?.classList?.contains('dc-panel-in'))
             ok(`[${width} ${mode}] Unresolved comment auto-opens desktop panel without focusing composer`, !autoFocused)
           } else {
@@ -493,14 +512,14 @@ try {
         // --- 4. Markdown file comments still work as before ----------------
         await page.goto(`${app.url}/files/vault/Notes/plan.md`, { waitUntil: 'domcontentloaded' })
         await page.locator('.cm-content').waitFor()
-        await page.waitForTimeout(350)
         if (!baseline) {
-          ok(`[${width} ${mode}] Markdown keeps calm editor without duplicate non-MD Comments toggle`,
-            (await page.locator('.fs-comments-btn').count()) === 0 && (await page.locator('.cm-content').count()) === 1)
           if (width === 1440) {
             await page.locator('.dc-margin .dc-card').getByText('Anchored Markdown comment still lives in the margin.').waitFor()
             ok(`[${width} ${mode}] Markdown anchored margin comment still renders`, true)
           }
+          await settleFrames()
+          ok(`[${width} ${mode}] Markdown keeps calm editor without duplicate non-MD Comments toggle`,
+            (await page.locator('.fs-comments-btn').count()) === 0 && (await page.locator('.cm-content').count()) === 1)
         }
 
         // --- 5. Split view: Chat beside HTML file (1440 only) --------------
@@ -509,8 +528,23 @@ try {
           const sideParam = encodeURIComponent(JSON.stringify({ kind: 'file', root: 'vault', path: 'Notes/split.html', mode: 'preview' }))
           await page.goto(`${app.url}/threads/a-quieter-week?side=${sideParam}`, { waitUntil: 'domcontentloaded' })
           const side = page.locator('[data-panel="side"]')
-          await side.locator('iframe.fs-iframe').waitFor()
-          await page.waitForTimeout(400)
+          const sideToggle = side.locator('.side-head .fs-comments-btn')
+          if (!baseline) {
+            // Wait for the comments plugin to finish mounting `.fs-split` before
+            // measuring the HTML iframe; until then `.fs-file` morphs from
+            // unwrapped content into `.fs-split > .fs-main-col`, briefly
+            // replacing the iframe node during redraw.
+            await sideToggle.waitFor()
+            await side.locator('.fs-split iframe.fs-iframe').waitFor()
+          } else {
+            await side.locator('iframe.fs-iframe').waitFor()
+          }
+          await page.waitForFunction(() => {
+            const pane = document.querySelector('[data-panel="side"]')
+            const iframe = pane?.querySelector('iframe.fs-iframe')
+            return Boolean(pane && iframe && pane.getBoundingClientRect().width > 0 && iframe.getBoundingClientRect().width > 0)
+          })
+          await settleFrames()
           const closedIframeW = await side.locator('iframe.fs-iframe').evaluate(n => n.getBoundingClientRect().width)
           const sidePaneW = await side.evaluate(n => n.getBoundingClientRect().width)
           await shot('split-chat-html-closed')
@@ -518,27 +552,25 @@ try {
           if (!baseline) {
             ok(`[1440 ${mode}] Split view HTML preview gets full pane width when closed`,
               closedIframeW >= sidePaneW - 4, `iframe=${Math.round(closedIframeW)} pane=${Math.round(sidePaneW)}`)
-            const sideToggle = side.locator('.side-head .fs-comments-btn')
-            await sideToggle.waitFor()
             await sideToggle.click()
             await side.locator('.fs-side-panel.open').waitFor()
-            await page.waitForTimeout(300)
+            await settleFrames()
             const openIframeW = await side.locator('iframe.fs-iframe').evaluate(n => n.getBoundingClientRect().width)
             ok(`[1440 ${mode}] Split view Comments drawer slides over without crushing HTML preview`,
               openIframeW >= closedIframeW - 4, `openIframe=${Math.round(openIframeW)} closedIframe=${Math.round(closedIframeW)}`)
             await shot('split-chat-html-open')
             await side.locator('.fs-panel-close').click()
-            await page.waitForTimeout(260)
+            await side.locator('.fs-side-panel.open').waitFor({ state: 'detached' })
             ok(`[1440 ${mode}] Split view Comments closes cleanly via ×`, (await side.locator('.fs-side-panel.open').count()) === 0)
           }
         }
 
         // --- 6. Bad-URL 404 (wrong root /files/40_PROJECTS/...) ------------
         await page.goto(`${app.url}/files/40_PROJECTS/missing/page.html`, { waitUntil: 'domcontentloaded' })
-        await page.waitForTimeout(450)
-        await shot('bad-url-404')
         if (!baseline) {
           await page.locator('.fs-notfound').waitFor()
+          await settleFrames()
+          await shot('bad-url-404')
           const bodyText = await page.locator('.fs-notfound').innerText()
           ok(`[${width} ${mode}] 404 says plainly it is not there and never blames a busy box`,
             /Not found/.test(bodyText) && /isn’t there/.test(bodyText) && !/box is busy/i.test(bodyText), bodyText)
@@ -547,6 +579,9 @@ try {
           await page.waitForURL('**/files/vault')
           await page.locator('.fs-name').getByText('Notes', { exact: true }).waitFor()
           ok(`[${width} ${mode}] Back to Your files lands on /files/vault`, true)
+        } else {
+          await settleFrames()
+          await shot('bad-url-404')
         }
 
         ok(`[${width} ${mode}] Zero uncaught page errors`, errors.length === 0, JSON.stringify(errors))

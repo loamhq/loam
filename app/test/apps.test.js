@@ -534,12 +534,6 @@ test('Desktop navigator.install installs the alias app in one click and falls ba
   assert.equal(androidBtn.getAttribute('href'), 'https://app-garden.example.test/x/garden/?loam-install=overlay')
 })
 
-test('App actions Refresh reloads same-origin, cross-origin, waking, and side-panel apps cleanly in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/app-refresh-browser.mjs'], { timeout: 80000 })
-  assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
-  t.diagnostic(stdout.trim())
-})
-
 test('chat links to /x/<plugin-id>/…, uninstalled ids, and in-app settings open cleanly at 390 and 1440 in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
   const { stdout } = await promisify(execFile)(process.execPath, ['test/chat-app-links-browser.mjs'], { timeout: 80000 })
   assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])

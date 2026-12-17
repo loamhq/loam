@@ -25,10 +25,34 @@ A fix stays a fix only while it stays small in what it changes. New words on scr
 
 ## Getting it running and running the tests
 
-- **Web app preview (`app/`).** Needs Node 22 or newer and has zero npm
-  dependencies. Run `npm start` in `app/` and open
+- **Web app preview and unit tests (`app/`).** Needs Node 22 or newer and has
+  zero npm dependencies. Run `npm start` in `app/` and open
   `http://localhost:8080/?threads=fixture` for a self-contained design preview
-  using synthetic sample data. Run the app's tests with `npm test` in `app/`.
+  using synthetic sample data. Run the app's unit and relay tests with
+  `npm test` in `app/`.
+- **App browser tests (`app/`).** `npm run test:browser` in `app/`
+  (`app/tools/run-browser-tests.mjs`) runs real headless-Chromium checks in
+  parallel against local loopback fixture servers — currently **46 active**
+  `*-browser.mjs` tests in `app/test/` (with **87 non-test evidence/live/baseline
+  capture scripts** and **0 skipped tests** listed in
+  `app/test/browser-tests-skip.json`). GitHub Actions runs this suite as a
+  required check (`App browser tests` in `.github/workflows/checks.yml`).
+  To run locally, install `playwright-core` and Chromium outside the repo and
+  point `LOAM_PLAYWRIGHT` and `LOAM_CHROME` at them:
+  ```sh
+  LOAM_PLAYWRIGHT=/path/to/playwright-core/index.mjs \
+  LOAM_CHROME=/path/to/chrome-headless-shell \
+  npm run test:browser
+  ```
+  Pass one or more paths to run specific files (e.g.
+  `node tools/run-browser-tests.mjs test/journey-threads-browser.mjs`).
+  **To add a browser test:** place a new `<name>-browser.mjs` file in
+  `app/test/` that imports Playwright from `process.env.LOAM_PLAYWRIGHT`,
+  passes `executablePath: process.env.LOAM_CHROME`, uses synthetic loopback
+  fixtures (no real host data or credentials), and exits `0` on pass. The
+  runner auto-discovers every `*-browser.mjs` file not listed in
+  `app/test/browser-tests-skip.json`, so new browser tests run automatically in
+  CI with no registration step.
 - **Runtime test suite (`tests/`).** Run `python3 tests/run-all` from the
   repository root. The suite is sealed and offline: each test file gets its own
   temporary scratch install ([tests/README.md](tests/README.md)). It needs
@@ -56,8 +80,8 @@ Every pull request meets the same craft Loam's own engineer works to:
 - **One purpose** per pull request.
 - **Evidence in the description:** state what must be true after the change and
   how you checked it (exact commands and their results).
-- **Tests:** add or update tests for what changed, and keep `python3 tests/run-all`
-  and `npm test` in `app/` green.
+- **Tests:** add or update tests for what changed, and keep `python3 tests/run-all`,
+  `npm test` in `app/`, and `npm run test:browser` in `app/` green.
 - **Screenshots for changed screens:** include real screenshots of every changed
   screen on **phone and desktop**, in **light and dark**, captured from the
   sample-data preview (`?threads=fixture`).
@@ -119,8 +143,9 @@ Every pull request meets the same craft Loam's own engineer works to:
 
 ## What happens next
 
-1. Automated checks run on your pull request (the runtime suite, the app suite,
-   and the commit sign-off and contributor agreement check).
+1. Automated checks run on your pull request (the runtime suite, the app unit
+   suite, the app browser suite, and the commit sign-off and contributor
+   agreement check).
 2. A maintainer reads the change — security first, because merged code runs
    with full host access on every install — and walks any UI change on phone
    and desktop.

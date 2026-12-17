@@ -129,21 +129,37 @@ screen is retired.
 npm test
 ```
 
-The suite uses Node's test runner, synthetic brokers on loopback and no real
-agents or credentials. Tooling checks also need Python 3. Browser checks are
-opt-in; supply an external Playwright/Chromium installation. The retirement
-capture command and 390/1440 light/dark evidence are documented
-[here](docs/evidence/retire-classic/README.md). Existing thread, permission,
-provider, dictation, read-aloud, Files, schedules and Running now suites remain.
+The unit and relay suite uses Node's test runner, synthetic brokers on loopback
+and no real agents or credentials. Tooling checks also need Python 3.
+
+Real headless-Chromium browser tests run via `npm run test:browser`
+(`tools/run-browser-tests.mjs`), which auto-discovers every
+`test/*-browser.mjs` file not excluded in `test/browser-tests-skip.json`
+(currently **46 active** browser tests, **87 non-test capture scripts**, and
+**0 skipped tests**) and runs in GitHub Actions as the required
+`App browser tests` check. To run locally, supply an external
+`playwright-core` and headless Chromium binary:
+
+```sh
+LOAM_PLAYWRIGHT=/path/to/playwright-core/index.mjs \
+LOAM_CHROME=/path/to/chrome-headless-shell \
+npm run test:browser
+```
+
+To add a new browser test, create `test/<name>-browser.mjs` reading
+`LOAM_PLAYWRIGHT` and `LOAM_CHROME` against synthetic loopback fixtures and
+exiting `0` on pass; it will be discovered and run automatically. Existing
+thread, permission, provider, dictation, read-aloud, Files, schedules and
+Running now suites remain. The retirement capture command and 390/1440
+light/dark evidence are documented [here](docs/evidence/retire-classic/README.md).
 
 At 1180 layout pixels and above, rows and file links offer **Open to the side**
 (also Alt/Option-click). The navigator selects a list; main and side each hold
 the thread, file, app or plugin item explicitly opened there. See
 [wide panels](docs/wide-panels.md) for resizing, reload/Back behaviour and the
 [1180/1440/1920 and phone captures](docs/evidence/wide-panels/README.md).
-The interaction matrix runs with an external browser installation:
-`LOAM_PLAYWRIGHT=/path/to/playwright/index.mjs node test/panels-browser.mjs`.
-It also joins `npm test` when `LOAM_PLAYWRIGHT` is supplied.
+The desktop split-panel journey runs in `test/journey-panels-browser.mjs` as
+part of `npm run test:browser`.
 
 Settings → Agents groups agents, project engineers and the nightly reviewer.
 Settings → Agents also offers **New agent**, a conversation, and **Archived**.

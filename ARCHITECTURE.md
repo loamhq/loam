@@ -219,6 +219,13 @@ rendering (never `innerHTML` for agent replies).
 - `app/src/style-release.js` — content-versioned bundled CSS and fonts use
   the browser's immutable HTTP cache. The service worker does no caching.
 
+- `app/tools/run-browser-tests.mjs` — auto-discovers and runs every
+  `app/test/*-browser.mjs` check in headless Chromium against loopback fixtures
+  (46 active browser tests; 87 non-test capture scripts and 0 skipped tests are
+  explicitly separated in `app/test/browser-tests-skip.json`). Any newly added
+  `*-browser.mjs` file joins the required `App browser tests` CI check
+  automatically.
+
 - `lib/loam_apps.py`, `lib/loam_deploy.py`, `lib/loam_autodeploy.py`,
   `lib/loam_browser_proxy.py` — Apps list, Caddy/Authelia/unit deployment
   rendering, post-land app deployment and lazy-wake proxy for the agents'
