@@ -2439,7 +2439,7 @@ coreScope.events.on('waiting.banner', e => {
 })
 pendingCards.load({ quiet: true })
 whatsNew.load({ quiet: true })
-pluginsReady.then(() => pluginSettingsUI?.checkUpdates?.({ quiet: true })).catch(() => {})
+pluginSettingsUI?.checkUpdates?.({ quiet: true })
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js')
