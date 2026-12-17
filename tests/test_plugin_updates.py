@@ -1154,6 +1154,30 @@ class Updates(unittest.TestCase):
         self.assertEqual(plugins.load_list()["plugins"]["notes"]["version"], "1.2.0")
         self.assertEqual(plugins.load_list()["plugins"]["notes"]["source"]["commit"], c2)
 
+    def test_declining_held_update_clears_hold_until_newer_version(self):
+        self.install()
+        # 1.1.0 widens permissions -> held for owner's yes.
+        self.release("1.1.0", more="touches:\n  network:\n    - host: api.example.com\n      why: sync notes\n")
+        self.listing("1.1.0")
+        with patch.object(updates.time, "time", return_value=updates.time.time() + updates.DAY + 1):
+            held_check = updates.check()
+        self.assertTrue(held_check["plugins"]["notes"]["held"])
+        self.assertEqual(held_check["plugins"]["notes"]["version"], "1.1.0")
+
+        # Declining via review: skip removes the hold from subsequent checks.
+        declined = review.action("notes", {"review": "skip", "version": "1.1.0"})
+        self.assertEqual(declined, {"skipped": "1.1.0"})
+        after_decline = updates.check()
+        self.assertNotIn("notes", after_decline["plugins"])
+
+        # A newer version (1.2.0) returns as held and asks again.
+        self.release("1.2.0", more="touches:\n  network:\n    - host: api.example.com\n      why: sync notes\n")
+        self.listing("1.2.0")
+        with patch.object(updates.time, "time", return_value=updates.time.time() + 2 * updates.DAY + 2):
+            later = updates.check()
+        self.assertTrue(later["plugins"]["notes"]["held"])
+        self.assertEqual(later["plugins"]["notes"]["version"], "1.2.0")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -110,7 +110,7 @@ See `docs/plugins.md`.
 
 **Sharing** by link (one plugin per repo, at root) or in the Market: `loam-publishing-to-the-marketplace`. If no plugin can reach what's needed, see `loam-filing-a-bug-or-feature`.
 
-**Newer page/server hooks** (`docs/plugins.md`): `thread.list.line` (compact banner above Chats agents; host reserves last measured height across loads, so restore cached display state on activation and refresh in background), `apps.icon` (custom Apps icon), `loam.commands.run('chat.draft', { agent?, text })` (unsent draft up to 4,000 chars), and `touches.facts` + `LOAM_PLUGIN_FACTS` (activity groups, including `public-work.publications` with `api.github.com` + `raw.githubusercontent.com` in `touches.network` for nightly Market download totals `{id, name, url, downloads}`).
+**Newer page/server hooks** (`docs/plugins.md`): `thread.list.line` (one page in the shared top-of-Chats message slot above agents alongside Waiting on you and Loam updated; `render({ wide, slot: { height: 76, radius: 14 } })`, mounted in `.tt-chats-line.chat-slot-plugin` with `--chat-slot-height: 76px` / `--chat-slot-radius: 14px`; restore cached display state on activation and refresh in background), `apps.icon` (custom Apps icon), `loam.commands.run('chat.draft', { agent?, text })` (unsent draft up to 4,000 chars), and `touches.facts` + `LOAM_PLUGIN_FACTS` (activity groups, including `public-work.publications` with `api.github.com` + `raw.githubusercontent.com` in `touches.network` for nightly Market download totals `{id, name, url, downloads}`).
 
 ## Thread controls, navigation actions, settings switches, and Markdown editing
 

@@ -777,6 +777,7 @@ export function mount(host) {
       job.phase = 'done'; job.result = out
       if (job.mode === 'link') job.id = out.id ?? job.preview.id
       await load(true)
+      host.pluginSettingsUI?.checkUpdates?.({ quiet: true })
       if (job.preview.kind?.includes('theme')) await until(() => themeInstalled(job.id), 4000)
     } catch (error) {
       if (st.install !== job) return
@@ -912,9 +913,10 @@ export function mount(host) {
         const out = await host.api('PATCH', `/plugins/${encodeURIComponent(p.id)}`,
           { review, link: p.source.url, via: link ? 'link' : 'market', version: p.version })
         if (st.install !== job) return
-        if (out.adopted) { closeInstall(); await load(true); return }
+        if (out.adopted) { closeInstall(); await load(true); host.pluginSettingsUI?.checkUpdates?.({ quiet: true }); return }
         job.phase = 'answered'
         job.answer = out.skipped ? skippedUpdate(out.skipped) : 'Your agent has the update.'
+        host.pluginSettingsUI?.checkUpdates?.({ quiet: true })
       } catch (error) { job.phase = 'ready'; job.error = error.message }
       host.schedule()
     }

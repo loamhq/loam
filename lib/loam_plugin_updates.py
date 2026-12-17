@@ -308,6 +308,11 @@ def check(nightly=False):
                     errors[pid] = str(exc)
                 continue
             if record.get("held"):
+                if record.get("version") and record["version"] in (line.get("skipped_versions") or []):
+                    if record.get("commit"):
+                        loam_attention.withdraw({f"plugin-updates:{pid}-{record['commit']}"})
+                    updates.pop(pid, None)
+                    continue
                 if not record.get("notified"):
                     detail = (json.dumps(record["added"]) if record.get("added")
                               else json.dumps({"differences": record["differences"]})

@@ -41,6 +41,85 @@
 .activity-embedded .group-kicker { margin-top: 12px; }
 .activity-detail h2 { font-size: 21px; }
 .railround { position: relative; }
+.rail-count {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--latte-espresso);
+  color: var(--latte-espresso-ink);
+  box-shadow: 0 0 0 2px var(--paper-pane);
+  font: 700 11px/18px var(--font-body);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  pointer-events: none;
+}
+.railround.on .rail-count {
+  background: var(--paper-raised);
+  color: var(--paper-ink);
+  box-shadow: 0 0 0 2px var(--latte-espresso);
+}
+.activity-waiting {
+  margin-bottom: 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--paper-rule);
+}
+#activity-waiting-title { scroll-margin-top: 16px; }
+#activity-waiting-title:focus { outline: none; }
+.activity-waiting-list {
+  display: grid;
+  gap: 12px;
+}
+.activity-waiting-list .thread-card-wrap {
+  margin: 0;
+  max-width: 100%;
+}
+.card.activity-waiting-plugin {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 16px;
+  margin: 0;
+  border-radius: 16px;
+  background: var(--paper-raised);
+  border: 1px solid var(--paper-rule);
+}
+.activity-waiting-plugin-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.activity-waiting-plugin-who {
+  min-width: 0;
+  flex: 1;
+}
+.activity-waiting-plugin-title {
+  font-weight: 650;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--paper-ink);
+  overflow-wrap: anywhere;
+}
+.activity-waiting-plugin-sub {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--paper-ink-2);
+  margin-top: 2px;
+}
+.activity-waiting-plugin-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .schedule-difference { font-size: 14px; line-height: 1.6; }
 .schedule-before { color: var(--paper-ink-3); }
 .schedule-reason { font-size: 14px; color: var(--paper-ink-2); line-height: 1.5; margin: 5px 0 10px; }

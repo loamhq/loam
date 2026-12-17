@@ -468,6 +468,18 @@ def action(pid, fields):
                 return offer(pid, base, candidate, skip=op == "skip")
             candidate = record.get("offer")
             if not candidate:
+                if op == "skip" and fields.get("version"):
+                    line = data.get("plugins", {}).get(pid)
+                    if line and (line.get("source") or {}).get("kind") == "link":
+                        ver = str(fields.get("version") or "").strip()
+                        if not p.VERSION.fullmatch(ver):
+                            refuse("Send a valid version string to skip.")
+                        skipped = [v for v in (line.get("skipped_versions") or []) if isinstance(v, str)]
+                        if ver not in skipped:
+                            skipped.append(ver)
+                            line["skipped_versions"] = skipped[-50:]
+                            p._save_list(data)
+                        return {"skipped": ver}
                 refuse("There is no update waiting for this copy.")
             if op in ("ask", "skip"):
                 if candidate["version"] != fields.get("version"):

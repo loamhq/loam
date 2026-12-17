@@ -1733,6 +1733,18 @@ a.ghline { color: var(--paper-ink-2); font-weight: 600; text-decoration: none; }
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 22%, transparent);
 }
 .setrow .navdot { margin: 0 4px; }
+.settings-count {
+  flex: none;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--latte-espresso);
+  color: var(--latte-espresso-ink);
+  font: 700 12px/22px var(--font-body);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
 
 /* The expanded composer uses the same layout on phone and desktop, with a bounded reading width. */
 .editor {
@@ -4096,6 +4108,8 @@ html.visual-view-open, html.visual-view-open body { overflow:hidden; }
 .shortcuts-plugin-card { display: flex; flex-direction: column; gap: 12px; }
 .shortcuts-plugin-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .shortcuts-plugin-label { font-size: 13px; font-weight: 600; color: var(--paper-ink-2); }
+.plugin-updates-row { flex-wrap: wrap; }
+.plugin-updates-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
 @media (max-width: 520px) {
   .shortcut-row { gap: 10px; padding: 10px 12px; }
   .shortcut-controls { gap: 4px; }

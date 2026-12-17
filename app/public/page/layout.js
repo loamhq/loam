@@ -34,7 +34,6 @@ function nav() {
       'button',
       { class: `roundbtn settings-utility${sheet?.kind === 'settings' ? ' on' : ''}`, 'aria-expanded': String(sheet?.kind === 'settings'), title: 'Settings', 'aria-label': 'Settings', onclick: () => host.openSheet({ kind: 'settings', page: 'root' }) },
       icon.sliders(20),
-      host.pendingCards?.warn?.() ? h('span', { class: 'navdot settings-utility-dot', 'aria-label': host.pendingCards.summary() }) : null,
     ),
   )
 }
@@ -146,10 +145,21 @@ function builtinRail() {
     h(
       'div',
       { class: 'rail-foot' },
-      h('button', { class: `iconbtn railround${host.state.sheet?.kind === 'activity' ? ' on' : ''}`, title: 'Activity', 'aria-expanded': String(host.state.sheet?.kind === 'activity'),
-        'aria-label': 'Activity', onclick: host.goActivity },
-        icon.clock(20)),
-      h('button', { class: `iconbtn railround settings-utility${host.state.sheet?.kind === 'settings' ? ' on' : ''}`, 'aria-expanded': String(host.state.sheet?.kind === 'settings'), title: 'Settings', 'aria-label': 'Settings', onclick: settings }, icon.sliders(20), host.pendingCards?.warn?.() ? h('span', { class: 'navdot settings-utility-dot', 'aria-label': host.pendingCards.summary() }) : null),
+      (() => {
+        const waitingCount = host.waitingCount?.() ?? 0
+        const activityLabel = waitingCount ? `Activity, ${waitingCount} waiting on you` : 'Activity'
+        const activityTitle = waitingCount ? `Activity · ${waitingCount} waiting on you` : 'Activity'
+        return h('button', {
+          class: `iconbtn railround${host.state.sheet?.kind === 'activity' ? ' on' : ''}`,
+          title: activityTitle,
+          'aria-expanded': String(host.state.sheet?.kind === 'activity'),
+          'aria-label': activityLabel,
+          onclick: host.goActivity,
+        },
+          icon.clock(20),
+          waitingCount ? h('span', { class: 'rail-count', 'aria-hidden': 'true', text: waitingCount > 99 ? '99+' : String(waitingCount) }) : null)
+      })(),
+      h('button', { class: `iconbtn railround settings-utility${host.state.sheet?.kind === 'settings' ? ' on' : ''}`, 'aria-expanded': String(host.state.sheet?.kind === 'settings'), title: 'Settings', 'aria-label': 'Settings', onclick: settings }, icon.sliders(20)),
     ),
   )
 }

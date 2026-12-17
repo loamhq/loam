@@ -70,6 +70,25 @@ export function listHeading({ wide = false, title, leading = null, actions = [],
   return h('div', { class: wide ? 'list-head' : 'home-head', ...props }, leading, h('div', { class: 'display', text: title }), ...actions)
 }
 
+export function personaColumns(containerWidth, wide = false) {
+  const width = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : (wide ? 372 : 390)
+  const narrow = width <= 265
+  const minCol = narrow ? 58 : wide ? 66 : 72
+  const pad = narrow || wide ? 16 : 24
+  const gap = 2
+  const inner = Math.max(minCol, width - pad)
+  return Math.max(1, Math.floor((inner + gap) / (minCol + gap)))
+}
+
+export function chunkPersonas(agents, cols, maxRows = 2) {
+  const list = Array.isArray(agents) ? agents : []
+  const perPage = Math.max(1, (Number(cols) || 1) * Math.max(1, Number(maxRows) || 2))
+  if (list.length <= perPage) return list.length ? [list] : []
+  const pages = []
+  for (let i = 0; i < list.length; i += perPage) pages.push(list.slice(i, i + perPage))
+  return pages
+}
+
 export function personaGrid({ agents, loading = false, wide = false, look, onclick, oncontextmenu, disabled = false, label = null, buttonProps = () => ({}), props = {} }) {
   return h('div', { class: 'strip', ...props }, agents.length ? agents.map((agent) => h('button', {
     class: 'persona', key: agent.id, disabled, title: label ? label(agent) : `New chat with ${agent.name}`, 'aria-label': label ? label(agent) : null, onclick: () => onclick(agent),

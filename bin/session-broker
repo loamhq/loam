@@ -1424,6 +1424,9 @@ class Server:
             version = threads_rec.running_loam_version()
             if version:
                 owner["loam_version"] = version
+            dismissed = await asyncio.to_thread(loam_cards.waiting_banner_dismissed)
+            if dismissed:
+                owner["waiting_banner_dismissed"] = dismissed
             writer.write(response(200, owner))
             await writer.drain()
             return
@@ -1438,6 +1441,19 @@ class Server:
                 writer.write(response(200, answer))
             except ValueError as exc:
                 writer.write(response(400, {"error": str(exc)}))
+            await writer.drain()
+            return
+
+        if parts == ["v1", "owner", "waiting-banner"] and method == "POST":
+            try:
+                ids = payload.get("ids") if isinstance(payload, dict) else None
+                saved = await asyncio.to_thread(loam_cards.dismiss_waiting_banner, ids)
+                threads = getattr(self, "threads", None)
+                if threads is not None:
+                    threads.publish_waiting_banner(saved)
+                writer.write(response(200, {"dismissed_ids": saved}, "Cache-Control: no-store\r\n"))
+            except loam_cards.CardError as exc:
+                writer.write(response(exc.status, {"error": exc.message}, "Cache-Control: no-store\r\n"))
             await writer.drain()
             return
 
@@ -1518,6 +1534,10 @@ class Server:
             if method not in ("GET", "POST"):
                 raise BrokerError(405, "Use GET to check for plugin updates.")
             body = await asyncio.to_thread(loam_plugin_updates.check, method == "POST")
+            if method == "POST":
+                threads = getattr(self, "threads", None)
+                if threads is not None:
+                    threads.publish_plugin_updates()
             writer.write(response(200, body, "Cache-Control: no-store\r\n"))
             await writer.drain()
             return
@@ -5574,6 +5594,9 @@ class Server:
                     if body.get("installed"):
                         self._sync_standing_rows(before_standing)
                         self._clear_thread_list_inflight()
+                        threads = getattr(self, "threads", None)
+                        if threads is not None:
+                            threads.publish_plugin_updates({"id": body.get("id")})
                     print(f"plugins: install {payload.get('url') or payload.get('repo')}"
                           f"{' confirmed' if payload.get('confirm') else ' (preview)'}"
                           f"{' -> ' + body['id'] if body.get('installed') else ''} by "
@@ -5593,6 +5616,9 @@ class Server:
                     if "review" in fields:
                         import loam_plugin_review
                         body = await asyncio.to_thread(loam_plugin_review.action, pid, fields)
+                        threads = getattr(self, "threads", None)
+                        if threads is not None:
+                            threads.publish_plugin_updates({"id": pid})
                     elif set(fields) == {"on"}:
                         before_standing = set(threads_rec.standing_specs())
                         try:
@@ -5614,6 +5640,9 @@ class Server:
                         body = await asyncio.to_thread(loam_plugins.set_auto_update, pid,
                                                        fields["auto_update"], fields.get("replace_changes"))
                         self._clear_plugins_list_inflight()
+                        threads = getattr(self, "threads", None)
+                        if threads is not None:
+                            threads.publish_plugin_updates({"id": pid})
                     else:
                         raise BrokerError(400, "Send `on` or `auto_update` as a boolean.")
                 elif method == "DELETE":
@@ -5623,6 +5652,9 @@ class Server:
                     self._clear_plugins_list_inflight()
                     self._sync_standing_rows(before_standing)
                     self._clear_thread_list_inflight()
+                    threads = getattr(self, "threads", None)
+                    if threads is not None:
+                        threads.publish_plugin_updates({"id": pid})
                     print(f"plugins: removed {pid} by {by or lc.OWNER_ID}",
                           file=sys.stderr, flush=True)
                 else:

@@ -72,7 +72,7 @@ export function elapsed(start, now = Date.now()) {
 
 export function createActivity({ registry = createCoreRegistry(), api, redraw, agents, avatar, openRef,
   chats = () => ({ pinned: [], recent: [] }), chatFace = () => null, chatInfo = () => ({}), openChat = () => {},
-  resources = () => null, currentWork = () => null, openThread = () => {}, providers = () => [], scoped = false }) {
+  resources = () => null, currentWork = () => null, waiting = () => null, openThread = () => {}, providers = () => [], scoped = false }) {
   const st = { items: [], now: null, total: null, next: null, jobsError: null, agent: '', kind: '',
     project: '', loaded: false, loading: false, error: '', actions: new Map(),
     confirm: null, detail: null, lastFetch: 0 }
@@ -328,6 +328,7 @@ export function createActivity({ registry = createCoreRegistry(), api, redraw, a
         h('p', { text: st.error }),
         errorActions([h('button', { class: 'pillbtn content-mark', text: 'Try again', disabled: st.loading, onclick: () => load() })], { message: st.error, surface: 'activity', page: 'Activity', inThread: false, variant: 'pill' })) : null,
       st.message ? h('p', { class: 'activity-notice', role: 'status', text: st.message }) : null,
+      embedded ? null : waiting(),
       embedded ? null : resources(),
       embedded ? null : h('section', { class: 'activity-now', 'aria-labelledby': 'activity-now-title' },
         h('div', { class: 'activity-section-head' },

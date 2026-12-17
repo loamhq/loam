@@ -896,6 +896,7 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/plugins\\/([^/]+)\\/files\\/(.+)$/":
         "a read: a plugin's page/ and assets/ files, theme.css and PLUGIN.md",
     "rest === '/owner/used-controls'": "records that the owner used a labelled control during onboarding",
+    "rest === '/owner/waiting-banner'": "remembers which waiting items were closed from the Chats banner across devices",
     "rest === '/apps'": "a read: the Apps section's list, GET /v1/apps "
                         "(2026-11-12; broker/README.md, \"Apps\")",
     "rest === '/apps/open'": "an observation: counts a catalog selection, with no setting changed",

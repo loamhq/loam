@@ -65,6 +65,7 @@ import { createSchedules, schedulePanel } from './schedules.js'
 import { createNotifications } from './notifications.js'
 import { createShortcuts } from './shortcuts.js'
 import { createPendingCards, renderCard } from './reply-cards.js'
+import { waitingBannerView } from './chat-slot.js'
 import { createWhatsNew, createWhatsNewActions } from './whats-new.js'
 import { createTheme } from './theme.js'
 import { agentLook, createAgents, providerGlyph, longAgo } from './sessions.js'
@@ -283,6 +284,7 @@ async function api(method, path, body, { signal, quiet = false } = {}) {
     pluginLoader?.refresh()
     if (path.startsWith('/plugins/quick-actions')) quickActions.refresh()
     if (path.startsWith('/plugins') && shortcuts?.st?.loaded) shortcuts.load({ quiet: true })
+    if (path === '/plugins' || /^\/plugins\/[^/]+$/.test(path)) pluginSettingsUI?.checkUpdates?.({ quiet: true })
     if (/^\/plugins\/[^/]+\/secrets\//.test(path)) registry.emit('plugin.secrets.changed', { id: path.split('/')[2] })
     if (/^\/plugins\/[^/]+\/settings$/.test(path)) registry.emit('plugin.settings.changed', { id: decodeURIComponent(path.split('/')[2]), values: parsed?.values ?? {} })
     // A shared key changed (API keys): every plugin that uses it hears so.
@@ -313,13 +315,99 @@ const pendingCards = createPendingCards({
   agentName: id => state.agents.list.find(a => a.id === id)?.name ?? (id ? id[0].toUpperCase() + id.slice(1) : 'Loam'),
   openThread: threadId => {
     if (!threadId) return
-    closeSheet()
-    state.screen = 'threads'
-    threads.open(threadId)
+    page.closeSheet()
+    openActivityThread(threadId)
     schedule()
   },
   openGithub: () => goSettings('integration', 'github'),
 })
+let waitingBannerDismissed = new Set()
+let focusActivityWaiting = false
+function setWaitingBannerDismissed(ids) {
+  if (!Array.isArray(ids)) return
+  waitingBannerDismissed = new Set(ids.filter(id => typeof id === 'string' && id.trim()))
+}
+function heldPluginUpdates() {
+  return pluginSettingsUI?.heldUpdates?.() ?? []
+}
+function waitingItemIds() {
+  return [...pendingCards.itemIds(), ...heldPluginUpdates().map(item => item.key)]
+}
+function waitingCount() {
+  return pendingCards.count() + heldPluginUpdates().length
+}
+function dismissWaitingBanner() {
+  const ids = waitingItemIds()
+  waitingBannerDismissed = new Set(ids)
+  schedule()
+  api('POST', '/owner/waiting-banner', { ids }, { quiet: true }).then(out => {
+    if (Array.isArray(out?.dismissed_ids)) {
+      setWaitingBannerDismissed(out.dismissed_ids)
+      schedule()
+    }
+  }).catch(() => {})
+}
+function openActivityWaiting() {
+  focusActivityWaiting = true
+  if (state.sheet?.kind !== 'activity') {
+    page.openSheet({ kind: 'activity' })
+    activity.load()
+    pendingCards.load({ quiet: true })
+    pluginSettingsUI?.checkUpdates?.({ quiet: true })
+  } else {
+    schedule()
+  }
+}
+function waitingSection() {
+  const cards = pendingCards.cardsView({ scope: 'activity' })
+  const held = heldPluginUpdates()
+  if (!cards.length && !held.length) return null
+  return h(
+    'section',
+    { class: 'activity-waiting', key: 'activity-waiting', 'aria-labelledby': 'activity-waiting-title' },
+    h('div', { class: 'activity-section-head' },
+      h('h2', { id: 'activity-waiting-title', tabindex: '-1', class: 'display', text: 'Waiting on you' })),
+    h('div', { class: 'activity-waiting-list' },
+      ...cards,
+      ...held.map(item => pluginSettingsUI.heldUpdateCard(item))),
+  )
+}
+function waitingMessage() {
+  const ids = waitingItemIds()
+  if (!ids.length) return null
+  if (ids.every(id => waitingBannerDismissed.has(id))) return null
+  let ts = pendingCards.latestTimestamp()
+  for (const item of heldPluginUpdates()) {
+    if (item.checkedAt > ts) ts = item.checkedAt
+  }
+  return {
+    id: 'waiting',
+    key: 'waiting-banner',
+    signature: ids.join(','),
+    itemIds: ids,
+    ts,
+    dotLabel: `Waiting on you · ${ids.length}`,
+    node: waitingBannerView({
+      count: ids.length,
+      onOpen: openActivityWaiting,
+      onClose: dismissWaitingBanner,
+    }),
+  }
+}
+function updateMessage() {
+  const banner = whatsNew.activeBanner()
+  const node = whatsNew.bannerView()
+  if (!banner || !node) return null
+  const ts = Date.parse(banner.at || '')
+  return {
+    id: 'update',
+    key: `update-banner:${banner.version}`,
+    signature: banner.version,
+    ts: Number.isFinite(ts) ? ts : 0,
+    dotLabel: `Loam updated to ${banner.version}`,
+    node,
+  }
+}
 const whatsNewActions = createWhatsNewActions({
   getAgents: () => state.agents.list,
   getCatalog: () => threads.catalog?.() ?? [],
@@ -365,6 +453,9 @@ const shell = Object.defineProperties({}, {
   draw: { get: () => render },
   revealSurface: { get: () => revealSurface },
   pendingCards: { get: () => pendingCards },
+  waitingCount: { get: () => waitingCount },
+  waitingMessage: { get: () => waitingMessage },
+  updateMessage: { get: () => updateMessage },
   whatsNew: { get: () => whatsNew },
   workspaceHistory: { get: () => workspaceHistory },
   recordSide: { get: () => recordSide },
@@ -513,7 +604,7 @@ const activityOptions = { registry, api, redraw: schedule, agents: () => state.a
   providers: () => state.providers,
   openThread: id => openActivityThread(id),
 }
-const activity = createActivity(activityOptions)
+const activity = createActivity({ ...activityOptions, waiting: () => waitingSection() })
 const profileActivity = createActivity({ ...activityOptions, scoped: true })
 const engineerActivity = createActivity({ ...activityOptions, scoped: true })
 const quickActions = createQuickActions({ api, redraw: schedule })
@@ -644,6 +735,8 @@ function goActivity() {
   if (state.sheet?.kind === 'activity') { page.closeSheet({ animate: true }); return }
   page.openSheet({ kind: 'activity' })
   activity.load()
+  pendingCards.load({ quiet: true })
+  pluginSettingsUI?.checkUpdates?.({ quiet: true })
 }
 
 function openPhoneActivity() { return goActivity() }
@@ -1210,6 +1303,17 @@ function render() {
   if (panels.visible()) sidePanel.afterRender()
   page.restoreFilePlace(); if (panels.visible()) sidePanel.host.restoreFilePlace()
   activity.syncDialog(); profileActivity.syncDialog(); engineerActivity.syncDialog(); profileUI.syncFocus(); settingsProfileUI.syncFocus()
+  if (focusActivityWaiting && state.sheet?.kind === 'activity') {
+    const waitingHeading = root.querySelector?.('#activity-waiting-title')
+    const actPage = root.querySelector?.('.activity-page')
+    if (actPage) actPage.scrollTop = 0
+    if (waitingHeading) {
+      waitingHeading.focus?.({ preventScroll: true })
+      focusActivityWaiting = false
+    } else if (actPage) {
+      focusActivityWaiting = false
+    }
+  }
   running.syncDialog(); fitPreviewTables(root); page.fitMine(); landOnFragment(); menuSurfaces.sync(); for (const ctrl of filesControllers()) ctrl.focusRename(); files.revealOpen(root); revealThemeChoice(); notifications.syncPresence(activeVisibleThreads()); registry.emit('rendered', { root, screen: state.screen })
   page.syncDraftHeight(); sidePanel.host.syncDraftHeight()
 }
@@ -2064,6 +2168,7 @@ async function loadOwner() {
   const value = await api('GET', '/owner', undefined, { quiet: true })
   setOwner(value)
   if (typeof value?.loam_version === 'string' && value.loam_version.trim()) state.loamVersion = value.loam_version.trim()
+  if (Array.isArray(value?.waiting_banner_dismissed)) setWaitingBannerDismissed(value.waiting_banner_dismissed)
   syncFirstUse(value.used_controls, control => api('POST', '/owner/used-controls', { control }))
 }
 try { await loadOwner() } catch { /* Unknown owner stays unknown; focus retries the runtime. */ }
@@ -2325,8 +2430,16 @@ function openNotificationTarget(data) {
 
 coreScope.events.on('card.updated', e => pendingCards.applyEvent(e))
 coreScope.events.on('update.whats_new', e => whatsNew.applyEvent(e))
+coreScope.events.on('plugin.updates', () => pluginSettingsUI?.checkUpdates?.({ quiet: true }))
+coreScope.events.on('waiting.banner', e => {
+  if (Array.isArray(e?.dismissed_ids)) {
+    setWaitingBannerDismissed(e.dismissed_ids)
+    schedule()
+  }
+})
 pendingCards.load({ quiet: true })
 whatsNew.load({ quiet: true })
+pluginsReady.then(() => pluginSettingsUI?.checkUpdates?.({ quiet: true })).catch(() => {})
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js')
@@ -2344,7 +2457,7 @@ window.addEventListener('loam:signin', () => {
 
 // App size uses the host preference rather than the browser's own zoom.
 document.addEventListener('keydown', (event) => theme.key(event, theme.kind === 'desktop'))
-window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); whatsNew.load({ quiet: true }); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
+window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); whatsNew.load({ quiet: true }); pendingCards.load({ quiet: true }); pluginSettingsUI?.checkUpdates?.({ quiet: true }); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     theme.save()
@@ -2352,6 +2465,8 @@ document.addEventListener('visibilitychange', () => {
   } else {
     theme.refresh()
     whatsNew.load({ quiet: true })
+    pendingCards.load({ quiet: true })
+    pluginSettingsUI?.checkUpdates?.({ quiet: true })
     notifications.syncPresence(activeVisibleThreads(), { force: true })
   }
 })

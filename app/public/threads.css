@@ -10,6 +10,246 @@
   .tt-chats-line[aria-hidden] { transition:height 160ms ease-out; }
 }
 
+/* Shared horizontal pager used by both the top-of-Chats message slot and the
+ * two-row paged agents grid. Touch swipes natively via scroll-snap while dots
+ * handle mouse and keyboard without fighting vertical scroll or back-swipe. */
+.pager { min-width:0; }
+.pager-track {
+  display:flex;
+  overflow-x:auto;
+  overflow-y:hidden;
+  scroll-snap-type:x mandatory;
+  overscroll-behavior-x:contain;
+  scrollbar-width:none;
+  -webkit-overflow-scrolling:touch;
+  touch-action:pan-x pan-y;
+}
+.pager-track::-webkit-scrollbar { display:none; }
+.pager[data-pager-count="1"] .pager-track { overflow-x:hidden; }
+.pager-page {
+  flex:0 0 100%;
+  width:100%;
+  min-width:0;
+  scroll-snap-align:start;
+  scroll-snap-stop:always;
+}
+.pager-dots {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:2px;
+  padding:4px 0 0;
+}
+.pager-dot {
+  border:0;
+  background:transparent;
+  padding:0;
+  width:24px;
+  height:20px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  border-radius:999px;
+}
+.pager-dot-pip {
+  width:6px;
+  height:6px;
+  border-radius:999px;
+  background:var(--paper-rule-strong);
+  transition:width var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+.pager-dot.on .pager-dot-pip {
+  width:16px;
+  background:var(--paper-ink);
+}
+.pager-dot:focus-visible {
+  outline:2px solid var(--signal-crema);
+  outline-offset:1px;
+}
+@media (hover:hover) {
+  .pager-dot:not(.on):hover .pager-dot-pip { background:var(--paper-ink-2); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .pager-dot-pip { transition:none; }
+}
+
+/* One message slot at the top of Chats: Waiting on you, Loam updated, and the
+ * plugin line (`thread.list.line`) all share one slot sized to the Loam-updated
+ * banner (76px min-height, 14px radius). */
+.chat-slot {
+  --chat-slot-height: 76px;
+  --chat-slot-radius: 14px;
+  margin:6px 0 8px;
+}
+.chat-slot .pager-page {
+  padding:0 12px;
+  display:flex;
+  align-items:stretch;
+  box-sizing:border-box;
+}
+.chat-slot .update-banner,
+.chat-slot .waiting-banner {
+  margin:0;
+  width:100%;
+  min-height:var(--chat-slot-height);
+}
+.chat-slot .chat-slot-plugin {
+  width:100%;
+  min-height:var(--chat-slot-height);
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+}
+.chat-slot .chat-slot-plugin > * {
+  margin:0;
+}
+.chat-slot-pending {
+  margin:6px 12px 8px;
+}
+
+/* Waiting on you banner: sibling to `.update-banner` (same 76px size and 14px
+ * radius), styled to read as something awaiting the owner's action. */
+.waiting-banner {
+  --wt-surface: color-mix(in srgb, var(--signal-crema) 10%, var(--paper-raised));
+  --wt-border: color-mix(in srgb, var(--signal-crema) 34%, var(--paper-rule));
+  display:flex;
+  align-items:center;
+  margin:6px 12px 10px;
+  border:1px solid var(--wt-border);
+  border-radius:var(--chat-slot-radius, 14px);
+  background:var(--paper-raised);
+  background:var(--wt-surface);
+  color:var(--paper-ink);
+}
+.waiting-banner-main,
+.waiting-banner-close {
+  border:0;
+  background:transparent;
+  color:inherit;
+  cursor:pointer;
+  font:inherit;
+}
+.waiting-banner-main {
+  flex:1;
+  min-width:0;
+  min-height:74px;
+  display:flex;
+  align-items:center;
+  gap:12px;
+  padding:9px 10px 9px 12px;
+  text-align:start;
+  border-radius:13px 0 0 13px;
+  transition:background var(--motion-fast) var(--ease-standard);
+}
+.waiting-banner-main:focus-visible,
+.waiting-banner-close:focus-visible {
+  outline:2px solid var(--signal-crema);
+  outline-offset:-2px;
+}
+.waiting-banner-main:active,
+.waiting-banner-close:active {
+  background:var(--paper-pressed);
+}
+@media (hover:hover) {
+  .waiting-banner-main:hover { background:var(--paper-hover-alpha); }
+  .waiting-banner-close:hover { background:var(--paper-hover-alpha); color:var(--paper-ink); }
+  .waiting-banner-main:hover .waiting-banner-chevron { transform:translateX(2px); color:var(--paper-ink-2); }
+}
+.waiting-banner-icon {
+  flex:none;
+  width:56px;
+  height:56px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+}
+.waiting-banner-mark {
+  position:relative;
+  width:44px;
+  height:44px;
+  border-radius:13px;
+  background:var(--paper-raised);
+  border:1px solid var(--wt-border);
+  color:var(--paper-ink);
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+}
+.waiting-banner-badge {
+  position:absolute;
+  top:-5px;
+  right:-6px;
+  min-width:20px;
+  height:20px;
+  padding:0 5px;
+  border-radius:999px;
+  background:var(--latte-espresso);
+  color:var(--latte-espresso-ink);
+  box-shadow:0 0 0 2px var(--wt-surface);
+  font:700 11px/20px var(--font-body);
+  font-variant-numeric:tabular-nums;
+  text-align:center;
+}
+.waiting-banner-copy {
+  flex:1;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+}
+.waiting-banner-title {
+  font-size:14.5px;
+  font-weight:650;
+  line-height:1.3;
+  color:var(--paper-ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.waiting-banner-sub {
+  font-size:13px;
+  line-height:1.35;
+  color:var(--paper-ink-2);
+}
+.waiting-banner-chevron {
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  padding:0 6px;
+  color:var(--paper-ink-3);
+  transition:transform var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.waiting-banner-close {
+  flex:none;
+  width:44px;
+  min-height:48px;
+  margin-right:4px;
+  padding:0;
+  font-size:20px;
+  line-height:1;
+  color:var(--paper-ink-3);
+  border-radius:10px;
+  transition:color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+
+/* Two-row paged agents grid: shares the same pager dots quietly underneath. */
+.tt-personas-pager {
+  margin-bottom:2px;
+}
+.tt-personas-pager .pager-page {
+  display:flex;
+  flex-direction:column;
+}
+.tt-personas-pager .tt-personas-paged {
+  width:100%;
+  box-sizing:border-box;
+  align-content:start;
+}
+.tt-personas-pager .pager-dots {
+  padding:0 0 4px;
+}
+
 /* Post-update banner above the Chats list (2026-12-05): same quiet strip shape
  * as Garden's line, styled solely with Loam's active theme tokens so it looks
  * native in every theme (light and dark), with a roomy layout and a rendered

@@ -1961,18 +1961,28 @@ raw.githubusercontent.com in touches.network. It uses the explicitly chosen
 GitHub identity and unauthenticated public data. Successful collections are refreshed hourly. If a refresh fails or is partial, the previous verified collection for that identity and source remains available.
 File and chat contents stay on the host.
 
-Page modules can register at `thread.list.line`. Return a single compact
-accessible row above the agents or null. Its renderer may return icons, counts
-and controls together. Keep the group on one line and label its values for
-screen readers. The first nonempty registration in ordinary registry order is
-visible. Chats shows its rows as soon as they are ready. While a line provider
-starts and its initial styles load, the host reserves the last height measured
-in that browser for the compact or wide layout. A layout with no measured line
-starts with zero space. A returning line fills the space, and the space closes
-if startup finishes without a line. The live line sizes to its contents.
-Plugins can keep display values in device settings, restore them during
-activation, and reconcile current facts in the background. The host leaves
-archived lists alone.
+Page modules can register at `thread.list.line`. The top of Chats holds one
+shared message slot above the agents (sized to the Loam-updated banner:
+`76px` min-height and `14px` border-radius) that pages horizontally between
+**Waiting on you**, **Loam updated**, and the active `thread.list.line`
+registration, with the newest message in front and swipe/dot pagination when
+more than one message is present. Return a single accessible banner node or
+`null`. `render(context)` receives `{ wide, slot: { height: 76, radius: 14 } }`.
+The returned node is mounted inside `.tt-chats-line.chat-slot-plugin`
+(`data-slot-height="76"`, inside `.chat-slot` which exposes CSS custom
+properties `--chat-slot-height: 76px` and `--chat-slot-radius: 14px`). A plugin
+can fill the full slot height (e.g. `min-height: var(--chat-slot-height, 76px)`
+and `border-radius: var(--chat-slot-radius, 14px)`) or return a shorter compact
+row, which sits vertically centred inside the slot without being stretched or
+clipped; outer margins on the returned root node are zeroed by the slot so it
+aligns with sibling pages. Every page in the slot should offer its own close
+control so nothing in the slot is permanent. The first nonempty registration in
+ordinary registry order is used. While a line provider starts and its initial
+styles load — and no other slot page is already showing — the host reserves the
+last height measured in that browser for the compact or wide layout, collapsing
+to zero if startup finishes with no slot messages. Plugins can keep display
+values in device settings, restore them during activation, and reconcile
+current facts in the background. The host leaves archived lists alone.
 
 At `apps.icon`, a plugin can render the picture for its own enabled Apps
 row. Returning null uses the usual app picture. Both registrations go away
@@ -1996,11 +2006,11 @@ These API 0 slots are new and may change.
 - Register a `thread.menu.item` to add items to a thread row's menu (`source: 'row'`, via right-click, touch long-press, `ContextMenu` or `Shift+F10`), the open thread's `⋯` menu (`source: 'header'`), and Thread details › Manage (`source: 'details'`). Return `{id?, label, icon?, sub?, right?, className?, disabled?, danger?, chevron?, run}` (or an array / DOM nodes). Inside `run`, `openSurface(spec)` opens or chains follow-on sheets (phone) and anchored popovers (desktop) via Loam's `menuSurface`. See `app/docs/plugins/places.md`.
 - Register a `thread.list.group` to group active (non-archived, unsearched) thread rows under an expandable inline row whose children are drawn by Loam's own `threadRow`. Unknown/duplicate thread IDs are ignored, empty groups are skipped, unclaimed threads stay flat, search and Archived flatten the list, `pinChildren: false` omits core's Pin action on grouped threads, `menu(...)` adds the group row's own right-click / long-press / keyboard menu, and plugin failure or disable restores the flat list with nothing hidden. See `app/docs/plugins/places.md`.
 - `GET` / `PUT /v1/plugins/<id>/data` (relayed at `/api/plugins/<id>/data`, `loam.data.state.get` / `.put`) stores a small per-owner synced JSON object (max 64 KiB UTF-8) in Yours' `_data/<id>/state.json` outside the plugin folder, returning `{plugin, value, revision}` (`{value: {}, revision: null}` before the first `PUT`). Passing `base_revision` on `PUT` enforces optimistic concurrency (`409` with the current `{value, revision}` on mismatch).
-- **Plugin MCP thread context (all four providers).** Whenever an agent invokes a `contributes['agent.tool']` stdio MCP server during a thread turn on **Claude Code, Codex, Antigravity, or OpenCode**, Loam supplies the active `LOAM_THREAD_ID`, `LOAM_SESSION_ID`, and `LOAM_AGENT` in the MCP process environment (each provider session is bound to one Loam thread, `bin/provision` forwards these variables in Codex's `env_vars` for every stdio MCP server, and resident sessions retire and resume if a binding changes). During unattended wakes, crons, engineer jobs, and reviewer runs, `LOAM_THREAD_ID` is absent so plugins know to target **Settings › Notifications** and their own Settings page rather than a thread.
+- **Plugin MCP thread context (all four providers).** Whenever an agent invokes a `contributes['agent.tool']` stdio MCP server during a thread turn on **Claude Code, Codex, Antigravity, or OpenCode**, Loam supplies the active `LOAM_THREAD_ID`, `LOAM_SESSION_ID`, and `LOAM_AGENT` in the MCP process environment (each provider session is bound to one Loam thread, `bin/provision` forwards these variables in Codex's `env_vars` for every stdio MCP server, and resident sessions retire and resume if a binding changes). During unattended wakes, crons, engineer jobs, and reviewer runs, `LOAM_THREAD_ID` is absent so plugins know to target **Activity** (**Waiting on you**) and their own Settings page rather than a thread.
 - **Pending approval cards & auto-resume (`LOAM_PLUGIN_CARDS_URL` / `/v1/cards`).** Plugin servers and MCP tools manage their own pending cards without reading `LOAM_BROKER_TOKEN_FILE` through the token-free, plugin-scoped loopback gateway URL `$LOAM_PLUGIN_CARDS_URL` (`http://127.0.0.1:8933/v1/plugin-cards/<id>`):
   - `POST $LOAM_PLUGIN_CARDS_URL` creates or upserts (deduped by `(plugin, external_id)` or `dedupe_key`) a pending card with `{html, title?, kicker?, thread_id?, message_id?, persona?, external_id?, dedupe_key?, send?, send_labels?, callback_url?, settings_path?, ttl_seconds?, notify?, resume?}`.
   - `GET $LOAM_PLUGIN_CARDS_URL[?thread_id=...&status=...]`, `GET` / `PATCH` / `DELETE $LOAM_PLUGIN_CARDS_URL/<card_id>`, and `POST $LOAM_PLUGIN_CARDS_URL/<card_id>/(resolve|close|reopen)` operate strictly on `<id>`'s own cards (cross-plugin access returns `403`, browser `Origin` / non-loopback `Host` requests are rejected, and the route is never exposed through Caddy `/x/*` or the share door).
-  - Setting `resume: {persona?, prompt?, summary?, post_receipt?, wake?, on_statuses?}` on creation (or passing `{status?, summary?, kind?, post_receipt?, wake?, resume?, resume_prompt?, persona?}` to `/resolve`) makes Loam atomically resolve the card first (idempotent `409` on double-taps, no duplicate wakes), optionally post a compact `✓ …` receipt to `thread_id`, keep any private `resume.prompt` out of thread Markdown while injecting it into the agent's turn prompt, broadcast `card.updated` on both thread and global SSE streams (clearing the thread card, Settings › Notifications, and plugin Settings simultaneously), and wake/resume the target persona identically on **Claude Code, Codex, Antigravity, and OpenCode** — whether the owner tapped inline in the thread or resolved from Settings.
+  - Setting `resume: {persona?, prompt?, summary?, post_receipt?, wake?, on_statuses?}` on creation (or passing `{status?, summary?, kind?, post_receipt?, wake?, resume?, resume_prompt?, persona?}` to `/resolve`) makes Loam atomically resolve the card first (idempotent `409` on double-taps, no duplicate wakes), optionally post a compact `✓ …` receipt to `thread_id`, keep any private `resume.prompt` out of thread Markdown while injecting it into the agent's turn prompt, broadcast `card.updated` on both thread and global SSE streams (clearing the thread card, **Activity** › **Waiting on you**, and plugin Settings simultaneously), and wake/resume the target persona identically on **Claude Code, Codex, Antigravity, and OpenCode** — whether the owner tapped inline in the thread or resolved from Activity.
   - Page modules use `loam.data.cards` (`list`, `get`, `create`, `update`, `resolve`, `remove`), `loam.ui.renderCard(card, opts)`, and `loam.events.on('card.updated', ...)`.
 - Register a `rail.action` to add a workspace action button to the desktop navigation rail (separated below the section tabs, above Activity and Settings). Provide `{id, title, label?, icon, active?, badge?, onclick}` for a native rail button or `render({wide, host})` for custom DOM.
 - Register a `files.viewer` with `slot: 'projection'` to edit a Markdown file through a different text view. Match `{root, path, row}` with `when`. Return `{show(raw), write(raw, edited), offsets(raw)}`. The offset map supplies `toSource(offset, assoc)` and `fromSource(offset)` for annotations. The last matching projection is selected when the file opens and stays with that edit. Preserve hidden bytes, line endings and unedited text. Files continues to own the revision check and conflict handling.

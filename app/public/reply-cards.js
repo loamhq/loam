@@ -1101,36 +1101,52 @@ export function createPendingCards({ api, changed = () => {}, openThread = null,
     }
   }
 
-  function view() {
+  function itemIds() {
+    return st.list.map((card) => `card:${card.id}`)
+  }
+
+  function latestTimestamp() {
+    let best = 0
+    for (const card of st.list) {
+      const ts = Date.parse(card.updated_at || card.created_at || '')
+      if (Number.isFinite(ts) && ts > best) best = ts
+    }
+    return best
+  }
+
+  function cardsView({ scope = 'activity' } = {}) {
+    return st.list.map((card) => {
+      const who = card.persona ? agentName(card.persona) : (card.plugin ? card.plugin : 'Loam')
+      const where = card.thread_title || (card.plugin ? `${card.plugin} plugin` : '')
+      const label = [who, where].filter(Boolean).join(' · ')
+      return renderCard(card, {
+        scope,
+        api,
+        canClose: true,
+        contextMeta: { label, threadId: card.thread_id || null },
+        onOpenThread: openThread,
+        onOpenGithub: openGithub,
+        onStateChange: ({ state }) => {
+          const s = state?.status
+          if (s === 'answered' || s === 'cancelled' || s === 'expired' || (card.source === 'inline' && s === 'closed')) {
+            removeItem(card.id)
+            scheduleReload()
+          }
+        },
+      })
+    })
+  }
+
+  function view({ scope = 'activity' } = {}) {
     if (!st.list.length) return null
     return h(
       'section',
-      { class: 'settings-section settings-waiting-cards', 'aria-label': 'Waiting for you' },
-      h('h3', { class: 'kicker', text: `Waiting for you (${st.list.length})` }),
-      h('p', { class: 'note', text: 'Cards raised while you were away or waiting on an approval. Answering here updates the thread too.' }),
+      { class: 'settings-section settings-waiting-cards', 'aria-label': 'Waiting on you' },
+      h('h3', { class: 'kicker', text: `Waiting on you (${st.list.length})` }),
       h(
         'div',
         { class: 'settings-waiting-list' },
-        ...st.list.map((card) => {
-          const who = card.persona ? agentName(card.persona) : (card.plugin ? card.plugin : 'Loam')
-          const where = card.thread_title || (card.plugin ? `${card.plugin} plugin` : '')
-          const label = [who, where].filter(Boolean).join(' · ')
-          return renderCard(card, {
-            scope: 'settings',
-            api,
-            canClose: true,
-            contextMeta: { label, threadId: card.thread_id || null },
-            onOpenThread: openThread,
-            onOpenGithub: openGithub,
-            onStateChange: ({ state }) => {
-              const s = state?.status
-              if (s === 'answered' || s === 'cancelled' || s === 'expired' || (card.source === 'inline' && s === 'closed')) {
-                removeItem(card.id)
-                scheduleReload()
-              }
-            },
-          })
-        }),
+        ...cardsView({ scope }),
       ),
     )
   }
@@ -1141,7 +1157,10 @@ export function createPendingCards({ api, changed = () => {}, openThread = null,
     applyEvent,
     count: () => st.list.length,
     warn: () => st.list.length > 0,
-    summary: () => st.list.length ? `${st.list.length} waiting for you` : '',
+    itemIds,
+    latestTimestamp,
+    summary: () => st.list.length ? `${st.list.length} waiting on you` : '',
+    cardsView,
     view,
   }
 }

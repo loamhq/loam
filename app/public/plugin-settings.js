@@ -76,16 +76,16 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
   const button = (text, onclick, cls = 'pillbtn', props = {}) => h('button', { type: 'button', class: cls, text, onclick, ...props })
   const notice = (text, bad = true) => text ? h('p', { class: `plugin-notice${bad ? ' err' : ''}`, role: bad ? 'alert' : 'status', text }) : null
   let updates = null, checking = null, updateWrite = null, reviewAnswer = null
-  async function checkUpdates() {
+  async function checkUpdates({ quiet = false } = {}) {
     if (checking) return checking
-    checking = host.api('GET', '/plugin-updates').then(async out => {
+    checking = host.api('GET', '/plugin-updates', undefined, { quiet }).then(async out => {
       updates = out
       if (out.adopted?.length) {
         reviewAnswer = null
         await loader.refresh()
       }
     }).catch(error => {
-      if (error.status !== 404) st.error = error.message
+      if (!quiet && error.status !== 404) st.error = error.message
     }).finally(() => { checking = null; changed() })
     return checking
   }
@@ -105,6 +105,78 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     if (info) words.push(info.held ? 'Update needs your yes' : 'Update available', info.version)
     return words.join(' · ')
   }
+  function reviewUpdate(row, info = status(row)) {
+    if (!row || !info) return
+    if (info.via === 'market') {
+      host.openMarketInstall(row.id, { ...marketEntry(row), id: row.id, name: row.name, kind: row.kind, pinned_link: info.link })
+    } else {
+      host.openLinkInstall({ link: info.link })
+    }
+  }
+  async function decideUpdate(row, info, review) {
+    if (updateWrite || !row || !info) return
+    updateWrite = row.key; st.error = ''; changed()
+    try {
+      const out = await host.api('PATCH', `/plugins/${encodeURIComponent(row.id)}`, { review, version: info.version })
+      if (out.adopted) { reviewAnswer = null; await loader.refresh() }
+      else if (info.personal) reviewAnswer = { key: row.key, version: info.version, text: out.skipped ? skippedUpdate(out.skipped) : 'Your agent has the update.' }
+      else if (out.skipped && updates?.plugins?.[row.id]?.version === info.version) {
+        const nextPlugins = { ...updates.plugins }
+        delete nextPlugins[row.id]
+        updates = { ...updates, plugins: nextPlugins }
+      }
+      await checkUpdates({ quiet: true })
+    } catch (error) { st.error = error.message }
+    finally { updateWrite = null; changed() }
+  }
+  function heldUpdates() {
+    const rows = (loader.st.rows ?? []).filter(row => row.effective && !row.broken)
+    const out = []
+    for (const row of rows) {
+      const info = status(row)
+      if (!info?.held) continue
+      out.push({
+        id: row.id,
+        key: `plugin:${row.id}:${info.version}`,
+        row,
+        info,
+        name: row.name || row.id,
+        version: info.version,
+        currentVersion: row.installed?.version ?? row.version ?? '',
+        personal: Boolean(info.personal),
+        via: info.via,
+        link: info.link,
+        checkedAt: Number.isFinite(updates?.checked) ? updates.checked * 1000 : 0,
+      })
+    }
+    return out
+  }
+  function heldUpdateCard(item) {
+    const { row, info } = item
+    const busy = Boolean(updateWrite)
+    const fromTo = item.currentVersion && item.version && item.currentVersion !== item.version
+      ? `Version ${item.currentVersion} → ${item.version}`
+      : item.version ? `Version ${item.version}` : 'Plugin update'
+    const sub = item.personal
+      ? personalUpdate(item.version)
+      : `${fromTo} · Update needs your yes`
+    return h('article', { class: 'card activity-waiting-plugin', key: item.key, 'data-waiting-plugin': row.id },
+      h('div', { class: 'activity-waiting-plugin-head' },
+        pluginIcon(row),
+        h('div', { class: 'activity-waiting-plugin-who' },
+          h('div', { class: 'activity-waiting-plugin-title', text: item.name }),
+          h('div', { class: 'activity-waiting-plugin-sub', text: sub }))),
+      h('div', { class: 'activity-waiting-plugin-acts' },
+        item.personal
+          ? [
+              button('Keep my version', () => decideUpdate(row, info, 'skip'), 'pillbtn content-mark', { disabled: busy }),
+              button('Ask my agent', () => decideUpdate(row, info, 'ask'), 'pillbtn primary', { disabled: busy }),
+            ]
+          : [
+              button('Decline', () => decideUpdate(row, info, 'skip'), 'pillbtn content-mark', { disabled: busy, 'aria-label': `Decline ${item.name} ${item.version}` }),
+              button('Review update', () => reviewUpdate(row, info), 'pillbtn primary', { disabled: busy }),
+            ]))
+  }
   async function setAuto(row) {
     if (updateWrite) return
     const on = !row.auto_update
@@ -120,30 +192,18 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     if (typeof row.auto_update !== 'boolean') return null
     const info = status(row), words = updateLine(row)
     if (row.edited || row.custom_copy || row.personal || info?.personal) {
-      async function decide(review) {
-        if (updateWrite) return
-        updateWrite = row.key; st.error = ''; changed()
-        try {
-          const out = await host.api('PATCH', `/plugins/${encodeURIComponent(row.id)}`, { review, version: info.version })
-          if (out.adopted) { reviewAnswer = null; await loader.refresh() }
-          else reviewAnswer = { key: row.key, version: info.version, text: out.skipped ? skippedUpdate(out.skipped) : 'Your agent has the update.' }
-          await checkUpdates()
-        } catch (error) { st.error = error.message }
-        finally { updateWrite = null; changed() }
-      }
       const answer = reviewAnswer?.key === row.key && (!info || info.version === reviewAnswer.version) ? reviewAnswer.text : null
       return h('section', { class: 'rows plugin-updates', 'aria-label': 'Plugin updates' },
         h('div', { class: 'setrow' }, h('span', { class: 'setrow-who', role: 'status', text: answer || (info ? words : 'Your changes are kept when Loam checks for updates.') })),
         info?.personal ? h('div', { class: 'setrow' },
-          button('Keep my version', () => decide('skip'), 'pillbtn', { disabled: Boolean(updateWrite) }),
-          button('Ask my agent', () => decide('ask'), 'pillbtn primary', { disabled: Boolean(updateWrite) })) : null)
+          button('Keep my version', () => decideUpdate(row, info, 'skip'), 'pillbtn', { disabled: Boolean(updateWrite) }),
+          button('Ask my agent', () => decideUpdate(row, info, 'ask'), 'pillbtn primary', { disabled: Boolean(updateWrite) })) : null)
     }
-    const review = () => info.via === 'market'
-      ? host.openMarketInstall(row.id, { ...marketEntry(row), id: row.id, name: row.name, kind: row.kind, pinned_link: info.link })
-      : host.openLinkInstall({ link: info.link })
     return h('section', { class: 'rows plugin-updates', 'aria-label': 'Plugin updates' },
-      info || words ? h('div', { class: 'setrow' }, h('span', { class: 'setrow-who', text: words }),
-        info ? button(info.held ? 'Review update' : 'Update', review, 'pillbtn content-mark') : null) : null,
+      info || words ? h('div', { class: 'setrow plugin-updates-row' }, h('span', { class: 'setrow-who', text: words }),
+        info ? h('div', { class: 'plugin-updates-acts' },
+          info.held ? button('Decline', () => decideUpdate(row, info, 'skip'), 'pillbtn content-mark', { disabled: Boolean(updateWrite), 'aria-label': `Decline ${row.name || row.id} ${info.version}` }) : null,
+          button(info.held ? 'Review update' : 'Update', () => reviewUpdate(row, info), 'pillbtn content-mark', { disabled: Boolean(updateWrite) })) : null) : null,
       h('div', { class: 'setrow' }, h('div', { class: 'setrow-who' },
         h('div', { class: 'setrow-title', text: 'Update automatically' }),
         h('div', { class: 'setrow-sub', text: row.custom_copy ? 'Updates apply to the original. Your copy stays yours.' : 'Updates that ask for more access wait for your yes.' })),
@@ -577,5 +637,5 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       document.querySelector('.settings [role="switch"][aria-label="Enable Images"]')?.focus({ preventScroll: true })
     }
   }
-  return { st, view, open, clear, opened, sync, checkUpdates }
+  return { st, view, open, clear, opened, sync, checkUpdates, heldUpdates, reviewUpdate, decideUpdate, heldUpdateCard }
 }

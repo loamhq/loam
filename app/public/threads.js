@@ -14,7 +14,9 @@ import { canReply, quoteLine, replyQuotes, replyGesture } from './thread-replies
 import { OPENING_MESSAGES, HISTORY_MESSAGES, openingContext, readingAnchor, restoreAnchor, mergeHistory, progressiveProse } from './thread-opening.js'
 import { follower } from './follow.js'
 import { layoutPixels, uiScale } from './scale.js'
-import { modelPill, settingsRow, listHeading, personaGrid, rowTop, chatHeader, chatFrame, chatDock, agentProse, userBubble, messageFiles, replyImages, stepFold, thinkingLine, emptyConversation, panelHeader, settingsNav, selectionMark, createMessageState, sheetHandle } from './chat-ui.js'
+import { modelPill, settingsRow, listHeading, personaGrid, personaColumns, chunkPersonas, rowTop, chatHeader, chatFrame, chatDock, agentProse, userBubble, messageFiles, replyImages, stepFold, thinkingLine, emptyConversation, panelHeader, settingsNav, selectionMark, createMessageState, sheetHandle } from './chat-ui.js'
+import { createChatSlot, CHAT_SLOT_HEIGHT, CHAT_SLOT_RADIUS } from './chat-slot.js'
+import { renderPager, syncPagerTracks } from './pager.js'
 import { authenticatedFetch as fetch, authExpired, failureSentence } from './auth.js'
 import { createPermissionCards } from './permission-cards.js'
 import { h, kept, blob, avatarLook, icon, dress } from './ui.js'
@@ -35,7 +37,7 @@ import { createLink } from './link.js'
 import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, saidStepText, messageNumber, latestMessageId, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
 
 const button = (text, onclick, props = {}) => h('button', { class: 'pillbtn', type: 'button', onclick, ...props }, text)
-export function createThreads({ registry = createCoreRegistry(), linePending = () => false, updateBanner = () => null, headerActionPending = () => false, api, redraw, agents, changedAgent = () => {}, agentsReady = () => false, loadAgents = () => {}, providers = () => [], rail, nav, enter, leave, compose, openProfile, openSettings = null, openRef, address = () => {}, viewAddress = () => {}, archiveAddress = () => false, historyButton = () => null, visitId = () => null, messageState = createMessageState(), sidebar = null, renderText = markdown, marketCards = null, fixture = false, running = null, stepUI = null, dom = document, navigate = null, side = () => null, sidePanel = false, visible = () => true, listIsMain = () => true, missing = () => {} }) {
+export function createThreads({ registry = createCoreRegistry(), linePending = () => false, updateBanner = () => null, updateMessage = () => null, waitingMessage = () => null, headerActionPending = () => false, api, redraw, agents, changedAgent = () => {}, agentsReady = () => false, loadAgents = () => {}, providers = () => [], rail, nav, enter, leave, compose, openProfile, openSettings = null, openRef, address = () => {}, viewAddress = () => {}, archiveAddress = () => false, historyButton = () => null, visitId = () => null, messageState = createMessageState(), sidebar = null, renderText = markdown, marketCards = null, fixture = false, running = null, stepUI = null, dom = document, navigate = null, side = () => null, sidePanel = false, visible = () => true, listIsMain = () => true, missing = () => {} }) {
 
   // When a trailing review card sits below the messages inside `.msgcol`,
   // pinning to raw `scrollHeight` can push the newest message above the top of
@@ -359,6 +361,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     }
     else if (e.type === 'update.whats_new') {
       registry.emit('update.whats_new', e)
+      return
+    }
+    else if (e.type === 'plugin.updates') {
+      registry.emit('plugin.updates', e)
+      return
+    }
+    else if (e.type === 'waiting.banner') {
+      registry.emit('waiting.banner', e)
       return
     }
     else if (e.type === 'thread.removed') {
@@ -1576,15 +1586,140 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       'data-header-actions-layout': layout, 'data-header-actions-thread': threadId }, ...items)
   }
 
-  function listLine() {
+  const chatSlot = createChatSlot({ changed: () => redraw() })
+  let listWidth = 0
+  let observedList = null, listWidthObserver = null
+  let personaPage = 0, personaPageSmooth = false
+
+  function observeListWidth(scrollEl) {
+    if (observedList === scrollEl) return
+    listWidthObserver?.disconnect()
+    observedList = scrollEl
+    if (!scrollEl) return
+    const measure = () => {
+      if (!scrollEl.isConnected) return
+      const width = layoutPixels(scrollEl.getBoundingClientRect?.().width || scrollEl.clientWidth || 0)
+      if (!width) return
+      const prevCols = personaColumns(listWidth, st.wide)
+      const nextCols = personaColumns(width, st.wide)
+      listWidth = width
+      if (prevCols !== nextCols) redraw()
+    }
+    measure()
+    if (globalThis.ResizeObserver) {
+      listWidthObserver ??= new ResizeObserver(measure)
+      listWidthObserver.observe(scrollEl)
+    }
+  }
+
+  function chatMessageSlot() {
     const layout = st.wide ? 'wide' : 'compact'
     const pending = linePending()
-    const line = pending ? null : registry.draw('thread.list.line')[0]
+    const line = pending ? null : registry.draw('thread.list.line', {
+      wide: st.wide,
+      slot: { height: CHAT_SLOT_HEIGHT, radius: CHAT_SLOT_RADIUS },
+    })[0]
     if (!pending && !line) rememberLineHeight(layout, 0)
-    // The rows can paint while the provider and its initial CSS settle. Only
-    // an empty slot needs a fixed height. A live one can size to its contents.
-    return h('div', { class: 'tt-chats-line', key: 'thread-list-line', 'data-line-layout': line ? layout : null,
-      'aria-hidden': line ? null : 'true', style: line ? null : { height: `${lineHeights[layout]}px` } }, line)
+
+    const items = []
+    const waiting = waitingMessage?.()
+    if (waiting?.node) items.push(waiting)
+
+    const update = updateMessage?.()
+    if (update?.node) {
+      items.push(update)
+    } else {
+      const legacyUpdate = updateBanner?.()
+      if (legacyUpdate) {
+        items.push({
+          id: 'update',
+          key: legacyUpdate.__key || 'update-banner',
+          signature: legacyUpdate.__key || 'update-banner',
+          dotLabel: legacyUpdate.getAttribute?.('aria-label') || 'Loam updated',
+          node: legacyUpdate,
+        })
+      }
+    }
+
+    if (line) {
+      items.push({
+        id: 'plugin',
+        key: 'thread-list-line',
+        signature: 'present',
+        dotLabel: 'Plugin notice',
+        node: h('div', {
+          class: 'tt-chats-line chat-slot-plugin',
+          key: 'thread-list-line',
+          'data-line-layout': layout,
+          'data-slot-height': String(CHAT_SLOT_HEIGHT),
+        }, line),
+      })
+    }
+
+    if (items.length) {
+      return chatSlot.view(items, { key: 'chat-message-slot' })
+    }
+    // Keep the quiet zero-height placeholder while the plugin line starts so
+    // saved height reserves space without jumping and collapses smoothly to 0.
+    const height = pending ? lineHeights[layout] : 0
+    return h('div', {
+      class: height > 0 ? 'tt-chats-line chat-slot-pending' : 'tt-chats-line',
+      key: 'thread-list-line',
+      'aria-hidden': 'true',
+      style: { height: `${height}px` },
+    })
+  }
+
+  function personasView() {
+    const list = catalog()
+    const loading = fixtureAgents === null && runtimeAgents === null && !agentsReady()
+    const gridOpts = {
+      loading,
+      wide: st.wide,
+      look,
+      disabled: st.creating,
+      onclick: (a) => { const next = st.personaMenu === a.id ? null : a.id; clearMenus(); st.personaMenu = next; redraw() },
+      label: (a) => `${a.name} menu`,
+      buttonProps: (a) => ({ type: 'button', 'data-agent-menu': a.id, 'aria-haspopup': 'dialog', 'aria-expanded': String(st.personaMenu === a.id), 'aria-controls': st.personaMenu === a.id ? 'thread-persona-menu' : null }),
+    }
+    const cols = personaColumns(listWidth || (st.wide ? 372 : (globalThis.innerWidth || 390)), st.wide)
+    const pages = chunkPersonas(list, cols, 2)
+    if (pages.length <= 1) {
+      personaPage = 0
+      personaPageSmooth = false
+      return personaGrid({ ...gridOpts, agents: list, props: { class: 'strip tt-personas' } })
+    }
+    if (personaPage >= pages.length) personaPage = pages.length - 1
+    if (personaPage < 0) personaPage = 0
+    const smooth = personaPageSmooth
+    personaPageSmooth = false
+    return renderPager({
+      key: 'personas-pager',
+      className: 'tt-personas-pager',
+      label: 'Agents',
+      dotsLabel: 'Agent pages',
+      activeIndex: personaPage,
+      smooth,
+      onSelect: (index, { fromScroll = false, smooth: wantSmooth = false } = {}) => {
+        const clamped = Math.max(0, Math.min(Number(index) || 0, pages.length - 1))
+        if (clamped === personaPage) return
+        personaPage = clamped
+        personaPageSmooth = !fromScroll && Boolean(wantSmooth)
+        redraw()
+      },
+      pages: pages.map((pageAgents, idx) => ({
+        key: `personas-page:${idx}`,
+        dotLabel: `Agents page ${idx + 1} of ${pages.length}`,
+        node: personaGrid({
+          ...gridOpts,
+          agents: pageAgents,
+          props: {
+            class: 'strip tt-personas tt-personas-paged',
+            style: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` },
+          },
+        }),
+      })),
+    })
   }
   function builtinList(wide = st.wide) {
     st.wide = wide
@@ -1637,12 +1772,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       st.fixture ? h('div', { class: 'tt-fixture' }, 'Design preview · sample threads', button('Exit', exitPreview, { class: 'quietlink tt-preview-exit' })) : null,
       !st.wide ? registry.draw('app.overlay', { slot: 'player' }) : null,
       h('div', { class: 'scroll', key: 'thread-list-scroll' },
-        st.archived ? null : updateBanner?.(),
-        st.archived ? null : listLine(),
-        !st.archived && !st.personasHidden ? personaGrid({ agents: catalog(), loading: fixtureAgents === null && runtimeAgents === null && !agentsReady(), wide: st.wide, look, disabled: st.creating,
-          onclick: (a) => { const next = st.personaMenu === a.id ? null : a.id; clearMenus(); st.personaMenu = next; redraw() }, label: (a) => `${a.name} menu`,
-          buttonProps: (a) => ({ type: 'button', 'data-agent-menu': a.id, 'aria-haspopup': 'dialog', 'aria-expanded': String(st.personaMenu === a.id), 'aria-controls': st.personaMenu === a.id ? 'thread-persona-menu' : null }),
-          props: { class: 'strip tt-personas' } }) : null,
+        st.archived ? null : chatMessageSlot(),
+        !st.archived && !st.personasHidden ? personasView() : null,
         !st.archived ? personaMenu() : null,
 
         st.searchOpen ? h('div', { class: 'search tt-search' }, icon.search(16), h('input', { type: 'search', placeholder: 'Find a thread', 'aria-label': 'Find a thread', value: st.query, oninput: (e) => { st.query = e.target.value; redraw() } }), round('Close search', icon.close(12), () => { st.searchOpen = false; st.query = ''; redraw() })) : null,
@@ -2892,7 +3023,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     }
     if (systemChanged) redraw()
     const list = dom.querySelector('.tt-list .scroll')
+    observeListWidth(st.wide && collapsed() ? null : list)
     observeLine(st.wide && collapsed() ? null : list?.querySelector('.tt-chats-line[data-line-layout]'))
+    if (list && !(st.wide && collapsed())) syncPagerTracks(list)
     observeHeaderActions(sidePanel ? null : dom.querySelector('.tt-head .tt-header-actions[data-header-actions-layout]'))
     if (list && st.resetListScroll) { list.scrollTop = 0; st.resetListScroll = false }
     if (st.focusList) {

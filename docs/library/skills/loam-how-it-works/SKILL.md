@@ -142,11 +142,7 @@ record, prompts, transcripts, or logs. Answering folds the card away, a later
 message from the same agent that is not answering a card from that same
 message retires earlier unanswered cards (so sibling cards in one message stay
 open through the agent's replies to them, and the owner typing in the thread
-does not expire them either), and the composer is never blocked. Unattended
-cards (from wakes, crons, or when no one is
-watching the thread) and plugin-raised pending cards (`/v1/cards`) also wait in
-**Settings › Notifications** with one push notification; answering in either
-place clears both over SSE (`card.updated`). See `loam-inline-cards`.
+does not expire them either), and the composer is never blocked. Unattended cards (from wakes, crons, or when no one is watching the thread) and plugin-raised pending cards (`/v1/cards`) also wait in **Activity** under **Waiting on you** alongside any held plugin updates that ask for more access (with a count on Activity, a dismissible page in the shared top-of-Chats message slot, and one push notification for cards); answering in either place clears both over SSE (`card.updated`). See `loam-inline-cards`.
 
 **Dictation and Read aloud.** These Market plugins work without a key in browsers that support speech recognition or speech synthesis, respectively. With a server key, they select Google first and OpenAI second. A provider error stays with that provider. Each plugin’s settings show the active provider. The Gemini key guide walks through creating, checking and saving a shared key. Dictation can suggest it once after a take that used browser recognition. Record first and Style, spoken Briefs and generated table descriptions need a server key.
 

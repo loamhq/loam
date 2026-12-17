@@ -105,7 +105,10 @@ settingsEvents?.on('settings.opened', ({ opening, page }) => {
   else if (opening || home === 'root') host.whatsNew?.load?.({ quiet: true })
   if (opening && (home === 'connections' || home === 'api-key' || home === 'root')) apiKeys.load(home === 'connections')
   if (opening && home === 'files' && !host.files.st.roots.loaded) host.files.loadRoots()
-  if (opening && home === 'notifications') host.pendingCards?.load({ quiet: true })
+  if (opening && home === 'root') {
+    host.pendingCards?.load({ quiet: true })
+    host.pluginSettingsUI?.checkUpdates?.({ quiet: true })
+  }
   if (opening && (home === 'shortcuts' || home === 'root')) host.shortcuts?.load({ quiet: home === 'root' })
 })
 settingsEvents?.on('sheet.changing', ({ sheet }) => { if (sheet?.kind !== 'settings' || sheet.page !== 'account') { passkey.stop(); resetMakersCopy() } })
@@ -327,7 +330,7 @@ function builtinSettingsSheet(sheet) {
 }
 
 function settingsItems() {
-  return host.registry.entries('settings.section').filter(item => !item.component && !item.group && (!item.children || host.registry.entries('settings.section').some(child => child.group === item.children))).map(item => ({ ...item, label: item.title, glyph: typeof item.icon === 'function' ? item.icon(16) : (icon[item.icon] ?? icon.code)(16), dot: (item.id === 'connections' && (providersWarn() || apiKeys.warn() || integrationsWarn())) || (item.id === 'notifications' && Boolean(host.pendingCards?.warn?.())) }))
+  return host.registry.entries('settings.section').filter(item => !item.component && !item.group && (!item.children || host.registry.entries('settings.section').some(child => child.group === item.children))).map(item => ({ ...item, label: item.title, glyph: typeof item.icon === 'function' ? item.icon(16) : (icon[item.icon] ?? icon.code)(16), dot: item.id === 'connections' && (providersWarn() || apiKeys.warn() || integrationsWarn()) }))
 }
 
 function settingsDialog(...args) { return host.registry.component('core.settings', { args, variant: 'settingsDialog', defaultView: () => builtinSettingsDialog(...args) }) }
@@ -441,7 +444,10 @@ function goSettings(page, provider = null) {
   if (page === 'files' && !host.files.st.roots.loaded) host.files.loadRoots()
   if (page === 'notifications' || page === 'root') {
     host.notifications?.load({ quiet: page === 'root' })
+  }
+  if (page === 'root') {
     host.pendingCards?.load({ quiet: true })
+    host.pluginSettingsUI?.checkUpdates?.({ quiet: true })
   }
   if (page === 'shortcuts' || page === 'root') {
     host.shortcuts?.load({ quiet: page === 'root' })
@@ -505,15 +511,7 @@ function providerCount() {
 }
 
 function settingsNotifications({ back = true } = {}) {
-  const base = host.notifications.view({ back, settingsBack, settingsHead })
-  const waiting = host.pendingCards?.view?.()
-  if (!waiting) return base
-  const items = Array.isArray(base) ? [...base] : [base]
-  // Place waiting cards calmly right beneath the back link + heading.
-  const insertAt = items.findIndex(n => n && n.classList?.contains?.('notifications-sections'))
-  if (insertAt >= 0) items.splice(insertAt, 0, waiting)
-  else items.push(waiting)
-  return items
+  return host.notifications.view({ back, settingsBack, settingsHead })
 }
 
 function renderShortcutsSlot(context) {
@@ -579,7 +577,7 @@ function settingsRoot() {
   const version = updates.st.data?.current?.version
   const summaries = { account: who.username && who.username !== who.name ? `${who.name} · ${who.username}` : who.name,
     appearance: `${({ system: 'System', sun: 'Sun', dark: 'Dark', light: 'Light' })[host.theme.value.mode]} · ${host.theme.value.size}%`,
-    notifications: [host.pendingCards?.summary?.(), host.notifications?.summary?.() ?? 'Devices and level'].filter(Boolean).join(' · '),
+    notifications: host.notifications?.summary?.() ?? 'Devices and level',
     shortcuts: host.shortcuts?.summary?.() ?? 'Long-press menu',
     chats: 'Message shortcuts', agents: `${host.state.agents.list.length} agents`,
     connections: [providerCount(), ...services, apiKeys.st.list ? apiKeys.summary() : null].filter(Boolean).join(' · ') || 'AI providers, services and API keys',
@@ -589,8 +587,15 @@ function settingsRoot() {
   const jobs = host.activity.st.now
   const working = host.running.rows().filter(row => row.state === 'working').length
     + (jobs?.slots.filter(job => !job.free).length ?? 0) + (jobs?.landing.length ?? 0)
+  const waitingCount = host.waitingCount?.() ?? 0
+  const activitySub = [
+    waitingCount ? `${waitingCount} waiting on you` : null,
+    working ? `${working} working` : null,
+  ].filter(Boolean).join(' · ') || 'Nothing running'
   return [settingsHead('Settings'), !host.state.wide ? h('div', { class: 'rows settings-place' }, settingsRow({
-    lead: tile(icon.clock(16)), title: 'Activity', sub: working ? `${working} working` : 'Nothing running', onclick: host.openPhoneActivity })) : null,
+    lead: tile(icon.clock(16)), title: 'Activity', sub: activitySub,
+    right: waitingCount ? h('span', { class: 'settings-count', 'aria-label': `${waitingCount} waiting on you`, text: waitingCount > 99 ? '99+' : String(waitingCount) }) : null,
+    onclick: host.openPhoneActivity })) : null,
     h('div', { class: 'rows' }, ...settingsItems().map(item => settingsRow({
     lead: tile(item.glyph), title: item.label, sub: summaries[item.id], dot: item.dot, onclick: () => goSettings(item.id) }))),
     host.marketDoor()]

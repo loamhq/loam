@@ -1730,3 +1730,53 @@ def notify_waiting_card(*, persona: str | None, title: str,
         )
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
+
+
+# ---------------------------------------------------------------------------
+# Account-level dismissal of the Chats "Waiting on you" banner
+# ---------------------------------------------------------------------------
+
+def _banner_path() -> Path:
+    return cards_dir() / "banner.json"
+
+
+def waiting_banner_dismissed() -> list[str]:
+    """Return the waiting item IDs acknowledged by closing the Chats banner."""
+    doc = _read_json(_banner_path(), {})
+    raw = doc.get("dismissed_ids") if isinstance(doc, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            clean = item.strip()
+            if clean and len(clean) <= 160 and clean not in seen:
+                seen.add(clean)
+                out.append(clean)
+        if len(out) >= MAX_PENDING_CARDS:
+            break
+    return out
+
+
+def dismiss_waiting_banner(ids: Any) -> list[str]:
+    """Persist the set of waiting item IDs dismissed from the Chats banner."""
+    if not isinstance(ids, list):
+        raise CardError("`ids` must be a list of waiting item IDs.", 400)
+    clean_ids: list[str] = []
+    seen: set[str] = set()
+    for item in ids:
+        if not isinstance(item, str) or not item.strip() or len(item.strip()) > 160:
+            raise CardError("Each waiting item ID must be a short non-empty string.", 400)
+        val = item.strip()
+        if val not in seen:
+            seen.add(val)
+            clean_ids.append(val)
+        if len(clean_ids) >= MAX_PENDING_CARDS:
+            break
+    with _locked():
+        _write_json(_banner_path(), {
+            "dismissed_ids": clean_ids,
+            "updated_at": _now_iso(),
+        })
+    return clean_ids

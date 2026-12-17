@@ -1292,6 +1292,18 @@ class ThreadEngine:
         for queue in list(getattr(self, "list_listeners", None) or ()):
             queue.put_nowait(event)
 
+    def publish_plugin_updates(self, detail: dict | None = None) -> None:
+        """Broadcast that plugin update holds changed so open pages refresh live."""
+        event = {"type": "plugin.updates", **(detail or {})}
+        for queue in list(getattr(self, "list_listeners", None) or ()):
+            queue.put_nowait(event)
+
+    def publish_waiting_banner(self, dismissed_ids: list[str]) -> None:
+        """Broadcast account-level dismissal of the Chats Waiting on you banner."""
+        event = {"type": "waiting.banner", "dismissed_ids": list(dismissed_ids)}
+        for queue in list(getattr(self, "list_listeners", None) or ()):
+            queue.put_nowait(event)
+
     def on_agent_renamed(self, old: str, new: str) -> list[str]:
         """Synchronize in-memory thread engine state after ``old`` was renamed to ``new``."""
         if not old or not new or old == new:

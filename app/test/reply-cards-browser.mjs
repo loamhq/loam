@@ -608,7 +608,7 @@ try {
   assert.ok(!JSON.stringify(harness.state.logs).includes(secretToken), 'Secret leaked into request logs!')
   console.log('PASS  3. four_card_flows_reply_drag_rank_secret_key_and_declared_outside_send')
 
-  // 5. Plugin pending-card seam synced between thread & Settings
+  // 5. Plugin pending-card seam synced between thread & Activity
   const pluginCard = {
     id: 'pc-deadbeef00001111',
     source: 'plugin',
@@ -628,21 +628,21 @@ try {
   harness.state.pendingCards.push(pluginCard)
   harness.publishCard({ card: pluginCard, pending_cards: [pluginCard] })
   await page.waitForSelector(`[data-card-id="${pluginCard.id}"]`, { timeout: 8000 })
-  await page.waitForSelector('.settings-utility-dot', { timeout: 8000 })
+  await page.waitForSelector('.rail-count', { timeout: 8000 })
+  assert.equal(await page.locator('.settings-utility-dot').count(), 0)
 
-  // Open Settings › Notifications and verify the same card waits there, then answer from Settings!
-  await page.click('button[aria-label="Settings"]')
-  await page.waitForSelector('.settings', { timeout: 8000 })
-  await page.locator('.navrow', { hasText: 'Notifications' }).click()
-  const settingsCardSel = `.settings-waiting-cards [data-card-id="${pluginCard.id}"]`
-  await page.locator(settingsCardSel).scrollIntoViewIfNeeded()
-  await clickInCard(page, settingsCardSel, 'button[data-reply="Always allow reading mail"]')
-  await waitUntil(async () => (await page.locator(settingsCardSel).count()) === 0, 'settings card cleared')
-  await page.click('button[aria-label="Close settings"]')
+  // Open Activity and verify the same card waits under "Waiting on you", then answer from Activity!
+  await page.click('button[aria-label^="Activity"]')
+  await page.waitForSelector('.activity-waiting', { timeout: 8000 })
+  const activityCardSel = `.activity-waiting [data-card-id="${pluginCard.id}"]`
+  await page.locator(activityCardSel).scrollIntoViewIfNeeded()
+  await clickInCard(page, activityCardSel, 'button[data-reply="Always allow reading mail"]')
+  await waitUntil(async () => (await page.locator(activityCardSel).count()) === 0, 'activity card cleared')
+  await page.click('button[aria-label="Close Activity"]')
   // Thread card is cleared too and receipt appeared!
   assert.equal(await page.locator(`.tt-pending-card-line [data-card-id="${pluginCard.id}"]`).count(), 0)
   await waitUntil(async () => (await page.locator('.tt-bubble-receipt').allTextContents()).some((t) => t.includes('Always allow reading mail')), 'plugin card receipt')
-  console.log('PASS  5. plugin_pending_card_syncs_between_thread_and_settings')
+  console.log('PASS  5. plugin_pending_card_syncs_between_thread_and_activity')
 
   // 6. Dark mode token sync & 44px layout touch targets on 390px phone viewport
   await page.setViewportSize({ width: 390, height: 844 })

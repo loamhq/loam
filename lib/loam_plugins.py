@@ -1876,6 +1876,25 @@ def set_auto_update(pid: str, on, replace_changes=False) -> dict:
     return one(pid)
 
 
+def skip_update(pid: str, version: str) -> dict:
+    """Decline a held plugin update version until a newer version arrives."""
+    _need_id(pid)
+    if not isinstance(version, str) or not VERSION.fullmatch(version.strip()):
+        raise PluginError("Send a valid version string to skip.", 400)
+    ver = version.strip()
+    with locked():
+        listed = load_list()
+        line = listed["plugins"].get(pid)
+        if not line or (line.get("source") or {}).get("kind") != "link":
+            raise PluginError("Only a Market or link install has held updates to decline.", 409)
+        skipped = [v for v in (line.get("skipped_versions") or []) if isinstance(v, str)]
+        if ver not in skipped:
+            skipped.append(ver)
+            line["skipped_versions"] = skipped[-50:]
+            _save_list(listed)
+    return {"skipped": ver}
+
+
 def _row(folder: Path, layer: str, listed: dict) -> dict:
     row = {"id": folder.name, "layer": layer, "folder": str(folder),
            "broken": None, "warnings": []}

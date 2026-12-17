@@ -604,6 +604,22 @@ def main() -> int:
             check("card turn that also steered a regular owner message does not get card_reply_to",
                   server.threads._card_reply_to(t_mixed) is None,
                   repr(server.threads._card_reply_to(t_mixed)))
+
+            # Account-level dismissal of the Chats Waiting on you banner persists and validates.
+            check("waiting banner starts with no dismissed ids",
+                  cards.waiting_banner_dismissed() == [],
+                  repr(cards.waiting_banner_dismissed()))
+            saved_ids = cards.dismiss_waiting_banner(["card:pc-aaa", "plugin:reader:1.3.0", "card:pc-aaa"])
+            check("dismiss_waiting_banner deduplicates and persists across reads",
+                  saved_ids == ["card:pc-aaa", "plugin:reader:1.3.0"]
+                  and cards.waiting_banner_dismissed() == ["card:pc-aaa", "plugin:reader:1.3.0"],
+                  repr((saved_ids, cards.waiting_banner_dismissed())))
+            bad_dismiss = False
+            try:
+                cards.dismiss_waiting_banner("not-a-list")
+            except cards.CardError as exc:
+                bad_dismiss = exc.status == 400
+            check("dismiss_waiting_banner rejects non-list input with 400", bad_dismiss)
         finally:
             ok_srv.close()
             bad_srv.close()
