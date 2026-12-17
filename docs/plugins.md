@@ -1762,12 +1762,21 @@ and `bin/loam-market`; the tests are `tests/test_marketplace.py`.
 A Loam leaves out an entry that breaks a rule, says why in `skipped`, and
 draws the rest, sorted by name.
 
-### Where it is read from
+### Where it is read from and submitted to
 
 `marketplace.list` in loam.toml, default
 `https://raw.githubusercontent.com/loamhq/marketplace/main/list.json`; an
-empty string turns the section off. `marketplace.repo` (default
-`loamhq/marketplace`) is where a listing is asked for.
+empty string turns the section off. `marketplace.repo` (default `loamhq/marketplace`) is the marketplace repository.
+`marketplace.submit` (defaulting to `/market/api/submit` on Loam's site; empty
+string disables direct submit) and `marketplace.status` (defaulting to the
+sibling `/status` endpoint) back zero-PR submission (`loam market submit`,
+`loam market status`). First-time
+listings opt in with `market: true` and `description` (plus optional `cover`,
+`cover_dark`, `author_links`, `homepage`, `readme`) in `PLUGIN.md`; updates to
+already-listed plugins are picked up automatically when a new `v<version>` tag
+is pushed (`loam market share` also notifies the submit endpoint best-effort).
+No GitHub or owner credentials are ever sent to `marketplace.submit` or
+`marketplace.status`.
 
 ### `GET /api/marketplace` (relayed to `GET /v1/marketplace`)
 

@@ -28,6 +28,7 @@
 // the listing's page, whose way back is the thread. An id the Market does not
 // list is the link's words, plain.
 import { h, icon, kept, blob, on as onNode } from '../ui.js'
+import { MAKERS_SITE } from '../makers.js'
 import { personalUpdate, skippedUpdate } from '../market-card.js'
 import { agentLook } from '../sessions.js'
 import { menuSurface } from '../menu-surface.js'
@@ -58,6 +59,7 @@ export function mount(host) {
   async function load(refresh = false, { prefetch = true } = {}) {
     if (st.loading && !refresh) return
     const ticket = ++st.listRequest
+    if (refresh) { st.details.clear(); st.failed.clear(); queue.length = 0 }
     st.loadedAt = Date.now(); st.loading = true; host.schedule()
     try { const list = await host.api('GET', `/marketplace${refresh ? '?refresh=1' : ''}`); if (ticket === st.listRequest) st.list = list }
     catch (error) { if (ticket === st.listRequest) st.list = { state: [404, 405].includes(error.status) ? 'off' : 'unreachable', plugins: [], message: error.message } }
@@ -673,6 +675,7 @@ export function mount(host) {
           : s.back ? h('button', { type: 'button', class: 'backbtn market-back', onclick: toSettings }, icon.chevronLeft(18), 'Settings') : h('span', { class: 'market-top-spacer' }),
         inner || s.view === 'kind' ? null : h('span', { class: 'market-crumb', 'aria-hidden': 'true' }, h('span', { class: 'market-crumb-home', text: 'Market' })),
         trybar(),
+        h('button', { type: 'button', class: `iconbtn ghost market-refresh${st.loading ? ' is-loading' : ''}`, 'aria-label': 'Refresh Market', title: 'Refresh', 'aria-busy': st.loading ? 'true' : null, disabled: st.loading, onclick: () => load(true) }, icon.refresh(15)),
         h('button', { type: 'button', class: 'iconbtn ghost market-close', 'aria-label': 'Close the Market', title: 'Close', onclick: close }, icon.close(14))),
       h('div', { class: 'market-body', key: `market-body`, onscroll: watchDock }, h('div', { class: `market-page market-page-${s.view}` }, ...view)),
       dock(s))
@@ -995,7 +998,9 @@ export function mount(host) {
   }
   // The Market's quiet line, at the foot of its pages.
   const linkLine = () => h('p', { class: 'market-link-line', key: 'link-line' }, 'Have a link? ',
-    h('button', { type: 'button', class: 'quietlink', onclick: () => openLinkInstall() }, 'Install from a link'))
+    h('button', { type: 'button', class: 'quietlink', onclick: () => openLinkInstall() }, 'Install from a link'),
+    h('span', { class: 'market-link-sep', 'aria-hidden': 'true', text: ' · ' }),
+    h('a', { class: 'quietlink', href: `${MAKERS_SITE}market/submit`, target: '_blank', rel: 'noopener noreferrer' }, 'Submit a plugin'))
   // "Find more": the last row of Plugins and of Appearance's themes.
   function findMore(kind, title) {
     return h('div', { class: 'rows market-find-more', key: `find-more:${kind}` }, h('button', { type: 'button', class: 'setrow', onclick: () => openMarket({ kind }) },
