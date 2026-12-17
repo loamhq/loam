@@ -57,7 +57,7 @@ let bc = SHAPES.unconfigured
 let puts = []
 let logins = []
 let revoked = false
-let acmeReadGate = null, heldAcmeReads = 0, readFailure = null
+let acmeReadGate = null, heldAcmeReads = 0, completedAcmeReads = 0, readFailure = null
 // Every Acme request, in order: method, route, body.
 const asked = []
 
@@ -85,6 +85,7 @@ const pluginRoutes = {
   'GET /x/acme/': async (req, res) => {
     if (acmeReadGate) { heldAcmeReads++; await acmeReadGate }
     json(res, readFailure?.body ?? bc, readFailure?.status ?? 200)
+    completedAcmeReads++
   },
   'POST /x/acme/login': (req, res, url, body) => {
     asked.push({ method: 'POST', route: 'login', body: JSON.parse(body) })
@@ -130,6 +131,7 @@ globalThis.sessionStorage = (await import('./browser.js')).storage()
 page.watch()
 await import('../public/app.js')
 page.unwatch()
+await until(() => completedAcmeReads >= 1)
 
 test.after(async () => {
   hook.deregister()
@@ -212,6 +214,7 @@ async function openIntegrations() {
     click(all(find(root, 'thread-head'), 'iconbtn').find((n) => n.getAttribute('title') === 'Back'))
     await until(() => find(root, 'roundbtn'))
   }
+  const beforeRead = completedAcmeReads
   click(find(root, 'roundbtn'))
   await until(() => find(root, 'settings'))
   const row = all(root, 'setrow').find((n) => text(find(n, 'setrow-title')) === 'Connections')
@@ -221,7 +224,7 @@ async function openIntegrations() {
   // account picker. Wait for the expected account instead of accepting that
   // stale card and returning just before it disappears.
   if (bc.account) click(await until(() => all(root, 'setrow').find(n => text(find(n, 'setrow-title')) === bc.account.name)))
-  await until(() => card())
+  await until(() => completedAcmeReads > beforeRead && card())
 }
 
 test('acme card unconfigured: the mark and name, Not connected, what Loam uses it for, and Sign in first', async () => {
