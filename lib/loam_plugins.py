@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -86,7 +87,9 @@ FIELDS = ("id", "name", "version", "author", "api", "kind", "places",
           # named colours (`words_of`), for its Market page and its page in
           # Settings > Plugins. A Loam before them keeps them as `extra`
           # with a warning, and the plugin still installs and shows.
-          "description", "screenshots", "palette")
+          "description", "screenshots", "palette",
+          # 2026-12-17: Market opt-in and listing metadata (`market_meta_of`).
+          "market", "cover", "cover_dark", "author_links", "homepage", "readme")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 LIST_FILE = "installed.json"
 STAGING = ".staging"
@@ -138,7 +141,12 @@ IMAGE_POSITION_MAX = 32
 # falling back to its light counterpart when absent. Same rules as the light
 # pair, and neither without a usable `image` (themeImage throws).
 COVER_FIELDS = ("image", "image_position", "image_dark", "image_position_dark")
-DESCRIPTION_MAX = 160
+DESCRIPTION_MAX = 200
+URL_MAX = 300
+AUTHOR_LINKS_MAX = 8
+README_PATH = re.compile(r"^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:md|markdown)$",
+                         re.I)
+README_PATH_MAX = 200
 SCREENSHOTS_MAX = 6
 CAPTION_MAX = 140
 PALETTE_MAX = 8
@@ -991,7 +999,7 @@ def _in_folder(image, folder: Path | None) -> bool:
 def words_of(data: dict, kind: list[str], folder: Path | None,
              warnings: list[str]) -> dict:
     """What a plugin says about itself to a person: its
-    ``description``, one plain line of at most 160 characters, what someone
+    ``description``, one plain line of at most 200 characters, what someone
     gets from it; its ``screenshots``, at most six pictures in its folder,
     each ``{src, src_dark?, caption}``; and, for a theme, its ``palette``,
     at most eight of its colours by token, each with a name from the theme's
@@ -1060,6 +1068,110 @@ def words_of(data: dict, kind: list[str], folder: Path | None,
                 kept.append(one)
             if kept:
                 out["palette"] = kept
+    return out
+
+
+def _https_url(value) -> str | None:
+    """A bounded ``https://`` URL with a valid hostname and no whitespace or
+    control characters, or None."""
+    if not isinstance(value, str):
+        return None
+    val = value.strip()
+    if not val or len(val) > URL_MAX or any(c.isspace() or ord(c) < 32 for c in val):
+        return None
+    if not val.startswith("https://"):
+        return None
+    parts = urllib.parse.urlsplit(val)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        return None
+    return val
+
+
+def market_meta_of(data: dict, folder: Path | None,
+                   warnings: list[str]) -> dict:
+    """Optional Market opt-in and listing metadata in ``PLUGIN.md``:
+    ``market`` (bool), ``cover`` / ``cover_dark`` (folder image or https URL,
+    allowed for all kinds), ``author_links`` (up to 8 https/mailto links),
+    ``homepage`` (https URL), and ``readme`` (relative Markdown path).
+    Invalid values emit a warning and are left out."""
+    out: dict = {}
+    market = data.get("market")
+    if market is not None:
+        if isinstance(market, bool):
+            out["market"] = market
+        else:
+            warnings.append("market is true or false; it is left out")
+    for key in ("cover", "cover_dark"):
+        val = data.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str) and val.strip().startswith("https://"):
+            url = _https_url(val)
+            if url:
+                out[key] = url
+            else:
+                warnings.append(f"{key} {val!r} is not a valid https:// URL "
+                                f"(at most {URL_MAX} characters); it is left out")
+        elif isinstance(val, str) and len(val.strip()) <= URL_MAX and _in_folder(val.strip(), folder):
+            out[key] = val.strip()
+        else:
+            warnings.append(f"{key} {val!r} is not a picture in the plugin's folder "
+                            "(.webp, .avif, .jpg or .png) or an https:// URL; it is left out")
+    raw_links = data.get("author_links")
+    if raw_links is not None:
+        if not isinstance(raw_links, list):
+            warnings.append("author_links is a list of https:// or mailto: links; "
+                            "it is left out")
+        else:
+            import loam_marketplace as _mk  # noqa: PLC0415
+            kept, seen = [], set()
+            for i, item in enumerate(raw_links):
+                if len(kept) >= AUTHOR_LINKS_MAX:
+                    warnings.append(f"author_links: at most {AUTHOR_LINKS_MAX}; "
+                                    "the rest are left out")
+                    break
+                if isinstance(item, dict) and set(item) - {"label", "url"}:
+                    warnings.append(f"author_links[{i}] has unknown fields; it is left out")
+                    continue
+                checked = _mk.check_link(item)
+                if not checked:
+                    warnings.append(f"author_links[{i}] is not a valid https:// or "
+                                    "mailto: link; it is left out")
+                    continue
+                if checked["url"] in seen:
+                    continue
+                seen.add(checked["url"])
+                kept.append(checked)
+            if kept:
+                out["author_links"] = kept
+    home = data.get("homepage")
+    if home is not None:
+        url = _https_url(home)
+        if url:
+            out["homepage"] = url
+        else:
+            warnings.append(f"homepage {home!r} is not a valid https:// URL "
+                            f"(at most {URL_MAX} characters); it is left out")
+    readme = data.get("readme")
+    if readme is not None:
+        ok = False
+        rel = readme.strip() if isinstance(readme, str) else ""
+        if (rel and len(rel) < README_PATH_MAX and README_PATH.match(rel)
+                and ".." not in rel.split("/")):
+            if folder is None:
+                ok = True
+            else:
+                try:
+                    real = (folder / rel).resolve(strict=True)
+                except (OSError, RuntimeError):
+                    real = None
+                if real is not None and real.is_file() and real.is_relative_to(folder.resolve()):
+                    ok = True
+        if ok:
+            out["readme"] = rel
+        else:
+            warnings.append(f"readme {readme!r} is not a Markdown file inside the "
+                            "plugin's folder; it is left out")
     return out
 
 
@@ -1256,6 +1368,7 @@ def manifest_of(data: dict, folder_name: str | None,
     out.update(cover_of(data, kind, folder, warnings))
     out.update(update_icon_of(data, kind, folder, warnings))
     out.update(words_of(data, kind, folder, warnings))
+    out.update(market_meta_of(data, folder, warnings))
     fields = agent_settings_of(data.get("agent_settings"))
     if fields:
         out["agent_settings"] = fields
@@ -2614,13 +2727,17 @@ def _data_uri(folder: Path, rel, pattern, limit: int) -> str | None:
 
 
 def pictures_of(folder: Path, manifest: dict) -> dict:
-    """Its icon and cover (a theme's `image`, `image_dark`), as data: addresses."""
+    """Its icon and cover (`cover`/`cover_dark`, falling back to a theme's
+    `image`/`image_dark`), as data: addresses."""
     out = {}
     icon = _data_uri(folder, manifest.get("icon"), ICON, 256 * 1024)
     if icon:
         out["icon"] = icon
-    for key, field in (("cover", "image"), ("cover_dark", "image_dark")):
-        got = _data_uri(folder, manifest.get(field), IMAGE, LINK_PICTURE_MAX)
+    has_cover = bool(manifest.get("cover"))
+    for key, val in (("cover", manifest.get("cover") or manifest.get("image")),
+                     ("cover_dark", manifest.get("cover_dark") if has_cover
+                      else (manifest.get("cover_dark") or manifest.get("image_dark")))):
+        got = _data_uri(folder, val, IMAGE, LINK_PICTURE_MAX)
         if got:
             out[key] = got
     return out
@@ -2831,6 +2948,18 @@ def install(body: dict, by: str | None = None, *, automatic: dict | None = None)
                 "link": pinned_link(source),
                 "pictures": prepared["pictures"],
                 "confirm": _token(pid, manifest["version"], source, decl, replaces)}
+            if "market" in manifest:
+                preview["market"] = manifest["market"]
+            cover_val = manifest.get("cover") or manifest.get("image")
+            if cover_val:
+                preview["cover"] = cover_val
+            cover_dark_val = (manifest.get("cover_dark") if manifest.get("cover")
+                              else (manifest.get("cover_dark") or manifest.get("image_dark")))
+            if cover_dark_val:
+                preview["cover_dark"] = cover_dark_val
+            for _mf in ("author_links", "homepage", "readme"):
+                if manifest.get(_mf):
+                    preview[_mf] = manifest[_mf]
             listed_only = [k for k in manifest["kind"] if k in LISTED_ONLY]
             if listed_only:
                 # Parsed and shown, never installed yet (2026-11-13).

@@ -1480,7 +1480,7 @@ check("words: an extension's palette is left out, with a warning",
       "palette" not in m and any("palette is a theme's" in w for w in got["warnings"]), got["warnings"])
 check("words: the new fields are spec fields, not extras", "extra" not in m, m.get("extra"))
 got = P.read_folder(plugin(COVER_ROOT, "hued", {
-    **THEME, "description": "x" * 161,
+    **THEME, "description": "x" * 201,
     "palette": [{"token": "--paper-page", "name": "Fern floor", "name_dark": "Night floor"},
                 {"token": "paper", "name": "Bad"}, {"token": "--latte-espresso", "name": ""}]},
     files={"theme.css": ""}), "hued")
@@ -1488,7 +1488,7 @@ m = got["manifest"]
 check("words: a theme's palette is kept by token, with its dark name",
       m.get("palette") == [{"token": "--paper-page", "name": "Fern floor", "name_dark": "Night floor"}]
       and sum("palette[" in w for w in got["warnings"]) == 2, (m, got["warnings"]))
-check("words: a description over 160 characters is left out, with a warning",
+check("words: a description over 200 characters is left out, with a warning",
       "description" not in m and any("description is one line" in w for w in got["warnings"]), got["warnings"])
 plugin(YOURS, "pictured", {"kind": ["extension"], "screenshots": [{"src": "shots/one.webp"}]},
        files={"shots/one.webp": "RIFF", "shots/other.webp": "x", "page/main.js": ""})

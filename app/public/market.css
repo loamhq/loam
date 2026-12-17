@@ -18,7 +18,11 @@
 }
 .market-top .backbtn { flex: none; }
 .market-top-spacer { width: 44px; flex: none; }
-.market-close { margin-left: auto; flex: none; }
+.market-refresh { margin-left: auto; flex: none; }
+.market-refresh.is-loading svg { animation: market-spin .85s linear infinite; }
+@keyframes market-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .market-refresh.is-loading svg { animation: none; } }
+.market-close { flex: none; }
 .market-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding-top: var(--space-lg); }
 .market-page { max-width: 960px; margin: 0 auto; padding: 30px var(--space-xl) 64px; display: flex; flex-direction: column; gap: 0; }
 .market-page-listing { max-width: 1184px; padding: var(--space-xl) var(--space-2xl) 96px; gap: var(--space-xl); }
@@ -559,7 +563,7 @@
   border-radius: var(--radius-pill); background: var(--paper-raised); box-shadow: 0 0 0 1px var(--paper-rule), var(--shadow-float);
   font-size: var(--type-small); font-weight: 600; white-space: nowrap; min-width: 0;
 }
-.market-trybar + .market-close { margin-left: 0; }
+.market-trybar + .market-refresh { margin-left: 0; }
 .market-trybar-words { display: inline-flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; }
 .market-trybar-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--signal-crema); animation: market-breathe 1.6s ease-in-out infinite; flex: none; }
 @media (prefers-reduced-motion: reduce) { .market-trybar-dot { animation: none; } }
@@ -607,7 +611,7 @@
 /* A heading that takes focus on arrival (for screen readers) draws no box. */
 .market :is(.market-title, .market-listing-title):focus { outline: none; }
 /* On a phone the try bar floats at the foot, so the close keeps its corner. */
-.market-phone .market-trybar + .market-close { margin-left: auto; }
+.market-phone .market-trybar + .market-refresh { margin-left: auto; }
 /* A swatch's pill is a picture of a button, not a target: no finger room. */
 .market .theme-preview .pillbtn, .market .theme-preview .say { min-height: 0; min-width: 0; }
 
@@ -690,6 +694,7 @@
 .market-link-back { display: inline-flex; align-items: center; gap: 4px; margin-right: auto; }
 .market-link-line { margin: var(--space-xl) 0 var(--space-md); text-align: center; font-size: var(--type-small); color: var(--paper-ink-3); }
 .market-link-line .quietlink { font-size: inherit; }
+.market-link-sep { margin: 0 2px; color: var(--paper-ink-3); }
 .market-note-acts { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
 .market-card-name-plain { cursor: default; }
 .market-card-name-plain::after { content: none; }
