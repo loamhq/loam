@@ -157,8 +157,8 @@ test('a top-bar core.rail theme override receives the Market rail.action entry a
   }
 })
 
-test('desktop Market rail entry and unchanged phone nav hold in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 120000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/market-rail-browser.mjs'], { timeout: 110000, maxBuffer: 1024 * 1024 })
-  assert.match(stdout, /PASS/)
+test('desktop Market rail entry and phone Market flow hold in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 120000 }, async t => {
+  const { stdout } = await promisify(execFile)(process.execPath, ['test/journey-market-browser.mjs'], { timeout: 110000, maxBuffer: 1024 * 1024 })
+  assert.match(stdout, /PASS journey-market/)
   t.diagnostic(stdout.trim())
 })

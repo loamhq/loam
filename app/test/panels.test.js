@@ -225,16 +225,6 @@ test('desktop Show sidebar lives in the rail with its own key and keeps pane/rai
   assert.equal(byClass(main, 'pane-body')[0], body)
   core.dispose()
 })
-test('two live threads keep their streams, composers, width rules and reload state in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 240000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/panels-browser.mjs'], { timeout: 230000, maxBuffer: 1024 * 1024 })
-  assert.equal(JSON.parse(stdout).result, 'passed'); t.diagnostic('Chromium panel interaction and theme matrix passed')
-})
-test('Latte paint follows panel interaction across threads, files and embedded apps', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 120000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/panel-focus-browser.mjs'], { timeout: 110000, maxBuffer: 1024 * 1024 })
-  assert.match(stdout, /PASS 1440 light/); assert.match(stdout, /PASS 1440 dark/)
-  t.diagnostic(stdout.trim())
-})
-
 test('chat file links and HTML preview actions work on phone and desktop in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
   const { stdout } = await promisify(execFile)(process.execPath, ['test/chat-file-links-browser.mjs'], { timeout: 80000 })
   assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
@@ -247,29 +237,9 @@ test('file links and file headers behave consistently across Files main, side pa
   t.diagnostic(stdout.trim())
 })
 
-test('browser Back stops at the tab boundary and preserves reading positions and the save guard', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 120000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/panel-history-browser.mjs'], { timeout: 110000 })
-  assert.match(stdout, /390 dark passed/)
-  t.diagnostic(stdout.trim())
-})
-
-test('one navigation model covers Places, links, overlays, deep links and reloads in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 120000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/navigation-model-browser.mjs'], { timeout: 110000 })
-  assert.deepEqual(stdout.trim().split('\n'), ['1440 light passed', '1440 dark passed', '390 light passed', '390 dark passed'])
-  t.diagnostic(stdout.trim())
-})
-
-test('open apps keep one header row, share menu dismissal and return to the opening panel in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/app-viewer-browser.mjs'], { timeout: 80000 })
-  assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
-  t.diagnostic(stdout.trim())
-})
-
-test('desktop Show sidebar lives in the left rail across 1180/1440/1920 without remounting main panes in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 120000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/sidebar-rail-browser.mjs'], { timeout: 110000 })
-  assert.match(stdout, /PASS 1180 light/)
-  assert.match(stdout, /PASS 1440 dark/)
-  assert.match(stdout, /PASS 1920 dark/)
-  assert.match(stdout, /PASS 390 dark/)
+test('desktop split panels, rail switching, sidebar toggle and reload hold in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
+  const { stdout } = await promisify(execFile)(process.execPath, ['test/journey-panels-browser.mjs'], { timeout: 80000 })
+  assert.match(stdout, /PASS journey-panels 1440 light/)
+  assert.match(stdout, /PASS journey-panels 1440 dark/)
   t.diagnostic(stdout.trim())
 })

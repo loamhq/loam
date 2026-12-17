@@ -1,8 +1,10 @@
 // Run all active headless-Chromium browser tests in app/test/*-browser.mjs.
 //
 // Auto-discovers every `*-browser.mjs` file in `app/test/` so newly contributed
-// browser tests run automatically in CI, skipping only legacy/evidence-only
-// scripts explicitly listed with reasons in `app/test/browser-tests-skip.json`.
+// browser tests run automatically in CI. Files listed in
+// `app/test/browser-tests-skip.json` are excluded in two explicit groups:
+//   - `capture_scripts`: non-test evidence/live/baseline capture scripts
+//   - `skipped_tests`: tests temporarily set aside with a specific reason
 //
 // Run (from app/):
 //   LOAM_PLAYWRIGHT=/path/to/playwright-core/index.mjs \
@@ -40,31 +42,64 @@ export function loadSkipList(skipFile = SKIP_FILE) {
   try {
     raw = readFileSync(skipFile, 'utf8')
   } catch (err) {
-    if (err && err.code === 'ENOENT') return {}
+    if (err && err.code === 'ENOENT') return { entries: {}, categories: {} }
     throw err
   }
   const parsed = JSON.parse(raw)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`${skipFile} must be a JSON object mapping filename -> reason`)
+    throw new Error(`${skipFile} must be a JSON object`)
   }
-  return parsed
+  const isStructured =
+    Object.prototype.hasOwnProperty.call(parsed, 'capture_scripts') ||
+    Object.prototype.hasOwnProperty.call(parsed, 'skipped_tests')
+  const entries = {}
+  const categories = {}
+  if (isStructured) {
+    for (const group of ['capture_scripts', 'skipped_tests']) {
+      const section = parsed[group]
+      if (section === undefined) continue
+      if (!section || typeof section !== 'object' || Array.isArray(section)) {
+        throw new Error(`${skipFile} "${group}" must be a JSON object mapping filename -> reason`)
+      }
+      for (const [name, reason] of Object.entries(section)) {
+        entries[name] = String(reason || '')
+        categories[name] = group
+      }
+    }
+    return { entries, categories }
+  }
+  for (const [name, reason] of Object.entries(parsed)) {
+    if (name.startsWith('_')) continue
+    entries[name] = String(reason || '')
+    categories[name] = 'skipped_tests'
+  }
+  return { entries, categories }
 }
 
 export function discoverBrowserTests({ testDir = TEST_DIR, skipFile = SKIP_FILE } = {}) {
-  const skip = loadSkipList(skipFile)
+  const { entries: skip, categories } = loadSkipList(skipFile)
   const all = readdirSync(testDir)
     .filter((name) => name.endsWith('-browser.mjs'))
     .sort()
   const active = []
   const skipped = []
+  const captures = []
   for (const name of all) {
     if (Object.prototype.hasOwnProperty.call(skip, name)) {
-      skipped.push({ name, reason: String(skip[name] || '') })
+      const item = { name, reason: String(skip[name] || ''), category: categories[name] || 'skipped_tests' }
+      skipped.push(item)
+      if (item.category === 'capture_scripts') captures.push(item)
     } else {
       active.push(path.join('test', name))
     }
   }
-  return { active, skipped, total: all.length }
+  return {
+    active,
+    skipped,
+    captures,
+    skippedTests: skipped.filter((s) => s.category !== 'capture_scripts'),
+    total: all.length,
+  }
 }
 
 function runOne(relFile, { timeoutMs, scratchRoot }) {
@@ -132,13 +167,15 @@ async function main(argv = process.argv.slice(2)) {
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 180000
 
   let files
-  let skippedCount = 0
+  let captureCount = 0
+  let skippedTestCount = 0
   if (argv.length > 0) {
     files = argv
   } else {
     const found = discoverBrowserTests()
     files = found.active
-    skippedCount = found.skipped.length
+    captureCount = found.captures.length
+    skippedTestCount = found.skippedTests.length
   }
 
   if (files.length === 0) {
@@ -148,9 +185,12 @@ async function main(argv = process.argv.slice(2)) {
 
   const baseTmp = process.env.TMPDIR || tmpdir()
   const scratchRoot = mkdtempSync(path.join(baseTmp, 'loam-browser-tests-'))
+  const excludedParts = []
+  if (captureCount) excludedParts.push(`${captureCount} capture scripts`)
+  if (skippedTestCount) excludedParts.push(`${skippedTestCount} skipped tests`)
   console.log(
     `Running ${files.length} browser test(s), ${concurrency} at a time` +
-      (skippedCount ? ` (${skippedCount} legacy skipped in test/browser-tests-skip.json)` : ''),
+      (excludedParts.length ? ` (${excludedParts.join(', ')} in test/browser-tests-skip.json)` : ''),
   )
 
   const results = []

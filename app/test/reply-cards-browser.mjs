@@ -355,21 +355,56 @@ async function cardInnerFrame(page, cardSelector) {
 }
 
 async function clickInCard(page, cardSelector, innerSelector) {
+  await waitUntil(
+    async () => !(await page.locator(cardSelector).evaluate((el) => el.classList.contains('loading'))),
+    `${cardSelector} revealed`,
+  )
   const frame = await cardInnerFrame(page, cardSelector)
   const loc = frame.locator(innerSelector).first()
   await loc.waitFor({ state: 'visible', timeout: 8000 })
+  await page.locator(cardSelector).evaluate((el) => {
+    el.scrollIntoView({ block: 'center', inline: 'nearest' })
+  })
   // Loam applies CSS `zoom: 0.9` on `html` (scale.js). Playwright's nested
   // opaque-iframe `.click()` reports unzoomed outer coordinates; use the real
   // screen pixel coordinates via `zoom` so `page.mouse.click` hits the exact pixel
-  // a human pointer/finger hits.
+  // a human pointer/finger hits. Wait until layout/scroll settles across two
+  // frames so sibling card resizes or scroll-follow cannot shift the target
+  // between measuring and clicking.
   const zoom = await page.evaluate(() => {
     const hz = Number.parseFloat(getComputedStyle(document.documentElement).zoom || '1') || 1
     const bz = Number.parseFloat(getComputedStyle(document.body).zoom || '1') || 1
     const cs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-scale') || '1') || 1
     return hz !== 1 ? hz : bz !== 1 ? bz : cs
   })
-  const box = await loc.boundingBox()
-  assert.ok(box, `No bounding box for ${innerSelector} in ${cardSelector}`)
+  const vp = page.viewportSize() || { width: 1440, height: 900 }
+  let box = null
+  const deadline = Date.now() + 8000
+  let prev = null
+  while (Date.now() < deadline) {
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const cur = await loc.boundingBox()
+    if (cur && cur.width > 0 && cur.height > 0) {
+      const cx = cur.x * zoom + (cur.width * zoom) / 2
+      const cy = cur.y * zoom + (cur.height * zoom) / 2
+      const inView = cx >= 0 && cx <= vp.width && cy >= 0 && cy <= vp.height
+      if (!inView) {
+        await page.locator(cardSelector).evaluate((el) => {
+          el.scrollIntoView({ block: 'center', inline: 'nearest' })
+        })
+        prev = null
+        continue
+      }
+      if (prev && Math.abs(cur.x - prev.x) < 0.5 && Math.abs(cur.y - prev.y) < 0.5 && Math.abs(cur.width - prev.width) < 0.5 && Math.abs(cur.height - prev.height) < 0.5) {
+        box = cur
+        break
+      }
+      prev = cur
+    } else {
+      prev = null
+    }
+  }
+  assert.ok(box, `No stable bounding box for ${innerSelector} in ${cardSelector}`)
   const x = box.x * zoom + (box.width * zoom) / 2
   const y = box.y * zoom + (box.height * zoom) / 2
   await page.mouse.click(x, y)
@@ -711,24 +746,23 @@ try {
   await cardInnerFrame(page, s2)
   await page.unroute('**/card-frame.html*', routeHandler)
   await waitUntil(async () => !(await page.locator(s0).evaluate((el) => el.classList.contains('loading'))), 'trio card 0 revealed')
+  await waitUntil(async () => !(await page.locator(s1).evaluate((el) => el.classList.contains('loading'))), 'trio card 1 revealed')
   await waitUntil(async () => !(await page.locator(s2).evaluate((el) => el.classList.contains('loading'))), 'trio card 2 revealed')
 
   // Answer card 0, then agent replies to card 0 (`card_reply_to: trioMsg.id`) -> cards 1 & 2 stay open!
-  await page.locator(s0).scrollIntoViewIfNeeded()
   await clickInCard(page, s0, 'button[data-reply="Alpha"]')
   await waitUntil(async () => (await page.locator(s0).getAttribute('data-card-state')) === 'answered', 'trio card 0 answered')
   harness.addAgentMessage('Got Alpha — the other two cards are still waiting.', { card_reply_to: trioMsg.id })
-  await page.waitForTimeout(150)
+  await page.locator('.tt-message', { hasText: 'Got Alpha — the other two cards are still waiting.' }).waitFor({ timeout: 8000 })
   assert.equal(await page.locator(s1).getAttribute('data-card-state'), 'open', 'Sibling card 1 must stay open after card reply')
   assert.equal(await page.locator(s2).getAttribute('data-card-state'), 'open', 'Sibling card 2 must stay open after card reply')
 
   // Answer card 1 -> succeeds! Then owner types a message -> card 2 STILL stays open!
-  await page.locator(s1).scrollIntoViewIfNeeded()
   await clickInCard(page, s1, 'button[data-reply="Beta"]')
   await waitUntil(async () => (await page.locator(s1).getAttribute('data-card-state')) === 'answered', 'trio card 1 answered')
   harness.addAgentMessage('Got Beta too.', { card_reply_to: trioMsg.id })
   harness.addOwnerMessage('Actually let us talk about something else.')
-  await page.waitForTimeout(150)
+  await page.locator('.tt-message', { hasText: 'Actually let us talk about something else.' }).waitFor({ timeout: 8000 })
   assert.equal(await page.locator(s2).getAttribute('data-card-state'), 'open', 'Owner typing must not expire sibling card 2')
 
   // Agent moves on (no card_reply_to) -> card 2 marks stale!
