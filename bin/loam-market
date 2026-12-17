@@ -29,12 +29,15 @@
       account — private by default, or public with --public (only on the
       owner's direct yes, since public is on the open web). The answer is the
       link anyone installs it by (https://github.com/<owner>/<name>/tree/v<version>).
-  loam market request <link at a tag> --description "one sentence" [--json]
+  loam market request <link at a tag> [--description "one sentence"] [--json]
       The listing for the plugin at that link, read from the plugin itself,
       and a link to GitHub that proposes it to the marketplace as a pull
-      request. Nothing is sent: show the owner the listing; on their yes,
-      give them the link. They open it signed in to their own GitHub account
-      and press Propose, which opens a pull request to the marketplace.
+      request. For a brand-new listing, `--description` is required unless
+      PLUGIN.md already gives one, and the link opens GitHub's new-file page
+      filled in. For a plugin already listed in the marketplace, existing
+      cover, creator links and description are kept (pass `--description` to
+      change it), and the link opens GitHub's edit page for listings/<id>.json
+      to replace and propose as a pull request. Nothing is sent from the box.
 
 The rules are lib/loam_marketplace.py; the format is docs/plugins.md, "The
 marketplace". Exit 0, or 2 with the reason on stderr.
@@ -92,8 +95,9 @@ def main(argv: list[str]) -> int:
     sh.add_argument("--json", action="store_true")
     rq = sub.add_parser("request")
     rq.add_argument("link")
-    rq.add_argument("--description", required=True,
-                    help="one sentence, at most 200 characters, saying what it does")
+    rq.add_argument("--description", default=None,
+                    help="one sentence, at most 200 characters, saying what it does "
+                         "(optional when updating an existing listing)")
     rq.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
@@ -201,7 +205,16 @@ def main(argv: list[str]) -> int:
         print(f"loam market: {getattr(exc, 'message', exc)}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(out, indent=2))
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+    if out.get("updating"):
+        print(f"Updated listing for {out['repo']}, replacing listings/{out['entry']['id']}.json:\n")
+        print(json.dumps(out["entry"], indent=2, ensure_ascii=False))
+        print(f"\nOn the owner's yes, give them this link and the JSON above. GitHub opens "
+              f"listings/{out['entry']['id']}.json to edit; replace its contents with the "
+              "JSON above, press Commit changes…, propose the change as a pull request "
+              "(never commit straight to main), and press Create pull request:")
+        print(out["url"])
         return 0
     print(f"The listing for {out['repo']}, as listings/{out['entry']['id']}.json:\n")
     print(json.dumps(out["entry"], indent=2, ensure_ascii=False))

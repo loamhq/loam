@@ -84,18 +84,20 @@ their shared shelf (`skills/` in the vault's system folder).
 
 ## Ask for a listing in the marketplace
 
-The list lives in the public repository `loamhq/marketplace`; a listing is a
-pull request there. Loam's reviewer reads it by itself within a few minutes,
-against the marketplace's standards page (`review/STANDARDS.md` there): the
-plugin's code at the exact commit, its listing and README. It never runs the
-code. A pass merges by itself and writes **Loam's note** (what it touches,
-what it may change, what is worth knowing, and any plain differences where
-the code does something the plugin's own description leaves out or puts
-loosely), shown on its Market page — with any differences surfaced directly
-on the install and update screens before the owner says yes; every Loam
-installs exactly the commit that was reviewed. A refusal says on the
-pull request what to change; the maker fixes it and pushes again, as often
-as they like. A new version is reviewed the same way. To ask:
+The list lives in the public repository `loamhq/marketplace`. Every new listing
+and every version update enters the Market through a **pull request** — never
+pushed directly to `main` — because Loam's automated reviewer only runs on pull
+requests and unreviewed listings are not added to the Market. Loam's reviewer
+reads the pull request by itself within a few minutes against the marketplace's
+standards page (`review/STANDARDS.md` there): the plugin's code at the exact
+commit, its listing and README. It never runs the code. A pass merges by itself
+and writes **Loam's note** (what it touches, what it may change, what is worth
+knowing, and any plain differences where the code does something the plugin's
+own description leaves out or puts loosely), shown on its Market page — with
+any differences surfaced directly on the install and update screens before the
+owner says yes; every Loam installs exactly the commit that was reviewed. A
+refusal says on the pull request what to change; the maker fixes it and pushes
+again, as often as they like. To ask for a new listing or update an existing one:
 
 ```
 loam market request <a link to it> --description "One sentence on what it does."
@@ -103,10 +105,19 @@ loam market request <a link to it> --description "One sentence on what it does."
 
 Any link to it works (the repository's address, or the one `share` answered).
 It reads the plugin from the link (nothing is installed) and answers the
-listing as it would be filed, pinned at the release it found, and a link. Show the owner the listing. On
-their yes, give them the link: it opens GitHub's new-file page in the
-marketplace with the listing filled in. Signed in, they press **Propose new
-file**, then **Create pull request**; GitHub makes the fork on their account.
+listing as it would be filed, pinned at the release it found, and a link. Show
+the owner the listing. On their yes, give them the link:
+
+- **New listing:** the link opens GitHub's new-file page with `listings/<id>.json`
+  filled in. Signed in, they press **Propose new file**, then **Create pull
+  request**; GitHub makes the fork on their account.
+- **Updating an already-listed plugin:** `loam market request` preserves the
+  listing's existing cover, creator links, README path and description (so
+  `--description` can be omitted unless changing it) and returns GitHub's edit
+  link for `listings/<id>.json`. Give the owner the link and the updated JSON
+  to replace the file contents with; signed in, they press **Commit changes…**,
+  propose the change as a pull request, and press **Create pull request**.
+
 The repository must be public, and the plugin released at a tag (`share`
 does that): a listing is pinned, so a branch's link is filed at the commit
 it is on now and never follows it.

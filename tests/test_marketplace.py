@@ -130,27 +130,70 @@ try:
           marked, {"dusk": (True, "1.0.0"), "pet": (False, None)})
 
     # -- asking to be listed ------------------------------------------------------
+    ANSWERS["/list.json"] = (200, json.dumps({"version": 1, "plugins": [
+        entry("dusk", kind=["theme"], name="Dusk")]}))
+    mk.read(refresh=True)
     link = "https://github.com/friend/loam-pet/tree/v1.2.0/pet"
     real_install = loam_plugins.install
     calls = []
+    preview_extra: dict = {}
 
     def preview(body, by=None):
         calls.append(body)
         return {"installed": False, "id": "pet", "name": "A pet", "version": "1.2.0",
                 "author": "A friend", "kind": ["extension"],
-                "declaration": {"touches": {}}, "source": {"commit": "1" * 40}}
+                "declaration": {"touches": {}}, "source": {"commit": "1" * 40},
+                **preview_extra}
 
     loam_plugins.install = preview
     try:
         req = mk.listing_request(link, "A small animal for the page.")
-        try:
-            mk.listing_request(link, "")
-            check("no description is refused", "no error", "ValueError")
-        except ValueError:
-            check("no description is refused", "ValueError", "ValueError")
+        for bad_desc, label in (("", "empty description"), (None, "missing description on new listing")):
+            try:
+                mk.listing_request(link, bad_desc)
+                check(f"{label} is refused", "no error", "ValueError")
+            except ValueError:
+                check(f"{label} is refused", "ValueError", "ValueError")
+        # Brand-new listing with preview defaults (description, cover, cover_dark).
+        preview_extra.update({"description": "From PLUGIN.md.", "cover": "cover.webp",
+                              "cover_dark": "cover-dark.webp"})
+        req_defaults = mk.listing_request(link)
+        preview_extra.clear()
+
+        # Updating an existing listing read from listings/<id>.json (even when absent from list.json).
+        ANSWERS["/listings/pet.json"] = (200, json.dumps({
+            "id": "pet", "name": "Old Pet", "description": "Existing pet description.",
+            "author": {"name": "A friend", "links": [
+                {"label": "Site", "url": "https://friend.example"},
+                {"url": "mailto:friend@example.com"}]},
+            "kind": ["extension"], "version": "1.0.0",
+            "link": "https://github.com/friend/loam-pet/tree/v1.0.0/pet",
+            "homepage": "https://friend.example/pet", "featured": True,
+            "cover": "art/cover.webp", "cover_dark": "art/cover-dark.webp",
+            "readme": "docs/ABOUT.md",
+        }))
+        upd = mk.listing_request(link)
+        upd_desc = mk.listing_request(link, "Updated pet sentence.")
+        preview_extra["author"] = "Another maker"
+        upd_other_author = mk.listing_request(link)
+        preview_extra.clear()
+        ANSWERS.pop("/listings/pet.json", None)
+
+        # Updating an existing listing via list.json fallback (no listings/<id>.json served).
+        ANSWERS["/list.json"] = (200, json.dumps({"version": 1, "plugins": [
+            entry("pet", name="Old Pet", description="Catalog description.",
+                  author="A friend", creator={"name": "A friend", "links": [
+                      {"label": "Ko-fi", "url": "https://ko-fi.com/friend"}]},
+                  cover="art/pet.webp",
+                  review={"commit": "b" * 40, "version": "1.0.0",
+                          "note": {"summary": "A pet."}})]}))
+        mk.read(refresh=True)
+        upd_catalog = mk.listing_request(link)
     finally:
         loam_plugins.install = real_install
+        ANSWERS.pop("/listings/pet.json", None)
     check("the preview is read without a confirm (nothing installed)", calls[0], {"url": link})
+    check("brand-new listing marks updating=False", req["updating"], False)
     check("the entry is the plugin's own", req["entry"],
           {"id": "pet", "name": "A pet", "description": "A small animal for the page.",
            "author": "A friend", "kind": ["extension"], "version": "1.2.0", "link": link})
@@ -160,10 +203,47 @@ try:
           (url.netloc, url.path), ("github.com", "/loamhq/marketplace/new/main"))
     check("it names the listing's file", q["filename"], ["listings/pet.json"])
     check("and holds exactly the entry", json.loads(q["value"][0]), req["entry"])
+    check("brand-new listing uses preview defaults for description and covers when omitted",
+          (req_defaults["updating"], req_defaults["entry"]["description"],
+           req_defaults["entry"]["cover"], req_defaults["entry"]["cover_dark"]),
+          (False, "From PLUGIN.md.", "cover.webp", "cover-dark.webp"))
+    check("updating an existing listing marks updating=True and points to GitHub's edit page",
+          (upd["updating"], upd["url"]),
+          (True, "https://github.com/loamhq/marketplace/edit/main/listings/pet.json"))
+    check("updating preserves cover, cover_dark, readme, homepage, featured, author.links, and description",
+          upd["entry"], {
+              "id": "pet", "name": "A pet", "description": "Existing pet description.",
+              "author": {"name": "A friend", "links": [
+                  {"label": "Site", "url": "https://friend.example"},
+                  {"url": "mailto:friend@example.com"}]},
+              "kind": ["extension"], "version": "1.2.0", "link": link,
+              "homepage": "https://friend.example/pet", "featured": True,
+              "cover": "art/cover.webp", "cover_dark": "art/cover-dark.webp",
+              "readme": "docs/ABOUT.md"})
+    check("passing --description on update overrides description while keeping optional fields",
+          (upd_desc["entry"]["description"], upd_desc["entry"]["cover"],
+           upd_desc["entry"]["author"]["links"][0]["url"]),
+          ("Updated pet sentence.", "art/cover.webp", "https://friend.example"))
+    check("changing author name on update drops previous author's links",
+          upd_other_author["entry"]["author"], "Another maker")
+    check("updating via list.json fallback preserves creator links without kind and strips review",
+          (upd_catalog["updating"], upd_catalog["url"], upd_catalog["entry"]),
+          (True, "https://github.com/loamhq/marketplace/edit/main/listings/pet.json",
+           {"id": "pet", "name": "A pet", "description": "Catalog description.",
+            "author": {"name": "A friend", "links": [{"label": "Ko-fi", "url": "https://ko-fi.com/friend"}]},
+            "kind": ["extension"], "version": "1.2.0", "link": link, "cover": "art/pet.webp"}))
 
     # -- the marketplace repository's build.py -------------------------------------
     repo = TMP / "marketplace"
     shutil.copytree(ROOT / "docs" / "marketplace", repo)
+    (repo / "listings" / "pet.json").write_text(json.dumps(upd["entry"]))
+    check("updated entry with preserved metadata passes build.py --check",
+          subprocess.run([sys.executable, str(repo / "build.py"), "--check"],
+                         capture_output=True, text=True).returncode, 0)
+    (repo / "listings" / "pet.json").write_text(json.dumps(upd_catalog["entry"]))
+    check("catalog-fallback updated entry passes build.py --check",
+          subprocess.run([sys.executable, str(repo / "build.py"), "--check"],
+                         capture_output=True, text=True).returncode, 0)
     (repo / "listings" / "pet.json").write_text(json.dumps(req["entry"]))
     (repo / "listings" / "dusk.json").write_text(json.dumps(entry("dusk", kind="theme")))
     subprocess.run([sys.executable, str(repo / "build.py")], capture_output=True, text=True)
@@ -702,6 +782,40 @@ try:
             check(f"{case}: release fetches", HITS.count("/asset") - hits, gets)
     ANSWERS["/list.json"] = 200, json.dumps({"version": 1, "plugins": [listed, entry("ghost")]})
     mk.read(refresh=True)
+    # CLI `loam market request`: update vs brand-new listing end-to-end.
+    cli_upd = subprocess.run(
+        [str(ROOT / "bin" / "loam-market"), "request",
+         "https://github.com/friend/loam-dusk/tree/v1.2.0/dusk"],
+        capture_output=True, text=True, timeout=60)
+    check("loam market request (existing listing, no --description): edit URL and cover preserved",
+          (cli_upd.returncode,
+           "https://github.com/loamhq/marketplace/edit/main/listings/dusk.json" in cli_upd.stdout,
+           '"cover": "cover.webp"' in cli_upd.stdout,
+           "Commit changes…" in cli_upd.stdout),
+          (0, True, True, True))
+    cli_upd_json = subprocess.run(
+        [str(ROOT / "bin" / "loam-market"), "request",
+         "https://github.com/friend/loam-dusk/tree/v1.2.0/dusk", "--json"],
+        capture_output=True, text=True, timeout=60)
+    cli_upd_data = json.loads(cli_upd_json.stdout)
+    check("loam market request --json (existing): updating=True and edit URL",
+          (cli_upd_json.returncode, cli_upd_data["updating"], cli_upd_data["url"],
+           cli_upd_data["entry"]["cover"]),
+          (0, True, "https://github.com/loamhq/marketplace/edit/main/listings/dusk.json",
+           "cover.webp"))
+    saved_list_ans = ANSWERS["/list.json"]
+    ANSWERS["/list.json"] = (200, json.dumps({"version": 1, "plugins": []}))
+    cli_new = subprocess.run(
+        [str(ROOT / "bin" / "loam-market"), "request",
+         "https://github.com/friend/loam-dusk/tree/v1.2.0/dusk",
+         "--description", "Warm evening theme.", "--json"],
+        capture_output=True, text=True, timeout=60)
+    cli_new_data = json.loads(cli_new.stdout)
+    check("loam market request --json (new): updating=False and /new/main URL",
+          (cli_new.returncode, cli_new_data["updating"],
+           cli_new_data["url"].startswith("https://github.com/loamhq/marketplace/new/main?")),
+          (0, False, True))
+    ANSWERS["/list.json"] = saved_list_ans
     shutil.rmtree(hub / "friend" / "loam-dusk")
     check("details are kept: a second read does not fetch", mk.details("dusk")["version"], "1.2.0")
     for args, kind, why in ((("nobody",), mk.NotListed, "not listed"),
