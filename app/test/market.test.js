@@ -61,13 +61,16 @@ test('the lead story is the featured listing, else one of Loam’s own', () => {
   assert.equal(leadOf(unfeatured.filter(e => e.author !== 'Loam contributors')), null)
 })
 
-test('sections are the kinds that have listings, without the lead story', () => {
+test('sections are the kinds that have listings, Extensions first and Themes last', () => {
   const lead = leadOf(LISTINGS), sections = sectionsOf(LISTINGS, lead)
-  assert.deepEqual(sections.map(s => s.kind), ['theme', 'extension', 'app', 'agent', 'skill'])
+  assert.deepEqual(sections.map(s => s.kind), ['extension', 'app', 'agent', 'skill', 'theme'])
   assert.ok(!sections.flatMap(s => s.entries).some(e => e.id === lead.id))
+  const withLead = sectionsOf(LISTINGS, null, { theme: 5, extension: 6, app: 6, agent: 6, skill: 6 })
+  assert.deepEqual(withLead.map(s => s.kind), ['extension', 'app', 'agent', 'skill', 'theme'])
+  assert.ok(withLead.find(s => s.kind === 'extension').entries.some(e => e.id === lead.id), 'passing lead = null keeps the featured item in its section')
   const thin = LISTINGS.filter(e => ['ember', 'pocket-sync'].includes(e.id))
-  assert.deepEqual(sectionsOf(thin, null).map(s => s.kind), ['theme', 'extension'])
-  assert.deepEqual(kindsListed(thin), ['theme', 'extension'])
+  assert.deepEqual(sectionsOf(thin, null).map(s => s.kind), ['extension', 'theme'])
+  assert.deepEqual(kindsListed(thin), ['extension', 'theme'])
 })
 
 test('an empty list draws no lead, no section and no kinds', () => {
@@ -79,14 +82,17 @@ test('an empty list draws no lead, no section and no kinds', () => {
   assert.doesNotMatch(dateline(11), /by hand/)
 })
 
-test('a listing’s button follows what is installed', () => {
+test('a listing’s button follows what is installed and whether an update is available', () => {
   const theme = LISTINGS.find(e => e.id === 'ember'), ext = LISTINGS.find(e => e.id === 'images'), app = LISTINGS.find(e => e.id === 'story-desk'), agent = LISTINGS.find(e => e.id === 'running-coach')
   assert.deepEqual(actionOf(theme), { action: 'install', label: 'Get' })
   assert.deepEqual(actionOf(theme, { installed: true, themeInUse: 'ember' }), { action: 'none', label: 'In use' })
   assert.equal(actionOf(theme, { installed: true, themeInUse: 'latte' }).label, 'Use')
+  assert.deepEqual(actionOf(theme, { installed: true, themeInUse: 'ember', update: { version: '1.1.0' } }), { action: 'update', label: 'Update' })
   assert.deepEqual(actionOf(ext), { action: 'install', label: 'Install' })
   assert.deepEqual(actionOf(ext, { installed: true }), { action: 'none', label: 'Installed' })
+  assert.deepEqual(actionOf(ext, { installed: true, update: { version: '2.0.0' } }), { action: 'update', label: 'Update' })
   assert.deepEqual(actionOf(app, { installed: true }), { action: 'open', label: 'Open' })
+  assert.deepEqual(actionOf(app, { installed: true, update: { version: '1.0.0' } }), { action: 'update', label: 'Update' })
   assert.deepEqual(actionOf(agent), { action: 'view', label: 'See it' })
 })
 

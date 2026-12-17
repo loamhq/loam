@@ -79,7 +79,7 @@ try {
         await page.locator('.market-suggestion.on').waitFor()
         await shot('market-typeahead')
         await field.fill('write'); await field.press('Enter')
-        await page.locator('.market-best').waitFor()
+        await page.locator('.market-rows .market-row').first().waitFor()
         await page.evaluate(() => document.activeElement?.blur())
         await shot('market-results')
         await page.evaluate(() => __cap.page.openMarket({ id: 'images' }))

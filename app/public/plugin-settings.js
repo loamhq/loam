@@ -95,6 +95,12 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     const info = updates?.plugins?.[row.id]
     return info?.personal || (info?.version && info.version !== (row.installed?.version ?? row.version)) ? info : null
   }
+  function updateFor(id) {
+    const row = (loader.st.rows ?? []).find(r => r.id === id && r.effective && !r.broken)
+    if (!row) return null
+    const info = status(row)
+    return info ? { row, info } : null
+  }
   const originOf = row => row.source?.kind === 'link' && updates?.plugins?.[row.id]?.via === 'market'
     ? 'market' : pluginOrigin(row, marketEntry(row))
   function updateLine(row) {
@@ -637,5 +643,5 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       document.querySelector('.settings [role="switch"][aria-label="Enable Images"]')?.focus({ preventScroll: true })
     }
   }
-  return { st, view, open, clear, opened, sync, checkUpdates, heldUpdates, reviewUpdate, decideUpdate, heldUpdateCard }
+  return { st, view, open, clear, opened, sync, checkUpdates, heldUpdates, updateFor, reviewUpdate, decideUpdate, heldUpdateCard }
 }

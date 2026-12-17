@@ -9,7 +9,10 @@ const keys = ['modal', 'section', 'provider', 'account', 'profile', 'profile_id'
 const marketKind = url => url.pathname === '/panel' ? 'marketKind' : 'kind'
 function baseURL(url) {
   const base = new URL(url)
-  if (base.searchParams.get('modal') === 'market') base.searchParams.delete(marketKind(base))
+  if (base.searchParams.get('modal') === 'market') {
+    base.searchParams.delete(marketKind(base))
+    base.searchParams.delete('tab')
+  }
   for (const key of keys) base.searchParams.delete(key)
   return base
 }
@@ -25,8 +28,9 @@ export function modalFromURL(url) {
     const listing = /^[a-z][a-z0-9-]*$/.test(q.get('listing') ?? '') ? q.get('listing') : null
     const k = ['theme', 'extension', 'app', 'agent', 'skill'].includes(q.get(marketKind(location))) ? q.get(marketKind(location)) : 'all'
     const query = (q.get('q') ?? '').slice(0, 200)
+    const installedTab = q.get('tab') === 'installed'
     const install = /^(?:https:\/\/github\.com\/|[\w-][\w.-]*\/)[^\s]{1,400}$/.test(q.get('install') ?? '') ? q.get('install') : null
-    return { kind, view: listing ? 'listing' : query ? 'results' : k !== 'all' ? 'kind' : 'front', id: listing, k, q: query, ...(install ? { install } : {}) }
+    return { kind, view: listing ? 'listing' : query ? 'results' : k !== 'all' ? 'kind' : installedTab ? 'installed' : 'front', id: listing, k, q: query, ...(install ? { install } : {}) }
   }
   if (kind === 'settings') {
     return { kind, page: q.get('section') || 'root', provider: q.get('provider'), account: q.get('account'),
@@ -43,8 +47,9 @@ export function modalFromURL(url) {
     const listing = seg ?? (/^[a-z][a-z0-9-]*$/.test(q.get('listing') ?? '') ? q.get('listing') : null)
     const k = ['theme', 'extension', 'app', 'agent', 'skill'].includes(q.get(marketKind(location))) ? q.get(marketKind(location)) : 'all'
     const query = (q.get('q') ?? '').slice(0, 200)
+    const installedTab = q.get('tab') === 'installed'
     const install = /^(?:https:\/\/github\.com\/|[\w-][\w.-]*\/)[^\s]{1,400}$/.test(q.get('install') ?? '') ? q.get('install') : null
-    return { kind: 'market', view: listing ? 'listing' : query ? 'results' : k !== 'all' ? 'kind' : 'front', id: listing, k, q: query, ...(install ? { install } : {}) }
+    return { kind: 'market', view: listing ? 'listing' : query ? 'results' : k !== 'all' ? 'kind' : installedTab ? 'installed' : 'front', id: listing, k, q: query, ...(install ? { install } : {}) }
   }
   if (parts[0] === 'settings' && parts.length <= 3) {
     const rawPage = parts[1] || q.get('section') || 'root'
@@ -64,7 +69,8 @@ export function modalURL(url, sheet) {
   if (sheet.kind === 'market') {
     if (sheet.view === 'listing' && sheet.id) next.searchParams.set('listing', sheet.id)
     else if (sheet.view === 'results' && sheet.q) next.searchParams.set('q', sheet.q)
-    if (sheet.view !== 'listing' && sheet.k && sheet.k !== 'all') next.searchParams.set(marketKind(next), sheet.k)
+    else if (sheet.view === 'installed') next.searchParams.set('tab', 'installed')
+    if (sheet.view !== 'listing' && sheet.view !== 'installed' && sheet.k && sheet.k !== 'all') next.searchParams.set(marketKind(next), sheet.k)
   }
   if (sheet.kind === 'settings') {
     if (sheet.page && sheet.page !== 'root') next.searchParams.set('section', sheet.page)

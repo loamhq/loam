@@ -91,7 +91,7 @@ test('an unknown listing id is drawn as its words, plain: no card, no link, no e
   assert.equal(textOf(offMarket.marketCards([{ id: 'pocket-sync', label: 'Pocket Sync' }], { key: 'x' })), 'Pocket Sync', 'a Market that is off: words')
 })
 
-test('download counts render an inline icon and number with accessible labels in every Market surface', async () => {
+test('download counts and maker names stay on listing pages and chat cards, and off the front page', async () => {
   const { mount } = await import('../public/page/market.js')
   const counts = { images: 1234, 'pocket-sync': 6, moss: 1, tide: 0 }
   const plugins = LISTINGS.map(({ declaration, guide, icon, from, installable, why, ...e }) => ({
@@ -116,50 +116,39 @@ test('download counts render an inline icon and number with accessible labels in
 
   const render = sheet => ({ childNodes: market.marketNodes(sheet).filter(Boolean) })
 
-  // 1. Front page: lead card, theme cards, extension rows
+  // 1. Front page (Browse): dense rows and compact theme strip omit maker names,
+  // download counts, and reach lines; Extensions come first and Themes last.
   host.state.sheet = { kind: 'market', view: 'front' }
   const frontNodes = render(host.state.sheet)
-  const leadBy = findAll(frontNodes, n => n.className === 'market-lead-by')[0]
-  assert.ok(leadBy, 'lead card byline')
-  assert.equal(textOf(leadBy), 'by Loam contributors · 1,234')
-  assertBadge(leadBy, '1,234', '1,234 downloads', 'lead card')
+  assert.equal(findAll(frontNodes, n => n.className === 'market-dl').length, 0, 'front page omits download counts')
+  assert.equal(findAll(frontNodes, n => n.className === 'market-lead-by').length, 0, 'featured banner omits maker byline')
+  assert.equal(findAll(frontNodes, n => n.className === 'market-by').length, 0, 'front page rows omit maker/reach footer')
+  assert.equal(findAll(frontNodes, n => String(n.className).includes('market-reach')).length, 0, 'front page omits reach lines')
+  assert.equal(findAll(frontNodes, n => n.className === 'market-kinds').length, 0, 'front page omits kind tabs')
+  assert.doesNotMatch(textOf(frontNodes), /Ada Park|Sam Rivera|Loam contributors/, 'front page omits maker names')
+  const sectionIds = findAll(frontNodes, n => /^market-sec-/.test(n.getAttribute('id') ?? '')).map(n => textOf(n))
+  assert.deepEqual(sectionIds, ['Extensions', 'Apps', 'Agents', 'Skills', 'Themes'])
 
-  const themeBys = findAll(frontNodes, n => n.className === 'market-theme-by')
-  const mossBy = themeBys.find(n => textOf(n).includes('Ada Park'))
-  assert.ok(mossBy, 'theme card with downloads')
-  assert.equal(textOf(mossBy), 'Ada Park · 1')
-  assertBadge(mossBy, '1', '1 download', 'theme card singular')
-  const tideBy = themeBys.find(n => textOf(n).includes('Sam Rivera'))
-  assert.ok(tideBy, 'theme card with zero downloads')
-  assert.equal(textOf(tideBy), 'Sam Rivera', 'zero downloads stays hidden with no separator')
-  assert.equal(findAll(tideBy, n => n.className === 'market-dl').length, 0)
-
-  const pocketItem = findAll(frontNodes, n => n.className === 'market-item' && textOf(n).includes('Pocket Sync'))[0]
-  assert.ok(pocketItem, 'extension row')
-  const pocketBy = findAll(pocketItem, n => n.className === 'market-by')[0]
-  assert.equal(textOf(pocketBy), 'Ada Park · 6')
-  assertBadge(pocketBy, '6', '6 downloads', 'extension row')
-
-  // 2. Search results: best match + search-term highlighting on author alongside icon
-  host.state.sheet = { kind: 'market', view: 'results', q: 'Ada Park', k: 'extension' }
+  // 2. Search results: dense rows with search-term highlighting
+  host.state.sheet = { kind: 'market', view: 'results', q: 'sync with my phone', k: 'all' }
   const resultsNodes = render(host.state.sheet)
-  const bestBy = findAll(resultsNodes, n => n.className === 'market-best').flatMap(b => findAll(b, n => n.className === 'market-by'))[0]
-  assert.ok(bestBy, 'search best-match byline')
-  assert.ok(findAll(bestBy, n => n.nodeName.toLowerCase() === 'mark').length >= 1, 'search highlighting preserved on author')
-  assertBadge(bestBy, '6', '6 downloads', 'search best-match')
+  const resultRows = findAll(resultsNodes, n => n.className === 'market-row')
+  assert.ok(resultRows.length >= 1, 'search renders matching rows')
+  assert.ok(findAll(resultRows[0], n => n.nodeName.toLowerCase() === 'mark').length >= 1, 'search highlights matched terms in rows')
 
-  // 3. Listing detail page
+  // 3. Listing detail page keeps download counts and maker name
   host.state.sheet = { kind: 'market', view: 'listing', id: 'pocket-sync' }
   const listingNodes = render(host.state.sheet)
   const listingDl = findAll(listingNodes, n => n.className === 'market-listing-downloads')[0]
   assert.ok(listingDl, 'listing detail downloads')
   assertBadge(listingDl, '6', '6 downloads', 'listing detail')
+  assert.ok(textOf(listingNodes).includes('Ada Park'), 'listing detail keeps maker name')
 
   host.state.sheet = { kind: 'market', view: 'listing', id: 'tide' }
   const zeroListingNodes = render(host.state.sheet)
   assert.equal(findAll(zeroListingNodes, n => n.className === 'market-listing-downloads').length, 0, 'listing detail hides zero downloads')
 
-  // 4. Inline Market install card in a chat thread
+  // 4. Inline Market install card in a chat thread keeps maker and download counts
   const cardWrap = market.marketCards([{ id: 'pocket-sync', label: 'Pocket Sync' }, { id: 'tide', label: 'Tide' }], { from: 'A thread', key: 'm-dl' })
   const makers = findAll(cardWrap, n => n.className === 'market-card-maker')
   assert.equal(makers.length, 2)
@@ -167,6 +156,57 @@ test('download counts render an inline icon and number with accessible labels in
   assertBadge(makers[0], '6', '6 downloads', 'inline chat card')
   assert.equal(textOf(makers[1]), 'Sam Rivera', 'inline chat card hides zero downloads')
   assert.equal(findAll(makers[1], n => n.className === 'market-dl').length, 0)
+})
+
+test('Installed view shows updates available, installed sections, non-Market installs, and triggers Update review', async () => {
+  const { mount } = await import('../public/page/market.js')
+  const reviewed = [], openedSettings = []
+  const plugins = LISTINGS.map(({ declaration, guide, icon, from, installable, why, ...e }) => ({
+    ...e,
+    installed: ['pocket-sync', 'story-desk', 'moss'].includes(e.id),
+  }))
+  const updateRow = { id: 'pocket-sync', name: 'Pocket Sync', version: '0.4.0', kind: ['extension'], effective: true, layer: 'yours' }
+  const updateInfo = { via: 'market', version: '0.5.0', link: 'https://github.com/ada-park/pocket-sync/tree/v0.5.0/pocket-sync', held: false }
+  const customRow = { id: 'my-custom', name: 'My Custom', description: 'Built for my own workflow.', version: '1.0.0', kind: ['extension'], effective: true, layer: 'yours' }
+  const host = cardsHost({ state: 'listed', plugins })
+  host.pluginLoader = { st: { rows: [updateRow, customRow] } }
+  host.pluginSettingsUI = {
+    updateFor: id => id === 'pocket-sync' ? { row: updateRow, info: updateInfo } : null,
+    reviewUpdate: (row, info) => reviewed.push([row.id, info.version]),
+    checkUpdates() {},
+  }
+  host.goSettings = (...args) => openedSettings.push(args)
+  const market = mount(host)
+  await market.loadMarket()
+  const render = sheet => ({ childNodes: market.marketNodes(sheet).filter(Boolean) })
+
+  // Empty Installed view when nothing is installed
+  const emptyHost = cardsHost({ state: 'listed', plugins: plugins.map(p => ({ ...p, installed: false })) })
+  const emptyMarket = mount(emptyHost)
+  await emptyMarket.loadMarket()
+  emptyHost.state.sheet = { kind: 'market', view: 'installed' }
+  const emptyInstalled = { childNodes: emptyMarket.marketNodes(emptyHost.state.sheet).filter(Boolean) }
+  assert.ok(textOf(emptyInstalled).includes('Nothing installed yet'))
+
+  // Populated Installed view with an update available and a non-Market plugin
+  host.state.sheet = { kind: 'market', view: 'installed' }
+  const installedNodes = render(host.state.sheet)
+  const sectionTitles = findAll(installedNodes, n => /^market-sec-/.test(n.getAttribute('id') ?? '')).map(n => textOf(n))
+  assert.deepEqual(sectionTitles, ['Updates available', 'Extensions', 'Apps', 'Themes'])
+  assert.ok(textOf(installedNodes).includes('Version 0.4.0 → 0.5.0'))
+  assert.ok(textOf(installedNodes).includes('My Custom'))
+
+  // Clicking Update invokes pluginSettingsUI.reviewUpdate with the pending update
+  const updateBtn = findAll(installedNodes, n => n.nodeName.toLowerCase() === 'button' && n.getAttribute('aria-label') === 'Update Pocket Sync')[0]
+  assert.ok(updateBtn, 'Update button present for outdated installed plugin')
+  updateBtn.fire('click', { stopPropagation() {} })
+  assert.deepEqual(reviewed, [['pocket-sync', '0.5.0']])
+
+  // Clicking a non-Market local plugin opens it in Settings › Plugins
+  const customBtn = findAll(installedNodes, n => n.nodeName.toLowerCase() === 'button' && textOf(n) === 'My Custom')[0]
+  assert.ok(customBtn)
+  customBtn.fire('click')
+  assert.deepEqual(openedSettings, [['plugins', 'my-custom']])
 })
 
 // The agent's half: bin/loam-market search ranks with the page's own

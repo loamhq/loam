@@ -1458,7 +1458,7 @@ const workspaceHistory = createWorkspaceHistory({
   restoreModal: modal => appModalHistory.restore(modal),
 })
 const appModalHistory = createAppModalHistory({ navigation: workspaceHistory, sheet: () => state.sheet, restore: sheet => {
-    if (sheet.kind === 'market') { modules.market.openMarket({ kind: sheet.k, q: sheet.q, id: sheet.id }); if (sheet.install) modules.market.openLinkInstall({ link: sheet.install }); return }
+    if (sheet.kind === 'market') { modules.market.openMarket({ kind: sheet.k, q: sheet.q, id: sheet.id, view: sheet.view }); if (sheet.install) modules.market.openLinkInstall({ link: sheet.install }); return }
     page.openSheet(sheet, { restoring: true })
     if (sheet.kind === 'activity') activity.load()
     if (sheet.detail) modules.settings.goSettingsDetail(sheet.detail.kind, sheet.detail.id, { tab: restoredProfileTab(sheet.detail.id), fromReviewerPlugin: sheet.fromReviewerPlugin })
@@ -1721,7 +1721,7 @@ async function prepareLanding({ shortcut = null } = {}) {
 function openModalAddress(sheet) {
   if (!sheet) return false
   if (sheet.kind === 'market') {
-    modules.market.openMarket({ kind: sheet.k, q: sheet.q, id: sheet.id })
+    modules.market.openMarket({ kind: sheet.k, q: sheet.q, id: sheet.id, view: sheet.view })
     if (sheet.install) modules.market.openLinkInstall({ link: sheet.install })
     return true
   }

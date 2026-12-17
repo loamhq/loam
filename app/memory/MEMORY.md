@@ -598,3 +598,21 @@ have never met.
   render measures and grows immediately. Measuring collapses with transient
   `overflowY = 'hidden'` so classic non-overlay scrollbars do not narrow short
   drafts. See `test/compose.test.js` and `test/compose-browser.mjs`.
+- **Dense Market front page and Installed tab (`public/market.js`,
+  `public/page/market.js`, `public/market.css`, `public/plugin-settings.js`,
+  `public/app-modal-history.js`):** The Market front page orders sections
+  Extensions, Apps, Agents, Skills, Themes last (`KINDS` in `public/market.js`,
+  keeping `KIND_PRIMARY` for classifying multi-kind themes/apps) with a
+  `Browse` / `Installed` segmented switch in the masthead (`?modal=market&tab=installed`,
+  `/market?tab=installed`), compact split featured banner over `--paper-card`,
+  2-column dense rows (1-column on phone, deterministic persona-hue letter tile
+  when a listing lacks an icon), and a 5-across compact theme strip (horizontal
+  scroller with `scroll-padding-inline: var(--space-lg)` on phone). Maker
+  names, download counts, and reach lines stay off the front page and remain on
+  listing pages, chat cards, and the install sheet. `plugin-settings.js`
+  exports `updateFor(id)` so Market Browse rows, the Installed view's
+  `Updates available` section, and listing pages surface pending updates and
+  open the shared `reviewUpdate` sheet. `.market-switch.segmented button.on`,
+  `.market-lead-quiet`, and `.market-row-btn` carry specificity above
+  `button-tiers.css`'s `(0,6,1)` `:root :is(...).on` rule. See `docs/market.md`
+  and [front-page captures](../docs/evidence/market-front-page/README.md).

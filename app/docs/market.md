@@ -28,64 +28,77 @@ are in `docs/plugins.md` at the repository's root, "The marketplace".
 - **Plugins** and **Appearance** end with a **Find more** row, which opens the
   Market at Extensions and at Themes.
 - On a desktop the Market has an address, like Settings:
-  `?modal=market`, with `&listing=<id>`, `&kind=<kind>` or `&q=<words>`.
+  `?modal=market`, with `&tab=installed`, `&listing=<id>`, `&kind=<kind>` or
+  `&q=<words>` (and clean path equivalents `/market`, `/market?tab=installed`,
+  `/market/<id>`).
 - From code (a thread's listing card does this): `host.openMarket({ id })`
   (a listing's page; with `from: { label }` its way back is to there),
+  `host.openMarket({ view: 'installed' })`,
   `host.openMarket({ kind, q })`,
   `host.openMarketInstall(id)` (the install sheet alone, over anything), and
   the commands `market.open` and `market.install`.
 
 ## The pages
 
-*The store (2026-11-18). The owner: "I want the design of the initial
-market home page and each item's page to be beautiful and look amazing,
-like a luxury and high quality store." Luxury here is restraint, space and
-photography: large pictures, generous room, hairline rules, the display
-face for names, slow hover (a picture eases to 1.05 over 1.2s), and no
-badges, counts or chips beyond what is named below. The design reference
-is the mock `market-store.html` the designer drew from the real covers.*
+*Dense directory front page (2026-12-17). Refined from the earlier magazine
+layout so an entire catalogue of extensions, apps, and themes fits on the first
+desktop screen without scrolling while listing pages keep their spacious,
+editorial layout.*
 
-- **The front page:** the masthead, a large "Market" with one line on the
-  right (`TAGLINE`); one search field; the kinds that have listings
-  (Everything, Themes, Extensions, Apps, Agents, Skills) as quiet text tabs,
-  an accent line under the one shown; the lead story; a section per kind
-  with listings; and, last, "Nothing quite right?" as a band. A section's
-  head is its name in the display face, a quiet subtitle (`KIND_LINE`),
-  See all, and a hairline under them. A kind with nothing is not shown.
-- **The lead story** is the listing marked `featured`, else one made by Loam
-  (author "Loam…"; the list has no dates, so the highest version of Loam's
-  own leads; "by Loam" is a listing from the `loamhq` organisation, or an
-  author starting "Loam"). It is one photograph across the page, about
-  16:7, with its words over a soft gradient at its foot: a kicker, the name
-  large, one line, "by" the maker, and Try it (glass) and Get or Install on
-  the right. The words over a photograph are the one paint that is not the
-  theme's: `--theme-cover-ink` on `--theme-cover-shade`, the core pair for
-  captions, so they read on any picture. Without a cover it is a plate in
-  the page's own colours, the theme wearing itself (or the plugin's mark)
-  on the right and the words in ink. It is not repeated in its kind's
-  section.
-- **A listing's picture** (2026-11-18, `picture` in `page/market.js`): its
+- **The front page (Browse):** a compact masthead pairing the serif `"Market"`
+  title with a `Browse` / `Installed` segmented switch (showing a subtle
+  `--signal-crema` dot on `Installed` only when updates are available); a
+  single search pill directly underneath; a compact split featured banner;
+  sections ordered **Extensions**, **Apps**, (**Agents** / **Skills** when
+  listed), and **Themes** last; the compact `"Nothing quite right?"` band; and
+  `"Have a link? Install from a link"` at the foot. Kind tabs
+  (`Everything / Themes / Extensions / Apps`) are not shown on the front page.
+  Maker names, download counts, and reach lines stay off the front page and
+  remain on each listing's own page (and chat cards).
+- **The featured banner** (`leadOf` in `public/market.js`) is the listing
+  marked `featured`, else the highest-version Loam-authored listing (`loamhq`
+  org or author starting `"Loam"`). On desktop it is a compact horizontal
+  split: photograph (or live theme preview / icon plate) on the left and copy on
+  the right over solid `--paper-card` (stacked image-top / copy-bottom on a
+  phone) so `"Featured <kind>"`, title, description, and actions stay readable
+  in both light and dark even on bright photography. The featured listing also
+  appears in its directory section below.
+- **Extensions, apps, agents, and skills** on Browse, Installed, Search
+  results, and kind pages are dense scannable rows (`rowItem` in
+  `page/market.js`): 44px rounded icon (or deterministic persona-hue letter
+  tile fallback when a listing has no icon or fails to load), semibold name
+  (whose stretched hit area makes the whole row open the listing's own page),
+  single-line ellipsized description, and one right-side action (`Install`,
+  `Update`, `Open`, `Use`, `See it`, or a quiet `✓` check for installed
+  extensions). Rows sit in 2 columns on desktop and 1 column on a phone.
+- **Themes** on Browse and Installed sit last in one compact strip
+  (`.market-theme-strip`): 5 small 3:2 cover pictures across on desktop (or a
+  miniature live `theme-preview` when coverless) with only the theme name
+  underneath; on a phone the strip scrolls horizontally (`overscroll-behavior-x:
+  contain`, `scroll-padding-inline: var(--space-lg)`). Tapping any theme opens
+  its listing page. Opening the Themes kind page (from Settings › Appearance
+  **Find more**, or **See all** when more than 5 themes exist) keeps the larger
+  gallery cards with **Try it**.
+- **The Installed view** (`?modal=market&tab=installed`) shows an **Updates
+  available** section at the top whenever installed plugins have updates ready
+  (reading `pluginSettingsUI.updateFor` and opening `pluginSettingsUI.reviewUpdate`
+  on **Update**), followed by installed Market listings grouped in the same
+  section order (Extensions, Apps, Agents, Skills, Themes), plus any non-Market
+  `layer: 'yours'` installs (tapping a non-Market install opens Settings ›
+  Plugins). The footer links to Settings › Plugins (`Manage settings in
+  Plugins`) and `Install from a link`.
+- **A listing's picture** (`picture` in `page/market.js`): its
   cover (the listing's `cover`, else the plugin's own `image`; the dark one,
   `cover_dark` or `image_dark`, while Loam is dark), at the plugin's
   `image_position`. Without one, a theme shows itself: Appearance's own
   preview (`public/theme-preview.js`, the same component the theme picker
   draws) inside `.theme-preview[data-look=<id>]`, which the theme's CSS
   scopes (`/api/marketplace/<id>/theme.css`), larger in the big frames. Any
-  other kind shows its icon (else its letter tile), large, on a quiet
-  `--paper-card` field. Nothing is drawn as clip-art.
-- **Themes** are large photographs in rows (`tileRows`): two wide, then
-  three tall, again. One alone is one wide tile, and a row never ends with
-  one small tile alone (a lone last one joins the row before). Under each,
-  the name in the display face, the maker on the right, and one line;
-  **Try it** sits on the picture's corner, shown on hover (always on touch).
-  The tile opens the listing; Get is on the listing's page.
-- **Extensions, apps, agents and skills** are calm cards, two to a row: the
-  listing's mark in Loam's blob shape (its icon, else its letter), the name,
-  one line, the maker and how far it reaches, and its button (Install, or
-  See it for agents and skills). One alone, or an odd last one, takes the
-  whole row.
-- **A kind's page** lists every listing of that kind and ends with
-  "Nothing quite right?".
+  other kind shows its icon (else its letter tile) on a quiet `--paper-card`
+  field. Nothing is drawn as clip-art.
+- **A kind's page** lists every listing of that kind (dense rows for
+  extensions/apps/agents/skills, larger `tileRows` gallery with **Try it** for
+  themes) and ends with `"Nothing quite right?"`.
 - **A listing's page:** a wide cover at the top, about 21:8 (the dark one
   while Loam is dark; a theme without one wears itself at the same size; any
   other kind without one has no frame, and its mark sits beside its name).
@@ -134,15 +147,18 @@ is the mock `market-store.html` the designer drew from the real covers.*
   the plugin’s permissions **What it declares**. Without a note the listing
   keeps its ordinary price and reach line. Get and Install continue to
   request the reviewed commit when the listing supplies a `pinned_link`.
-- **On a phone** every page is one column. The lead story is taller and its
-  name smaller, theme tiles are full width, and a listing's buttons sit
-  under its words, then stay docked at the foot of the screen once they
-  have scrolled away (`dock`, `watchDock`).
+- **On a phone** every page is one column. The featured banner stacks its
+  picture above the copy, rows sit in a single column, the front-page Themes
+  strip scrolls horizontally, and a listing's buttons sit under its words, then
+  stay docked at the foot of the screen once they have scrolled away (`dock`,
+  `watchDock`).
 - **Search is ask-first.** As a person types, the best five drop down under
   the field: arrows move, Enter opens the one chosen, Escape closes; the last
   row is "See all results". Enter with nothing chosen is the results page:
-  the best match large, "Also close" below, "Nothing quite right?" last.
-  Matching (`public/market.js`) reads name, description, author and kind,
+  a compact match count, the matching listings in dense rows (2 columns on
+  desktop, 1 on a phone), and "Nothing quite right?" last. Clearing the query
+  returns to the previous view (Browse or Installed) while keeping focus in the
+  field. Matching (`public/market.js`) reads name, description, author and kind,
   meets a word in any of its forms ("write" finds "writing"), drops small
   words, and knows a few near words ("phone" meets "mobile"). The words a
   person typed are marked wherever they meet.
@@ -250,7 +266,8 @@ under reduced motion.
 - `test/market-browser.mjs`: the whole walk in a real browser at 390 and
   1440, light and dark, against `test/market-fixture.mjs` (an invented list:
   nothing in it is in the public marketplace), with colour families, control
-  styles and no sideways scroll checked.
+  styles, Browse/Installed switch, search results, and no sideways scroll
+  checked. [Front-page before/after screenshots](evidence/market-front-page/README.md).
 - `tools/capture-market.mjs`: the pictures, in Latte and Autumn, with
   whole-page captures of the front page and of a theme's and an
   extension's listing, a lead story with a photograph, and a phone's docked

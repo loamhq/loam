@@ -13,7 +13,8 @@
 
 import { formatDate } from './time.js'
 
-export const KINDS = ['theme', 'extension', 'app', 'agent', 'skill']
+export const KINDS = ['extension', 'app', 'agent', 'skill', 'theme']
+const KIND_PRIMARY = ['theme', 'app', 'extension', 'agent', 'skill']
 export const KIND_ONE = { theme: 'Theme', extension: 'Extension', app: 'App', agent: 'Agent', skill: 'Skill' }
 export const KIND_MANY = { theme: 'Themes', extension: 'Extensions', app: 'Apps', agent: 'Agents', skill: 'Skills' }
 export const KIND_ABOUT = {
@@ -156,7 +157,7 @@ export function highlight(text, q) {
   return out.length ? out : [{ text: text_, hit: false }]
 }
 
-export const kindOf = entry => KINDS.find(k => (entry?.kind ?? []).includes(k)) ?? 'extension'
+export const kindOf = entry => KIND_PRIMARY.find(k => (entry?.kind ?? []).includes(k)) ?? 'extension'
 // Made by Loam: published from Loam's own GitHub organisation, or signed
 // "Loam …" (2026-11-18: the first-party listings now name their creator, so
 // the author alone no longer says it).
@@ -185,13 +186,15 @@ export function leadOf(entries) {
   return [...loam].sort((a, b) => { const [x, y] = [v(a), v(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]) || a.name.localeCompare(b.name) })[0]
 }
 
-// A section per kind that has listings, in KINDS' order, each listing under
-// its first kind, the lead story left out (it is already the page's top).
-// A kind with nothing is no section at all.
+// A section per kind that has listings, in KINDS' order (Extensions, Apps,
+// Agents, Skills, Themes last), each listing under its primary kind. Passing a
+// `lead` omits it; passing `null` keeps every listing in its section. `limit`
+// may be a number or a per-kind cap map. A kind with nothing is no section.
 export function sectionsOf(entries, lead = null, limit = 6) {
   return KINDS.map(kind => {
-    const all = (entries ?? []).filter(e => kindOf(e) === kind && e.id !== lead?.id)
-    return { kind, entries: all.slice(0, limit), total: all.length }
+    const cap = typeof limit === 'object' && limit !== null ? (limit[kind] ?? 6) : limit
+    const all = (entries ?? []).filter(e => kindOf(e) === kind && (!lead || e.id !== lead.id))
+    return { kind, entries: all.slice(0, cap), total: all.length }
   }).filter(s => s.entries.length)
 }
 
@@ -243,10 +246,11 @@ export function buildRequest(q = '', kind = 'all') {
 // (lib/loam_plugins LISTED_ONLY): their button opens their page.
 export const LISTED_ONLY = ['agent', 'skill']
 export const listedOnly = entry => (entry?.kind ?? []).some(k => LISTED_ONLY.includes(k))
-export function actionOf(entry, { installed = false, themeInUse = null, trying = null } = {}) {
+export function actionOf(entry, { installed = false, themeInUse = null, trying = null, update = null } = {}) {
   const kind = kindOf(entry)
   if (!installed && listedOnly(entry)) return { action: 'view', label: 'See it' }
   if (!installed) return { action: 'install', label: kind === 'theme' ? 'Get' : 'Install' }
+  if (update) return { action: 'update', label: 'Update' }
   if (kind === 'theme') return themeInUse === entry.id ? { action: 'none', label: 'In use' } : { action: 'use', label: trying === entry.id ? 'Keep it' : 'Use' }
   if (kind === 'app') return { action: 'open', label: 'Open' }
   return { action: 'none', label: 'Installed' }

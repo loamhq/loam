@@ -32,7 +32,7 @@ import { personalUpdate, skippedUpdate } from '../market-card.js'
 import { agentLook } from '../sessions.js'
 import { menuSurface } from '../menu-surface.js'
 import { sheetHandle } from '../chat-ui.js'
-import { KIND_ONE, KIND_MANY, KIND_ABOUT, KIND_HOME, KIND_LINE, TAGLINE, search, highlight, leadOf, sectionsOf, kindsListed, buildRequest, actionOf, plainTouches, ROOT_LINE, reachOf, kindOf, byLoam, hueOf, tileRows, fineLine, madeBy, linkShape } from '../market.js'
+import { KIND_ONE, KIND_MANY, KIND_ABOUT, KIND_HOME, KIND_LINE, search, highlight, leadOf, sectionsOf, buildRequest, actionOf, plainTouches, ROOT_LINE, reachOf, kindOf, byLoam, hueOf, tileRows, fineLine, madeBy, linkShape } from '../market.js'
 import { themePreview } from '../theme-preview.js'
 import { createThemeShowcase } from '../theme-showcase.js'
 import { pluginGallery } from '../plugin-gallery.js'
@@ -41,6 +41,7 @@ import { emptyState } from '../empty-state.js'
 import { askAgentButton } from '../error-handoff.js'
 
 const SUGGEST = 5
+const FRONT_LIMIT = { extension: 6, app: 6, agent: 6, skill: 6, theme: 5 }
 
 export function mount(host) {
   const st = { list: null, loading: false, details: new Map(), sel: 0, drop: false, picking: false, install: null, focus: null, themes: new Map(), listRequest: 0, failed: new Set(), docked: false }
@@ -50,6 +51,7 @@ export function mount(host) {
   const entryOf = id => entries().find(e => e.id === id) ?? null
   const installedRow = id => host.pluginLoader?.st.rows?.find(r => r.id === id && r.effective) ?? null
   const isInstalled = entry => Boolean(installedRow(entry.id) || entry.installed)
+  const updateOf = id => host.pluginSettingsUI?.updateFor?.(id) ?? null
   const themeInstalled = id => host.theme.installed.some(t => t.id === id)
   // A theme's listing shows it worn, before Try it or Get (2026-11-19).
   const showcase = createThemeShowcase({ schedule: () => host.schedule(), mode: () => host.theme.current === 'dark' ? 'dark' : 'light' })
@@ -68,8 +70,12 @@ export function mount(host) {
   // Three at a time, the lead and the themes first: each is the broker
   // reading a listing's link once (it keeps the answer an hour).
   function warm() {
-    const list = entries(), lead = leadOf(list)
-    const first = [lead, ...list.filter(e => kindOf(e) === 'theme'), ...sectionsOf(list, lead).flatMap(s => s.entries)].filter(Boolean)
+    const list = entries(), lead = leadOf(list), seen = new Set()
+    const first = [lead, ...list.filter(e => kindOf(e) === 'theme'), ...sectionsOf(list, null, FRONT_LIMIT).flatMap(s => s.entries)].filter(e => {
+      if (!e || seen.has(e.id)) return false
+      seen.add(e.id)
+      return true
+    })
     for (const entry of first.slice(0, 40)) detailsOf(entry.id, { queued: true })
   }
   const queue = []
@@ -117,7 +123,7 @@ export function mount(host) {
   }
 
   // ------------------------------------------------------------ opening
-  function openMarket({ kind = 'all', q = '', id = null, install = null, back, from = null } = {}) {
+  function openMarket({ kind = 'all', q = '', id = null, view: wantView = null, install = null, back, from = null } = {}) {
     const prev = host.state.sheet
     const backTo = back !== undefined ? back : prev?.kind === 'settings' ? { page: prev.page === 'root' && host.state.wide ? 'appearance' : prev.page, provider: prev.provider ?? null } : prev?.kind === 'market' ? prev.back : null
     if (prev?.kind !== 'market') {
@@ -126,15 +132,16 @@ export function mount(host) {
     }
     field.value = q ?? ''
     st.drop = false; st.sel = 0; st.picking = false
-    const view = id ? 'listing' : q ? 'results' : kind && kind !== 'all' ? 'kind' : 'front'
+    const view = id ? 'listing' : q ? 'results' : kind && kind !== 'all' ? 'kind' : wantView === 'installed' ? 'installed' : 'front'
     host.openSheet({ kind: 'market', view, q: q ?? '', k: kind || 'all', id, back: backTo, trail: [], from: from?.label ? { label: String(from.label) } : null })
     if (!st.list || Date.now() - (st.loadedAt ?? 0) > 60000) load()
     else if (!id) warm()
+    host.pluginSettingsUI?.checkUpdates?.({ quiet: true })
     if (id) detailsOf(id)
     if (install) openInstall(install)
     st.focus = id ? 'heading' : host.state.wide ? 'field' : 'heading'
   }
-  function go(next, { push = true } = {}) {
+  function go(next, { push = true, keepFocus = false } = {}) {
     const s = sheet()
     if (!s) return
     if (push) s.trail = [...(s.trail ?? []), { view: s.view, q: s.q, k: s.k, id: s.id, scroll: body()?.scrollTop ?? 0 }].slice(-20)
@@ -143,7 +150,7 @@ export function mount(host) {
     else field.value = s.q
     st.drop = false; st.sel = 0; st.picking = false
     if (s.id) detailsOf(s.id)
-    st.focus = s.view === 'listing' ? 'heading' : 'top'
+    st.focus = keepFocus ? { scroll: 0 } : s.view === 'listing' ? 'heading' : 'top'
     host.schedule()
   }
   function back() {
@@ -264,7 +271,7 @@ export function mount(host) {
     return h('span', { class: `market-reach market-reach-${r.tone}` }, h('i', { 'aria-hidden': 'true' }), r.text)
   }
   function action(entry, { size = '', from = 'card' } = {}) {
-    const a = actionOf(entry, { installed: isInstalled(entry), themeInUse: host.theme.value.theme, trying: host.theme.trying })
+    const a = actionOf(entry, { installed: isInstalled(entry), themeInUse: host.theme.value.theme, trying: host.theme.trying, update: updateOf(entry.id)?.info })
     const label = `${a.label} ${entry.name}`
     if (a.action === 'none') {
       const inColumn = from === 'listing' && host.state.wide
@@ -277,6 +284,11 @@ export function mount(host) {
   }
   function act(entry, what) {
     if (what === 'install') return openInstall(entry.id)
+    if (what === 'update') {
+      const upd = updateOf(entry.id)
+      if (upd && host.pluginSettingsUI?.reviewUpdate) { host.pluginSettingsUI.reviewUpdate(upd.row, upd.info); return }
+      return openInstall(entry.id)
+    }
     if (what === 'use') { host.theme.try(null); host.theme.set({ theme: entry.id }); host.schedule(); return }
     if (what === 'open') { st.returnFocus = null; close(); host.goApps({ link: true }); return }
   }
@@ -344,26 +356,68 @@ export function mount(host) {
       h('span', { class: 'market-tile-dot espresso' }), h('span', { class: 'market-tile-dot foam' }))
     return h('span', { class: `${base} market-blob-letter`, 'aria-hidden': 'true', style: { '--tile': `var(${hueOf(entry.id)})` }, text: (entry.name || entry.id).trim().charAt(0).toUpperCase() })
   }
-  // An extension, app, agent or skill as a calm card: its mark, the name,
-  // one line, the maker and how far it reaches, and its button. The name's
-  // hit area is the whole card; the button sits above it.
-  function item(entry, q = '', { kind: withKind = false } = {}) {
-    const by = withKind ? byline(entry) : creatorOf(entry)
-    const byNodes = withDownloads(by ? marked(by, q) : [], entry)
-    return h('article', { class: 'market-item', key: `item:${entry.id}` },
-      blobMark(entry, 'market-item-mark'),
-      h('div', { class: 'market-item-words' },
-        h('h3', { class: 'market-item-title' }, h('button', { type: 'button', class: 'display market-name market-item-open', onclick: () => openListing(entry.id), 'aria-label': `About ${entry.name}` }, ...marked(entry.name, q))),
-        entry.description ? h('p', { class: 'market-desc' }, ...marked(entry.description, q)) : null,
-        h('div', { class: 'market-item-foot' },
-          h('span', { class: 'market-by' }, byNodes.length ? h('span', {}, ...byNodes) : null, reach(entry)),
-          h('span', { class: 'market-item-act' }, action(entry, { size: 'small' })))))
+  // A dense row's 44px icon tile: theme cover or colour swatch, plugin icon,
+  // or deterministic letter tile when a listing has no icon (or fails to load).
+  function rowIcon(entry) {
+    const kind = kindOf(entry)
+    if (kind === 'theme') {
+      const cover = coverOf(entry)
+      if (cover) return h('span', { class: 'market-row-ico market-row-ico-cover', 'aria-hidden': 'true' }, coverImg(entry, cover, 'market-row-ico-cover-img'))
+      if (themeState(entry.id) === 'ready') return h('span', { class: 'theme-preview market-row-ico market-row-ico-theme', 'data-look': entry.id, 'aria-hidden': 'true' },
+        h('span', { class: 'market-tile-dot espresso' }), h('span', { class: 'market-tile-dot foam' }))
+    }
+    const localIcon = entry._localRow?.icon
+      ? `/api/plugins/${encodeURIComponent(entry.id)}/files/${entry._localRow.icon.replace(/^\//, '').split('/').map(encodeURIComponent).join('/')}`
+      : null
+    const d = st.details.get(entry.id)
+    const iconSrc = localIcon ?? (d?.body?.icon ? fileURL(entry.id, 'icon') : null)
+    if (iconSrc && !st.failed.has(iconSrc)) {
+      return h('span', { class: 'market-row-ico', 'aria-hidden': 'true' },
+        h('img', { class: 'market-row-ico-img', src: iconSrc, alt: '', loading: 'lazy', decoding: 'async', key: `row-icon:${entry.id}:${iconSrc}`,
+          onerror: () => { st.failed.add(iconSrc); host.schedule() } }))
+    }
+    return h('span', { class: 'market-row-ico market-row-ico-letter', 'aria-hidden': 'true', style: { '--tile': `var(${hueOf(entry.id)})` }, text: (entry.name || entry.id).trim().charAt(0).toUpperCase() })
   }
-  const items = (list, q = '', opts) => h('div', { class: `market-items${list.length === 1 ? ' market-items-one' : ''}` }, ...list.map(e => item(e, q, opts)))
-  // The kinds, as quiet text tabs with an accent line under the one shown.
-  const kindChips = (active, kinds) => kinds.length ? h('nav', { class: 'market-kinds', 'aria-label': 'Kinds' },
-    ...[['all', 'Everything'], ...kinds.map(k => [k, KIND_MANY[k]])].map(([k, label]) => h('button', { type: 'button', key: k, class: `market-kind${active === k ? ' on' : ''}`, 'aria-current': active === k ? 'true' : null, text: label,
-      onclick: () => k === 'all' ? go({ view: 'front' }) : go({ view: 'kind', k }, { push: sheet()?.view !== 'kind' }) }))) : null
+  function rowAction(entry, open) {
+    const a = actionOf(entry, { installed: isInstalled(entry), themeInUse: host.theme.value.theme, trying: host.theme.trying, update: updateOf(entry.id)?.info })
+    if (a.action === 'none') {
+      return h('span', { class: 'market-row-have', role: 'status', title: a.label, 'aria-label': `${entry.name}: ${a.label}` }, icon.check(15))
+    }
+    if (a.action === 'view') {
+      return button(a.label, e => { e.stopPropagation(); open() }, 'pillbtn market-act market-row-btn', { 'aria-label': `See ${entry.name}` })
+    }
+    return button(a.label, e => { e.stopPropagation(); act(entry, a.action) }, 'pillbtn secondary market-act market-row-btn', { 'aria-label': `${a.label} ${entry.name}` })
+  }
+  // A dense listing row: icon, name, one line of description, one action.
+  // The whole row opens the listing (or Settings › Plugins for non-Market installs).
+  function rowItem(entry, q = '', { sub = null, keyPrefix = 'row' } = {}) {
+    const open = () => entry._localRow ? host.goSettings?.('plugins', entry.id) : openListing(entry.id)
+    return h('article', { class: 'market-row', key: `${keyPrefix}:${entry.id}` },
+      rowIcon(entry),
+      h('div', { class: 'market-row-words' },
+        h('h3', { class: 'market-row-title' },
+          h('button', { type: 'button', class: 'market-row-open', onclick: open, 'aria-label': `About ${entry.name}` }, ...marked(entry.name, q))),
+        sub ? h('p', { class: 'market-row-desc', text: sub })
+          : entry.description ? h('p', { class: 'market-row-desc' }, ...marked(entry.description, q)) : null),
+      h('span', { class: 'market-row-act' }, rowAction(entry, open)))
+  }
+  const rows = (list, q = '', opts) => h('div', { class: 'market-rows' }, ...list.map(e => rowItem(e, q, opts)))
+  // Compact single-row theme strip for Browse and Installed: small 3:2 photo +
+  // theme name, five across on desktop and horizontal scroll on a phone.
+  function themeStripTile(entry, { installedView = false } = {}) {
+    const open = () => entry._localRow ? host.goSettings?.('plugins', entry.id) : openListing(entry.id)
+    const cover = coverOf(entry)
+    const inUse = installedView && host.theme.value.theme === entry.id
+    const pic = cover ? coverImg(entry, cover)
+      : themeState(entry.id) !== 'error' ? livePreview(entry, false)
+      : h('span', { class: 'market-theme-pic-letter', style: { '--tile': `var(${hueOf(entry.id)})` }, text: (entry.name || entry.id).trim().charAt(0).toUpperCase() })
+    return h('article', { class: `market-theme-card${cover ? ' has-photo' : ''}${inUse ? ' is-in-use' : ''}`, key: `strip:${entry.id}` },
+      h('button', { type: 'button', class: 'market-theme-open market-theme-card-open', onclick: open, 'aria-label': `About ${entry.name}` },
+        h('span', { class: 'market-swatch market-theme-pic', 'aria-hidden': 'true' }, pic),
+        h('span', { class: 'market-theme-card-name', text: entry.name }),
+        inUse ? h('span', { class: 'market-theme-card-state', text: 'In use' }) : null))
+  }
+  const themeStrip = (list, opts = {}) => h('div', { class: 'market-theme-strip' }, ...list.map(e => themeStripTile(e, opts)))
 
   function searchBar() {
     const found = st.drop ? suggestions() : []
@@ -373,7 +427,16 @@ export function mount(host) {
     const q = field.value.trim()
     return h('div', { class: 'market-search', key: 'market-search' },
       h('label', { class: 'market-field' }, icon.search(18), kept(field),
-        field.value ? h('button', { type: 'button', class: 'iconbtn market-clear', 'aria-label': 'Clear the search', onclick: () => { field.value = ''; st.drop = false; field.focus(); host.schedule() } }, icon.close(12)) : null),
+        field.value ? h('button', { type: 'button', class: 'iconbtn market-clear', 'aria-label': 'Clear the search', onclick: () => {
+          field.value = ''; st.drop = false
+          if (sheet()?.view === 'results') {
+            const prev = sheet()?.trail?.at(-1)
+            if (prev && ['front', 'installed', 'kind'].includes(prev.view)) back()
+            else go({ view: 'front' }, { push: false })
+            st.focus = 'field'
+          } else field.focus()
+          host.schedule()
+        } }, icon.close(12)) : null),
       st.drop && q ? h('div', { class: 'market-suggest', id: 'market-suggest', role: 'listbox', 'aria-label': 'Best matches',
         'data-menu-inputs': '.market-field', onmenudismiss: () => { st.drop = false; host.schedule() } },
         ...(found.length ? found.map((entry, i) => h('div', { key: `s:${entry.id}`, id: `market-suggest-${i}`, role: 'option', 'aria-selected': String(i === st.sel), class: `market-suggestion${i === st.sel ? ' on' : ''}`,
@@ -421,37 +484,83 @@ export function mount(host) {
         body: whole ? `Nothing is listed yet. Anything you can think of, one of your agents can build${kindWord ? ` as your own ${kindWord}` : ''}, and it stays yours.` : `Ask one of your agents to build it${kindWord ? ` as your own ${kindWord}` : ' as your own plugin'}. ${q ? 'Your words go with you, ready to send.' : 'Tell them what you have in mind.'}` }))
   }
 
+  // ------------------------------------------------------------ installed data
+  function installedEntries() {
+    const listed = entries()
+    const listedIds = new Set(listed.map(e => e.id))
+    const fromMarket = listed.filter(isInstalled)
+    const fromLocal = (host.pluginLoader?.st.rows ?? [])
+      .filter(r => r.effective && r.layer === 'yours' && !listedIds.has(r.id))
+      .map(r => ({
+        id: r.id,
+        name: r.name || r.id,
+        description: r.description || '',
+        kind: r.kind?.length ? r.kind : ['extension'],
+        version: r.version || '',
+        installed: true,
+        _localRow: r,
+      }))
+    return [...fromMarket, ...fromLocal]
+  }
+  function installedUpdates() {
+    return installedEntries()
+      .map(entry => ({ entry, upd: updateOf(entry.id) }))
+      .filter(item => Boolean(item.upd))
+  }
+  function updateSummary(entry, upd) {
+    const current = upd.row?.installed?.version ?? upd.row?.version ?? entry.version
+    const next = upd.info?.version
+    const range = current && next && current !== next ? `Version ${current} → ${next}` : next ? `Version ${next}` : 'Update available'
+    if (upd.info?.personal) return `${range} · Changed here`
+    if (upd.info?.held) return `${range} · Update needs your yes`
+    return range
+  }
+
   // ------------------------------------------------------------ views
-  function masthead() {
+  function masthead(activeTab = 'front') {
+    const hasUpdates = installedUpdates().length > 0
     return h('header', { class: 'market-mast' },
       h('h1', { class: 'display market-title', tabindex: '-1', text: 'Market' }),
-      h('p', { class: 'market-tagline', text: TAGLINE }))
+      h('div', { class: 'segmented market-switch', role: 'group', 'aria-label': 'Market view' },
+        h('button', { type: 'button', key: 'tab:front', class: activeTab === 'front' ? 'on' : '', 'aria-pressed': String(activeTab === 'front'),
+          onclick: () => go({ view: 'front' }, { push: false, keepFocus: true }) }, 'Browse'),
+        h('button', { type: 'button', key: 'tab:installed', class: activeTab === 'installed' ? 'on' : '', 'aria-pressed': String(activeTab === 'installed'),
+          onclick: () => go({ view: 'installed' }, { push: false, keepFocus: true }) },
+          'Installed', hasUpdates ? h('span', { class: 'market-switch-dot', 'aria-hidden': 'true' }) : null)))
   }
-  // The lead story (2026-11-18, the store): one photograph across the page
-  // with its words over a soft gradient at its foot, white on any picture.
-  // Without a cover it is a plate in the page's own colours, the theme
-  // wearing itself (or the plugin's mark) on the right, the words in ink.
+  // Compact split featured banner: picture on the left, words on the right
+  // over a solid theme surface so labels and titles stay legible on any photo
+  // in both light and dark modes.
   function leadStory(entry) {
     const cover = coverOf(entry), kind = kindOf(entry)
     const kicker = entry.featured ? `Featured ${KIND_ONE[kind].toLowerCase()}` : byLoam(entry) ? `From Loam · ${KIND_ONE[kind]}` : KIND_ONE[kind]
-    const art = cover ? coverImg(entry, cover) : kind === 'theme' && themeState(entry.id) !== 'error' ? livePreview(entry, true) : h('span', { class: 'market-lead-mark' }, blobMark(entry, 'market-blob-xl'))
-    const by = creatorOf(entry), leadBy = withDownloads(by ? `by ${by}` : '', entry)
-    return h('article', { class: `market-lead ${cover ? 'market-lead-photo' : 'market-lead-plate'}${kind === 'theme' ? ' market-lead-theme' : ''}`, 'aria-labelledby': 'market-lead-title', key: `lead:${entry.id}` },
+    const art = cover ? coverImg(entry, cover)
+      : kind === 'theme' && themeState(entry.id) !== 'error' ? livePreview(entry, false)
+      : h('span', { class: 'market-lead-mark' }, tile(entry, 'xl'))
+    const a = actionOf(entry, { installed: isInstalled(entry), themeInUse: host.theme.value.theme, trying: host.theme.trying, update: updateOf(entry.id)?.info })
+    const primaryControl = a.action === 'none'
+      ? h('span', { class: 'market-lead-state', role: 'status', 'aria-label': `${entry.name}: ${a.label}` }, icon.check(13), a.label)
+      : a.action === 'view' ? null
+      : button(a.label, e => { e.stopPropagation(); act(entry, a.action) }, 'pillbtn primary market-act market-lead-btn', { 'aria-label': `${a.label} ${entry.name}` })
+    const tryBtn = kind === 'theme' ? tryButton(entry, 'market-lead-quiet') : null
+    const detailsBtn = button('Details', () => openListing(entry.id), 'pillbtn market-lead-quiet', { 'aria-label': `Details for ${entry.name}` })
+    return h('article', { class: `market-lead${cover ? ' market-lead-photo' : ' market-lead-plate'}${kind === 'theme' ? ' market-lead-theme' : ''}`, 'aria-labelledby': 'market-lead-title', key: `lead:${entry.id}` },
       h('button', { type: 'button', class: 'market-lead-cover', 'aria-label': `About ${entry.name}`, onclick: () => openListing(entry.id) }, art),
-      h('div', { class: 'market-lead-cap' },
-        h('div', { class: 'market-lead-words' },
-          h('p', { class: 'kicker market-kicker', text: kicker }),
-          h('h2', { class: 'display', id: 'market-lead-title', text: entry.name }),
-          entry.description ? h('p', { class: 'market-lead-desc', text: entry.description }) : null,
-          leadBy.length ? h('p', { class: 'market-lead-by' }, ...leadBy) : null),
-        h('div', { class: 'market-lead-acts' }, tryButton(entry, '', { glass: Boolean(cover) }), action(entry, { from: 'lead' }))))
+      h('div', { class: 'market-lead-say' },
+        h('p', { class: 'kicker market-kicker', text: kicker }),
+        h('h2', { class: 'display', id: 'market-lead-title' },
+          h('button', { type: 'button', class: 'market-lead-title-btn', onclick: () => openListing(entry.id) }, entry.name)),
+        entry.description ? h('p', { class: 'market-lead-desc', text: entry.description }) : null,
+        h('div', { class: 'market-lead-acts' }, primaryControl, tryBtn ?? detailsBtn)))
   }
-  function section({ kind, entries: list, total }) {
+  function section({ kind, entries: list, total }, { installedView = false } = {}) {
     return h('section', { class: `market-section market-section-${kind}`, 'aria-labelledby': `market-sec-${kind}`, key: `sec:${kind}` },
       h('div', { class: 'market-section-head' },
-        h('div', { class: 'market-section-titles' }, h('h2', { class: 'display', id: `market-sec-${kind}`, text: KIND_MANY[kind] }), h('span', { class: 'market-section-sub', text: KIND_LINE[kind] })),
-        total > 1 || list.length > 1 ? h('button', { type: 'button', class: 'quietlink market-see-all', onclick: () => go({ view: 'kind', k: kind }), 'aria-label': `See all ${KIND_MANY[kind].toLowerCase()}` }, 'See all', icon.chevronRight(12)) : null),
-      kind === 'theme' ? themeRows(list) : items(list))
+        h('div', { class: 'market-section-titles' },
+          h('h2', { class: 'display', id: `market-sec-${kind}`, text: KIND_MANY[kind] }),
+          h('span', { class: 'market-section-sub', text: KIND_LINE[kind] })),
+        !installedView && total > list.length ? h('button', { type: 'button', class: 'quietlink market-see-all', onclick: () => go({ view: 'kind', k: kind }), 'aria-label': `See all ${KIND_MANY[kind].toLowerCase()}` }, 'See all', icon.chevronRight(12)) : null),
+      kind === 'theme' ? themeStrip(list, { installedView }) : rows(list))
   }
   function notice() {
     if (!st.list && st.loading) return h('div', { class: 'market-loading', role: 'status' }, h('span', { class: 'market-pulse', 'aria-hidden': 'true' }), 'Reading the Market…')
@@ -464,33 +573,59 @@ export function mount(host) {
     return null
   }
   function front() {
-    const list = entries(), lead = leadOf(list), sections = sectionsOf(list, lead)
-    if (!list.length) return [masthead(), searchBar(), notice() ?? (st.list ? buildIt({ whole: true }) : null), st.list && st.list.state !== 'off' && st.list.state !== 'unreachable' ? linkLine() : null]
-    return [masthead(), searchBar(), kindChips('all', kindsListed(list)), notice(), lead ? leadStory(lead) : null, ...sections.map(section), buildIt(), linkLine()]
+    const list = entries(), lead = leadOf(list), sections = sectionsOf(list, null, FRONT_LIMIT)
+    if (!list.length) return [masthead('front'), searchBar(), notice() ?? (st.list ? buildIt({ whole: true }) : null), st.list && st.list.state !== 'off' && st.list.state !== 'unreachable' ? linkLine() : null]
+    return [masthead('front'), searchBar(), notice(), lead ? leadStory(lead) : null, ...sections.map(s => section(s)), buildIt(), linkLine()]
+  }
+  function installedView() {
+    const all = installedEntries()
+    const updating = installedUpdates()
+    const sections = sectionsOf(all, null, Infinity)
+    if (!all.length) {
+      return [
+        masthead('installed'),
+        searchBar(),
+        notice() ?? (st.list ? h('section', { class: 'market-build market-build-whole', 'aria-labelledby': 'market-installed-empty', key: 'market-installed-empty' },
+          emptyState({
+            object: 'sprout', size: 'pane', titleId: 'market-installed-empty',
+            title: 'Nothing installed yet',
+            body: 'Browse extensions, apps and themes to add them to your Loam, or install one from a link.',
+            action: button('Browse the Market', () => go({ view: 'front' }, { push: false }), 'pillbtn primary'),
+          })) : null),
+        linkLine(),
+      ]
+    }
+    const foot = h('p', { class: 'market-link-line', key: 'installed-foot' },
+      host.goSettings ? [h('button', { type: 'button', class: 'quietlink', onclick: () => host.goSettings('plugins') }, 'Manage settings in Plugins'), ' · '] : null,
+      h('button', { type: 'button', class: 'quietlink', onclick: () => openLinkInstall() }, 'Install from a link'))
+    return [
+      masthead('installed'),
+      searchBar(),
+      notice(),
+      updating.length ? h('section', { class: 'market-section market-section-updates', 'aria-labelledby': 'market-sec-updates', key: 'sec:updates' },
+        h('div', { class: 'market-section-head' },
+          h('div', { class: 'market-section-titles' },
+            h('h2', { class: 'display', id: 'market-sec-updates', text: 'Updates available' }),
+            h('span', { class: 'market-section-sub', text: `${updating.length} ${updating.length === 1 ? 'update' : 'updates'} ready` }))),
+        h('div', { class: 'market-rows' }, ...updating.map(({ entry, upd }) => rowItem(entry, '', { keyPrefix: 'upd', sub: updateSummary(entry, upd) })))) : null,
+      ...sections.map(s => section(s, { installedView: true })),
+      foot,
+    ]
   }
   function kindPage(k) {
     const list = entries(), all = search(list, '', k)
-    return [masthead(), searchBar(), kindChips(k, kindsListed(list).includes(k) ? kindsListed(list) : [...kindsListed(list), k]),
+    return [searchBar(),
       h('header', { class: 'market-page-head' }, h('h2', { class: 'display', text: KIND_MANY[k] }), h('p', { class: 'market-section-sub', text: KIND_ABOUT[k] })),
       notice(),
-      all.length ? (k === 'theme' ? themeRows(all) : items(all)) : null,
+      all.length ? (k === 'theme' ? themeRows(all) : rows(all)) : null,
       st.list ? buildIt({ k, whole: !all.length && !list.length }) : null, st.list ? linkLine() : null]
   }
   function results(q, k) {
-    const list = entries(), found = search(list, q, k), [best, ...rest] = found
-    return [h('div', { class: 'market-results-top' }, searchBar()), kindChips(k, kindsListed(list)),
+    const list = entries(), found = search(list, q, k)
+    return [masthead(null), searchBar(),
       notice(),
       st.list ? h('p', { class: 'market-count', role: 'status', text: found.length ? `${found.length} ${found.length === 1 ? 'match' : 'matches'} for “${q}”${k !== 'all' ? ` in ${KIND_MANY[k]}` : ''}` : `Nothing listed matches “${q}”${k !== 'all' ? ` in ${KIND_MANY[k]}` : ''} yet.` }) : null,
-      best ? h('article', { class: 'market-best', key: `best:${best.id}`, 'aria-label': `Best match: ${best.name}` },
-        kindOf(best) === 'theme' ? h('button', { type: 'button', class: 'market-best-swatch', onclick: () => openListing(best.id), 'aria-label': `About ${best.name}` }, swatch(best)) : blobMark(best, 'market-blob-lg'),
-        h('div', { class: 'market-best-words' },
-          h('p', { class: 'kicker market-kicker', text: 'Best match' }),
-          h('h2', { class: 'display' }, h('button', { type: 'button', class: 'market-best-name', onclick: () => openListing(best.id) }, ...marked(best.name, q))),
-          best.description ? h('p', { class: 'market-best-desc' }, ...marked(best.description, q)) : null,
-          h('p', { class: 'market-by' }, h('span', {}, ...withDownloads(marked(byline(best), q), best)), reach(best)),
-          h('div', { class: 'market-lead-acts' }, action(best, { from: 'lead' }), tryButton(best)))) : null,
-      rest.length ? h('section', { class: 'market-section', 'aria-labelledby': 'market-also' }, h('div', { class: 'market-section-head' }, h('div', { class: 'market-section-titles' }, h('h2', { class: 'display', id: 'market-also', text: 'Also close' }))),
-        items(rest, q, { kind: true })) : null,
+      found.length ? rows(found, q, { keyPrefix: 'res' }) : null,
       st.list ? buildIt({ q, k, none: !found.length }) : null, st.list ? linkLine() : null]
   }
   // A listing's page (2026-11-18, the store): a wide cover (the dark one in
@@ -660,18 +795,20 @@ export function mount(host) {
   }
 
   function marketNodes(s) {
-    const view = s.view === 'listing' && s.id ? listing(s.id) : s.view === 'results' && s.q ? results(s.q, s.k) : s.view === 'kind' && s.k !== 'all' ? kindPage(s.k) : front()
+    const view = s.view === 'listing' && s.id ? listing(s.id) : s.view === 'results' && s.q ? results(s.q, s.k) : s.view === 'kind' && s.k !== 'all' ? kindPage(s.k) : s.view === 'installed' ? installedView() : front()
     const reviewed = s.view === 'listing' && s.noteFor === s.id ? entryOf(s.id) : null
     const note = reviewed?.review?.note?.summary ? noteSheet(reviewed, () => { s.noteFor = null; host.schedule() }) : null
-    const inner = s.view === 'listing' || s.view === 'results'
-    const backLabel = s.view === 'listing' ? (s.trail?.at(-1)?.view === 'results' ? 'Results' : s.trail?.at(-1)?.view === 'kind' ? KIND_MANY[s.trail.at(-1).k] : 'Market') : 'Market'
+    const inner = s.view === 'listing' || s.view === 'results' || s.view === 'kind'
+    const lastTrail = s.trail?.at(-1)
+    const backLabel = s.view === 'listing'
+      ? (lastTrail?.view === 'results' ? 'Results' : lastTrail?.view === 'installed' ? 'Installed' : lastTrail?.view === 'kind' ? KIND_MANY[lastTrail.k] : 'Market')
+      : s.view === 'results' && lastTrail?.view === 'installed' ? 'Installed' : 'Market'
     const root = h('div', { class: `market${host.state.wide ? ' market-wide' : ' market-phone'}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Market', key: 'sheet:market', 'data-view': s.view,
       inert: Boolean(note), onkeydown: keys },
       h('header', { class: 'market-top' },
         s.from && !s.trail?.length ? h('button', { type: 'button', class: 'backbtn market-back market-back-from', onclick: back, title: s.from.label, 'aria-label': `Back to ${s.from.label}` }, icon.chevronLeft(18), h('span', { class: 'market-back-words', text: s.from.label }))
-          : inner || s.view === 'kind' ? h('button', { type: 'button', class: 'backbtn market-back', onclick: back }, icon.chevronLeft(18), backLabel)
+          : inner ? h('button', { type: 'button', class: 'backbtn market-back', onclick: back }, icon.chevronLeft(18), backLabel)
           : s.back ? h('button', { type: 'button', class: 'backbtn market-back', onclick: toSettings }, icon.chevronLeft(18), 'Settings') : h('span', { class: 'market-top-spacer' }),
-        inner || s.view === 'kind' ? null : h('span', { class: 'market-crumb', 'aria-hidden': 'true' }, h('span', { class: 'market-crumb-home', text: 'Market' })),
         trybar(),
         h('button', { type: 'button', class: 'iconbtn ghost market-close', 'aria-label': 'Close the Market', title: 'Close', onclick: close }, icon.close(14))),
       h('div', { class: 'market-body', key: `market-body`, onscroll: watchDock }, h('div', { class: `market-page market-page-${s.view}` }, ...view)),
@@ -685,7 +822,7 @@ export function mount(host) {
       e.preventDefault()
       if (st.picking) { st.picking = false; host.schedule(); return }
       const s = sheet()
-      if (s && s.view !== 'front') return back()
+      if (s && !['front', 'installed'].includes(s.view)) return back()
       return close()
     }
     if (e.key === 'Tab') {
@@ -1068,8 +1205,8 @@ export function mount(host) {
   function backMarketOverlay() {
     if (st.picking) { st.picking = false; host.schedule(); return }
     const current = sheet()
-    if (current?.view !== 'front') back()
-    else if (current.back) toSettings()
+    if (current && !['front', 'installed'].includes(current.view)) back()
+    else if (current?.back) toSettings()
     else close()
   }
   return { backMarketOverlay, marketCards: cardsFor, marketState: st, openMarket, openMarketInstall: openInstall, openLinkInstall, marketNodes, marketInstallNodes: installNodes, marketSync: sync, marketDoor: settingsDoor, marketFindMore: findMore, marketLinkDoor: linkDoor, loadMarket: load }
