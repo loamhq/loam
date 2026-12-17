@@ -26,10 +26,12 @@ the link to install it by.
 
 **Asking to be listed** (``listing_request``): the entry for a plugin at a
 tagged link, read from the plugin itself (the first, writing-nothing call of
-an install), and a link to GitHub's new-file page in the marketplace
-repository with that entry filled in as ``listings/<id>.json``. The owner
-opens it signed in to their own account; GitHub makes the fork and the pull
-request when they press Propose. Nothing is sent from the box.
+an install), and a link to GitHub in the marketplace repository: the new-file
+page with ``listings/<id>.json`` filled in for a brand-new plugin, or the edit
+page for ``listings/<id>.json`` when updating an existing listing (preserving
+its existing cover, creator links and optional metadata). The owner opens it
+signed in to their own account and proposes the change as a pull request.
+Nothing is sent from the box.
 
 **A listing's own page** (``details``, 2026-11-18, Settings › Market): what
 the plugin at the listing's link says of itself, read the way an install's
@@ -1133,35 +1135,135 @@ def search(q: str = "", kind: str = "all", limit: int = SEARCH_LIMIT,
 # Asking to be listed
 # ---------------------------------------------------------------------------
 
-def entry_for(preview: dict, link: str, description: str | None) -> dict:
+ENTRY_FIELDS = ("id", "name", "description", "author", "kind", "version", "link",
+                "homepage", "featured", "cover", "cover_dark", "readme")
+
+
+def _listing_file_url(pid: str, repository: str | None = None) -> str | None:
+    """Where ``listings/<pid>.json`` lives for the configured marketplace."""
+    if repository and repository != repo():
+        return f"https://raw.githubusercontent.com/{repository}/main/listings/{pid}.json"
+    url = list_url()
+    if not url:
+        return None
+    if url == DEFAULT_LIST and repo() != DEFAULT_REPO:
+        return f"https://raw.githubusercontent.com/{repo()}/main/listings/{pid}.json"
+    return urllib.parse.urljoin(url, f"listings/{pid}.json")
+
+
+def existing_listing(pid: str, repository: str | None = None) -> dict | None:
+    """The existing listing for ``pid`` in the marketplace, or None.
+
+    Reads ``listings/<pid>.json`` first (the file on ``main``, even if a
+    catalog rebuild dropped or hasn't picked it up yet), then falls back to
+    the catalog ``list.json`` when the raw listing file is unavailable.
+    """
+    if not isinstance(pid, str) or not ID.match(pid):
+        return None
+    file_url = _listing_file_url(pid, repository)
+    if file_url:
+        state, text = fetch(file_url)
+        if state == "listed" and text:
+            try:
+                data = json.loads(text)
+            except ValueError:
+                data = None
+            if isinstance(data, dict) and data.get("id", pid) == pid:
+                return data
+    if repository is None or repository == repo():
+        for entry in read().get("plugins", []):
+            if entry.get("id") == pid:
+                return entry
+    return None
+
+
+def _preserved_author(existing: dict | None, new_name: str) -> str | dict:
+    """Keep an existing listing's author links when the author name matches."""
+    if not isinstance(existing, dict):
+        return new_name
+    old_name = author_name(existing)
+    if not isinstance(old_name, str) or " ".join(old_name.split()) != " ".join(new_name.split()):
+        return new_name
+    source = existing.get("author") if isinstance(existing.get("author"), dict) else existing.get("creator")
+    raw_links = source.get("links") if isinstance(source, dict) else None
+    if not isinstance(raw_links, list) or not raw_links:
+        return new_name
+    links, seen = [], set()
+    for item in raw_links:
+        checked = check_link(item)
+        if not checked or checked["url"] in seen or len(links) >= LINKS_MAX:
+            continue
+        seen.add(checked["url"])
+        if isinstance(item, dict) and (
+            "label" not in item or (isinstance(item.get("label"), str) and not item["label"].strip())
+        ):
+            links.append({"url": checked["url"]})
+        else:
+            links.append({"label": checked["label"], "url": checked["url"]})
+    return {"name": new_name, "links": links} if links else new_name
+
+
+def entry_for(preview: dict, link: str, description: str | None = None,
+              existing: dict | None = None) -> dict:
     """The listing for a plugin from its install preview (lib/loam_plugins
-    ``install`` without ``confirm``). The marketplace asks for a
-    description, so this does too."""
-    if not isinstance(description, str) or not description.strip():
+    ``install`` without ``confirm``). When ``existing`` is given, optional
+    listing metadata (cover, cover_dark, readme, homepage, featured, author
+    links when the name matches, and description if omitted) is preserved."""
+    if description is not None:
+        desc = description
+    else:
+        existing_desc = existing.get("description") if isinstance(existing, dict) else None
+        existing_desc = existing_desc if isinstance(existing_desc, str) and existing_desc.strip() else None
+        preview_desc = preview.get("description")
+        preview_desc = preview_desc if isinstance(preview_desc, str) and preview_desc.strip() else None
+        desc = existing_desc or preview_desc
+    if not isinstance(desc, str) or not desc.strip():
         raise ValueError("a listing says in one sentence what the plugin does "
                          "(`--description`)")
+    author = _preserved_author(existing, preview.get("author") or "")
     entry = {"id": preview["id"], "name": preview.get("name") or preview["id"],
-             "author": preview.get("author") or "", "kind": preview.get("kind") or [],
-             "link": link}
+             "description": desc, "author": author,
+             "kind": preview.get("kind") or [], "link": link}
     if preview.get("version"):
         entry["version"] = preview["version"]
-    if description:
-        entry["description"] = description
+    if isinstance(existing, dict):
+        home = existing.get("homepage")
+        if isinstance(home, str) and home.startswith("https://") and len(home) < 300:
+            entry["homepage"] = home
+        if existing.get("featured") is True:
+            entry["featured"] = True
+        readme = existing.get("readme")
+        if isinstance(readme, str) and is_readme_path(readme):
+            entry["readme"] = readme
+    existing_cover = (cover_value(existing.get("cover", existing.get("image")))
+                      if isinstance(existing, dict) else None)
+    existing_dark = (cover_value(existing.get("cover_dark"))
+                     if isinstance(existing, dict) else None)
+    cover = existing_cover or cover_value(preview.get("cover"))
+    cover_dark = existing_dark or (None if existing_cover else cover_value(preview.get("cover_dark")))
+    if cover:
+        entry["cover"] = cover
+    if cover_dark:
+        entry["cover_dark"] = cover_dark
     checked, why = check_entry(entry)
     if why:
         raise ValueError(why)
-    keep = ("id", "name", "description", "author", "kind", "version", "link", "homepage")
-    return {k: entry[k] for k in keep if k in entry and k in checked}
+    entry["kind"] = checked["kind"]
+    return {k: entry[k] for k in ENTRY_FIELDS if k in entry and k in checked}
 
 
-def request_url(entry: dict, repository: str | None = None) -> str:
+def request_url(entry: dict, repository: str | None = None, *, updating: bool = False) -> str:
     """GitHub's new-file page in the marketplace repository with the entry
-    filled in as ``listings/<id>.json``. For someone who cannot write to the
+    filled in as ``listings/<id>.json``, or the edit page for an existing
+    listing when ``updating`` is True. For someone who cannot write to the
     repository GitHub forks it and opens a pull request."""
+    repo_name = repository or repo()
+    if updating:
+        return f"https://github.com/{repo_name}/edit/main/listings/{entry['id']}.json"
     text = json.dumps(entry, indent=2, ensure_ascii=False) + "\n"
     query = urllib.parse.urlencode({"filename": f"listings/{entry['id']}.json",
                                     "value": text}, quote_via=urllib.parse.quote)
-    return f"https://github.com/{repository or repo()}/new/main?{query}"
+    return f"https://github.com/{repo_name}/new/main?{query}"
 
 
 def listing_request(link: str, description: str | None = None, by: str | None = None) -> dict:
@@ -1172,10 +1274,14 @@ def listing_request(link: str, description: str | None = None, by: str | None = 
     preview = loam_plugins.install({"url": link}, by)
     if preview.get("installed"):
         raise ValueError("the link was installed, not read; this is a bug")
+    existing = existing_listing(preview["id"])
+    updating = existing is not None
     # Any link a person would paste is read; the listing carries the one it
     # is pinned at (its tag, or its whole commit), which never moves.
-    entry = entry_for(preview, preview.get("link") or link.strip(), description)
-    return {"entry": entry, "url": request_url(entry), "repo": repo(),
+    entry = entry_for(preview, preview.get("link") or link.strip(), description,
+                      existing=existing)
+    return {"entry": entry, "url": request_url(entry, updating=updating),
+            "repo": repo(), "updating": updating,
             "declaration": preview.get("declaration"),
             "commit": (preview.get("source") or {}).get("commit")}
 
