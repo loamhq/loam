@@ -74,12 +74,17 @@ import urllib.request
 from pathlib import Path
 
 import loam_config as lc
+import loam_install
 
 DEFAULT_REPO = "loamhq/marketplace"
 DEFAULT_LIST = f"https://raw.githubusercontent.com/{DEFAULT_REPO}/main/list.json"
+DEFAULT_SUBMIT = f"https://{loam_install.BASE_DOMAIN}/market/api/submit"
 TTL = 600
 DETAILS_TTL = 3600
 TIMEOUT = 8
+SUBMIT_TIMEOUT = 20
+STATUS_WAIT_DEFAULT = 180
+STATUS_POLL_DEFAULT = 5
 MAX_BYTES = 1 << 20
 FORMAT = 1
 
@@ -116,6 +121,25 @@ def repo() -> str:
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", value):
         raise ValueError(f"marketplace.repo {value!r} is not owner/name")
     return value
+
+
+def submit_url() -> str:
+    """Direct Market submission endpoint (``marketplace.submit`` in loam.toml;
+    defaults to ``DEFAULT_SUBMIT``; empty string disables direct submit)."""
+    value = lc.get("marketplace.submit")
+    return DEFAULT_SUBMIT if value is None else str(value).strip()
+
+
+def status_url() -> str:
+    """Market submission status endpoint (``marketplace.status`` in loam.toml,
+    or the sibling ``/status`` of ``marketplace.submit``)."""
+    value = lc.get("marketplace.status")
+    if value is not None:
+        return str(value).strip()
+    sub = submit_url()
+    if not sub:
+        return ""
+    return urllib.parse.urljoin(sub.rstrip("/"), "status")
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +582,9 @@ def listing(refresh: bool = False) -> dict:
     """``GET /v1/marketplace``: the list, each entry marked with whether a
     plugin of its id is installed here and at which version."""
     out = read(refresh=refresh)
+    if refresh:
+        with _lock:
+            _details.clear()
     try:
         import loam_plugins  # noqa: PLC0415
         rows = [r for r in loam_plugins.listing().get("plugins", []) if r.get("effective")]
@@ -875,15 +902,18 @@ def _read_details(entry: dict) -> dict:
         icon = _picture(folder, manifest.get("icon"), loam_plugins.ICON, ICON_MAX)
         if icon:
             files["icon"] = icon
-        # The cover: the listing's own, else the plugin's (a theme's
+        # The cover: the listing's own, else the plugin's (`cover` or a theme's
         # `image`). The dark one goes with whichever was used.
         own = bool(entry.get("cover"))
-        for key, listed, fallback in (("cover", entry.get("cover"), manifest.get("image")),
+        manifest_cover = manifest.get("cover") or manifest.get("image")
+        manifest_dark = (manifest.get("cover_dark") if manifest.get("cover")
+                         else (manifest.get("cover_dark") or manifest.get("image_dark")))
+        for key, listed, fallback in (("cover", entry.get("cover"), manifest_cover),
                                       ("cover-dark", entry.get("cover_dark"),
-                                       None if own else manifest.get("image_dark"))):
+                                       None if own else manifest_dark)):
             got_cover = _cover(folder, listed) if listed else None
             if not got_cover and fallback and not (key == "cover" and own):
-                got_cover = _picture(folder, fallback, loam_plugins.IMAGE, IMAGE_MAX)
+                got_cover = _cover(folder, fallback)
             if got_cover:
                 files[key] = got_cover
         if "cover-dark" in files and "cover" not in files:
@@ -1274,6 +1304,12 @@ def listing_request(link: str, description: str | None = None, by: str | None = 
     preview = loam_plugins.install({"url": link}, by)
     if preview.get("installed"):
         raise ValueError("the link was installed, not read; this is a bug")
+    source_repo = (preview.get("source") or {}).get("repo")
+    if source_repo and is_public(source_repo) is False:
+        raise ValueError(
+            f"{source_repo} is private on GitHub. Make it public on GitHub first "
+            f"(Settings › Danger zone › Change visibility) before submitting to the Market."
+        )
     existing = existing_listing(preview["id"])
     updating = existing is not None
     # Any link a person would paste is read; the listing carries the one it
@@ -1284,6 +1320,230 @@ def listing_request(link: str, description: str | None = None, by: str | None = 
             "repo": repo(), "updating": updating,
             "declaration": preview.get("declaration"),
             "commit": (preview.get("source") or {}).get("commit")}
+
+
+# ---------------------------------------------------------------------------
+# Direct Market submission and status
+# ---------------------------------------------------------------------------
+
+class SubmitError(Exception):
+    pass
+
+
+def _check_endpoint_url(url: str, label: str) -> str:
+    """Validate a Market API endpoint URL: https:// only, except loopback
+    (localhost / 127.0.0.1 / ::1) for tests."""
+    val = (url or "").strip()
+    if not val:
+        raise SubmitError(f"Direct Market submission is turned off ({label} is empty).")
+    parts = urllib.parse.urlsplit(val)
+    host = (parts.hostname or "").lower()
+    if parts.scheme == "https" and host:
+        return val
+    if parts.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
+        return val
+    raise SubmitError(f"{label} must be an https:// address (got {val!r}).")
+
+
+def _normalize_repo(target: str) -> str:
+    """Extract ``owner/name`` from any GitHub repo/tag link or ``owner/name``."""
+    import loam_plugins  # noqa: PLC0415
+    try:
+        return loam_plugins.parse_source({"url": target})["repo"]
+    except loam_plugins.PluginError as exc:
+        raise SubmitError(exc.message) from None
+
+
+def _repo_of_listing(entry: dict | None) -> str | None:
+    """The ``owner/name`` of an existing marketplace listing, or None."""
+    if not isinstance(entry, dict):
+        return None
+    for key in ("link", "pinned_link"):
+        val = entry.get(key)
+        if isinstance(val, str) and val.strip():
+            try:
+                return _normalize_repo(val)
+            except SubmitError:
+                continue
+    return None
+
+
+def _ping_broker_refresh() -> None:
+    """Best-effort ping to the local broker's ``GET /v1/marketplace?refresh=1``
+    so Settings › Market shows a newly listed plugin right away."""
+    try:
+        import loam_broker_client  # noqa: PLC0415
+        loam_broker_client.get("/v1/marketplace?refresh=1", timeout=3)
+    except Exception:  # noqa: BLE001 -- broker may not be running or reachable
+        pass
+
+
+def submit(link: str, by: str | None = None, *, timeout: int = SUBMIT_TIMEOUT) -> dict:
+    """Submit a public GitHub plugin repository directly to the Market
+    reviewer (``POST <marketplace.submit>``) without opening a pull request.
+    Never sends any GitHub, broker, or owner credentials."""
+    import loam_plugins  # noqa: PLC0415
+
+    endpoint = _check_endpoint_url(submit_url(), "marketplace.submit")
+    try:
+        preview = loam_plugins.install({"url": link}, by)
+    except loam_plugins.PluginError as exc:
+        raise SubmitError(exc.message) from None
+    if preview.get("installed"):
+        raise SubmitError("the link was installed, not read; this is a bug")
+
+    source = preview.get("source") or {}
+    source_repo = source.get("repo")
+    if not source_repo:
+        raise SubmitError("Could not determine the GitHub repository for that link.")
+
+    # Refuse branch-only repositories with no release tag.
+    ref = source.get("ref") or ""
+    pinned = preview.get("link") or ""
+    if source.get("kind") == "branch" or (
+        "/commit/" in pinned and not (ref.startswith("v") and len(ref) > 1)
+    ):
+        raise SubmitError(
+            f"{source_repo} has no release tag yet. Push a version tag "
+            f"(e.g. `loam market share {preview['id']} {source_repo}`) first."
+        )
+
+    if is_public(source_repo) is False:
+        raise SubmitError(
+            f"{source_repo} is private on GitHub. Make it public on GitHub first "
+            f"(Settings › Danger zone › Change visibility) before submitting to the Market."
+        )
+
+    pid = preview["id"]
+    existing = existing_listing(pid)
+    if existing is not None:
+        existing_repo = _repo_of_listing(existing)
+        if existing_repo and existing_repo.lower() != source_repo.lower():
+            raise SubmitError(
+                f"{pid!r} is already listed in the Market from {existing_repo}, "
+                f"not {source_repo}."
+            )
+    else:
+        if preview.get("market") is not True:
+            raise SubmitError(
+                f"{pid!r} is not listed yet and PLUGIN.md does not opt in. "
+                f"Add `market: true` to PLUGIN.md and push a new tag with "
+                f"`loam market share {pid} {source_repo}`."
+            )
+
+    desc = (preview.get("description") or "").strip()
+    if not desc and isinstance(existing, dict):
+        desc = str(existing.get("description") or "").strip()
+    if not desc:
+        raise SubmitError(
+            f"{pid!r} needs a one-sentence `description` in PLUGIN.md before submitting to the Market."
+        )
+
+    payload: dict = {"repo": source_repo}
+    if ref and "/tree/" in pinned:
+        payload["tag"] = ref
+
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "loam-marketplace",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- validated above
+            raw = resp.read(MAX_BYTES).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read(MAX_BYTES).decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+        msg = None
+        try:
+            err_data = json.loads(raw)
+            if isinstance(err_data, dict) and err_data.get("error"):
+                msg = str(err_data["error"])
+        except ValueError:
+            pass
+        raise SubmitError(msg or f"Market submit failed (HTTP {exc.code}).") from None
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise SubmitError(f"Could not reach the Market submit service ({exc}).") from None
+
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise SubmitError("Market submit service returned an unreadable response.") from None
+    if not isinstance(data, dict):
+        raise SubmitError("Market submit service returned an unexpected response.")
+    if data.get("state") == "listed":
+        read(refresh=True)
+        _ping_broker_refresh()
+    return data
+
+
+def submit_status(target: str, *, wait: bool = False,
+                  timeout: int = STATUS_WAIT_DEFAULT,
+                  poll: int = STATUS_POLL_DEFAULT) -> dict:
+    """Query ``GET <marketplace.status>?repo=<owner>/<name>`` for a plugin's
+    Market review status. With ``wait=True``, polls while ``state == "reviewing"``.
+    Never sends any credentials."""
+    endpoint = _check_endpoint_url(status_url(), "marketplace.status")
+    repository = _normalize_repo(target)
+    sep = "&" if "?" in endpoint else "?"
+    url = f"{endpoint}{sep}{urllib.parse.urlencode({'repo': repository})}"
+
+    deadline = time.monotonic() + max(0, int(timeout))
+    poll_s = max(1, int(poll))
+
+    while True:
+        req = urllib.request.Request(
+            url,
+            method="GET",
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "loam-marketplace",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=SUBMIT_TIMEOUT) as resp:  # noqa: S310 -- validated above
+                raw = resp.read(MAX_BYTES).decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            raw = ""
+            try:
+                raw = exc.read(MAX_BYTES).decode("utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                pass
+            msg = None
+            try:
+                err_data = json.loads(raw)
+                if isinstance(err_data, dict) and err_data.get("error"):
+                    msg = str(err_data["error"])
+            except ValueError:
+                pass
+            raise SubmitError(msg or f"Market status check failed (HTTP {exc.code}).") from None
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            raise SubmitError(f"Could not reach the Market status service ({exc}).") from None
+
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise SubmitError("Market status service returned an unreadable response.") from None
+        if not isinstance(data, dict):
+            raise SubmitError("Market status service returned an unexpected response.")
+
+        state = data.get("state")
+        if state == "listed":
+            read(refresh=True)
+            _ping_broker_refresh()
+            return data
+        if not wait or state != "reviewing" or time.monotonic() >= deadline:
+            return data
+        time.sleep(min(poll_s, max(0.1, deadline - time.monotonic())))
 
 
 # ---------------------------------------------------------------------------
@@ -1319,8 +1579,11 @@ def _share_base() -> str:
 def is_public(repository: str) -> bool | None:
     """Whether GitHub shows the repository to a stranger: True, False, or
     None when GitHub could not be asked."""
+    if os.environ.get("LOAM_PLUGIN_GIT_BASE") and not os.environ.get("LOAM_GITHUB_API"):
+        return None
     import loam_github  # noqa: PLC0415
-    req = urllib.request.Request(f"{loam_github.API}/repos/{repository}",
+    api = (os.environ.get("LOAM_GITHUB_API") or loam_github.API).rstrip("/")
+    req = urllib.request.Request(f"{api}/repos/{repository}",
                                  headers={"User-Agent": "loam-marketplace"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT):  # noqa: S310 -- a fixed https host
@@ -1746,6 +2009,15 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
         repo_public = not repo_info["private"]
     else:
         repo_public = is_public(repository)
-    return {"id": pid, "version": version, "repo": repository, "tag": tag, "commit": commit,
-            "link": f"https://github.com/{repository}/tree/{tag}", "public": repo_public,
-            "created": created}
+    out = {"id": pid, "version": version, "repo": repository, "tag": tag, "commit": commit,
+           "link": f"https://github.com/{repository}/tree/{tag}", "public": repo_public,
+           "created": created}
+    if repo_public is True and submit_url():
+        try:
+            existing = existing_listing(pid)
+            existing_repo = _repo_of_listing(existing)
+            if existing_repo and existing_repo.lower() == repository.lower():
+                out["market_submit"] = submit(out["link"], timeout=8)
+        except Exception as exc:  # noqa: BLE001 -- best-effort, never fail share
+            out["market_submit"] = {"state": "unreachable", "error": str(exc)}
+    return out

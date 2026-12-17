@@ -1,6 +1,6 @@
 ---
 name: loam-publishing-to-the-marketplace
-description: How to share a Loam plugin, theme or skill with other people - by link (pushed to a GitHub repository of the owner's at a tag) and by asking for a listing in the marketplace (a pull request from the owner's own GitHub account). Use when the owner wants to share, publish or list something they or an agent built, or to find plugins others made.
+description: How to share a Loam plugin, theme or skill with other people - by link (pushed to a GitHub repository of the owner's at a tag) and by submitting to the Market (zero-PR one-link submission and automatic tag updates). Use when the owner wants to share, publish or list something they or an agent built, or to find plugins others made.
 ---
 
 # Sharing a plugin, and the marketplace
@@ -82,61 +82,67 @@ with its `SKILL.md` and a `PLUGIN.md`). Loam lists such a package but does
 not install one from a link yet; whoever gets it copies its folder onto
 their shared shelf (`skills/` in the vault's system folder).
 
-## Ask for a listing in the marketplace
+## Submit to the Market
 
-The list lives in the public repository `loamhq/marketplace`. Every new listing
-and every version update enters the Market through a **pull request** — never
-pushed directly to `main` — because Loam's automated reviewer only runs on pull
-requests and unreviewed listings are not added to the Market. Loam's reviewer
-reads the pull request by itself within a few minutes against the marketplace's
-standards page (`review/STANDARDS.md` there): the plugin's code at the exact
-commit, its listing and README. It never runs the code. A pass merges by itself
-and writes **Loam's note** (what it touches, what it may change, what is worth
-knowing, and any plain differences where the code does something the plugin's
-own description leaves out or puts loosely), shown on its Market page — with
-any differences surfaced directly on the install and update screens before the
-owner says yes; every Loam installs exactly the commit that was reviewed. A
-refusal says on the pull request what to change; the maker fixes it and pushes
-again, as often as they like. To ask for a new listing or update an existing one:
+The list lives in the public repository `loamhq/marketplace`, and every new
+listing and version update goes through Loam's automated reviewer (`gate` →
+`review` → `decide`, against `review/STANDARDS.md`) — no pull requests or
+JSON editing are needed. A pass publishes the listing and writes **Loam's note**
+(what it touches, what it may change, what is worth knowing, and any plain
+differences where the code does something the plugin's own description leaves
+out or puts loosely); every Loam installs the exact reviewed commit. A refusal
+explains what to change and leaves any previously reviewed version live.
+
+### First-time listing
+
+1. **Opt in and add Market metadata in `PLUGIN.md`:**
+   - Required: `market: true` and `description` (one sentence, up to 200 characters).
+   - Optional: `cover` and `cover_dark` (a `.webp`/`.avif`/`.jpg`/`.png` inside the
+     plugin folder or an `https://` URL, allowed for all plugin kinds),
+     `author_links` (up to 8 `https://` or `mailto:` links, each a URL or
+     `{label, url}` — ask the owner which links they want shown; never add one
+     they did not give), `homepage` (`https://` URL), and `readme` (relative
+     Markdown path inside the folder, defaulting to `README.md`).
+2. **Push to a public GitHub repository** (only after the owner's direct yes):
+   ```
+   loam market share <plugin id> <owner>/<repository> --public
+   ```
+   Private repositories are refused by the Market.
+3. **Submit the repository:**
+   ```
+   loam market submit <owner>/<repository>
+   ```
+   (Or paste the repository link into **Submit a plugin** at the foot of
+   Settings › Market.)
+   `loam market submit` checks `PLUGIN.md`, verifies the repository is public
+   and tagged, and queues the review without sending any credentials.
+4. **Watch the review:**
+   ```
+   loam market status <owner>/<repository> --wait
+   ```
+   When it reports `listed`, your local Market cache refreshes automatically
+   (or tap the Refresh button in **Settings › Market**).
+
+### Updating an already-listed plugin
+
+Bump `version` in `PLUGIN.md` and run:
 
 ```
-loam market request <a link to it> --description "One sentence on what it does."
+loam market share <plugin id> <owner>/<repository>
 ```
 
-Any link to it works (the repository's address, or the one `share` answered).
-It reads the plugin from the link (nothing is installed) and answers the
-listing as it would be filed, pinned at the release it found, and a link. Show
-the owner the listing. On their yes, give them the link:
+No marketplace PR or JSON edit is needed. `loam market share` notifies the
+Market reviewer automatically (and the Market also watches listed repositories
+for new `v<version>` tags every 15 minutes). Check progress with
+`loam market status <owner>/<repository> --wait`. If a new version is refused,
+the previous reviewed version stays live in the Market.
 
-- **New listing:** the link opens GitHub's new-file page with `listings/<id>.json`
-  filled in. Signed in, they press **Propose new file**, then **Create pull
-  request**; GitHub makes the fork on their account.
-- **Updating an already-listed plugin:** `loam market request` preserves the
-  listing's existing cover, creator links, README path and description (so
-  `--description` can be omitted unless changing it) and returns GitHub's edit
-  link for `listings/<id>.json`. Give the owner the link and the updated JSON
-  to replace the file contents with; signed in, they press **Commit changes…**,
-  propose the change as a pull request, and press **Create pull request**.
-
-The repository must be public, and the plugin released at a tag (`share`
-does that): a listing is pinned, so a branch's link is filed at the commit
-it is on now and never follows it.
-
-Read the standards page with the owner before asking: honest imprecision
+Read `review/STANDARDS.md` with the owner before submitting: honest imprecision
 passes and Loam's note sets it straight, while anything concealing or
 misleading is refused — a host the plugin contacts and names nowhere, words
 that leave an owner believing something false about what leaves the box or
 what is written, reading a key or login it was not given, and code it
 downloads and runs.
-
-A listing can carry more, and is worth it (the marketplace's README has the
-fields): a `cover`, a wide picture (at least 1500 pixels across, 3:2) in the
-plugin's folder or at an https link, shown on its page and its cards; a
-README.md in the folder, which its page shows (pictures in the folder show
-too; HTML does not); and an `author` with the maker's own links
-(`{"name": …, "links": [{"label": …, "url": …}]}`: their site, GitHub,
-Patreon, email…), each shown with its own small mark. Ask the owner which
-links they want shown; never add one they did not give.
 
 ## Find what others made
 
