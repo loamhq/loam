@@ -266,7 +266,7 @@ export function createShortcuts({ api, changed } = {}) {
                 : h('p', { class: 'note shortcuts-empty', text: 'Nothing is on Loam’s icon right now. Turn any shortcut on below.' }),
               h('p', {
                 class: 'note shortcuts-cadence',
-                text: `Phones show the first ${st.limits.phone}; desktop shows up to ${st.limits.desktop}. Changes reach your home screen the next time you open Loam, usually within a day.`,
+                text: `Phones show the first ${st.limits.phone}; desktop shows up to ${st.limits.desktop}. Remove and re-add the icon to see changes right away; otherwise Chrome refreshes it roughly once a day.`,
               })),
             offItems.length
               ? h('section', { class: 'settings-section shortcuts-group', 'aria-labelledby': 'shortcuts-available' },

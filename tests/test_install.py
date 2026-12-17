@@ -489,6 +489,8 @@ def cases() -> int:
           (True, True, True, True))
     check("...and nothing of another box's", [w for w in ("ai-labs", "first-install-owner", "15_CONVERSATIONS",
                                                          "loam-ui." + li.BASE_DOMAIN.split(".")[0]) if w in reach], [])
+    check("reach.md has no Changes section or instruction to keep one",
+          ("## Changes" in reach, "dated line" in reach), (False, False))
 
     # -- the claim service's code reader ---------------------------------------
     claim = load_cmd("loam-claim")

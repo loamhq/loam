@@ -185,14 +185,12 @@ def reach_text(lc=None) -> str:
     vault, ws, root = lc.VAULT, lc.WORKSPACES, lc.ROOT
     system = vault / lc.vault_folder("system")
     skill = system / "Loam" / "skills" / "loam-what-you-can-reach" / "SKILL.md"
-    today = dt.date.today().isoformat()
     return f"""\
 # What you can reach
 
 Every agent loads this file on every run. It is this Loam's own: any agent
-may edit it to keep it true (add a capability, retire one that is gone) and
-leave a dated line under *Changes*. An update of Loam never touches it. Keep
-it short: it is paid for on every run.
+may edit it to keep it true (add a capability, retire one that is gone). An
+update of Loam never touches it. Keep it short: it is paid for on every run.
 
 **What you can reach and use, and how** (your reach, your own subdomains,
 threads, settings, the Market, the reviewer) is the shared skill
@@ -213,10 +211,6 @@ whether or how you can do something.
 - Notifications: `mcp__engineer__notify`, or `{root}/bin/notify`.
 - Settings: `mcp__engineer__settings`, or `{root}/bin/settings`.
 - Whether everything is running: `loam status` in a shell.
-
-## Changes
-
-- {today}, the installer: written from this install's configuration.
 """
 
 
