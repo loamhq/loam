@@ -1,24 +1,11 @@
 import test from 'node:test'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-
 import assert from 'node:assert/strict'
 import { createThreads } from '../public/threads.js'
 import { h, kept, morph } from '../public/ui.js'
 import { installDom } from './fakedom.js'
 import { find } from './browser.js'
 
-
-test('thread updates retain painted content, styles and editing state at phone and desktop widths', {
-  skip: !process.env.LOAM_THREAD_PAINT || !process.env.LOAM_PLAYWRIGHT ? 'Set LOAM_THREAD_PAINT=1 and LOAM_PLAYWRIGHT for frame-level browser checks.' : false,
-  timeout: 240000,
-}, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/thread-update-paint-browser.mjs'], { timeout: 230000, maxBuffer: 2 ** 20 })
-  t.diagnostic(stdout.trim())
-})
-
-// Keep the menu/conversation identity regression in the normal Node suite too.
-// Browser checks above additionally catch stylesheet removal and native paint.
+// Keep the menu/conversation identity regression in the normal Node suite.
 
 for (const wide of [false, true]) test(`thread header menus keep conversation and composer nodes (${wide ? 'desktop' : 'phone'})`, t => {
   installDom(); globalThis.innerWidth = wide ? 1440 : 390

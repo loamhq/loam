@@ -59,6 +59,7 @@ try {
     }
     try {
       await page.goto(app.url); await page.locator('.tt-row').first().waitFor()
+      await page.waitForFunction(() => Boolean(globalThis.__cap))
 
       // Settings › Plugins: the row, beside Find more.
       await page.evaluate(() => __cap.page.goSettings('plugins'))

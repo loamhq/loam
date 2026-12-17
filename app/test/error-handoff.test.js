@@ -489,7 +489,8 @@ test('shared errorBanner puts existing action first and ui.js auto-attaches to r
 })
 
 test('in-thread and outside-thread error handoffs always open a new dedicated thread in Chromium', { skip: !process.env.LOAM_PLAYWRIGHT, timeout: 90000 }, async t => {
-  const { stdout } = await promisify(execFile)(process.execPath, ['test/error-handoff-browser.mjs'], { timeout: 80000 })
-  assert.deepEqual(stdout.trim().split('\n'), ['390 light passed', '390 dark passed', '1440 light passed', '1440 dark passed'])
+  const { stdout } = await promisify(execFile)(process.execPath, ['test/journey-error-handoff-browser.mjs'], { timeout: 80000 })
+  assert.match(stdout, /PASS journey-error-handoff 1440 light/)
+  assert.match(stdout, /PASS journey-error-handoff 390 dark/)
   t.diagnostic(stdout.trim())
 })

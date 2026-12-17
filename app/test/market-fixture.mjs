@@ -1,7 +1,7 @@
 // The Market against a fixture broker (2026-11-18): an invented list (no
 // listing here is in the public marketplace), each listing's details as the
 // broker answers them, the themes' own token CSS, and the install path's
-// two calls. Used by test/market-browser.mjs and tools/capture-market.mjs.
+// two calls. Used by test/journey-market-browser.mjs and tools/capture-market.mjs.
 import { readFile } from 'node:fs/promises'
 import { oneProductFixture } from './one-product-fixture.mjs'
 import { shippedPlugins } from '../src/shipped-plugins.js'

@@ -89,6 +89,7 @@ async function buildFixture(mode) {
   fix.routes['GET /v1/settings/notifications'] = (req, res) => json(res, notifState)
   fix.routes['POST /v1/notifications/presence'] = (req, res) => json(res, { ok: true })
   fix.routes['GET /v1/cards'] = (req, res) => json(res, { cards: [] })
+  fix.routes['GET /v1/plugin-updates'] = (req, res) => json(res, { updates: [], held: [] })
   fix.routes['GET /v1/keys'] = (req, res) => json(res, { keys: [{ id: 'openai', name: 'OpenAI', set: false }] })
   fix.routes['GET /v1/apps'] = (req, res) => json(res, {
     apps: [{ id: 'notes-app', name: 'Reading', url: '/x/reading/', summary: 'Synthetic sample app' }],
