@@ -5384,7 +5384,11 @@ null`, for "Nobody to reach" and the agent-chain pause), streams
 fields (`persona`, `text`, `at`, `kind`, `provider`, `error`, `plan`,
 `resets_at`, `message_id`, `source`, `retryable`) while adding structured
 fields (`reason`, `summary`, `model`, `backend`, `button`, `button_label`,
-`button_target`, `owner_action_needed`, `attempts`, `partial`, `replacing`). Transient pre-tool
+`button_target`, `owner_action_needed`, `attempts`, `partial`, `replacing`), and
+`marks_for()` upgrades older unstructured member failure/ended marks on disk at
+read time so existing installs show the structured capsule without rewriting
+records (thread-level `persona: null` marks and archived-agent notices stay
+plain lines). Transient pre-tool
 connection drops retry quietly (`turn.retrying{persona, attempt, max_attempts?,
 delay_ms?, reason, native}` and `turn["retrying"]` on snapshots) with no
 continuation prompt and never auto-retry once any tool has started. Half-replies

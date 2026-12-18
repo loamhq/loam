@@ -337,6 +337,9 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   const isSetupText = message.kind === 'system'
     && message.text === 'Connect a provider in Settings › Connections to start a reply.'
 
+  let legacyEndedKind = null
+  let legacyEndedReason = null
+  let legacyEndedRetryable = false
   if (message.kind === 'system') {
     if (isSetupText) {
       persona ??= null
@@ -347,14 +350,26 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
       raw = (typeof message.error === 'string' && message.error.trim()) || String(message.text ?? '').trim()
       engine ??= engineOf(agent)
     } else {
-      const m = /^(.+?)['’]s (turn|background job update|background update) failed:\s*([\s\S]+)$/.exec(String(message.text ?? '').trim())
-      if (!m && !explicitKind && !message.reason) return null
-      agent = m ? m[1].trim() : (persona ? agentName(persona) : 'The agent')
+      const text = String(message.text ?? '').trim()
+      const m = /^(.+?)['’]s (turn|background job update|background update) failed:\s*([\s\S]+)$/.exec(text)
+      const endedM = !m ? /^(.+?)['’]s turn ended(?: (without a reply)|:\s*([\s\S]+))$/i.exec(text) : null
+      if (!m && !endedM && !explicitKind && !message.reason) return null
+      agent = m ? m[1].trim() : endedM ? endedM[1].trim() : (persona ? agentName(persona) : 'The agent')
       if (!source && m) {
         if (m[2] === 'background job update') source = 'job'
         else if (m[2] === 'background update') source = 'background'
       }
-      raw = (typeof message.error === 'string' && message.error.trim()) || (m ? m[3].trim() : String(message.text ?? '').trim())
+      if (endedM) {
+        const why = (endedM[3] || '').trim()
+        legacyEndedKind = endedM[2] ? 'empty' : 'killed'
+        legacyEndedReason = endedM[2]
+          ? 'Ended without a reply'
+          : (/out of memory|\boom\b/i.test(why)
+            ? 'Ran out of memory'
+            : (/broker restarted|loam restarted/i.test(why) ? 'Loam restarted' : 'Stopped unexpectedly'))
+        legacyEndedRetryable = message.retryable !== false && Boolean(persona)
+      }
+      raw = (typeof message.error === 'string' && message.error.trim()) || (m ? m[3].trim() : text)
       engine ??= engineOf(agent)
     }
   } else {
@@ -375,9 +390,9 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   const provider = providerLabel(engine, providers)
   const hasOtherProvider = providers.some((p) => p.connected && p.id && p.id !== engine)
   const isBackground = source === 'job' || source === 'background'
-  const retryable = Boolean(message.retryable && persona && !isBackground)
+  const retryable = Boolean((message.retryable || legacyEndedRetryable) && persona && !isBackground)
 
-  let kind = explicitKind
+  let kind = explicitKind || legacyEndedKind
   if (!kind) {
     if (isSetupText) kind = 'signin'
     else if (LEGACY_AUTH_RE.test(raw)) kind = 'signin'
@@ -388,9 +403,12 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   let reason = typeof message.reason === 'string' && message.reason.trim() ? message.reason.trim() : ''
   if (!reason) {
     if (isSetupText) reason = 'No provider connected'
+    else if (legacyEndedReason) reason = legacyEndedReason
     else if (typeof message.summary === 'string' && message.summary.trim()) reason = message.summary.trim()
     else if (kind === 'signin') reason = engine === 'opencode' ? 'OpenCode key needed' : (provider ? `${provider} signed you out` : 'Signed out')
     else if (kind === 'limit') reason = 'Limit reached'
+    else if (kind === 'empty') reason = 'Ended without a reply'
+    else if (kind === 'killed') reason = /broker restarted|loam restarted/i.test(raw) ? 'Loam restarted' : (/out of memory|\boom\b/i.test(raw) ? 'Ran out of memory' : 'Stopped unexpectedly')
     else reason = provider ? `${provider} didn’t answer` : 'Didn’t finish'
   }
 
