@@ -461,8 +461,8 @@ async def main() -> None:
 
     # OpenCode: _build_prompt_payload returns text with path and empty files[].
     oc_sess = broker.adopt(broker_mod.OpenCodeSession("probe"))
-    oc_text, oc_files = await oc_sess._build_prompt_payload("", ogg_carried)
-    check("OpenCode sends audio with empty inline files list", oc_files, [])
+    oc_text, oc_files, oc_omitted = await oc_sess._build_prompt_payload("", ogg_carried)
+    check("OpenCode sends audio with empty inline files list", (oc_files, oc_omitted), ([], []))
     check("OpenCode names the stored audio path and audio/ogg type",
           f"- {stored_audio['ogg']['path']} (audio/ogg," in oc_text, True)
 

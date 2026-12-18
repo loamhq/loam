@@ -4117,26 +4117,42 @@ class OpenCodeSession(Session):
 
     async def _build_prompt_payload(
         self, text: str, attachments: list[dict],
-    ) -> tuple[str, list[dict]]:
+    ) -> tuple[str, list[dict], list[dict]]:
         lines = [self._timed(text)] if text or self.tell_time else []
         files: list[dict] = []
+        omitted: list[dict] = []
         if attachments:
             lines.append("Attached to this message (files on disk):")
             for item in attachments:
                 lines.append(f"- {item['path']} ({item['type']}, "
                              f"{human_size(item['size'])})")
-                if (item["type"] in cfg.INLINE_IMAGE_TYPES
-                        and item["size"] <= cfg.INLINE_IMAGE_MAX_BYTES):
+        images = [item for item in attachments
+                  if isinstance(item.get("type"), str) and item["type"].startswith("image/")]
+        if images:
+            supported = await self._supports_image_input()
+            deadline = asyncio.get_running_loop().time() + 30
+            for image in images:
+                part = None
+                if supported:
                     try:
-                        raw = await asyncio.to_thread(Path(item["path"]).read_bytes)
-                        b64 = base64.b64encode(raw).decode("ascii")
-                        files.append({
-                            "uri": f"data:{item['type']};base64,{b64}",
-                            "name": item.get("name") or Path(item["path"]).name,
-                        })
-                    except OSError:
+                        async with asyncio.timeout_at(deadline):
+                            part = await asyncio.to_thread(opencode.inline_image, image)
+                    except TimeoutError:
                         pass
-        return "\n".join(lines), files
+                if part:
+                    files.append(part)
+                else:
+                    omitted.append({
+                        "path": image["path"],
+                        "name": image.get("name") or Path(image["path"]).name,
+                        "reason": "damaged" if supported else "text_only",
+                    })
+            if omitted:
+                why = ("the attachments could not be read" if supported
+                       else "this model accepts text only")
+                notice = self._image_notice([item["name"] for item in omitted], why)
+                lines.extend(("", notice))
+        return "\n".join(lines), files, omitted
 
     async def steer(self, text: str,
                     attachments: list[dict] | None = None, *,
@@ -4150,7 +4166,7 @@ class OpenCodeSession(Session):
                 or self._stop_requested):
             return None
         attachments = attachments or []
-        prompt_text, files = await self._build_prompt_payload(text, attachments)
+        prompt_text, files, omitted = await self._build_prompt_payload(text, attachments)
         body: dict = {
             "text": prompt_text,
             "delivery": "steer",
@@ -4198,8 +4214,51 @@ class OpenCodeSession(Session):
         if attachments:
             event["attachments"] = attachments
         await self.emit(event)
+        if omitted:
+            await self._note_image_omission(omitted, dispatch_id=dispatch_id)
         self.last_activity = time.time()
         return event["seq"]
+
+    @staticmethod
+    def _image_notice(names: list[str], reason: str) -> str:
+        return f"OpenCode continued without these images ({reason}): {', '.join(names)}."
+
+    async def _note_image_omission(self, omitted: list[dict], *,
+                                   dispatch_id: str | None = None) -> None:
+        reasons = {item.get("reason") for item in omitted}
+        why = ("this model accepts text only" if reasons == {"text_only"}
+               else "the attachments could not be read")
+        event: dict = {
+            "type": "broker.attachment_omitted",
+            "session_id": self.id,
+            "attachments": omitted,
+            "text": self._image_notice([item["name"] for item in omitted], why),
+        }
+        if dispatch_id:
+            event["dispatch_id"] = dispatch_id
+        await self.emit(event)
+
+    async def _supports_image_input(self) -> bool:
+        split = opencode.split_model(self.model or getattr(self._oc, "model", None))
+        if not split:
+            return True
+        try:
+            data = await self._request("GET", "/api/model", timeout=5)
+        except (BrokerError, OSError, AssertionError):
+            return True
+        for row in data if isinstance(data, list) else []:
+            if not isinstance(row, dict):
+                continue
+            row_id = row.get("id") or row.get("modelID")
+            if (row.get("providerID"), row_id) == split:
+                capabilities = row.get("capabilities")
+                inputs = capabilities.get("input") if isinstance(capabilities, dict) else None
+                if isinstance(inputs, list):
+                    return "image" in inputs
+                if isinstance(inputs, dict):
+                    return bool(inputs.get("image", True))
+                return True
+        return True
 
     async def _handle_sse(self, obj: dict) -> None:
         kind = obj.get("type")
@@ -4362,7 +4421,9 @@ class OpenCodeSession(Session):
             event["attachments"] = attachments
         try:
             await self.emit(event)
-            prompt_text, files = await self._build_prompt_payload(text, attachments)
+            prompt_text, files, omitted = await self._build_prompt_payload(text, attachments)
+            if omitted and opencode.split_model(self.model) is not None:
+                await self._note_image_omission(omitted, dispatch_id=dispatch_id)
             self.last_activity = time.time()
             if self.title is None:
                 self.title = first_words(

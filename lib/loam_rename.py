@@ -618,6 +618,25 @@ def _migrate_thread_state(old_id: str, new_id: str) -> dict:
                 if dirty:
                     _atomic_write_text(marks_path, json.dumps(marks))
 
+        # 3b. undelivered.json
+        undelivered = threads.load_state("undelivered.json")
+        if isinstance(undelivered, dict):
+            dirty = False
+            for tid, by_msg in undelivered.items():
+                if not isinstance(by_msg, dict):
+                    continue
+                for mid, by_path in by_msg.items():
+                    if not isinstance(by_path, dict):
+                        continue
+                    for att_path, per in by_path.items():
+                        if isinstance(per, dict) and old_id in per:
+                            row = per.pop(old_id)
+                            if new_id not in per:
+                                per[new_id] = row
+                            dirty = True
+            if dirty:
+                threads.save_state("undelivered.json", undelivered)
+
         # 4. system-turns.json
         st_path = threads.STATE / "system-turns.json"
         if st_path.is_file():

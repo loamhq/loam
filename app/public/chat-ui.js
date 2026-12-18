@@ -177,14 +177,47 @@ function imageMissing() {
   return h('span', { class: 'reply-image-missing' }, icon.image(16),
     h('span', { text: 'Image no longer available' }))
 }
+const UNSENT_REASONS = {
+  damaged: 'Damaged file',
+  text_only: 'This model reads text only',
+}
+function formatNameList(names) {
+  if (names.length <= 1) return names[0] ?? ''
+  if (names.length === 2) return `${names[0]} and ${names[1]}`
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+}
+function unsentInfo(entries, resolveName) {
+  if (!Array.isArray(entries) || !entries.length) return null
+  const who = [], reasons = []
+  for (const item of entries) {
+    if (!item || typeof item !== 'object') continue
+    const persona = typeof item.persona === 'string' && item.persona ? item.persona : null
+    const label = persona ? (resolveName?.(persona) || (persona[0].toUpperCase() + persona.slice(1))) : null
+    if (label && !who.includes(label)) who.push(label)
+    const reason = UNSENT_REASONS[item.reason]
+      ?? (typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : 'Couldn’t send image')
+    if (reason && !reasons.includes(reason)) reasons.push(reason)
+  }
+  if (!who.length && !reasons.length) return null
+  return {
+    label: who.length ? `Didn’t reach ${formatNameList(who)}` : 'Didn’t reach agent',
+    reason: reasons.join(' · ') || 'Damaged file',
+  }
+}
 // A thread read again hands over a new attachments array for the same
 // message (2026-11-18): with `key` (the message's own), the gallery is found
 // by message and contents, so the pictures are not rebuilt and do not start
 // loading again. Bounded: the oldest are forgotten first.
 const keyedViews = new Map(), KEYED_MAX = 300
-export function messageFiles(files = [], key = null) {
+export function messageFiles(files = [], key = null, options = null) {
   if (!files?.length) return null
-  const signature = JSON.stringify(files.map(({ path, name, type, root, alt, missing }) => [path, name, type, root, alt, missing]))
+  const resolveName = options?.resolveName ?? null
+  const signature = JSON.stringify(files.map(({ path, name, type, root, alt, missing, undelivered }) => [
+    path, name, type, root, alt, missing,
+    Array.isArray(undelivered) && undelivered.length
+      ? undelivered.map((u) => [u?.persona ?? null, u?.persona ? (resolveName?.(u.persona) ?? null) : null, u?.reason ?? null])
+      : null,
+  ]))
   const cached = fileViews.get(files) ?? (key !== null ? keyedViews.get(key) : undefined)
   if (cached?.signature === signature) { fileViews.set(files, cached); return kept(cached.view) }
   // The images, in order, for the full view a tap opens (2026-11-18). The
@@ -211,6 +244,22 @@ export function messageFiles(files = [], key = null) {
     }
     const words = file.alt || name
     const loadable = ref !== null && !file.missing
+    const unsent = unsentInfo(file.undelivered, resolveName)
+    if (unsent) {
+      const link = h('a', {
+        class: `message-image tt-unsent${loadable ? '' : ' no-preview'}`,
+        key: `f${i}`,
+        href: null,
+        title: `${name} — ${unsent.label} (${unsent.reason})`,
+        'aria-label': null,
+      },
+      loadable ? h('img', { src: href, alt: '', loading: 'lazy', decoding: 'async', onerror: () => {
+        mark(link, 'no-preview')
+      } }) : null,
+      h('span', { class: 'tt-unsent-mark' }, icon.imageOff(20), h('span', { text: unsent.label })),
+      h('span', { class: 'message-image-name', text: unsent.reason }))
+      return link
+    }
     const at = loadable ? shown.push({ src: href, href, name }) - 1 : -1
     const link = h('a', { class: `message-image${loadable ? '' : ' missing'}`, key: `f${i}`, href: loadable ? href : null,
       title: name, 'aria-label': loadable ? `Open ${words}` : null, onclick: (e) => {

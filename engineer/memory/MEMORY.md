@@ -4582,6 +4582,35 @@ listener for immediate notification in an open page.
   numeric string before deny-list scanning; `^CLA-[1-9][0-9]?\.[0-9]{1,2} `
   closes that channel.
 
+## 2026-12-17 — OpenCode image sanitization, per-attachment undelivered marks, and stuck-chat rescue
+
+- **One re-encode door for every OpenCode image (`lib/loam_opencode.py:inline_image`):**
+  Every `image/*` attachment (JPEG, PNG, GIF, WebP, or unknown `image/*`, on both
+  `send_message` and `steer`) is sniffed by magic bytes and passed to `ffmpeg`
+  with an explicit whitelisted demuxer (`jpeg_pipe`, `png_pipe`, `gif_pipe`,
+  `webp_pipe`), never `-format_whitelist` alone (which lets `image2` match `.jpg`
+  and fail) and never raw passthrough. JPEG outputs use `mjpeg` with
+  `-pix_fmt yuvj420p` (`-q:v 3`, falling back to `-q:v 6` if over the 3.75 MiB
+  raw cap; `yuvj444p` exceeded 3.75 MiB on worst-case 2000×2000 noise and ran
+  slower with 2.3× larger output on phone photos). PNG/GIF/WebP re-encode to PNG
+  (falling back to `mjpeg` if oversized). `ffmpeg` 7.1's `webp` decoder does not
+  support animated WebP; those fail cleanly and are omitted + marked rather than
+  passed raw. Original files on disk are never touched.
+- **Per-attachment undelivered state without touching vault Markdown
+  (`lib/loam_threads.py`, `lib/loam_thread_engine.py`, `bin/session-broker`):**
+  Undelivered image marks live in `<threads state>/undelivered.json` (keyed by
+  `thread_id → message_id → path → persona`), never in `marks.json` (turn
+  failures) and never by editing the owner's thread Markdown. They are merged
+  onto attachments in `GET /v1/threads/:id`, `catch_up`, `thread.snapshot`, and
+  live `attachment.undelivered` SSE events, and cleaned up on thread delete,
+  claim start, and persona rename.
+- **Stuck OpenCode chat rescue without DB surgery (`lib/loam_thread_engine.py`):**
+  When OpenCode returns `bad_attachment`, `sessions.json` marks the kept session
+  `poisoned: "bad_attachment"`. The next turn starts a fresh session carrying
+  `prior_summary` and the recent text exchange (no replayed inline images). A
+  pre-existing stuck chat whose prior turn already carried a `bad_attachment`
+  mark (or whose text-only follow-up still hits `bad_attachment`) forces a fresh
+  session automatically via `turn.force_fresh` / `_RetryFresh`.
 ## 2026-12-17 — platform landing queue fast-path and FIFO live locks
 
 - **Platform landings whose branch tip is already an ancestor of `main` bypass

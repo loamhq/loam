@@ -56,7 +56,7 @@ def prepare() -> None:
             meta["engines"] = {}
             meta["models"] = {}
             threads._write_atomic(path, threads.render_front(meta))
-            for name in ("threads.json", "sessions.json", "handoffs.json"):
+            for name in ("threads.json", "sessions.json", "handoffs.json", "undelivered.json"):
                 state = threads.load_state(name)
                 if state.pop(tid, None) is not None:
                     threads.save_state(name, state)

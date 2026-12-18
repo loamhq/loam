@@ -1726,7 +1726,7 @@ def delete(thread_id: str, *, only_empty: bool = False) -> dict:
         idx = index()
         idx.pop(thread_id, None)
         save_state("index.json", idx)
-        for name in ("threads.json", "sessions.json", "handoffs.json"):
+        for name in ("threads.json", "sessions.json", "handoffs.json", "undelivered.json"):
             data = load_state(name)
             if data.pop(thread_id, None) is not None:
                 save_state(name, data)
@@ -1941,7 +1941,8 @@ def session_for(thread_id: str, persona: str) -> dict | None:
 def remember_session(thread_id: str, persona: str, session_id: str,
                      engine: str, through: str, seq: int | None = None,
                      context: dict | None = None, watch: bool | None = None,
-                     summary_due: float | None = None) -> None:
+                     summary_due: float | None = None,
+                     poisoned: str | None = None) -> None:
     """Save the last recorded session sequence so the next turn can recover a late reply.
     Keep the last context usage and window for rotation after the session leaves memory.
     """
@@ -1959,8 +1960,132 @@ def remember_session(thread_id: str, persona: str, session_id: str,
             row["summary_due"] = previous["summary_due"]
         if watch or (watch is None and previous.get("watch") and previous.get("session_id") == session_id):
             row["watch"] = True
+        if isinstance(poisoned, str) and poisoned:
+            row["poisoned"] = poisoned
         data.setdefault(thread_id, {})[persona] = row
         save_state("sessions.json", data)
+
+
+# -- undelivered attachments (2026-12-17) --------------------------------------
+# Stored in thread runtime state rather than rewriting the owner's vault
+# Markdown record: keyed by thread_id -> message_id -> attachment path ->
+# persona -> {reason, at}. Merged onto each attachment when serving a thread.
+
+UNDELIVERED_STATE = "undelivered.json"
+
+
+def _undelivered_rows(per_persona: object) -> list[dict]:
+    if not isinstance(per_persona, dict):
+        return []
+    rows = []
+    for persona, info in per_persona.items():
+        if not isinstance(persona, str) or not persona or not isinstance(info, dict):
+            continue
+        reason = info.get("reason")
+        if not isinstance(reason, str) or not reason:
+            continue
+        row = {"persona": persona, "reason": reason}
+        if isinstance(info.get("at"), str) and info["at"]:
+            row["at"] = info["at"]
+        rows.append(row)
+    rows.sort(key=lambda r: (r.get("at") or "", r["persona"]))
+    return rows
+
+
+def record_undelivered(thread_id: str, msg_id: str, path: str,
+                       persona: str, reason: str, *,
+                       at: str | None = None) -> dict:
+    """Persist that attachment ``path`` on ``msg_id`` did not reach ``persona``."""
+    who = (persona or "").strip().lower()
+    stamp = at or now_iso()
+    with locked(VAULT):
+        data = load_state(UNDELIVERED_STATE)
+        slot = data.setdefault(thread_id, {}).setdefault(msg_id, {}).setdefault(path, {})
+        slot[who] = {"reason": reason, "at": stamp}
+        save_state(UNDELIVERED_STATE, data)
+    return {"message_id": msg_id, "path": path, "persona": who,
+            "reason": reason, "at": stamp}
+
+
+def clear_undelivered(thread_id: str, msg_id: str, path: str, persona: str) -> bool:
+    """Remove a persisted undelivered mark for ``persona`` on ``(msg_id, path)``."""
+    who = (persona or "").strip().lower()
+    with locked(VAULT):
+        data = load_state(UNDELIVERED_STATE)
+        tmap = data.get(thread_id)
+        if not isinstance(tmap, dict):
+            return False
+        mmap = tmap.get(msg_id)
+        if not isinstance(mmap, dict):
+            return False
+        pmap = mmap.get(path)
+        if not isinstance(pmap, dict) or who not in pmap:
+            return False
+        del pmap[who]
+        if not pmap:
+            del mmap[path]
+        if not mmap:
+            del tmap[msg_id]
+        if not tmap:
+            del data[thread_id]
+        save_state(UNDELIVERED_STATE, data)
+    return True
+
+
+def undelivered_for(thread_id: str) -> dict[str, dict[str, list[dict]]]:
+    """Return ``{msg_id: {path: [{persona, reason, at}, ...]}}`` for ``thread_id``."""
+    raw = load_state(UNDELIVERED_STATE).get(thread_id)
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, list[dict]]] = {}
+    for msg_id, by_path in raw.items():
+        if not isinstance(msg_id, str) or not isinstance(by_path, dict):
+            continue
+        paths_out: dict[str, list[dict]] = {}
+        for path, per_persona in by_path.items():
+            if not isinstance(path, str):
+                continue
+            rows = _undelivered_rows(per_persona)
+            if rows:
+                paths_out[path] = rows
+        if paths_out:
+            out[msg_id] = paths_out
+    return out
+
+
+def decorate_attachments(thread_id: str, messages: list[dict]) -> list[dict]:
+    """Attach persisted ``undelivered`` entries onto matching message attachments
+    without mutating cached message or attachment dicts."""
+    by_msg = undelivered_for(thread_id)
+    if not by_msg or not messages:
+        return messages
+    out: list[dict] = []
+    changed = False
+    for msg in messages:
+        mid = msg.get("id") if isinstance(msg, dict) else None
+        for_msg = by_msg.get(mid) if isinstance(mid, str) else None
+        atts = msg.get("attachments") if isinstance(msg, dict) else None
+        if not for_msg or not isinstance(atts, list) or not atts:
+            out.append(msg)
+            continue
+        new_atts = []
+        msg_changed = False
+        for att in atts:
+            if not isinstance(att, dict):
+                new_atts.append(att)
+                continue
+            rows = for_msg.get(att.get("path") or "")
+            if rows:
+                new_atts.append({**att, "undelivered": rows})
+                msg_changed = True
+            else:
+                new_atts.append(att)
+        if msg_changed:
+            out.append({**msg, "attachments": new_atts})
+            changed = True
+        else:
+            out.append(msg)
+    return out if changed else messages
 
 
 def finish_watch(thread_id, persona, session_id):

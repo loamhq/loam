@@ -166,6 +166,9 @@ export function applyThreadEvent(open, e) {
     if (Array.isArray(e.pending_cards)) {
       open.pendingCards = e.pending_cards.filter((c) => c && c.status === 'pending')
     }
+    if (e.undelivered && typeof e.undelivered === 'object') {
+      applyUndeliveredMap(open.messages, e.undelivered)
+    }
   }
   if (e.type === 'card.updated') {
     if (e.card_states && typeof e.card_states === 'object') {
@@ -337,6 +340,51 @@ export function applyThreadEvent(open, e) {
     open.permissionState ??= createTranscript()
     apply(open.permissionState, { ...e, seq: undefined })
     open.permissions.delete(e.request_id)
+  }
+  if (e.type === 'attachment.undelivered' && typeof e.message_id === 'string' && typeof e.path === 'string' && typeof e.persona === 'string') {
+    const idx = open.messages.findIndex((m) => m.id === e.message_id)
+    if (idx >= 0) {
+      const msg = open.messages[idx]
+      const next = withUndeliveredEntry(msg.attachments, e.path, e.persona, e.reason ?? null, e.at ?? null)
+      if (next !== msg.attachments) open.messages[idx] = { ...msg, attachments: next }
+    }
+  }
+}
+function withUndeliveredEntry(attachments, path, persona, reason, at) {
+  if (!Array.isArray(attachments) || !attachments.length || !path || !persona) return attachments
+  let changed = false
+  const next = attachments.map((att) => {
+    if (!att || typeof att !== 'object' || att.path !== path) return att
+    const prev = Array.isArray(att.undelivered) ? att.undelivered : []
+    const kept = prev.filter((u) => u && u.persona !== persona)
+    if (!reason && kept.length === prev.length) return att
+    const updated = reason ? [...kept, { persona, reason, ...(at ? { at } : {}) }] : kept
+    changed = true
+    if (updated.length) return { ...att, undelivered: updated }
+    const { undelivered: _drop, ...clean } = att
+    return clean
+  })
+  return changed ? next : attachments
+}
+function applyUndeliveredMap(messages, map) {
+  if (!Array.isArray(messages) || !map || typeof map !== 'object') return
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]
+    if (!msg?.id || !Array.isArray(msg.attachments) || !msg.attachments.length) continue
+    const byPath = map[msg.id] && typeof map[msg.id] === 'object' ? map[msg.id] : null
+    if (!byPath && !msg.attachments.some((a) => Array.isArray(a?.undelivered) && a.undelivered.length)) continue
+    let changed = false
+    const next = msg.attachments.map((att) => {
+      if (!att || typeof att !== 'object') return att
+      const rows = byPath && Array.isArray(byPath[att.path]) && byPath[att.path].length ? byPath[att.path] : null
+      const prev = Array.isArray(att.undelivered) && att.undelivered.length ? att.undelivered : null
+      if (JSON.stringify(rows) === JSON.stringify(prev)) return att
+      changed = true
+      if (rows) return { ...att, undelivered: rows }
+      const { undelivered: _drop, ...clean } = att
+      return clean
+    })
+    if (changed) messages[i] = { ...msg, attachments: next }
   }
 }
 // Durable messages stand in posting order and live replies follow them all:

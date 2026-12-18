@@ -1378,6 +1378,13 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .message-image.missing img { visibility:hidden; }
 .message-image.missing .reply-image-missing { grid-area:1 / 1; display:flex; border:1px solid var(--paper-rule); border-radius:12px; background:var(--paper-hover-alpha); }
 .message-image.missing:not(:has(img)) .reply-image-missing { min-height:80px; }
+.message-image.tt-unsent { cursor:default; }
+.message-image.tt-unsent img { filter:grayscale(1); opacity:.3; align-self:center; object-position:center; }
+.tt-unsent-mark { grid-area:1 / 1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; padding:8px; text-align:center; font-size:13px; font-weight:600; line-height:1.25; color:var(--paper-ink); pointer-events:none; }
+.tt-unsent-mark svg { flex:none; }
+.message-image.tt-unsent.no-preview img { visibility:hidden; }
+.message-image.tt-unsent.no-preview .tt-unsent-mark { border:1px solid var(--paper-rule); border-radius:12px; background:var(--paper-hover-alpha); aspect-ratio:4 / 3; min-height:80px; }
+.message-image.tt-unsent .message-image-name { color:var(--paper-ink-2); white-space:normal; line-height:1.3; }
 .message-image-name { grid-row:2; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .message-image:focus-visible { outline: 2px solid var(--paper-mark-active); outline-offset: 2px; border-radius: 12px; }
 .attachment-chip.sent {
@@ -3574,7 +3581,8 @@ html.image-view-open, html.image-view-open body { overflow:hidden; }
 .say .bubble-files:has(.message-image) { max-width:560px; }
 .say .bubble-files:has(.message-image:only-child) { max-width:420px; }
 .say .message-image img { aspect-ratio:auto 4 / 3; max-height:320px; object-fit:contain; object-position:left top; }
-.say .bubble-files:has(.message-image:only-child) .message-image:not(.missing) img { width:auto; max-width:100%; max-height:min(460px, 56vh); }
+.say .message-image.tt-unsent img { object-position:center; }
+.say .bubble-files:has(.message-image:only-child) .message-image:not(.missing):not(.no-preview):not(.tt-unsent) img { width:auto; max-width:100%; max-height:min(460px, 56vh); }
 @media (max-width: 480px) { .image-view-save span { display:none; } .image-view-save { padding:0; } }
 /* Reserve each image's aspect ratio before loading. Portrait rows get a taller
    desktop budget so phone screenshots stay readable without dominating the

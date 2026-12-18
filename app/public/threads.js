@@ -717,9 +717,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function event(e, ticket) {
     const o = st.open
     if (!o || ticket !== generation) return
-    if (['thread.snapshot', 'members', 'turn.started', 'turn.retrying', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done', 'broker.user_message'].includes(e.type)) cancelRemoval(o.thread.id)
+    if (['thread.snapshot', 'members', 'turn.started', 'turn.retrying', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done', 'broker.user_message', 'attachment.undelivered'].includes(e.type)) cancelRemoval(o.thread.id)
     if (e.type === 'turn.started') awaitingSince.delete(e.persona)
-    if (['thread.snapshot', 'members', 'turn.started', 'turn.retrying', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done'].includes(e.type)) o.eventVersion = (o.eventVersion ?? 0) + 1
+    if (['thread.snapshot', 'members', 'turn.started', 'turn.retrying', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done', 'attachment.undelivered'].includes(e.type)) o.eventVersion = (o.eventVersion ?? 0) + 1
     const wasNewMessage = e.type === 'message.done' && Boolean(e.message?.id) && !o.messages.some(m => m.id === e.message.id)
     const shouldCollapseDrafts = e.type === 'turn.started' || e.type === 'broker.user_message' || (wasNewMessage && e.message?.kind !== 'system')
     if (shouldCollapseDrafts && agentDrafts.expanded.size) {
@@ -2130,7 +2130,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         seenCards += countClosedCards(part.text)
       }
     })
-    const files = messageFiles(pictures ? pictures.rest(segments.filter((part) => part.text).map((part) => part.text)) : m.attachments, viewKey)
+    const files = messageFiles(pictures ? pictures.rest(segments.filter((part) => part.text).map((part) => part.text)) : m.attachments, viewKey, { resolveName: name })
     const footer = messageFooter(m, segments, mine)
     const key = `thread:${st.open.thread.id}:${m.id}`, long = longMessages.has(key), shown = openMessages.has(key)
     // Live prose is already formatted. Completion must not send it through
