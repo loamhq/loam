@@ -1748,6 +1748,103 @@ def serve_argv(port: int) -> list[str]:
     return [OPENCODE, "serve", "--hostname", "127.0.0.1", "--port", str(port)]
 
 
+# Keep inline images bounded, repair JPEGs missing their end marker, and
+# verify every image type (JPEG, PNG, GIF, WebP, ...) opens and re-encodes
+# cleanly before sending to OpenCode. Loam already installs ffmpeg.
+_IMAGE_EDGE = 2000
+_IMAGE_RAW_LIMIT = 5 * 1024 * 1024 // 4 * 3
+_IMAGE_DEMUXERS = {
+    "image/jpeg": "jpeg_pipe",
+    "image/png": "png_pipe",
+    "image/gif": "gif_pipe",
+    "image/webp": "webp_pipe",
+}
+
+
+def _sniff_image(path: Path, declared: str | None) -> tuple[str, str] | None:
+    """Choose a whitelisted ffmpeg image demuxer from magic bytes (falling back
+    to the declared MIME type). Unknown types return None so raw unverified
+    bytes are never sent through."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return None
+    if not head:
+        return None
+    if head.startswith(b"\xff\xd8\xff"):
+        return ("jpeg_pipe", "image/jpeg")
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("png_pipe", "image/png")
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return ("gif_pipe", "image/gif")
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ("webp_pipe", "image/webp")
+    demuxer = _IMAGE_DEMUXERS.get(declared or "")
+    if demuxer and declared:
+        return (demuxer, declared)
+    return None
+
+
+def _valid_encoded_image(mime: str, raw: bytes) -> bool:
+    if not (0 < len(raw) <= _IMAGE_RAW_LIMIT):
+        return False
+    if mime == "image/jpeg":
+        return raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9")
+    if mime == "image/png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    return False
+
+
+def inline_image(item: dict) -> dict | None:
+    """Open ``item['path']`` through ffmpeg and return a freshly encoded
+    viewing copy as a data URI, or ``None`` if the file cannot be decoded or
+    bounded cleanly. The original file on disk is never modified."""
+    raw_path = item.get("path")
+    if not raw_path:
+        return None
+    path = Path(raw_path)
+    detected = _sniff_image(path, item.get("type"))
+    if detected is None:
+        return None
+    demuxer, detected_mime = detected
+    cmd = [
+        "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+        "-f", demuxer, "-max_pixels", "64000000", "-threads", "1", "-i", str(path),
+        "-map_metadata", "-1", "-filter_threads", "1",
+        "-vf", (f"scale=w='min(iw,{_IMAGE_EDGE})':h='min(ih,{_IMAGE_EDGE})'"
+                ":force_original_aspect_ratio=decrease"),
+        "-frames:v", "1", "-threads", "1", "-f", "image2pipe",
+    ]
+    if detected_mime == "image/jpeg":
+        codecs: list[tuple[str, str, tuple[str, ...]]] = [
+            ("image/jpeg", "mjpeg", ("-q:v", "3", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", "mjpeg", ("-q:v", "6", "-pix_fmt", "yuvj420p")),
+        ]
+    else:
+        codecs = [
+            ("image/png", "png", ()),
+            ("image/jpeg", "mjpeg", ("-q:v", "3", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", "mjpeg", ("-q:v", "6", "-pix_fmt", "yuvj420p")),
+        ]
+    try:
+        for out_mime, encoder, extra in codecs:
+            raw = subprocess.run(
+                [*cmd, "-c:v", encoder, *extra, "pipe:1"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, timeout=10,
+            ).stdout
+            if _valid_encoded_image(out_mime, raw):
+                encoded = base64.b64encode(raw).decode("ascii")
+                return {
+                    "name": item.get("name") or path.name,
+                    "uri": f"data:{out_mime};base64,{encoded}",
+                }
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 # -- persona instructions -----------------------------------------------------
 
 def instructions(workspace: Path, provider_line: str = PROVIDER_LINE) -> str:
