@@ -239,3 +239,32 @@ test('non-owner failure marks (background job receipts and internal wakeups) sta
   assert.equal(jobErr.retryable, false)
   assert.equal(jobErr.button, null)
 })
+
+test('legacy unstructured ended-turn marks still map to a failure capsule while non-failure Loam lines stay null', () => {
+  const providers = [{ id: 'antigravity', name: 'Gemini', connected: true }]
+  const cases = [
+    ["Nora's turn ended without a reply", 'empty', 'Ended without a reply'],
+    ["Nora's turn ended: its session exited", 'killed', 'Stopped unexpectedly'],
+    ["Nora's turn ended: its session closed", 'killed', 'Stopped unexpectedly'],
+    ["Nora's turn ended: the broker restarted", 'killed', 'Loam restarted'],
+  ]
+  for (const [text, kind, reason] of cases) {
+    const info = failedTurnInfo(
+      { id: 'mark:nora', kind: 'system', mark: true, persona: 'nora', text, at: '2026-12-18T02:33:21Z' },
+      { agentName: () => 'Nora', engineOf: () => 'antigravity', providers },
+    )
+    assert.ok(info, `expected capsule info for ${text}`)
+    assert.equal(info.kind, kind)
+    assert.equal(info.reason, reason)
+    assert.equal(info.button, 'retry')
+    assert.equal(info.buttonLabel, 'Try again')
+    assert.equal(info.retryable, true)
+  }
+  for (const bare of [
+    { id: 'mark:', kind: 'system', mark: true, persona: null, text: 'Nobody to reach: bring someone in first' },
+    { id: 'mark:', kind: 'system', mark: true, persona: null, text: 'Paused after 3 turns between agents; Nora will answer when Sam next writes or tags them.' },
+    { id: 'mark:ada', kind: 'system', mark: true, persona: 'ada', text: "Ada is archived, so it won't answer." },
+  ]) {
+    assert.equal(failedTurnInfo(bare, { agentName: () => 'Ada', providers }), null)
+  }
+})

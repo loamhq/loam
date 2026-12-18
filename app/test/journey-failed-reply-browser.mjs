@@ -165,8 +165,20 @@ try {
 
       let marks = []
       let activeTurns = []
-      let extraMessages = []
+      let extraMessages = [{
+        id: 'm80',
+        author: 'quill',
+        kind: 'message',
+        at: new Date(Date.now() - 30000).toISOString(),
+        text: 'Posting an out-of-band update via bin/thread (no provider turn, no steps record).',
+        did: [],
+      }]
       let sseCount = 0
+      const stepReads = []
+      app.routes[`GET /v1/threads/${sourceId}/steps`] = (req, res, url) => {
+        stepReads.push(url.searchParams.get('message'))
+        return json(res, { error: 'no full record' }, 404)
+      }
 
       const origGet = app.routes[`GET /v1/threads/${sourceId}`]
       app.routes[`GET /v1/threads/${sourceId}`] = async (req, res, url, raw) => {
@@ -661,6 +673,86 @@ try {
       assert.ok(noWordsCap.overflow <= 0)
       await snap('no-words')
 
+      // ── 9b. Part 3: empty result ("Ended without a reply") — including legacy unstructured mark — shows capsule & retries ──
+      const legacyEmptyMark = {
+        persona: 'sprout',
+        text: "Sprout's turn ended without a reply",
+        at: atIso(72),
+      }
+      marks = [legacyEmptyMark]
+      app.emit(sourceId, { type: 'turn.mark', ...legacyEmptyMark })
+      await page.locator('.tt-end[data-failure="empty"]').waitFor()
+      await scrollBottom()
+      await settle(page)
+      const emptyCap = await measureCapsule(page)
+      assert.equal(emptyCap.inAuthorRun, true, 'legacy ended-without-reply stays in agent turn')
+      assert.equal(emptyCap.reasonText, 'Ended without a reply')
+      assert.equal(emptyCap.actionText, 'Try again')
+      assert.equal(await page.locator('.exitline.tt-system', { hasText: 'ended without a reply' }).count(), 0, 'no centered Loam line for ended-without-reply')
+
+      const retryEmptyDone = new Promise((r) => { resolveRetryGate = r })
+      await page.locator('.tt-end-act', { hasText: 'Try again' }).click()
+      await retryEmptyDone
+      await page.locator('.tt-end').waitFor({ state: 'detached' })
+      marks = []
+      activeTurns = []
+      const emptyRetryMsg = {
+        id: 'm91', author: 'sprout', kind: 'message', engine: 'claude-code', model: 'claude-sonnet-4-6',
+        at: atIso(74), text: 'Got it — retrying after the empty result worked.', did: [],
+      }
+      extraMessages.push(emptyRetryMsg)
+      app.emit(sourceId, { type: 'turn.mark', persona: 'sprout', text: null })
+      app.emit(sourceId, { type: 'message.done', message: emptyRetryMsg })
+      app.emit(sourceId, { type: 'turn.finished', persona: 'sprout' })
+      await page.locator('.tt-message[data-message-id="m91"] .tt-reply-footer').waitFor()
+
+      // ── 9c. Part 3: session exited (kind: 'killed') shows capsule & retries cleanly ──
+      const exitedMark = {
+        persona: 'sprout',
+        text: "Sprout's turn ended: its session exited",
+        at: atIso(76),
+        kind: 'killed',
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        reason: 'Stopped unexpectedly',
+        summary: "Sprout couldn't finish",
+        button: 'retry',
+        button_label: 'Try again',
+        error: "Sprout's turn ended: its session exited",
+        retryable: true,
+      }
+      marks = [exitedMark]
+      app.emit(sourceId, { type: 'turn.mark', ...exitedMark })
+      await page.locator('.tt-end[data-failure="killed"]').waitFor()
+      await scrollBottom()
+      await settle(page)
+      const exitedCap = await measureCapsule(page)
+      assert.equal(exitedCap.inAuthorRun, true, 'session-exited failure stays in agent turn')
+      assert.equal(exitedCap.reasonText, 'Stopped unexpectedly')
+      assert.equal(exitedCap.actionText, 'Try again')
+      assert.equal(await page.locator('.exitline.tt-system', { hasText: 'session exited' }).count(), 0, 'no centered Loam line for session exited')
+
+      const retryExitDone = new Promise((r) => { resolveRetryGate = r })
+      await page.locator('.tt-end-act', { hasText: 'Try again' }).click()
+      await retryExitDone
+      await page.locator('.tt-end').waitFor({ state: 'detached' })
+      marks = []
+      activeTurns = []
+      const exitRetryMsg = {
+        id: 'm92', author: 'sprout', kind: 'message', engine: 'claude-code', model: 'claude-sonnet-4-6',
+        at: atIso(78), text: 'Back online after the session exited.', did: [],
+      }
+      extraMessages.push(exitRetryMsg)
+      app.emit(sourceId, { type: 'turn.mark', persona: 'sprout', text: null })
+      app.emit(sourceId, { type: 'message.done', message: exitRetryMsg })
+      app.emit(sourceId, { type: 'turn.finished', persona: 'sprout' })
+      await page.locator('.tt-message[data-message-id="m92"] .tt-reply-footer').waitFor()
+
+      // Restore noWordsMark before width audit / Ask handoff.
+      marks = [noWordsMark]
+      app.emit(sourceId, { type: 'turn.mark', ...noWordsMark })
+      await page.locator('.tt-end[data-failure="provider_error"]').waitFor()
+
       // ── 10. Single-line phone width audit across EVERY shipped reason + action pair ──
       const shippedAudit = []
       if (!wide) {
@@ -678,10 +770,11 @@ try {
           { kind: 'signin', reason: 'Antigravity signed you out', button: 'signin', button_label: 'Sign in' },
           { kind: 'signin', reason: 'OpenCode key needed', button: 'check_key', button_label: 'Check key' },
           { kind: 'bad_attachment', reason: 'Couldn’t read the attachment', button: null, button_label: null },
-          { kind: 'no_reply', reason: 'Ended without a reply', button: 'retry', button_label: 'Try again' },
-          { kind: 'disk_full', reason: 'Loam ran out of room', button: 'retry', button_label: 'Try again' },
-          { kind: 'process_killed', reason: 'Ran out of memory', button: 'retry', button_label: 'Try again' },
-          { kind: 'process_killed', reason: 'Stopped unexpectedly', button: 'retry', button_label: 'Try again' },
+          { kind: 'empty', reason: 'Ended without a reply', button: 'retry', button_label: 'Try again' },
+          { kind: 'no_room', reason: 'Loam ran out of room', button: 'retry', button_label: 'Try again' },
+          { kind: 'killed', reason: 'Ran out of memory', button: 'retry', button_label: 'Try again' },
+          { kind: 'killed', reason: 'Stopped unexpectedly', button: 'retry', button_label: 'Try again' },
+          { kind: 'killed', reason: 'Loam restarted', button: 'retry', button_label: 'Try again' },
         ]
         for (let idx = 0; idx < shippedCases.length; idx += 1) {
           const c = shippedCases[idx]
@@ -740,6 +833,7 @@ try {
       assert.equal(handoffPuts[0].threadId, 'err-thread-1')
       assert.equal(handoffPuts[0].body.error_handoff.route, `/threads/${sourceId}`)
 
+      assert.equal(stepReads.includes('m80'), false, `out-of-band post must not fetch /steps (got ${JSON.stringify(stepReads)})`)
       assert.deepEqual(errors, [], `zero console/page errors at ${width} ${mode}: ${errors.join('; ')}`)
       summary.push({ width, mode, gaveUp, limitCap, signinCap, noWordsCap, shippedAudit })
       console.log(`PASS journey-failed-reply ${width} ${mode}`)

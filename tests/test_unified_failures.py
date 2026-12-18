@@ -732,8 +732,104 @@ async def test_thread_engine_paths(translated: dict[str, list[dict]]) -> None:
         await wait_idle(eng, tid_p26, "ada")
         p26_marks = eng.marks_for(tid_p26)
         check("PR #26 regression: non-fatal notice never hides 'ended without a reply'",
-              (len(p26_marks), p26_marks[0]["text"], p26_marks[0].get("kind"), p26_marks[0].get("retryable")),
-              (1, "Ada's turn ended without a reply", "empty", True))
+              (len(p26_marks), p26_marks[0]["text"], p26_marks[0].get("kind"),
+               p26_marks[0].get("reason"), p26_marks[0].get("button"), p26_marks[0].get("retryable")),
+              (1, "Ada's turn ended without a reply", "empty", "Ended without a reply", "retry", True))
+
+        # 5b. Session exit (broker.exit) and session closed (EOF) both emit structured 'killed' marks
+        tid_exit = make_thread("Session exited", "claude-code")
+        broker.queue_script([
+            {"type": "broker.exit", "reason": "exit", "exit_code": 1},
+        ])
+        eng.post_person(tid_exit, "Check exit")
+        await wait_idle(eng, tid_exit, "ada")
+        exit_marks = eng.marks_for(tid_exit)
+        check("session exit emits structured killed mark with Try again",
+              (len(exit_marks), exit_marks[0].get("kind"), exit_marks[0].get("reason"),
+               exit_marks[0].get("button"), exit_marks[0].get("retryable")),
+              (1, "killed", "Stopped unexpectedly", "retry", True))
+
+        tid_closed = make_thread("Session closed", "claude-code")
+        broker.queue_script([None])  # EOF on event stream -> ended='closed'
+        eng.post_person(tid_closed, "Check closed")
+        await wait_idle(eng, tid_closed, "ada")
+        closed_marks = eng.marks_for(tid_closed)
+        check("session closed emits structured killed mark with Try again",
+              (len(closed_marks), closed_marks[0].get("kind"), closed_marks[0].get("reason"),
+               closed_marks[0].get("button"), closed_marks[0].get("retryable")),
+              (1, "killed", "Stopped unexpectedly", "retry", True))
+
+        # 5c. Owner-stopped turn where harness answers with result(error_interrupted) before
+        #     broker.exit (real t-68cd4e80 regression): posts ended_line, NEVER a bare mark.
+        tid_stop_res = make_thread("Stop with interrupted result", "antigravity")
+        broker.queue_script([
+            lambda s: eng.mark_ended(s.id, by="owner"),
+            {"type": "result", "parent_tool_use_id": None,
+             "subtype": "error_interrupted", "is_error": True,
+             "result": "interrupted", "provider": "antigravity"},
+            {"type": "broker.exit", "exit_code": 1},
+        ])
+        eng.post_person(tid_stop_res, "Start long work")
+        await wait_idle(eng, tid_stop_res, "ada")
+        stop_marks = eng.marks_for(tid_stop_res)
+        _, stop_msgs, _ = threads.read(tid_stop_res)
+        stop_sys = [m["text"] for m in stop_msgs if m.get("kind") == "system"]
+        check("owner-stopped turn with result(error_interrupted) posts ended_line and writes no bare mark",
+              (len(stop_marks), any("ended Ada's turn" in s for s in stop_sys)),
+              (0, True))
+
+        # 5d. Legacy unstructured marks on disk upgrade at load in marks_for(), while
+        #     no-agent thread marks and archived-agent marks stay plain Loam lines.
+        tid_legacy = make_thread("Legacy marks", "antigravity")
+        threads.update(tid_legacy, models={"ada": "gemini-4-neon-xhigh"})
+        eng._marks_all()[tid_legacy] = {
+            "ada": {
+                "persona": "ada",
+                "text": "Ada's turn ended without a reply",
+                "at": "2026-12-18T02:33:21Z",
+            },
+            "": {
+                "persona": None,
+                "text": "Nobody to reach: bring someone in first",
+                "at": "2026-11-19T19:18:00Z",
+            },
+        }
+        leg = eng.marks_for(tid_legacy)
+        leg_nobody = next(m for m in leg if m.get("persona") is None)
+        leg_ada = next(m for m in leg if m.get("persona") == "ada")
+        check("legacy 'ended without a reply' mark upgrades at load with kind, reason, button, provider, model",
+              (leg_ada.get("kind"), leg_ada.get("reason"), leg_ada.get("button"),
+               leg_ada.get("button_label"), leg_ada.get("retryable"),
+               leg_ada.get("provider"), leg_ada.get("model")),
+              ("empty", "Ended without a reply", "retry", "Try again", True,
+               "antigravity", "gemini-4-neon-xhigh"))
+        check("thread-level 'Nobody to reach' mark stays bare Loam line",
+              (leg_nobody.get("kind"), leg_nobody.get("reason"), leg_nobody.get("text")),
+              (None, None, "Nobody to reach: bring someone in first"))
+
+        for leg_text, exp_kind, exp_reason in [
+            ("Ada's turn ended: its session exited", "killed", "Stopped unexpectedly"),
+            ("Ada's turn ended: its session closed", "killed", "Stopped unexpectedly"),
+            ("Ada's turn ended: the broker restarted", "killed", "Loam restarted"),
+        ]:
+            eng._marks_all()[tid_legacy] = {
+                "ada": {"persona": "ada", "text": leg_text, "at": "2026-12-18T02:33:21Z"},
+            }
+            got_m = eng.marks_for(tid_legacy)[0]
+            check(f"legacy mark {leg_text!r} upgrades to structured capsule",
+                  (got_m.get("kind"), got_m.get("reason"), got_m.get("button"), got_m.get("retryable")),
+                  (exp_kind, exp_reason, "retry", True))
+
+        eng._marks_all()[tid_legacy] = {
+            "ada": {
+                "persona": "ada",
+                "text": "Ada is archived, so it won't answer. Tag another agent, or restore Ada in Settings › Agents › Archived.",
+                "at": "2026-12-18T02:33:21Z",
+            },
+        }
+        arch_m = eng.marks_for(tid_legacy)[0]
+        check("archived agent mark stays plain Loam notice (no failure kind)",
+              (arch_m.get("kind"), arch_m.get("reason")), (None, None))
 
         # 6. Live server-side sign-in expiry flips loam_check immediately & clears on successful turn
         failures.clear_auth_refusal("claude-code")

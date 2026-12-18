@@ -2126,10 +2126,22 @@ class ThreadEngine:
             if getattr(self.broker, "stopping", False):
                 # Its input is kept for the next start, unless the turn
                 # had already posted words.
-                text = (ended_sentence(turn.persona, "stopping")
-                        if turn.posted else None)
-                if text:
-                    self.mark(thread_id, turn.persona, text)
+                if turn.posted:
+                    active_turn = self.turns.get(key) or {}
+                    legacy = ended_sentence(turn.persona, "stopping")
+                    failure = classify_turn_failure(
+                        turn.persona, active_turn.get("engine"),
+                        provider_error=legacy,
+                        model=active_turn.get("model"),
+                        explicit_kind="killed",
+                        message_id=_turn_message_id(turn.reason),
+                        retryable=False,
+                        source=_turn_failure_source(turn.reason),
+                        attempts=turn.total_attempts,
+                        partial=turn.held_partial,
+                        legacy_text=legacy,
+                    )
+                    self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
             elif isinstance(exc, NoSeat):
                 active_turn = self.turns.get(key) or {}
                 active_engine = active_turn.get("engine")
@@ -3256,6 +3268,18 @@ class ThreadEngine:
                         active["turn_open"] = False
                     ended_by_now = (active or {}).get("ended_by")
                     subtype = event.get("subtype")
+                    if ended_by_now and (
+                        bool(event.get("is_error"))
+                        or subtype not in (None, "success")
+                        or not _spoken_for_turn(turn, reply)
+                    ):
+                        # Owner stopped the turn and the harness answered with
+                        # an interrupted/error/empty result before broker.exit:
+                        # end cleanly via ended_line instead of falling through
+                        # to an "ended without a reply" mark.
+                        ended = "ended"
+                        self.members_changed(turn.thread_id)
+                        break
                     is_err = (
                         bool(event.get("is_error"))
                         or (subtype not in (None, "success")
@@ -3567,9 +3591,26 @@ class ThreadEngine:
             self.mark(turn.thread_id, turn.persona,
                       failure["text"], **failure["extra"])
         elif ended != "result" or not posted:
-            # Fallback for non-result endings (e.g. stopping after partial post).
+            # Structured fallback for any remaining non-result or unposted
+            # ending (e.g. broker restart after an earlier partial post) so no
+            # member turn ending ever emits a bare-text mark.
+            why_ended = ended or "result"
+            legacy = ended_sentence(turn.persona, why_ended)
+            fallback_failure = classify_turn_failure(
+                turn.persona, engine,
+                provider_error=exit_error or legacy,
+                model=model,
+                explicit_kind="empty" if why_ended == "result" else "killed",
+                oom=(exit_reason in ("oom", "oom-kill")),
+                message_id=_turn_message_id(turn.reason),
+                retryable=not posted,
+                source=_turn_failure_source(turn.reason),
+                attempts=turn.total_attempts,
+                partial=partial,
+                legacy_text=legacy,
+            )
             self.mark(turn.thread_id, turn.persona,
-                      ended_sentence(turn.persona, ended or "result"))
+                      fallback_failure["text"], **fallback_failure["extra"])
         # Codex states its thread id once the session is open; mark it too.
         mark(session, turn.thread_id)
         if ended == "result":
@@ -3949,10 +3990,124 @@ class ThreadEngine:
             steps.log(f"{thread_id} {key or '-'}: mark dismissed")
         return {"ok": True, "cleared": had, "marks": self.marks_for(thread_id)}
 
+    def _normalize_mark(self, thread_id: str, row: dict,
+                        meta_cache: list[dict | None]) -> dict:
+        """Upgrade older unstructured failure/ended marks on disk at read time
+        so every member turn failure reaches the app as a structured mark
+        (kind, reason, button) without modifying the thread record."""
+        persona = row.get("persona")
+        if not isinstance(persona, str) or not persona.strip():
+            return dict(row)
+        if row.get("replacing") and row.get("partial"):
+            return dict(row)
+        if row.get("kind") and row.get("reason"):
+            return dict(row)
+        text = str(row.get("text") or "").strip()
+        if not text:
+            return dict(row)
+        if not row.get("kind") and re.search(r"\bis archived\b", text, re.IGNORECASE):
+            return dict(row)
+
+        def _thread_meta() -> dict:
+            if not meta_cache:
+                try:
+                    meta_cache.append(threads.read(thread_id)[0])
+                except Exception:  # noqa: BLE001
+                    meta_cache.append({})
+            return meta_cache[0] or {}
+
+        provider = row.get("provider")
+        model = row.get("model")
+        if not provider or not model:
+            meta = _thread_meta()
+            if not provider:
+                provider = ((meta.get("engines") or {}).get(persona)
+                            or threads.default_engine(persona))
+            if not model:
+                model = (meta.get("models") or {}).get(persona)
+
+        if text == "Connect a provider in Settings › Connections to start a reply.":
+            return {
+                "kind": "signin",
+                "reason": "No provider connected",
+                "summary": text,
+                "error": row.get("error") or text,
+                "button": "signin",
+                "button_label": "Sign in",
+                "button_target": {"page": "providers"},
+                "owner_action_needed": True,
+                **{k: v for k, v in row.items() if v is not None},
+            }
+
+        explicit_kind = row.get("kind")
+        raw_error = row.get("error")
+        source = row.get("source")
+        retryable = row.get("retryable")
+        oom = False
+
+        if not explicit_kind:
+            if re.match(r"^.+?['\u2019]s turn ended without a reply$", text, re.IGNORECASE):
+                explicit_kind = "empty"
+                raw_error = raw_error or text
+                if retryable is None:
+                    retryable = True
+            else:
+                m_end = re.match(r"^.+?['\u2019]s turn ended:\s*(.+)$", text, re.IGNORECASE)
+                m_fail = (None if m_end else re.match(
+                    r"^.+?['\u2019]s (turn|background job update|background update) failed:\s*([\s\S]+)$",
+                    text, re.IGNORECASE,
+                ))
+                if m_end:
+                    why = m_end.group(1).strip()
+                    explicit_kind = "killed"
+                    raw_error = raw_error or why or text
+                    oom = bool(re.search(r"out of memory|\boom\b", why, re.IGNORECASE))
+                    if retryable is None:
+                        retryable = True
+                elif m_fail:
+                    kind_word = m_fail.group(1).lower()
+                    if not source:
+                        if kind_word == "background job update":
+                            source = "job"
+                        elif kind_word == "background update":
+                            source = "background"
+                    raw_error = raw_error or m_fail.group(2).strip()
+                    if retryable is None:
+                        retryable = source not in ("job", "background")
+                elif re.search(r"\b(?:waiting for room|ran out of room|no room)\b", text, re.IGNORECASE):
+                    explicit_kind = "no_room"
+                    raw_error = raw_error or text
+                    if retryable is None:
+                        retryable = True
+                else:
+                    return dict(row)
+
+        if retryable is None:
+            retryable = source not in ("job", "background")
+        classified = classify_turn_failure(
+            persona, provider,
+            provider_error=str(raw_error or text),
+            model=model,
+            explicit_kind=explicit_kind,
+            oom=oom,
+            stored_usage=_stored_provider_usage(provider),
+            message_id=row.get("message_id"),
+            retryable=bool(retryable),
+            source=source,
+            attempts=int(row.get("attempts") or 1),
+            partial=row.get("partial") if isinstance(row.get("partial"), dict) else None,
+            legacy_text=text,
+        )
+        return {**classified["extra"], **{k: v for k, v in row.items() if v is not None}}
+
     def marks_for(self, thread_id: str) -> list[dict]:
         rows = (self._marks_all().get(thread_id) or {}).values()
-        return sorted((dict(r) for r in rows if isinstance(r, dict)),
-                      key=lambda r: str(r.get("at")))
+        meta_cache: list[dict | None] = []
+        return sorted(
+            (self._normalize_mark(thread_id, r, meta_cache)
+             for r in rows if isinstance(r, dict)),
+            key=lambda r: str(r.get("at")),
+        )
 
     # -- undelivered attachment marks (2026-12-17) ----------------------------
 

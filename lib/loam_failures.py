@@ -896,6 +896,8 @@ def _summary_for(
     if kind == "killed":
         if oom:
             return "Ran out of memory"
+        if "broker restarted" in raw.lower() or "loam restarted" in raw.lower():
+            return "Loam restarted"
         return f"{who} couldn't finish" if who else "Stopped unexpectedly"
     if kind == "empty":
         return f"{who} ended without a reply" if who else "Ended without a reply"
@@ -938,7 +940,11 @@ def _reason_for(
     if kind == "no_room":
         return "Loam ran out of room"
     if kind == "killed":
-        return "Ran out of memory" if oom else "Stopped unexpectedly"
+        if oom:
+            return "Ran out of memory"
+        if "broker restarted" in raw.lower() or "loam restarted" in raw.lower():
+            return "Loam restarted"
+        return "Stopped unexpectedly"
     if kind == "empty":
         return "Ended without a reply"
     if provider_name:
