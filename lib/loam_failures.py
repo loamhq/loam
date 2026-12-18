@@ -467,7 +467,8 @@ def format_reset_phrase(resets_at: str | None, *, now: float | None = None,
 def format_back_phrase(resets_at: str | None, *, now: float | None = None,
                        tz_name: str | None = None) -> str | None:
     """Short local return-time phrase for the in-thread failure capsule
-    (e.g. ``9:40 PM``, ``tomorrow 2:34 AM``, ``Thu 9:40 PM``, ``Nov 29``).
+    (e.g. ``9:40 PM``, ``Thu 9:40 PM``, ``Nov 29``). Uses short weekday for
+    days 1..6 ahead so the capsule stays single-line on 390px phones.
     Returns None if already passed or invalid."""
     if not isinstance(resets_at, str) or not resets_at.strip():
         return None
@@ -490,8 +491,6 @@ def format_back_phrase(resets_at: str | None, *, now: float | None = None,
     day_diff = (target_local.date() - now_local.date()).days
     if day_diff <= 0:
         return clock
-    if day_diff == 1:
-        return f"tomorrow {clock}"
     if day_diff < 7:
         return f"{target_local.strftime('%a')} {clock}"
     return f"{target_local.strftime('%b')} {target_local.day}"

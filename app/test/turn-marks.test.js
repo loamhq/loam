@@ -112,7 +112,7 @@ test('a usage-limit mark preserves structured fields and formats the short back 
     timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
   })
   assert.equal(pt.kind, 'limit')
-  assert.equal(pt.reason, 'Limit reached · back tomorrow 2:34 AM')
+  assert.equal(pt.reason, 'Limit reached · back Sun 2:34 AM')
   assert.equal(pt.button, 'switch_model')
   assert.equal(pt.buttonLabel, 'Switch model')
   assert.equal(pt.raw, raw)

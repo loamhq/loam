@@ -122,7 +122,7 @@ export function applyThreadEvent(open, e) {
       const reply = parked
         && open.messages.findLast((m) => !m.streaming && m.author === turn.persona && m.kind !== 'system')
       if (reply && !open.messages.some((m) => m.streaming && m.author === turn.persona)) open.liveReplies.set(turn.persona, reply.id)
-      else if (!open.liveReplies.has(turn.persona) && member?.working !== false && !parked) {
+      else if (!open.liveReplies.has(turn.persona) && (member?.working !== false || turn.retrying) && !parked) {
         const draft = draftFor(open, turn.persona, turn)
         if (turn.step) open.steps.set(turn.persona, { type: 'turn.step', persona: turn.persona, label: turn.step, steps: turn.steps ?? turn.did?.length ?? 1 })
         const snapParts = normalizeTurnSegments(turn)

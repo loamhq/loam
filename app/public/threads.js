@@ -2235,16 +2235,21 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       ? (st.open.marks ?? []).find((mk) => mk.persona === m.author && mk.partial && mk.replacing)
       : null
     const heldPartial = replacingMark ? failedPartialNodes(replacingMark.partial, m) : null
+    const showBody = !(generating && !replyHasContent(m) && !hasSteps)
+    const showWaiting = generating && (
+      !showBody
+      || reconnecting
+      || (replyHasContent(m)
+        ? (!m.text || st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting)
+        : (hasSteps && (st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting || !st.open.steps?.get(m.author))))
+    )
     return h('article', { class: `tt-message${mine ? ' mine' : ''}${st.open.highlightedReply === m.id ? ' tt-reply-highlight' : ''}${canReply(m) ? ' tt-replyable' : ''}`, tabindex: '-1', key: m.viewKey ?? m.id, 'data-message-id': m.id, 'data-full-steps': full ? '' : null, 'data-live-member': generating ? m.author : null,
       onpointerdown: (e) => gesture.down(e, m), onpointermove: (e) => gesture.move(e), onpointerup: () => gesture.up(), onpointercancel: () => gesture.reset(), onclick: (e) => gesture.click(e) },
       canReply(m) ? h('span', { class: 'tt-swipe-reply', 'aria-hidden': 'true', text: '↩' }) : null,
       !mine ? messageQuote(m) : null,
       heldPartial,
-      generating && !replyHasContent(m) && !hasSteps ? waitingLine(m.author) : body,
-      generating && (reconnecting
-        || (replyHasContent(m)
-          ? (!m.text || st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting)
-          : (hasSteps && (st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting || !st.open.steps?.get(m.author))))) ? waitingLine(m.author) : null,
+      showBody ? body : null,
+      showWaiting ? waitingLine(m.author) : null,
       !mine && lastText < 0 ? files : null, !mine && lastText < 0 ? footer : null,
       load?.status === 'error' ? h('div', { class: 'tt-steps-retry muted', role: 'status' }, 'Steps couldn’t be loaded. ', button('Try again', () => st.open.replySteps.ensure(m.id, true), { class: 'quietlink' }), ' ', askAgentButton({
         message: 'Steps couldn’t be loaded.',

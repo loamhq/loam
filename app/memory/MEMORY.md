@@ -112,7 +112,10 @@ have never met.
   hang's timer with an `async_hooks` hook on `Timeout` that records the stack.
 - **Day-one decisions** (`docs/first-day.md`): the new agent's review is a card
   in the thread's flow; Loam's lines are drawn without ids
-  (`formatSystemLine`); a failed turn is a system line (`failedTurnInfo`);
+  (`formatSystemLine`); a failed turn stays inside the agent's own turn with
+  one in-turn failure capsule (`.tt-end`, `failedTurnInfo`), muted held
+  half-replies (`.tt-cut`) replaced cleanly on retry, and `Reconnecting…` during
+  retries;
   Files hides the three developer shortcuts until their folders hold more
   than the install put there; Sign-in reads passkeys only from a host relay
   at `/_loam/passkeys` and removes them only on the portal. Any change to the

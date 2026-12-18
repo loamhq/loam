@@ -235,7 +235,8 @@ export function formatResetAt(resetsAt, now = Date.now(), timeContext) {
 }
 
 // Short local return time for the in-thread failure capsule ("9:40 PM",
-// "tomorrow 2:34 AM", "Thu 9:40 PM", "Nov 29").
+// "Thu 9:40 PM", "Nov 29"). Uses short weekday for 1..6 days ahead so the
+// capsule stays single-line alongside "Switch model" on 390px phones.
 export function formatBackAt(resetsAt, now = Date.now(), timeContext) {
   if (!resetsAt) return null
   const t = typeof resetsAt === 'number' ? resetsAt : Date.parse(resetsAt)
@@ -247,8 +248,7 @@ export function formatBackAt(resetsAt, now = Date.now(), timeContext) {
   if (day && today) {
     const diff = day.number - today.number
     if (diff === 0) return { passed: false, text: clock }
-    if (diff === 1) return { passed: false, text: `tomorrow ${clock}` }
-    if (diff > 1 && diff < 7) return { passed: false, text: `${formatDate(t, { weekday: 'short' }, timeContext)} ${clock}` }
+    if (diff >= 1 && diff < 7) return { passed: false, text: `${formatDate(t, { weekday: 'short' }, timeContext)} ${clock}` }
     return { passed: false, text: formatDate(t, { month: 'short', day: 'numeric' }, timeContext) }
   }
   return { passed: false, text: clock }
