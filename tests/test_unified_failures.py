@@ -59,6 +59,9 @@ cfg.roster = threads.roster
 cfg.roster_cards = lambda: [{"id": p} for p in threads.roster()]
 cfg.VAULT = TMP / "vault"
 cfg.ATTACHMENT_ROOT = cfg.VAULT / "98_ATTACHMENTS"
+cfg.STATE_DIR = TMP / "state" / "broker"
+cfg.SESSION_DIR = cfg.STATE_DIR / "sessions"
+cfg.STATE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def load_bin(name: str, filename: str):
@@ -959,6 +962,29 @@ def test_non_chat_and_activity() -> None:
         agy_mod.TOKEN_FILE = orig_agy_tok
         oc_mod.GO_AUTH_FILE = orig_oc_go
         keys_mod.keys_dir = orig_keys_dir
+
+    # 7. Limit classification must NEVER spawn CLI/HTTP probes on the broker loop
+    orig_ag_probe = agy_mod._probe
+    orig_oc_probe = oc_mod._probe
+    orig_ag_cache = agy_mod._login_cache
+    orig_oc_cache = oc_mod._login_cache
+    probe_calls: list[str] = []
+    try:
+        agy_mod._login_cache = None
+        oc_mod._login_cache = None
+        agy_mod._probe = lambda *a, **kw: (probe_calls.append("agy"), {"connected": False})[1]
+        oc_mod._probe = lambda *a, **kw: (probe_calls.append("oc"), {"connected": False})[1]
+        t0 = time.monotonic()
+        f_lim = failures.classify("claude-code", raw_error="HTTP 429 rate_limit", retryable=True)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        check("limit classification never invokes agy/opencode probes and finishes fast",
+              (f_lim.kind, probe_calls, elapsed_ms < 500.0),
+              ("limit", [], True))
+    finally:
+        agy_mod._probe = orig_ag_probe
+        oc_mod._probe = orig_oc_probe
+        agy_mod._login_cache = orig_ag_cache
+        oc_mod._login_cache = orig_oc_cache
 
 
 async def main() -> None:

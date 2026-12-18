@@ -13,6 +13,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -463,6 +464,60 @@ def format_reset_phrase(resets_at: str | None, *, now: float | None = None,
     return f"{target_local.strftime('%b')} {target_local.day} at {clock}"
 
 
+def _fast_opencode_backends() -> set[str]:
+    """Read connected OpenCode backend ids from in-memory cache or local files
+    only — never spawns CLI subprocesses or makes network calls."""
+    try:
+        import loam_opencode as oc  # noqa: PLC0415
+        if not shutil.which(oc.OPENCODE):
+            return set()
+        cached = getattr(oc, "_login_cache", None)
+        if cached and isinstance(cached[2], dict):
+            return {str(p) for p in (cached[2].get("opencode_providers") or []) if p}
+        provs: set[str] = set()
+        fw_val, _ = oc.fireworks_key()
+        if fw_val and not oc._fireworks_key_refused():
+            provs.add("fireworks-ai")
+        if oc.go_key():
+            provs.add("opencode-go")
+        return provs
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _fast_connected_providers() -> set[str]:
+    """Fast, strictly zero-subprocess, zero-network check of which providers
+    appear connected right now (excluding any with an active live auth refusal)."""
+    refused = set(active_auth_refusals())
+    connected: set[str] = set()
+    try:
+        import loam_broker as br  # noqa: PLC0415
+        if "claude-code" not in refused and shutil.which(br.CLAUDE) and br.login_state().get("connected"):
+            connected.add("claude-code")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import loam_codex as cx  # noqa: PLC0415
+        if "codex" not in refused and shutil.which(cx.CODEX) and cx.login_state().get("connected"):
+            connected.add("codex")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import loam_antigravity as ag  # noqa: PLC0415
+        if "antigravity" not in refused and shutil.which(ag.AGY):
+            cached = getattr(ag, "_login_cache", None)
+            if cached and isinstance(cached[2], dict):
+                if cached[2].get("connected"):
+                    connected.add("antigravity")
+            elif ag.TOKEN_FILE.is_file() or ag.ACCOUNT_FILE.is_file():
+                connected.add("antigravity")
+    except Exception:  # noqa: BLE001
+        pass
+    if "opencode" not in refused and _fast_opencode_backends():
+        connected.add("opencode")
+    return connected
+
+
 def has_alternative_model_target(
     provider: str | None,
     *,
@@ -471,18 +526,18 @@ def has_alternative_model_target(
     stored_usage: dict | None = None,
     connected_providers: set[str] | None = None,
 ) -> bool:
-    """Whether switching model or provider can actually escape a usage limit."""
+    """Whether switching model or provider can actually escape a usage limit.
+
+    Never spawns CLI probes or makes HTTP calls so chat failure classification
+    returns immediately without blocking the broker event loop.
+    """
     canon = canonical_provider(provider)
     if connected_providers is not None:
         if any(p != canon for p in connected_providers):
             return True
     else:
-        try:
-            import loam_provider_defaults as pdef  # noqa: PLC0415
-            if any(p != canon and pdef.available(p)[0] for p in pdef.ORDER):
-                return True
-        except Exception:  # noqa: BLE001
-            pass
+        if any(p != canon for p in _fast_connected_providers()):
+            return True
 
     if canon == "antigravity":
         usage = stored_usage if stored_usage is not None else stored_provider_usage("antigravity")
@@ -496,13 +551,8 @@ def has_alternative_model_target(
                     if util is None or (isinstance(util, (int, float)) and util < 0.995):
                         return True
     elif canon == "opencode":
-        try:
-            import loam_opencode  # noqa: PLC0415
-            provs = set(loam_opencode.login_state().get("opencode_providers") or [])
-            if len(provs) > 1:
-                return True
-        except Exception:  # noqa: BLE001
-            pass
+        if len(_fast_opencode_backends()) > 1:
+            return True
     return False
 
 
