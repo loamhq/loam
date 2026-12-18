@@ -120,6 +120,14 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.activity-waiting-plugin-error {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
 .schedule-difference { font-size: 14px; line-height: 1.6; }
 .schedule-before { color: var(--paper-ink-3); }
 .schedule-reason { font-size: 14px; color: var(--paper-ink-2); line-height: 1.5; margin: 5px 0 10px; }

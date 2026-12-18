@@ -1886,6 +1886,192 @@ def _verify_share_push(repo: Path, tag: str, identity: dict, env: dict) -> None:
         raise ShareError("Refusing to push: " + "; ".join(issues[:6]))
 
 
+def _listed_for_repo(pid: str, repository: str, *, allow_remote: bool = True) -> bool:
+    """Whether ``pid`` is listed in the Market catalog for ``repository``."""
+    url = list_url()
+    if not url:
+        return False
+    if not allow_remote and url.startswith("https://"):
+        return False
+    try:
+        entries = read().get("plugins", [])
+    except Exception:  # noqa: BLE001 -- best-effort catalog lookup
+        return False
+    want = repository.lower()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("id") != pid:
+            continue
+        entry_repo = entry.get("repo") or _repo_of_listing(entry)
+        if isinstance(entry_repo, str) and entry_repo.lower() == want:
+            return True
+    return False
+
+
+def _clear_cached_update(pid: str, *, isolated_plugins: bool) -> set[str]:
+    """Remove any stale cached update entry for ``pid`` in ``updates.json``."""
+    import loam_plugin_servers  # noqa: PLC0415
+    import loam_plugin_updates  # noqa: PLC0415
+
+    commits: set[str] = set()
+    try:
+        state_dir = loam_plugin_servers.state_dir().resolve()
+        live_state = (lc.install_state_dir() / "plugins").resolve()
+        if isolated_plugins and (state_dir == live_state or live_state in state_dir.parents):
+            return commits
+        path = state_dir / "updates.json"
+        if not path.is_file():
+            return commits
+        with loam_plugin_updates._lock:
+            if not path.is_file():
+                return commits
+            cache = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(cache, dict):
+                return commits
+            changed = False
+            plugins_map = cache.get("plugins")
+            if isinstance(plugins_map, dict) and pid in plugins_map:
+                rec = plugins_map.pop(pid)
+                changed = True
+                if isinstance(rec, dict):
+                    for key in ("commit",):
+                        if rec.get(key):
+                            commits.add(str(rec[key]))
+                    cand_commit = ((rec.get("candidate") or {}).get("source") or {}).get("commit")
+                    if cand_commit:
+                        commits.add(str(cand_commit))
+            errors_map = cache.get("errors")
+            if isinstance(errors_map, dict) and pid in errors_map:
+                errors_map.pop(pid, None)
+                changed = True
+            if changed:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(cache), encoding="utf-8")
+                os.replace(tmp, path)
+    except (OSError, ValueError):
+        pass
+    return commits
+
+
+def _record_share_baseline(
+    pid: str,
+    folder: Path,
+    repository: str,
+    tag: str,
+    commit: str,
+    version: str,
+    *,
+    listed_in_market: bool = False,
+    allow_remote_catalog: bool = True,
+) -> bool:
+    """Advance this install's recorded baseline to the release just published."""
+    import loam_attention  # noqa: PLC0415
+    import loam_plugin_review as review  # noqa: PLC0415
+    import loam_plugin_updates  # noqa: PLC0415
+    import loam_plugins  # noqa: PLC0415
+
+    is_copy = folder == loam_plugins.copy_folder(pid)
+    repo_lower = repository.lower()
+    commits_to_withdraw: set[str] = {commit}
+    with loam_plugins.locked():
+        data = loam_plugins.load_list()
+        previous = data["plugins"].get(pid)
+        record = data.get("copies", {}).get(pid)
+        prev_repo = ((previous or {}).get("source") or {}).get("repo") if isinstance(previous, dict) else None
+        base_repo = (((record or {}).get("base") or {}).get("source") or {}).get("repo") if isinstance(record, dict) else None
+        # Sharing a custom fork in _copies/<pid> to a different repo must not
+        # overwrite the unrelated upstream tracking record for <pid>.
+        if is_copy and (
+            (isinstance(prev_repo, str) and prev_repo.lower() != repo_lower)
+            or (isinstance(base_repo, str) and base_repo.lower() != repo_lower)
+        ):
+            return False
+        found = loam_plugins.read_folder(folder, pid)
+        files = review.snapshot(folder, pid)
+        decl = loam_plugins.declaration(found["manifest"], found["has"])
+        same_prev_repo = bool(isinstance(prev_repo, str) and prev_repo.lower() == repo_lower)
+        same_base_repo = bool(isinstance(base_repo, str) and base_repo.lower() == repo_lower)
+        prev_was_market = bool(
+            (same_prev_repo and (
+                (previous.get("source") or {}).get("via") == "market"
+                or previous.get("update_via") == "market"
+            ))
+            or (same_base_repo and ((record.get("base") or {}).get("source") or {}).get("via") == "market")
+        )
+        via = (
+            "market"
+            if (prev_was_market or listed_in_market
+                or _listed_for_repo(pid, repository, allow_remote=allow_remote_catalog))
+            else "link"
+        )
+        source = {
+            "kind": "link",
+            "via": via,
+            "repo": repository,
+            "path": "",
+            "ref": tag,
+            "ref_kind": "tag",
+            "commit": commit,
+            "url": f"https://github.com/{repository}/tree/{commit}",
+        }
+        line = dict(previous) if isinstance(previous, dict) else {}
+        if is_copy and "underlay" not in line:
+            line["underlay"] = dict(previous) if isinstance(previous, dict) else {}
+        line.pop("confirmed", None)
+        line.pop("updates_paused", None)
+        line.pop("update_consent", None)
+        if via == "market" or not same_prev_repo:
+            line.pop("update_via", None)
+        if line.get("skipped_versions"):
+            if not same_prev_repo:
+                line.pop("skipped_versions", None)
+            else:
+                pub_key = loam_plugin_updates.version_key(version)
+                kept = [
+                    v for v in line["skipped_versions"]
+                    if isinstance(v, str) and pub_key and loam_plugin_updates.version_key(v) > pub_key
+                ]
+                if kept:
+                    line["skipped_versions"] = kept
+                else:
+                    line.pop("skipped_versions", None)
+        line.update(
+            source=source,
+            version=version,
+            files=files,
+            declaration=decl,
+            auto_update=previous.get("auto_update", True) if isinstance(previous, dict) else True,
+        )
+        line.setdefault("installed_at", loam_plugins._now())
+        line.setdefault("installed_by", lc.OWNER_ID)
+        data["plugins"][pid] = line
+        if isinstance(previous, dict):
+            old_commit = (previous.get("source") or {}).get("commit")
+            if old_commit:
+                commits_to_withdraw.add(str(old_commit))
+        if isinstance(record, dict):
+            if record.get("told"):
+                commits_to_withdraw.add(str(record["told"]))
+            offer_commit = ((record.get("offer") or {}).get("source") or {}).get("commit")
+            if offer_commit:
+                commits_to_withdraw.add(str(offer_commit))
+            base_commit = ((record.get("base") or {}).get("source") or {}).get("commit")
+            if base_commit:
+                commits_to_withdraw.add(str(base_commit))
+            if not is_copy or not base_repo or base_repo.lower() == repo_lower:
+                data.get("copies", {}).pop(pid, None)
+        loam_plugins._save_list(data)
+
+    isolated_plugins = loam_plugins.yours_root().resolve() != lc.PLUGINS.resolve()
+    commits_to_withdraw.update(_clear_cached_update(pid, isolated_plugins=isolated_plugins))
+    try:
+        if not (isolated_plugins and loam_attention._is_live_state()):
+            loam_attention.withdraw_prefix(f"plugin-updates:{pid}-")
+            review.withdraw(pid, commits_to_withdraw)
+    except Exception:  # noqa: BLE001 -- best-effort cleanup, never fail share
+        pass
+    return True
+
+
 def share(pid: str, repository: str, public: bool = False) -> dict:
     """Push the plugin ``pid`` from the owner's plugins folder to the root of
     ``repository`` (owner/name) at the tag ``v<version>``, creating the
@@ -2012,12 +2198,19 @@ def share(pid: str, repository: str, public: bool = False) -> dict:
     out = {"id": pid, "version": version, "repo": repository, "tag": tag, "commit": commit,
            "link": f"https://github.com/{repository}/tree/{tag}", "public": repo_public,
            "created": created}
+    listed_in_market = False
     if repo_public is True and submit_url():
         try:
             existing = existing_listing(pid)
             existing_repo = _repo_of_listing(existing)
             if existing_repo and existing_repo.lower() == repository.lower():
+                listed_in_market = True
                 out["market_submit"] = submit(out["link"], timeout=8)
         except Exception as exc:  # noqa: BLE001 -- best-effort, never fail share
             out["market_submit"] = {"state": "unreachable", "error": str(exc)}
+    _record_share_baseline(
+        pid, folder, repository, tag, commit, version,
+        listed_in_market=listed_in_market,
+        allow_remote_catalog=not local_override,
+    )
     return out

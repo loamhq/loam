@@ -59,7 +59,11 @@ and never invent a `@users.noreply.github.com` or local address.
    account, `loam market share` creates it itself (private by default, or
    public with `--public`), puts the plugin's files at the repository root (so
    `PLUGIN.md` and `README.md` are top-level), tags it `v<version>`, attaches
-   the release file, and answers the link:
+   the release file, advances this install's recorded baseline (`installed.json`,
+   `_versions/`, and cached update state) to the published release so future
+   local edits compare against it (leaving unrelated upstream tracking intact
+   when sharing a custom fork in `_copies/` to a different repository), and
+   answers the link:
    `https://github.com/<owner>/<repository>/tree/v1.0.0`.
    If the command refuses because GitHub is not connected, needs refreshing or
    reconnecting, or an older connection lacks permission to create

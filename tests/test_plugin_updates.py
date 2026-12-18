@@ -1178,6 +1178,240 @@ class Updates(unittest.TestCase):
         self.assertTrue(later["plugins"]["notes"]["held"])
         self.assertEqual(later["plugins"]["notes"]["version"], "1.2.0")
 
+    def test_ui_ask_persists_offer_without_background_tell_and_repeats_cleanly(self):
+        self.install()
+        folder = self.yours / "notes"
+        (folder / "local.txt").write_text("my local edit\n")
+        self.release("1.1.0")
+        self.listing("1.1.0")
+        link = f"https://github.com/maker/notes/tree/v1.1.0"
+
+        # UI-initiated ask (notify=False) persists the offer so prepare works,
+        # without firing a redundant background loam_attention.tell wake.
+        first = review.action("notes", {"review": "ask", "link": link, "via": "market", "version": "1.1.0", "notify": False})
+        self.assertEqual(first, {"offered": "1.1.0"})
+        self.tell.assert_not_called()
+        saved = plugins.load_list()["copies"]["notes"]
+        self.assertEqual(saved["offer"]["version"], "1.1.0")
+        self.assertNotIn("told", saved)
+
+        # Repeat click with notify=False still succeeds and still avoids background wake.
+        second = review.action("notes", {"review": "ask", "version": "1.1.0", "notify": False})
+        self.assertEqual(second, {"offered": "1.1.0"})
+        self.tell.assert_not_called()
+
+        # Prepare works immediately from the persisted offer.
+        draft = review.action("notes", {"review": "prepare"})
+        self.assertEqual(draft["version"], "1.1.0")
+
+        # CLI/default ask (notify omitted) keeps firing loam_attention.tell once.
+        cli = review.action("notes", {"review": "ask", "version": "1.1.0"})
+        self.assertEqual(cli, {"offered": "1.1.0"})
+        self.tell.assert_called_once()
+
+        # Explicit ask from Market un-skips a previously skipped version.
+        self.assertEqual(review.action("notes", {"review": "skip", "version": "1.1.0"}), {"skipped": "1.1.0"})
+        reasked = review.action("notes", {"review": "ask", "link": link, "via": "market", "version": "1.1.0", "notify": False})
+        self.assertEqual(reasked, {"offered": "1.1.0"})
+        self.assertNotIn("1.1.0", plugins.load_list()["copies"]["notes"].get("skipped", []))
+        self.tell.assert_called_once()
+
+        # When local copy actually matches the candidate, notify=False still adopts cleanly.
+        (folder / "local.txt").unlink()
+        shutil.copy2(self.repo / "PLUGIN.md", folder / "PLUGIN.md")
+        adopted = review.action("notes", {"review": "ask", "version": "1.1.0", "notify": False})
+        self.assertEqual(adopted, {"adopted": "1.1.0"})
+        self.assertEqual(plugins.load_list()["plugins"]["notes"]["version"], "1.1.0")
+        self.assertNotIn("notes", plugins.load_list().get("copies", {}))
+
+    def _init_bare(self, hub: Path, repository: str) -> Path:
+        owner, name = repository.split("/", 1)
+        bare = hub / owner / f"{name}.git"
+        bare.parent.mkdir(parents=True, exist_ok=True)
+        if not bare.exists():
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+        return bare
+
+    def test_market_share_advances_installed_baseline_and_clears_stale_state(self):
+        import loam_marketplace as mk
+
+        self.install(via="market")
+        plugins.set_auto_update("notes", False)
+        before = plugins.load_list()["plugins"]["notes"]
+        orig_installed_at = before["installed_at"]
+        orig_installed_by = before["installed_by"]
+
+        # Create a held/personal update on 1.0.1 with stale copies, updates.json, and attention notice.
+        folder = self.yours / "notes"
+        (folder / "feature.txt").write_text("added in 1.0.2\n")
+        self.release("1.0.1")
+        self.listing("1.0.1")
+        attention = updates.loam_attention
+        self.tell.side_effect = lambda *a, **kw: self.real_tell(*a, **kw, kick=False)
+        stale = updates.check()
+        self.assertTrue(stale["plugins"]["notes"]["personal"])
+        self.real_tell("Unrelated plugin", by="plugin-updates", key="other-123", kick=False)
+        self.assertEqual(len(attention.pending()), 2)
+        self.assertIn("notes", plugins.load_list().get("copies", {}))
+        cache_path = updates.loam_plugin_servers.state_dir() / "updates.json"
+        self.assertIn("notes", json.loads(cache_path.read_text())["plugins"])
+
+        # Bump local plugin to 1.0.2 with a new declared capability, then publish via share().
+        (folder / "PLUGIN.md").write_text(
+            "---\nid: notes\nname: Notes\nversion: 1.0.2\napi: 0\nkind: [extension]\n"
+            "touches:\n  record: read\n---\nA notebook with read access.\n"
+        )
+        hub = self.state / "share-hub"
+        self._init_bare(hub, "maker/notes")
+        identity = {"name": "Octo Author", "email": "424242+octo@users.noreply.github.com"}
+        with patch.dict(os.environ, LOAM_SHARE_GIT_BASE=f"file://{hub}/"), \
+             patch.object(mk, "_share_identity", return_value=identity):
+            shared = mk.share("notes", "maker/notes")
+
+        data = plugins.load_list()
+        line = data["plugins"]["notes"]
+        self.assertEqual(line["version"], "1.0.2")
+        self.assertEqual(line["source"]["repo"], "maker/notes")
+        self.assertEqual(line["source"]["ref"], "v1.0.2")
+        self.assertEqual(line["source"]["ref_kind"], "tag")
+        self.assertEqual(line["source"]["commit"], shared["commit"])
+        self.assertEqual(line["source"]["via"], "market")
+        self.assertEqual(line["files"], plugins.fingerprint(folder))
+        self.assertTrue(review.version_folder("notes", line["files"]).is_dir())
+        self.assertEqual(line["declaration"]["touches"]["record"], "read")
+        self.assertFalse(line["auto_update"])
+        self.assertEqual(line["installed_at"], orig_installed_at)
+        self.assertEqual(line["installed_by"], orig_installed_by)
+        self.assertTrue(data["on"]["notes"])
+        self.assertNotIn("notes", data.get("copies", {}))
+        self.assertNotIn("notes", json.loads(cache_path.read_text())["plugins"])
+        self.assertEqual([r["key"] for r in attention.pending()], ["plugin-updates:other-123"])
+        self.assertFalse(plugins.one("notes")["plugin"]["edited"])
+
+        # Even while Market still lists older 1.0.1, update check reports no stale hold.
+        self.assertNotIn("notes", updates.check()["plugins"])
+
+        # A later single-file local edit diffs cleanly against 1.0.2, not 1.0.0.
+        (folder / "post_share_edit.txt").write_text("one local tweak\n")
+        # Push 1.0.3 to the bare repo (from a clone) and list it in Market.
+        work = self.state / "work-103"
+        subprocess.run(["git", "clone", "-q", str(hub / "maker" / "notes.git"), str(work)], check=True)
+        subprocess.run(["git", "config", "user.name", "Octo Author"], cwd=work, check=True)
+        subprocess.run(["git", "config", "user.email", "424242+octo@users.noreply.github.com"], cwd=work, check=True)
+        (work / "PLUGIN.md").write_text(
+            "---\nid: notes\nname: Notes\nversion: 1.0.3\napi: 0\nkind: [extension]\n"
+            "touches:\n  record: read\n---\nA notebook with read access.\n"
+        )
+        (work / "upstream_only.txt").write_text("from 1.0.3\n")
+        subprocess.run(["git", "add", "."], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-qm", "1.0.3"], cwd=work, check=True)
+        subprocess.run(["git", "tag", "v1.0.3"], cwd=work, check=True)
+        subprocess.run(["git", "push", "-q", "origin", "HEAD", "refs/tags/v1.0.3"], cwd=work, check=True)
+        c103 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
+        self.listfile.write_text(json.dumps({"plugins": [{
+            "id": "notes", "name": "Notes", "version": "1.0.3", "author": "Maker",
+            "kind": "extension", "link": "https://github.com/maker/notes/tree/v1.0.3",
+            "review": {"commit": c103, "note": {"summary": "Reviewed 1.0.3."}},
+        }]}))
+        with patch.dict(os.environ, LOAM_PLUGIN_GIT_BASE=f"file://{hub}/"), \
+             patch.object(updates.time, "time", return_value=updates.time.time() + updates.DAY + 1):
+            next_check = updates.check()
+            self.assertTrue(next_check["plugins"]["notes"]["personal"])
+            prepared = review.action("notes", {"review": "prepare"})
+        self.assertEqual(prepared["personal"], ["post_share_edit.txt"])
+        self.assertNotIn("feature.txt", prepared["personal"])
+        self.assertIn("upstream_only.txt", prepared["upstream"])
+
+    def test_market_share_tracks_newly_built_local_plugin(self):
+        import loam_marketplace as mk
+
+        folder = self.yours / "widget"
+        folder.mkdir(parents=True)
+        (folder / "PLUGIN.md").write_text(
+            "---\nid: widget\nname: Widget\nversion: 1.0.0\napi: 0\nkind: [extension]\n"
+            "touches:\n  memory: read\n---\nA small widget.\n"
+        )
+        plugins.set_on("widget", True)
+        hub = self.state / "share-hub-new"
+        self._init_bare(hub, "maker/loam-widget")
+        identity = {"name": "Octo Author", "email": "424242+octo@users.noreply.github.com"}
+        with patch.dict(os.environ, LOAM_SHARE_GIT_BASE=f"file://{hub}/"), \
+             patch.object(mk, "_share_identity", return_value=identity):
+            shared = mk.share("widget", "maker/loam-widget")
+
+        data = plugins.load_list()
+        line = data["plugins"]["widget"]
+        self.assertEqual(line["version"], "1.0.0")
+        self.assertEqual(line["source"]["repo"], "maker/loam-widget")
+        self.assertEqual(line["source"]["commit"], shared["commit"])
+        self.assertEqual(line["source"]["via"], "link")
+        self.assertEqual(line["files"], plugins.fingerprint(folder))
+        self.assertTrue(review.version_folder("widget", line["files"]).is_dir())
+        self.assertEqual(line["declaration"]["touches"]["memory"], "read")
+        self.assertTrue(line["auto_update"])
+        self.assertTrue(data["on"]["widget"])
+        self.assertFalse(plugins.one("widget")["plugin"]["edited"])
+
+        # A newly built local plugin that IS already listed for that repo gets via="market".
+        listed_folder = self.yours / "listed-widget"
+        listed_folder.mkdir(parents=True)
+        (listed_folder / "PLUGIN.md").write_text(
+            "---\nid: listed-widget\nname: Listed Widget\nversion: 1.0.0\napi: 0\nkind: [extension]\n---\nHi.\n"
+        )
+        self._init_bare(hub, "maker/listed-widget")
+        self.listfile.write_text(json.dumps({"plugins": [{
+            "id": "listed-widget", "name": "Listed Widget", "version": "1.0.0", "author": "Maker",
+            "kind": "extension", "link": "https://github.com/maker/listed-widget/tree/v1.0.0",
+        }]}))
+        mk.read(refresh=True)
+        with patch.dict(os.environ, LOAM_SHARE_GIT_BASE=f"file://{hub}/"), \
+             patch.object(mk, "_share_identity", return_value=identity):
+            mk.share("listed-widget", "maker/listed-widget")
+        self.assertEqual(plugins.load_list()["plugins"]["listed-widget"]["source"]["via"], "market")
+
+    def test_market_share_custom_copy_to_different_repo_preserves_upstream(self):
+        import loam_marketplace as mk
+
+        self.install(via="market")
+        self.release("1.1.0")
+        self.listing("1.1.0")
+        copy = plugins.copy_folder("notes")
+        shutil.copytree(self.yours / "notes", copy)
+        (copy / "PLUGIN.md").write_text(
+            "---\nid: notes\nname: Notes\nversion: 1.0.5\napi: 0\nkind: [extension]\n---\nMy fork.\n"
+        )
+        self.assertTrue(updates.check()["plugins"]["notes"]["personal"])
+        before_data = plugins.load_list()
+        cache_path = updates.loam_plugin_servers.state_dir() / "updates.json"
+        before_cache = json.loads(cache_path.read_text())
+
+        # Sharing _copies/notes to a DIFFERENT repo leaves maker/notes tracking intact.
+        hub = self.state / "share-hub-fork"
+        self._init_bare(hub, "someone/notes-fork")
+        identity = {"name": "Octo Author", "email": "424242+octo@users.noreply.github.com"}
+        with patch.dict(os.environ, LOAM_SHARE_GIT_BASE=f"file://{hub}/"), \
+             patch.object(mk, "_share_identity", return_value=identity):
+            mk.share("notes", "someone/notes-fork")
+
+        after_data = plugins.load_list()
+        self.assertEqual(after_data["plugins"]["notes"], before_data["plugins"]["notes"])
+        self.assertEqual(after_data["copies"]["notes"], before_data["copies"]["notes"])
+        self.assertEqual(json.loads(cache_path.read_text())["plugins"]["notes"], before_cache["plugins"]["notes"])
+
+        # Sharing _copies/notes to its OWN upstream repo (maker/notes) DOES advance with underlay.
+        self._init_bare(hub, "maker/notes")
+        with patch.dict(os.environ, LOAM_SHARE_GIT_BASE=f"file://{hub}/"), \
+             patch.object(mk, "_share_identity", return_value=identity):
+            own = mk.share("notes", "maker/notes")
+        updated = plugins.load_list()
+        self.assertEqual(updated["plugins"]["notes"]["version"], "1.0.5")
+        self.assertEqual(updated["plugins"]["notes"]["source"]["commit"], own["commit"])
+        self.assertEqual(updated["plugins"]["notes"]["source"]["via"], "market")
+        self.assertIn("underlay", updated["plugins"]["notes"])
+        self.assertEqual(updated["plugins"]["notes"]["underlay"]["version"], "1.0.0")
+        self.assertNotIn("notes", updated.get("copies", {}))
+        self.assertNotIn("notes", json.loads(cache_path.read_text())["plugins"])
+
 
 if __name__ == "__main__":
     unittest.main()
