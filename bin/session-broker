@@ -4063,6 +4063,7 @@ class Server:
                         thread_id, latest, advance_only=True)
                 if full_steps:
                     messages = with_steps(thread_id, messages)
+                messages = threads_rec.decorate_attachments(thread_id, messages)
                 summary_row = threads_rec.summary(thread_id, running_for)
                 kept = threads_rec.load_state("sessions.json").get(thread_id) or {}
                 draft_reply = threads_rec.draft_reply_for(thread_id)
@@ -4488,9 +4489,10 @@ class Server:
                 nonlocal sent
                 # A branch line can sit earlier in the Markdown. Send in ID
                 # order so a disconnect after any item leaves a valid cursor.
-                newer = (m for m in messages if number(m) > sent
-                         and (before is None or number(m) < before))
-                for message in sorted(newer, key=number):
+                newer = sorted((m for m in messages if number(m) > sent
+                                and (before is None or number(m) < before)),
+                               key=number)
+                for message in threads_rec.decorate_attachments(thread_id, newer):
                     who = message.get("author")
                     if (message.get("kind") in ("message", "bulletin")
                             and isinstance(who, str) and who
@@ -4505,6 +4507,7 @@ class Server:
                                             "turn": self.threads.active.get(thread_id),
                                             "turns": self.threads.live_turns(thread_id),
                                             "marks": self.threads.marks_for(thread_id),
+                                            "undelivered": threads_rec.undelivered_for(thread_id),
                                             "pending": self.threads.pending(thread_id),
                                             "card_states": loam_cards.thread_card_states(thread_id),
                                             "pending_cards": loam_cards.list_pending_cards(

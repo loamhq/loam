@@ -122,15 +122,31 @@ PROSE_REFUSAL_RE = re.compile(
 
 # Error-path matchers (applied to actual error strings, non-zero exits, RPC
 # errors, and HTTP >= 400 responses — never to successful assistant prose).
+TEXT_ONLY_IMAGE_RE = re.compile(
+    r"(?:does not|doesn't|do not|cannot|can't) support (?:image|vision|multimodal)"
+    r"|image(?:s|_url)? (?:is |are )?not supported"
+    r"|vision (?:is )?not supported"
+    r"|model (?:accepts|reads|supports) text only"
+    r"|text[- ]only model",
+    re.IGNORECASE,
+)
+
 BAD_ATTACHMENT_RE = re.compile(
     r"invalid[_ ]image"
     r"|could not process image"
-    r"|unable to decode image"
+    r"|unable to (?:decode|process|load|open|read) (?:the )?image"
+    r"|failed to (?:decode|load|open|parse|process|read) (?:the )?image"
+    r"|error (?:decoding|loading|processing|reading) (?:the )?image"
+    r"|cannot identify image file"
+    r"|image file is truncated"
     r"|unsupported (?:image|media|mime|file) (?:type|format)"
     r"|corrupt(?:ed)? (?:image|attachment|file)"
     r"|image (?:is )?(?:too large|exceeds|cannot be decoded|invalid|corrupt)"
     r"|attachment (?:is )?(?:too large|invalid|corrupt|unreadable)"
-    r"|cannot read (?:image|attachment)",
+    r"|cannot read (?:image|attachment)"
+    r"|(?:does not|doesn't|do not|cannot|can't) support (?:image|vision|multimodal)"
+    r"|image(?:s|_url)? (?:is |are )?not supported"
+    r"|vision (?:is )?not supported",
     re.IGNORECASE,
 )
 
@@ -632,6 +648,10 @@ def is_quota_error(text: str | None, *, category: str | None = None,
 
 def is_bad_attachment_error(text: str | None) -> bool:
     return bool(text) and bool(BAD_ATTACHMENT_RE.search(text))
+
+
+def is_text_only_image_error(text: str | None) -> bool:
+    return bool(text) and bool(TEXT_ONLY_IMAGE_RE.search(text))
 
 
 def is_network_error(text: str | None, *, category: str | None = None,

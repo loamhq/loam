@@ -2005,13 +2005,14 @@ class ThreadEngine:
             if retry_turns and not getattr(self.broker, "stopping", False):
                 self._unclaim(key, retry_turns)
         except _RetryFresh as exc:
-            # Antigravity failed with NOT_FOUND before replying. Re-queue the
-            # durable input(s) once on a fresh session carrying the thread
-            # summary and recent exchange so the turn neither errors forever nor
-            # silently posts nothing.
+            # A resumed session failed before replying due to a poisoned
+            # provider conversation (Antigravity NOT_FOUND, or an already-stuck
+            # OpenCode session replaying an earlier bad attachment). Re-queue
+            # the durable input(s) once on a fresh session carrying the thread
+            # summary and recent exchange.
             turn.settle = False
-            steps.log(f"{thread_id} {turn.persona}: Antigravity turn failed "
-                      f"before reply ({exc.reason}); retrying once on a fresh session")
+            steps.log(f"{thread_id} {turn.persona}: turn failed before reply "
+                      f"({exc.reason}); retrying once on a fresh session")
             retry_turns: list[Turn] = []
             if turn.input_id:
                 ids = [turn.input_id, *turn.carried]
@@ -2092,6 +2093,17 @@ class ThreadEngine:
                         active_engine, failure["error"],
                         source=f"thread:{thread_id}/{turn.persona}",
                     )
+                elif failure["kind"] == "bad_attachment":
+                    self._mark_refused_attachments(turn, failure)
+                    if active_engine == "opencode":
+                        kept_oc = threads.session_for(thread_id, turn.persona)
+                        if kept_oc and kept_oc.get("engine") == "opencode" and kept_oc.get("session_id"):
+                            threads.remember_session(
+                                thread_id, turn.persona, kept_oc["session_id"],
+                                active_engine, kept_oc.get("through") or "m0",
+                                seq=kept_oc.get("seq"), context=kept_oc.get("context"),
+                                watch=False, poisoned="bad_attachment",
+                            )
                 self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
                 return
             # A failed cursor or markdown write is retryable. Keep the
@@ -2156,6 +2168,17 @@ class ThreadEngine:
                         active_engine, failure["error"],
                         source=f"thread:{thread_id}/{turn.persona}",
                     )
+                elif failure["kind"] == "bad_attachment":
+                    self._mark_refused_attachments(turn, failure)
+                    if active_engine == "opencode":
+                        kept_oc = threads.session_for(thread_id, turn.persona)
+                        if kept_oc and kept_oc.get("engine") == "opencode" and kept_oc.get("session_id"):
+                            threads.remember_session(
+                                thread_id, turn.persona, kept_oc["session_id"],
+                                active_engine, kept_oc.get("through") or "m0",
+                                seq=kept_oc.get("seq"), context=kept_oc.get("context"),
+                                watch=False, poisoned="bad_attachment",
+                            )
                 self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
         finally:
             if turn.settle:
@@ -2285,6 +2308,21 @@ class ThreadEngine:
             if loam_agy_files.has_terminal_error(conversation):
                 return (conversation,
                         "carries a terminal error step in its trajectory")
+        return None
+
+    def opencode_session_poisoned(self, turn: Turn, engine: str) -> tuple[str, str] | None:
+        """``(session_id, reason)`` when a kept OpenCode session previously
+        failed with ``bad_attachment``. OpenCode replays earlier inline images
+        on every resumed turn, so starting a fresh session with the thread's
+        summary and recent text window unsticks the chat."""
+        if engine != "opencode":
+            return None
+        kept = threads.session_for(turn.thread_id, turn.persona)
+        if not kept or kept.get("engine") != engine or not kept.get("session_id"):
+            return None
+        if kept.get("poisoned") == "bad_attachment":
+            return (kept["session_id"],
+                    "previous OpenCode turn failed on a refused attachment")
         return None
 
     async def _close_superseded_session(self, thread_id: str, persona: str,
@@ -2523,7 +2561,14 @@ class ThreadEngine:
             cid, why = poisoned
             steps.log(f"{turn.thread_id} {turn.persona}: Antigravity conversation "
                       f"{cid[:8]} {why}; this turn starts a fresh session")
-        fresh_start = rotated is not None or force_fresh or bool(gone) or bool(poisoned)
+        oc_poisoned = (None if (rotated is not None or force_fresh or gone or poisoned)
+                       else self.opencode_session_poisoned(turn, engine))
+        if oc_poisoned:
+            sid, why = oc_poisoned
+            steps.log(f"{turn.thread_id} {turn.persona}: OpenCode session "
+                      f"{sid[:8]} {why}; this turn starts a fresh session")
+        fresh_start = (rotated is not None or force_fresh or bool(gone)
+                       or bool(poisoned) or bool(oc_poisoned))
         if rotated is None:
             old = threads.session_for(turn.thread_id, turn.persona) or {}
             if old.get("session_id") and (fresh_start or old.get("engine") != engine):
@@ -2646,6 +2691,13 @@ class ThreadEngine:
                                 "model": model, "effort": effort,
                                 "started_at": threads.now_iso(),
                                 "started_ts": time.time()}
+        existing_mark = (self._marks_all().get(turn.thread_id) or {}).get(turn.persona)
+        if (engine == "opencode" and isinstance(existing_mark, dict)
+                and existing_mark.get("kind") == "bad_attachment"):
+            # Chat already failed on a bad attachment on OpenCode (including
+            # before session poisoning was recorded): start fresh so the next
+            # turn does not replay the stuck image.
+            turn.force_fresh = True
         if turn.held_partial:
             self._mark_replacing(turn.thread_id, turn.persona, turn.held_partial)
         else:
@@ -2807,6 +2859,7 @@ class ThreadEngine:
         turn_open = True
         rate_limit_info: dict | None = None
         provider_error: str | None = None
+        omitted_paths: set[str] = set()
         api_retry_error: str | None = None
         synthetic_error: str | None = None
         synthetic_text: str | None = None
@@ -3055,6 +3108,25 @@ class ThreadEngine:
                     msg_text = event.get("message")
                     if isinstance(msg_text, str) and msg_text.strip():
                         provider_error = msg_text.strip()
+                elif kind == "broker.attachment_omitted":
+                    items = event.get("attachments")
+                    if isinstance(items, list):
+                        for item in items:
+                            if not isinstance(item, dict):
+                                continue
+                            att_path = item.get("path")
+                            if not isinstance(att_path, str) or not att_path:
+                                continue
+                            reason = item.get("reason")
+                            if not isinstance(reason, str) or not reason:
+                                reason = "damaged"
+                            omitted_paths.add(att_path)
+                            msg_id = self._resolve_attachment_message_id(
+                                turn, att_path, dispatch_id=event.get("dispatch_id"))
+                            if msg_id:
+                                self.record_attachment_undelivered(
+                                    turn.thread_id, msg_id, att_path,
+                                    turn.persona, reason)
                 elif kind == "system" and event.get("subtype") == "api_retry":
                     err_cat = event.get("error")
                     if isinstance(err_cat, str) and err_cat.strip():
@@ -3330,6 +3402,23 @@ class ThreadEngine:
                                              engine, seen, seq=turn.cursor,
                                              context=session_context(session), watch=False)
                     raise _RetryFresh(failure["error"])
+            if (engine == "opencode"
+                    and failure is not None
+                    and failure["kind"] == "bad_attachment"
+                    and kept is not None
+                    and not had_tools
+                    and not stopping
+                    and turn.fresh_retries < FRESH_RETRIES
+                    and not self._turn_sent_images(turn, omitted_paths)):
+                # An already-stuck OpenCode session replayed an earlier bad
+                # attachment on a turn that sent no images of its own. Mark the
+                # old session poisoned and immediately retry on a fresh session
+                # carrying the thread summary and recent text exchange.
+                threads.remember_session(turn.thread_id, turn.persona, session.id,
+                                         engine, seen, seq=turn.cursor,
+                                         context=session_context(session), watch=False,
+                                         poisoned="bad_attachment")
+                raise _RetryFresh(failure["error"])
             if (failure is not None
                     and failure["failure"].auto_retryable
                     and not had_tools
@@ -3346,11 +3435,20 @@ class ThreadEngine:
         if active is not None:
             active.pop("retrying", None)
         turn_ctx = session_context(session, last_context)
-        due = self.summary_due(turn, session, context=turn_ctx) if ended in ("result", "handed") else None
-        threads.remember_session(turn.thread_id, turn.persona, session.id,
-                                 engine, seen, seq=turn.cursor, summary_due=due,
-                                 context=turn_ctx,
-                                 watch=ended == "result" and getattr(self.broker, "remote", False))
+        poisoned_reason = (
+            "bad_attachment"
+            if engine == "opencode" and failure is not None and failure["kind"] == "bad_attachment"
+            else None
+        )
+        due = (self.summary_due(turn, session, context=turn_ctx)
+               if ended in ("result", "handed") and not poisoned_reason else None)
+        threads.remember_session(
+            turn.thread_id, turn.persona, session.id,
+            engine, seen, seq=turn.cursor, summary_due=due,
+            context=turn_ctx,
+            watch=ended == "result" and not poisoned_reason and getattr(self.broker, "remote", False),
+            poisoned=poisoned_reason,
+        )
         if ended == "handed":
             # Its words were posted at its `result`; what it waits on is the
             # next turn's to hear, on the same session (2026-11-10). No
@@ -3434,8 +3532,11 @@ class ThreadEngine:
                 engine, failure["error"],
                 source=f"thread:{turn.thread_id}/{turn.persona}",
             )
+        elif failure is not None and failure["kind"] == "bad_attachment":
+            self._mark_refused_attachments(turn, failure, omitted_paths)
         elif ended == "result" and failure is None and not ended_by:
             failures.clear_auth_refusal(engine)
+            self._clear_delivered_attachments(turn, omitted_paths)
         turn.posted, turn.completed = bool(posted), ended == "result" and failure is None
         if ended == "result" and not posted and quiet_turn(turn):
             # A job's result read and left unsaid (2026-11-18): the
@@ -3840,6 +3941,128 @@ class ThreadEngine:
         rows = (self._marks_all().get(thread_id) or {}).values()
         return sorted((dict(r) for r in rows if isinstance(r, dict)),
                       key=lambda r: str(r.get("at")))
+
+    # -- undelivered attachment marks (2026-12-17) ----------------------------
+
+    def record_attachment_undelivered(self, thread_id: str, msg_id: str,
+                                      path: str, persona: str,
+                                      reason: str) -> dict:
+        row = threads.record_undelivered(thread_id, msg_id, path, persona, reason)
+        steps.log(f"{thread_id} {persona}: attachment {Path(path).name} on {msg_id} "
+                  f"did not reach agent ({reason})")
+        self.publish(thread_id, {"type": "attachment.undelivered", **row})
+        return row
+
+    def clear_attachment_undelivered(self, thread_id: str, msg_id: str,
+                                     path: str, persona: str) -> bool:
+        cleared = threads.clear_undelivered(thread_id, msg_id, path, persona)
+        if cleared:
+            self.publish(thread_id, {
+                "type": "attachment.undelivered",
+                "message_id": msg_id,
+                "path": path,
+                "persona": (persona or "").strip().lower(),
+                "reason": None,
+            })
+        return cleared
+
+    def _resolve_attachment_message_id(self, turn: Turn, path: str, *,
+                                       dispatch_id: str | None = None) -> str | None:
+        try:
+            _, msgs, _ = threads.read(turn.thread_id)
+        except threads.ThreadError:
+            return _turn_message_id(turn.reason)
+        by_id = {m.get("id"): m for m in msgs if isinstance(m.get("id"), str)}
+
+        def has_path(mid: str | None) -> bool:
+            msg = by_id.get(mid) if isinstance(mid, str) else None
+            if not isinstance(msg, dict):
+                return False
+            return any(isinstance(a, dict) and a.get("path") == path
+                       for a in (msg.get("attachments") or []))
+
+        if dispatch_id and isinstance(turn.dispatch, dict):
+            for steer in reversed(turn.dispatch.get("steers") or []):
+                if isinstance(steer, dict) and steer.get("id") == dispatch_id:
+                    for mid in reversed(steer.get("messages") or []):
+                        if has_path(mid):
+                            return mid
+        for mid in reversed(getattr(turn, "steered_messages", ()) or ()):
+            if has_path(mid):
+                return mid
+        root_mid = _turn_message_id(turn.reason)
+        if has_path(root_mid):
+            return root_mid
+        for msg in reversed(msgs):
+            if any(isinstance(a, dict) and a.get("path") == path
+                   for a in (msg.get("attachments") or [])):
+                return msg.get("id")
+        return root_mid
+
+    def _turn_sent_images(self, turn: Turn,
+                          omitted_paths: set[str] | None = None) -> list[tuple[str, str]]:
+        """Return ``[(msg_id, path), ...]`` for image attachments actually sent
+        during ``turn`` (excluding images already omitted pre-send)."""
+        omitted = omitted_paths or set()
+        found: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def add_from(msg_id: str | None, atts: list | None) -> None:
+            if not msg_id or not isinstance(atts, list):
+                return
+            for att in atts:
+                if not isinstance(att, dict):
+                    continue
+                atype = att.get("type")
+                apath = att.get("path")
+                if not (isinstance(atype, str) and atype.startswith("image/")
+                        and isinstance(apath, str) and apath):
+                    continue
+                if apath in omitted:
+                    continue
+                pair = (msg_id, apath)
+                if pair not in seen:
+                    seen.add(pair)
+                    found.append(pair)
+
+        root_mid = _turn_message_id(turn.reason)
+        add_from(root_mid, turn.attachments)
+        steered_ids = list(getattr(turn, "steered_messages", ()) or ())
+        if steered_ids:
+            try:
+                _, msgs, _ = threads.read(turn.thread_id)
+                by_id = {m.get("id"): m for m in msgs if isinstance(m.get("id"), str)}
+                for mid in steered_ids:
+                    msg = by_id.get(mid)
+                    if isinstance(msg, dict):
+                        add_from(mid, msg.get("attachments"))
+            except threads.ThreadError:
+                pass
+        return found
+
+    def _mark_refused_attachments(self, turn: Turn, failure: dict,
+                                  omitted_paths: set[str] | None = None) -> None:
+        sent = self._turn_sent_images(turn, omitted_paths)
+        if not sent:
+            return
+        reason = ("text_only" if failures.is_text_only_image_error(failure.get("error"))
+                  else "damaged")
+        for msg_id, path in sent:
+            self.record_attachment_undelivered(
+                turn.thread_id, msg_id, path, turn.persona, reason)
+
+    def _clear_delivered_attachments(self, turn: Turn,
+                                     omitted_paths: set[str] | None = None) -> None:
+        sent = self._turn_sent_images(turn, omitted_paths)
+        if not sent:
+            return
+        existing = threads.undelivered_for(turn.thread_id)
+        if not existing:
+            return
+        for msg_id, path in sent:
+            if path in (existing.get(msg_id) or {}):
+                self.clear_attachment_undelivered(
+                    turn.thread_id, msg_id, path, turn.persona)
 
     # -- system turns: once each, never in a loop (2026-11-17) ---------------
     #
