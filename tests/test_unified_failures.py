@@ -310,10 +310,46 @@ def test_classifier_matrix() -> None:
           ("limit", None, "You're out of credit on Fireworks AI"))
 
     # 3. Remaining 6 kinds: network, bad_attachment, provider_error, no_room, killed (normal & OOM), empty
-    f_net = failures.classify("claude-code", raw_error="HTTP 503 Service Unavailable", retryable=True)
+    f_net = failures.classify("claude-code", raw_error="HTTP 503 Service Unavailable",
+                              model="claude-sonnet-4-6", retryable=True)
     check("network kind is auto_retryable with 'Lost the connection'",
           (f_net.kind, f_net.summary, f_net.auto_retryable, f_net.owner_action_needed, f_net.button),
           ("network", "Lost the connection", True, False, "retry"))
+    check("capsule short reasons and model propagate onto mark_extra across all kinds",
+          (
+              f_net.mark_extra().get("reason"),
+              f_net.mark_extra().get("model"),
+              f_cl.reason,
+              f_cx.reason,
+              f_ag.reason,
+              f_oc_go.reason,
+              f_lim_single.reason,
+              f_lim_multi.reason.startswith("Limit reached · back "),
+              f_fw_402.reason,
+              failures.classify("claude-code", raw_error="invalid_image: corrupt").reason,
+              failures.classify("claude-code", raw_error="oops", explicit_kind="no_room").reason,
+              failures.classify("claude-code", raw_error="oom", explicit_kind="killed", oom=True).reason,
+              failures.classify("claude-code", raw_error="killed", explicit_kind="killed").reason,
+              failures.classify("claude-code", raw_error="empty", explicit_kind="empty").reason,
+              failures.classify("claude-code", raw_error="bad param").reason,
+          ),
+          (
+              "Lost the connection",
+              "claude-sonnet-4-6",
+              "Claude signed you out",
+              "ChatGPT signed you out",
+              "Gemini signed you out",
+              "OpenCode key needed",
+              "Limit reached",
+              True,
+              "Out of Fireworks credit",
+              "Couldn’t read the attachment",
+              "Loam ran out of room",
+              "Ran out of memory",
+              "Stopped unexpectedly",
+              "Ended without a reply",
+              "Claude didn’t answer",
+          ))
 
     f_att = failures.classify("claude-code", raw_error="400 invalid_image: could not process image", retryable=True)
     check("bad_attachment is NOT retryable and has no button",

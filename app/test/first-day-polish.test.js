@@ -156,46 +156,50 @@ test('2. Loam’s lines use plain language and a creation card resolves by agent
 })
 
 // ---------------------------------------------------------------- 3
-test('3. a failed turn is a system line that says what happened and what to do, the raw error behind Details', async (t) => {
-  const providers = [{ id: 'claude-code', name: 'Claude' }, { id: 'codex', name: 'ChatGPT' }]
+test('3. a failed turn stays the agent’s turn with one calm capsule: short reason, fitting action, raw error on tap', async (t) => {
+  const providers = [{ id: 'claude-code', name: 'Claude', connected: true }, { id: 'codex', name: 'ChatGPT', connected: true }]
   const expired = { id: 'm2', author: 'iris', kind: 'message', engine: 'claude-code', model: '<synthetic>', text: 'Failed to authenticate: OAuth session expired and could not be refreshed', at: '2026-11-16T17:49:30Z' }
   const info = failedTurnInfo(expired, { agentName: () => 'Iris', providers })
-  assert.equal(info.summary, 'Iris couldn’t reach Claude. Sign in again in Settings › Connections.')
-  assert.equal(info.action, 'providers')
+  assert.equal(info.reason, 'Claude signed you out')
+  assert.equal(info.button, 'signin')
   assert.equal(info.raw, expired.text)
 
   // The engine's own line ("<name>'s turn failed: …"), for another provider.
   const engine = failedTurnInfo({ id: 'm9', author: 'loam', kind: 'system', text: "Juniper's turn failed: 401 Unauthorized: token expired" }, { engineOf: (who) => who === 'Juniper' ? 'codex' : null, providers })
-  assert.equal(engine.summary, 'Juniper couldn’t reach ChatGPT. Sign in again in Settings › Connections.')
+  assert.equal(engine.reason, 'ChatGPT signed you out')
+  assert.equal(engine.button, 'signin')
   const limit = failedTurnInfo({ id: 'm8', author: 'iris', kind: 'message', engine: 'claude-code', model: '<synthetic>', text: 'API Error: 429 rate_limit_error' }, { agentName: () => 'Iris', providers })
-  assert.equal(limit.action, 'providers')
-  assert.match(limit.summary, /^You’ve reached the usage limit on Claude\./)
+  assert.equal(limit.button, 'switch_model')
+  assert.equal(limit.reason, 'Limit reached')
   const other = failedTurnInfo({ id: 'm7', author: 'loam', kind: 'system', text: "Iris's turn failed: Process exited with status 1" }, { providers })
-  assert.equal(other.summary, 'Iris’s turn didn’t finish. Send your message again, or ask another agent.')
-  assert.equal(other.action, null, 'no button that would not help')
+  assert.equal(other.reason, 'Didn’t finish')
+  assert.equal(other.button, null, 'no button that would not help')
 
   // A real reply is the agent's, even one that talks about errors.
   assert.equal(failedTurnInfo({ id: 'm5', author: 'iris', kind: 'message', engine: 'claude-code', model: 'sonnet', text: 'Failed to authenticate is what the log says; I fixed the token.' }, { providers }), null)
   assert.equal(failedTurnInfo({ id: 'm6', author: 'iris', kind: 'message', engine: 'claude-code', model: 'sonnet', text: 'Here is what I found.' }, { providers }), null)
   assert.equal(failedTurnInfo({ id: 'm4', author: 'loam', kind: 'system', text: 'You brought in Juniper' }, { providers }), null)
 
-  // Drawn: a system line, never the agent speaking.
+  // Drawn: inside the agent's turn with a capsule, never the old centered system card.
   const went = []
   const messages = [{ id: 'm1', author: 'you', kind: 'message', text: 'Hi Iris, I am Sam.', at: '2026-11-16T17:49:00Z' }, expired]
   const threads = threadsFor(t, { api: async (method, path) => path.startsWith('/agents/drafts') ? { drafts: [] } : record(messages), providers, openSettings: (...args) => went.push(args) })
   await threads.open('t-1', { routed: true })
   await tick()
   const stream = find(threads.pane()[0], 'tt-stream')
-  const line = find(stream, 'tt-system-failed')
-  assert.ok(line)
-  assert.equal(all(stream, 'tt-author-run').length, 0, 'not drawn as Iris’s message')
-  assert.equal(text(find(line, 'tt-failed-summary')), 'Iris couldn’t reach Claude. Sign in again in Settings › Connections.')
-  const details = tags(line, 'details')[0]
-  assert.equal(Boolean(details.open), false)
-  assert.equal(text(tags(details, 'summary')[0]), 'Details')
-  assert.equal(text(find(details, 'tt-failed-raw')), expired.text)
-  find(line, 'tt-failed-go').fire('click')
-  assert.deepEqual(went, [['providers']])
+  assert.equal(find(stream, 'tt-system-failed'), null, 'old centered system card is gone')
+  assert.equal(all(stream, 'tt-author-run').length, 1, 'drawn inside Iris’s own turn')
+  const cap = find(stream, 'tt-end')
+  assert.ok(cap)
+  assert.equal(cap.getAttribute('data-open'), 'false')
+  assert.equal(text(find(cap, 'tt-end-reason')), 'Claude signed you out')
+  find(cap, 'tt-end-why').fire('click')
+  await tick()
+  const openedCap = find(threads.pane()[0], 'tt-end')
+  assert.equal(openedCap.getAttribute('data-open'), 'true')
+  assert.match(text(find(openedCap, 'tt-end-raw')), /Failed to authenticate: OAuth session expired/)
+  find(openedCap, 'tt-end-act').fire('click')
+  assert.deepEqual(went, [['provider', 'claude-code']])
 })
 
 // ---------------------------------------------------------------- 4

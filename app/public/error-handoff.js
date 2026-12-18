@@ -716,7 +716,8 @@ export function askAgentButton(spec = {}, { host = activeHost, make = h } = {}) 
   const variant = spec.variant || 'quiet'
   const compact = Boolean(spec.compact)
   const cls = [
-    variant === 'banner' ? 'pillbtn ask-agent-btn ask-agent-banner'
+    variant === 'capsule' ? 'tt-end-ask ask-agent-btn'
+      : variant === 'banner' ? 'pillbtn ask-agent-btn ask-agent-banner'
       : variant === 'pill' ? 'pillbtn content-mark ask-agent-btn ask-agent-pill'
       : variant === 'inline' ? 'quietlink ask-agent-btn ask-agent-inline'
       : variant === 'toast' ? 'listnotice-act ask-agent-btn ask-agent-toast'
@@ -773,6 +774,19 @@ export function askAgentButton(spec = {}, { host = activeHost, make = h } = {}) 
     IN_FLIGHT.set(key, promise)
     host.redraw?.()
     return promise
+  }
+
+  if (variant === 'capsule') {
+    return make('button', {
+      type: 'button',
+      class: cls,
+      disabled: sending,
+      title: failedNote || null,
+      'aria-label': aria,
+      'data-ask-agent': target.agent.id,
+      'data-error-surface': surface,
+      onclick: trigger,
+    }, make('span', { text: label }), make('span', { class: 'tt-end-ask-chev', 'aria-hidden': 'true', text: '›' }))
   }
 
   return make('button', {

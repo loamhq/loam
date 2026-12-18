@@ -141,6 +141,7 @@ export function memberWaiting(open, persona) {
 }
 
 export function memberGenerating(open, persona) {
+  if (open.reconnecting?.has(persona) || threadTurns(open).some((t) => t.persona === persona && t.retrying)) return true
   const member = open.thread.members.find((m) => m.persona === persona)
   if (typeof member?.working === 'boolean') return member.working
   return !memberWaiting(open, persona) && (open.typing.has(persona) || threadTurns(open).some((t) => t.persona === persona))
@@ -166,6 +167,10 @@ export function showReply(open, message) {
 export function threadWaiting(open, persona, name, elapsed) {
   const member = open.thread.members.find((m) => m.persona === persona)
   const turn = threadTurns(open).find((t) => t.persona === persona)
+  const reconnecting = Boolean(open.reconnecting?.has(persona) || turn?.retrying)
+  const retryingManual = open.retrying === persona
+  if (reconnecting) return { text: `${name} · Reconnecting…`, out: false, nextMs: null }
+  if (retryingManual && !open.typing.has(persona) && !member?.working) return { text: `${name} · Trying again…`, out: false, nextMs: null }
   if ((!open.typing.has(persona) && !member?.working && !backgroundCount(member))
     || (member?.working === false && !backgroundCount(member) && !open.waiting?.has(persona))
     || [...open.permissions.values()].some((p) => p.persona === persona)) return null
@@ -203,26 +208,12 @@ export function ordinalDraft(rev) {
   return `${n}${suffix} draft`
 }
 
-// Both provider error replies and engine failures render as system messages. Keep the raw error in Details.
-const PROVIDER_ERROR_RE = /^(?:Failed to authenticate|OAuth\b|API Error|Invalid API key|Authentication\b|Not logged in|Unauthorized\b|Credit balance|Rate limit|Could not reach|You['’]ve hit your (?:usage |monthly spend )?limit|RESOURCE_EXHAUSTED|Free usage exceeded)/i
-const AUTH_ERROR_RE = /authenticat|oauth|expired|unauthori[sz]ed|\b401\b|\b403\b|api[_ ]?key|not logged in|log ?in again|sign ?in again|please run \/login|credential|account (?:is )?on hold|account_on_hold|forbidden/i
-const QUOTA_ERROR_RE = /rate[_ ]?limit|usage[_ ]?limit|usagelimitexceeded|spend limit|usage credits|out of usage|out of credits|hit your (?:usage |monthly spend )?limit|usage exceeded|insufficient_quota|credit balance|\bquota\b|resource_exhausted|exhausted your capacity|\b429\b|billing_error|\bbilling\b|\bentitlement\b|\bsubscribe\b/i
-const OVERLOAD_ERROR_RE = /overloaded|\b502\b|\b503\b|\b529\b|temporarily unavailable|service unavailable|no capacity/i
-const NETWORK_ERROR_RE = /could not reach|connection refused|connection reset|network error|timed out|\btimeout\b|econnreset|etimedout|enotfound|socket hang up/i
-const CONTEXT_ERROR_RE = /context length|context_length_exceeded|too many tokens|prompt is too long|maximum context/i
+// Legacy detection for pre-unified recorded synthetic errors in historical threads.
+const LEGACY_ERROR_RE = /^(?:Failed to authenticate|OAuth\b|API Error|Invalid API key|Authentication\b|Not logged in|Unauthorized\b|Credit balance|Rate limit|Could not reach|You['’]ve hit your (?:usage |monthly spend )?limit|RESOURCE_EXHAUSTED|Free usage exceeded)/i
+const LEGACY_AUTH_RE = /authenticat|oauth|expired|unauthori[sz]ed|\b401\b|\b403\b|api[_ ]?key|not logged in|log ?in again|sign ?in again|please run \/login|credential|account (?:is )?on hold|account_on_hold|forbidden/i
+const LEGACY_QUOTA_RE = /rate[_ ]?limit|usage[_ ]?limit|usagelimitexceeded|spend limit|usage credits|out of usage|out of credits|hit your (?:usage |monthly spend )?limit|usage exceeded|insufficient_quota|credit balance|\bquota\b|resource_exhausted|exhausted your capacity|\b429\b|billing_error|\bbilling\b|\bentitlement\b|\bsubscribe\b/i
 function providerLabel(engine, providers = []) {
   return providerDisplayName(engine, providers)
-}
-
-function prettyPlan(plan, provider) {
-  if (typeof plan !== 'string' || !plan.trim()) return null
-  const clean = plan.trim().replace(/^(?:claude|chatgpt|codex|openai|google|gemini|antigravity|opencode)[-_ ]+/i, '')
-  if (!clean) return null
-  const titled = clean.split(/[-_ ]+/).filter(Boolean).map((w) => (
-    w.toLowerCase() === 'ai' ? 'AI' : w[0].toUpperCase() + w.slice(1).toLowerCase()
-  )).join(' ')
-  if (provider && titled.toLowerCase() === provider.toLowerCase()) return null
-  return titled
 }
 
 export function formatResetAt(resetsAt, now = Date.now(), timeContext) {
@@ -241,6 +232,26 @@ export function formatResetAt(resetsAt, now = Date.now(), timeContext) {
     return { passed: false, text: `${formatDate(t, { month: 'short', day: 'numeric' }, timeContext)} at ${clock}` }
   }
   return { passed: false, text: `at ${clock}` }
+}
+
+// Short local return time for the in-thread failure capsule ("9:40 PM",
+// "Thu 9:40 PM", "Nov 29"). Uses short weekday for 1..6 days ahead so the
+// capsule stays single-line alongside "Switch model" on 390px phones.
+export function formatBackAt(resetsAt, now = Date.now(), timeContext) {
+  if (!resetsAt) return null
+  const t = typeof resetsAt === 'number' ? resetsAt : Date.parse(resetsAt)
+  if (!Number.isFinite(t)) return null
+  if (t <= now) return { passed: true, text: null }
+  const clock = formatTime(t, timeContext)
+  if (!clock) return null
+  const day = calendarDay(t, timeContext), today = calendarDay(now, timeContext)
+  if (day && today) {
+    const diff = day.number - today.number
+    if (diff === 0) return { passed: false, text: clock }
+    if (diff >= 1 && diff < 7) return { passed: false, text: `${formatDate(t, { weekday: 'short' }, timeContext)} ${clock}` }
+    return { passed: false, text: formatDate(t, { month: 'short', day: 'numeric' }, timeContext) }
+  }
+  return { passed: false, text: clock }
 }
 
 const USAGE_NON_WINDOWS = new Set(['provider', 'seen_at', 'session_id', 'status', 'is_using_overage', 'credits', 'planType', 'subscription_type', 'source', 'account', 'buckets', 'spend'])
@@ -286,166 +297,159 @@ export function providerLimitNotice(provider, { now = Date.now(), timeContext, h
   }
 }
 
+function defaultButton(kind, { engine, backend, retryable, hasOtherProvider }) {
+  if (kind === 'bad_attachment') return { button: null, buttonLabel: null, buttonTarget: null }
+  if (kind === 'signin') {
+    if (engine === 'opencode') {
+      const target = backend === 'fireworks'
+        ? { page: 'api-key', provider: 'fireworks' }
+        : { page: 'provider', provider: 'opencode' }
+      return { button: 'check_key', buttonLabel: 'Check key', buttonTarget: target }
+    }
+    return {
+      button: 'signin',
+      buttonLabel: 'Sign in',
+      buttonTarget: engine ? { page: 'provider', provider: engine } : { page: 'providers' },
+    }
+  }
+  if (kind === 'limit') {
+    if (hasOtherProvider) return { button: 'switch_model', buttonLabel: 'Switch model', buttonTarget: null }
+    if (retryable) return { button: 'retry', buttonLabel: 'Try again', buttonTarget: null }
+    return { button: null, buttonLabel: null, buttonTarget: null }
+  }
+  if (retryable) return { button: 'retry', buttonLabel: 'Try again', buttonTarget: null }
+  return { button: null, buttonLabel: null, buttonTarget: null }
+}
+
+// View model for a failed turn capsule. Server-classified marks carry their own
+// short `reason`, `summary`, `button*`, `partial`, `replacing`, and `model`;
+// the client only refreshes `resets_at` in the reader's local timezone and
+// falls back minimally for historical pre-unified records.
 export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () => null, providers = [], now = Date.now(), timeContext } = {}) {
   if (!message || message.streaming) return null
-  let agent, raw, engine = message.engine ?? null
+  let persona = message.persona ?? null
+  let agent = null
+  let raw = ''
+  let engine = message.engine ?? null
+  const model = typeof message.model === 'string' && !/^<.*>$/.test(message.model) ? message.model : null
   const explicitKind = message.failureKind ?? null
   let source = message.failureSource ?? null
+  const isSetupText = message.kind === 'system'
+    && message.text === 'Connect a provider in Settings › Connections to start a reply.'
+
   if (message.kind === 'system') {
-    if (message.text === 'Connect a provider in Settings › Connections to start a reply.') {
-      return { kind: 'setup', summary: message.text, note: null, raw: message.text, action: 'providers', canSwitchModel: false, retryable: false }
+    if (isSetupText) {
+      persona ??= null
+      agent = persona ? agentName(persona) : null
+      raw = message.error || message.text
+    } else if (message.replacing && message.partial) {
+      agent = persona ? agentName(persona) : 'The agent'
+      raw = (typeof message.error === 'string' && message.error.trim()) || String(message.text ?? '').trim()
+      engine ??= engineOf(agent)
+    } else {
+      const m = /^(.+?)['’]s (turn|background job update|background update) failed:\s*([\s\S]+)$/.exec(String(message.text ?? '').trim())
+      if (!m && !explicitKind && !message.reason) return null
+      agent = m ? m[1].trim() : (persona ? agentName(persona) : 'The agent')
+      if (!source && m) {
+        if (m[2] === 'background job update') source = 'job'
+        else if (m[2] === 'background update') source = 'background'
+      }
+      raw = (typeof message.error === 'string' && message.error.trim()) || (m ? m[3].trim() : String(message.text ?? '').trim())
+      engine ??= engineOf(agent)
     }
-    const m = /^(.+?)['’]s (turn|background job update|background update) failed:\s*([\s\S]+)$/.exec(String(message.text ?? '').trim())
-    if (!m && !explicitKind) return null
-    agent = m ? m[1].trim() : (message.persona ? agentName(message.persona) : 'The agent')
-    if (!source && m) {
-      if (m[2] === 'background job update') source = 'job'
-      else if (m[2] === 'background update') source = 'background'
-    }
-    raw = (typeof message.error === 'string' && message.error.trim()) || (m ? m[3].trim() : String(message.text ?? '').trim())
-    engine ??= engineOf(agent)
   } else {
     const text = String(message.text ?? '').trim()
     if (message.model !== '<synthetic>') {
       // A real reply that happens to start like an error is the agent's own,
       // unless the record says the turn ended in an error with nothing done.
-      if (!PROVIDER_ERROR_RE.test(text) || message.attachments?.length) return null
+      if (!LEGACY_ERROR_RE.test(text) || message.attachments?.length) return null
       const segments = messageSegments(message)
       const did = segments.some((p) => p.steps?.length || p.did?.length || p.plan || (p.item && p.item.kind !== 'result'))
       if (did || !segments.some((p) => p.item?.kind === 'result' && p.item.isError)) return null
     }
-    agent = agentName(message.author)
-    raw = text || 'The turn ended without a reply.'
+    persona = message.author ?? persona
+    agent = persona ? agentName(persona) : 'The agent'
+    raw = text || 'Ended without a reply'
   }
+
   const provider = providerLabel(engine, providers)
-  const providerRow = providers.find((p) => p.id === engine)
-  const loginPlan = providerRow?.login?.plan ?? null
-  const usableLoginPlan = engine === 'opencode'
-    ? (typeof loginPlan === 'string' && /^opencode\b/i.test(loginPlan.trim()) && !loginPlan.includes('&') ? loginPlan : null)
-    : loginPlan
-  const plan = prettyPlan(message.plan ?? providerRow?.usage?.planType ?? providerRow?.usage?.subscription_type ?? usableLoginPlan ?? null, provider)
   const hasOtherProvider = providers.some((p) => p.connected && p.id && p.id !== engine)
   const isBackground = source === 'job' || source === 'background'
-  const what = source === 'job' ? 'background job update' : 'background update'
-  const retryable = Boolean(message.retryable && message.persona && !isBackground)
-  const reach = provider ? `${agent} couldn’t reach ${provider}.` : `${agent} couldn’t reach their AI provider.`
+  const retryable = Boolean(message.retryable && persona && !isBackground)
 
-  if (explicitKind === 'signin' || (!explicitKind && AUTH_ERROR_RE.test(raw))) {
-    return { kind: 'signin', agent, engine, provider, raw, summary: `${reach} Sign in again in Settings › Connections.`, note: null, action: 'providers', canSwitchModel: false, retryable }
+  let kind = explicitKind
+  if (!kind) {
+    if (isSetupText) kind = 'signin'
+    else if (LEGACY_AUTH_RE.test(raw)) kind = 'signin'
+    else if (LEGACY_QUOTA_RE.test(raw)) kind = 'limit'
+    else kind = 'provider_error'
   }
-  if (explicitKind === 'limit' || (!explicitKind && QUOTA_ERROR_RE.test(raw))) {
-    const reset = formatResetAt(message.resets_at ?? null, now, timeContext)
-    const target = provider && plan
-      ? `your ${provider} ${plan} plan`
-      : provider === 'Google'
-        ? 'your Google account'
-        : provider ? provider : 'your provider'
-    const summary = `You’ve reached the usage limit on ${target}.`
-    let note
-    if (reset?.passed) {
-      note = isBackground
-        ? 'The limit should have reset — you can continue now.'
-        : 'The limit should have reset — you can try again now.'
-    } else if (reset?.text) {
-      note = hasOtherProvider
-        ? `Resets ${reset.text}. Wait until then, or choose another model for this chat to continue now.`
-        : isBackground
-          ? `Resets ${reset.text}. Your messages aren’t affected — nothing needs resending.`
-          : source === 'mention'
-            ? `Resets ${reset.text}. Wait until then to continue.`
-            : `Resets ${reset.text}. Your message is saved — try again once it resets.`
-    } else {
-      note = hasOtherProvider
-        ? 'Wait for your quota to reset, or choose another model for this chat to continue now.'
-        : isBackground
-          ? 'Your messages aren’t affected — wait for your quota to reset, or check Settings › Connections.'
-          : source === 'mention'
-            ? 'Wait for your quota to reset, or check Settings › Connections.'
-            : 'Your message is saved — try again once your quota resets, or check Settings › Connections.'
-    }
-    return {
-      kind: 'limit', agent, engine, provider, plan, resetsAt: message.resets_at ?? null, raw,
-      summary, note, action: hasOtherProvider ? 'model' : 'providers',
-      canSwitchModel: hasOtherProvider, retryable,
-    }
+
+  let reason = typeof message.reason === 'string' && message.reason.trim() ? message.reason.trim() : ''
+  if (!reason) {
+    if (isSetupText) reason = 'No provider connected'
+    else if (typeof message.summary === 'string' && message.summary.trim()) reason = message.summary.trim()
+    else if (kind === 'signin') reason = engine === 'opencode' ? 'OpenCode key needed' : (provider ? `${provider} signed you out` : 'Signed out')
+    else if (kind === 'limit') reason = 'Limit reached'
+    else reason = provider ? `${provider} didn’t answer` : 'Didn’t finish'
   }
-  if (OVERLOAD_ERROR_RE.test(raw)) {
-    return {
-      kind: 'failed', agent, engine, provider, raw,
-      summary: isBackground
-        ? `${provider ?? 'The provider'} was temporarily unavailable during a ${what}.`
-        : `${provider ?? 'The provider'} is temporarily unavailable.`,
-      note: isBackground
-        ? (hasOtherProvider
-          ? 'Your messages aren’t affected — nothing needs resending, or you can choose another model for this chat.'
-          : 'Your messages aren’t affected — nothing needs resending.')
-        : source === 'mention'
-          ? (hasOtherProvider
-            ? 'Try again in a moment, or choose another model for this chat.'
-            : 'Try again in a moment.')
-          : (hasOtherProvider
-            ? 'Your message is saved — try again in a moment, or choose another model for this chat.'
-            : 'Your message is saved — try again in a moment.'),
-      action: hasOtherProvider ? 'model' : null, canSwitchModel: hasOtherProvider, retryable,
+
+  // Refresh timed limit phrase in the viewer's own timezone (and drop stale past times).
+  if (kind === 'limit' && message.resets_at) {
+    const base = reason.replace(/\s*·\s*back\s+.+$/i, '').trim() || 'Limit reached'
+    const back = formatBackAt(message.resets_at, now, timeContext)
+    reason = back && !back.passed && back.text ? `${base} · back ${back.text}` : base
+  }
+
+  let button = null
+  let buttonLabel = null
+  let buttonTarget = null
+  if (kind !== 'bad_attachment') {
+    if (Object.hasOwn(message, 'button') && message.button) {
+      button = message.button
+      buttonLabel = message.button_label || ({
+        retry: 'Try again',
+        switch_model: 'Switch model',
+        signin: 'Sign in',
+        check_key: 'Check key',
+      })[button] || null
+      buttonTarget = message.button_target ?? null
+    } else if (!Object.hasOwn(message, 'button')) {
+      const def = defaultButton(kind, {
+        engine,
+        backend: message.backend ?? null,
+        retryable,
+        hasOtherProvider,
+      })
+      button = def.button
+      buttonLabel = def.buttonLabel
+      buttonTarget = def.buttonTarget
     }
   }
-  if (NETWORK_ERROR_RE.test(raw)) {
-    return {
-      kind: 'failed', agent, engine, provider, raw,
-      summary: isBackground
-        ? `${agent} couldn’t reach ${provider ?? 'the provider'} for a ${what}.`
-        : `${agent} couldn’t reach ${provider ?? 'the provider'}.`,
-      note: isBackground
-        ? 'Your messages aren’t affected — nothing needs resending.'
-        : source === 'mention'
-          ? 'Open Details to see what happened.'
-          : 'Your message is saved — try again in a moment.',
-      action: null, canSwitchModel: false, retryable,
-    }
+
+  const summary = typeof message.summary === 'string' && message.summary.trim() ? message.summary.trim() : reason
+
+  return {
+    kind,
+    persona,
+    agent,
+    engine,
+    model,
+    backend: message.backend ?? null,
+    provider,
+    reason,
+    summary,
+    raw,
+    button,
+    buttonLabel,
+    buttonTarget,
+    resetsAt: message.resets_at ?? null,
+    retryable,
+    attempts: Number.isInteger(message.attempts) && message.attempts > 1 ? message.attempts : 1,
+    partial: message.partial && typeof message.partial === 'object' ? message.partial : null,
+    replacing: Boolean(message.replacing),
+    source,
   }
-  if (CONTEXT_ERROR_RE.test(raw)) {
-    return {
-      kind: 'failed', agent, engine, provider, raw,
-      summary: isBackground
-        ? `A ${what} was too long for ${provider ?? 'this model'}’s current context.`
-        : `This message is too long for ${provider ?? 'this model'}’s current context.`,
-      note: isBackground
-        ? 'Your messages aren’t affected — nothing needs resending.'
-        : 'Try a shorter message, or start a new chat.',
-      action: null, canSwitchModel: false, retryable: false,
-    }
-  }
-  if (explicitKind === 'provider_error') {
-    return {
-      kind: 'failed', agent, engine, provider, raw,
-      summary: isBackground
-        ? `${agent} couldn’t process a ${what}${provider ? ` on ${provider}` : ''}.`
-        : `${agent}’s turn failed${provider ? ` on ${provider}` : ''}.`,
-      note: isBackground
-        ? 'Your messages aren’t affected — nothing needs resending. Open Details to see what happened.'
-        : source === 'mention'
-          ? 'Open Details to see what the provider reported.'
-          : 'Your message is saved — try again, or open Details to see what the provider reported.',
-      action: null, canSwitchModel: hasOtherProvider, retryable,
-    }
-  }
-  if (isBackground) {
-    return {
-      kind: 'failed', agent, engine, provider, raw,
-      summary: `${agent}’s ${what} didn’t finish.`,
-      note: 'Your messages aren’t affected — nothing needs resending. Open Details to see what happened.',
-      action: null, canSwitchModel: false, retryable: false,
-    }
-  }
-  if (source === 'mention') {
-    return {
-      kind: 'failed', agent, engine, provider, raw,
-      summary: `${agent}’s turn didn’t finish.`,
-      note: 'Open Details to see what happened.',
-      action: null, canSwitchModel: false, retryable,
-    }
-  }
-  return { kind: 'failed', agent, engine, provider, raw, summary: `${agent}’s turn didn’t finish. Send your message again, or ask another agent.`, note: null, action: null, canSwitchModel: false, retryable }
 }
 
 // Loam's lines include draft, thread and message IDs for the agents reading
