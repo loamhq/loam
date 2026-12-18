@@ -12,3 +12,7 @@ Captured by `app/test/undelivered-image-browser.mjs` against the real web app (`
 ## Undecodable 300-byte stub (`no-preview`) and text-only multi-agent chat
 
 - Phone 390×844, light: `stub-and-text-only-390-light.png`
+
+## Unsupported image format (`This kind of image can’t be sent yet`)
+
+- Phone 390×844, light: `unsupported-image-390-light.png`

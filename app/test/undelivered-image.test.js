@@ -62,6 +62,39 @@ test('undelivered image formats text_only reason and multi-agent names', () => {
   assert.equal(all(tile, 'message-image-name')[0].textContent, 'This model reads text only')
 })
 
+test('undelivered image formats unsupported, too_large, and timed_out captions honestly', () => {
+  installDom()
+  const host = h('div')
+  const files = [
+    {
+      path: '/vault/98_ATTACHMENTS/loam-ui/2026-12-17/sunset.heic',
+      name: 'sunset.heic',
+      type: 'image/heic',
+      undelivered: [{ persona: 'sprout', reason: 'unsupported' }],
+    },
+    {
+      path: '/vault/98_ATTACHMENTS/loam-ui/2026-12-17/pano.png',
+      name: 'pano.png',
+      type: 'image/png',
+      undelivered: [{ persona: 'sprout', reason: 'too_large' }],
+    },
+    {
+      path: '/vault/98_ATTACHMENTS/loam-ui/2026-12-17/slow.png',
+      name: 'slow.png',
+      type: 'image/png',
+      undelivered: [{ persona: 'sprout', reason: 'timed_out' }],
+    },
+  ]
+  const names = { sprout: 'Sprout' }
+  morph(host, messageFiles(files, 't1:m3', { resolveName: (id) => names[id] ?? id }))
+  const tiles = all(host, 'message-image')
+  assert.equal(tiles.length, 3)
+  assert.equal(all(tiles[0], 'tt-unsent-mark')[0].textContent, 'Didn’t reach Sprout')
+  assert.equal(all(tiles[0], 'message-image-name')[0].textContent, 'This kind of image can’t be sent yet')
+  assert.equal(all(tiles[1], 'message-image-name')[0].textContent, 'Too large to send')
+  assert.equal(all(tiles[2], 'message-image-name')[0].textContent, 'Took too long to send')
+})
+
 test('applyThreadEvent updates message attachments on live attachment.undelivered and thread.snapshot', () => {
   installDom()
   const shorePath = '/vault/98_ATTACHMENTS/loam-ui/2026-12-17/shore.jpg'

@@ -228,6 +228,14 @@ const t2 = {
   last: { author: 'quill', text: 'I can see the chart clearly.', at: at(5) },
   unread: 0, pinned: false, archived: false, created: at(3),
 }
+const t3 = {
+  id: 't-img00003',
+  title: 'Unsupported image check',
+  default: 'sprout',
+  members: [{ persona: 'sprout', engine: 'opencode', model: 'fireworks-ai/accounts/fireworks/models/vlm', busy: false }],
+  last: { author: 'sprout', text: 'That image format can’t be sent to me yet. Could you share it as a PNG or JPEG?', at: at(7) },
+  unread: 0, pinned: false, archived: false, created: at(6),
+}
 
 const t1Messages = () => {
   const msgs = [{
@@ -299,10 +307,36 @@ const t2Messages = () => [
   },
 ]
 
+const t3Messages = () => [
+  {
+    id: 'm1',
+    author: 'you',
+    at: at(6),
+    kind: 'message',
+    text: 'Can you read the label on this photo?',
+    did: [],
+    attachments: [
+      {
+        path: BIRD_ABS, name: 'ridge.heic', size: BIRD_PNG.length, type: 'image/heic',
+        undelivered: [{ persona: 'sprout', reason: 'unsupported', at: at(6) }],
+      },
+    ],
+  },
+  {
+    id: 'm2',
+    author: 'sprout',
+    at: at(7),
+    kind: 'message',
+    engine: 'opencode',
+    text: 'That image format can’t be sent to me yet. Could you share it as a PNG or JPEG?',
+    did: [],
+  },
+]
+
 const origThreadsList = env.routes['GET /v1/threads']
 env.routes['GET /v1/threads'] = async (req, res, url) => {
   const orig = await env.f.api('GET', '/threads' + url.search)
-  json(res, { threads: [t1, t2, ...orig.threads], agents: orig.agents })
+  json(res, { threads: [t1, t2, t3, ...orig.threads], agents: orig.agents })
 }
 env.routes['GET /v1/threads/t-img00001'] = (req, res) => json(res, {
   thread: t1, messages: t1Messages(), has_more: false, turn: null, turns: [], marks: [], pending_permissions: [],
@@ -312,9 +346,14 @@ env.routes['GET /v1/threads/t-img00002'] = (req, res) => json(res, {
   thread: t2, messages: t2Messages(), has_more: false, turn: null, turns: [], marks: [], pending_permissions: [],
 })
 env.routes['PATCH /v1/threads/t-img00002'] = (req, res) => json(res, t2)
-for (const tid of ['t-img00001', 't-img00002']) {
+env.routes['GET /v1/threads/t-img00003'] = (req, res) => json(res, {
+  thread: t3, messages: t3Messages(), has_more: false, turn: null, turns: [], marks: [], pending_permissions: [],
+})
+env.routes['PATCH /v1/threads/t-img00003'] = (req, res) => json(res, t3)
+for (const tid of ['t-img00001', 't-img00002', 't-img00003']) {
   env.routes[`GET /v1/threads/${tid}/events`] = (req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const threadObj = tid === 't-img00001' ? t1 : tid === 't-img00002' ? t2 : t3
     const snap = {
       type: 'thread.snapshot',
       thread: tid,
@@ -322,13 +361,17 @@ for (const tid of ['t-img00001', 't-img00002']) {
       turns: [],
       marks: [],
       pending: [],
-      members: (tid === 't-img00001' ? t1 : t2).members,
+      members: threadObj.members,
       undelivered: tid === 't-img00001'
         ? (liveMarked ? { m1: { [BIRD_ABS]: [{ persona: 'sprout', reason: 'damaged', at: at(2) }] } } : {})
-        : {
-            m1: { [STUB_ABS]: [{ persona: 'sprout', reason: 'damaged', at: at(4) }] },
-            m2: { [CHART_ABS]: [{ persona: 'sprout', reason: 'text_only', at: at(5) }] },
-          },
+        : tid === 't-img00002'
+          ? {
+              m1: { [STUB_ABS]: [{ persona: 'sprout', reason: 'damaged', at: at(4) }] },
+              m2: { [CHART_ABS]: [{ persona: 'sprout', reason: 'text_only', at: at(5) }] },
+            }
+          : {
+              m1: { [BIRD_ABS]: [{ persona: 'sprout', reason: 'unsupported', at: at(6) }] },
+            },
     }
     res.write(`: open ping=15000\n\ndata: ${JSON.stringify(snap)}\n\n`)
     if (!streams.has(tid)) streams.set(tid, new Set())
@@ -549,6 +592,50 @@ try {
       assert.ok(multiCheck.chartCenterDelta <= 2, `single unsent overlay centers over image (delta=${multiCheck.chartCenterDelta})`)
       await cdp.shot('stub-and-text-only')
       assert.deepEqual(cdp.errors, [], 'stub/text-only phone: zero page errors')
+    } finally {
+      await cdp.close()
+    }
+  }
+
+  // 4. Unsupported image caption on a real thumbnail (phone 390 light).
+  {
+    const cdp = await launchCdp({ width: 390, height: 844, theme: 'light' })
+    try {
+      await cdp.send('Page.navigate', { url: `${env.url}/threads/t-img00003` })
+      await cdp.waitFor(`document.querySelectorAll('.message-image.tt-unsent').length === 1`)
+      await cdp.waitFor(`[...document.querySelectorAll('.message-image img')].every(i => i.complete && i.naturalWidth > 0)`)
+      await cdp.settle()
+      const unsupCheck = await cdp.evalJs(`(() => {
+        const tile = document.querySelector('.message-image.tt-unsent')
+        const img = tile.querySelector('img')
+        const mark = tile.querySelector('.tt-unsent-mark')
+        const cap = tile.querySelector('.message-image-name')
+        const tr = tile.getBoundingClientRect()
+        const ir = img.getBoundingClientRect()
+        const mr = mark.getBoundingClientRect()
+        return {
+          markText: mark?.textContent,
+          captionText: cap?.textContent,
+          imgFilter: getComputedStyle(img).filter,
+          imgOpacity: getComputedStyle(img).opacity,
+          captionWraps: getComputedStyle(cap).whiteSpace === 'normal',
+          captionOverflow: cap.scrollWidth > cap.clientWidth + 1,
+          inside: mr.left >= tr.left - 1 && mr.right <= tr.right + 1 && mr.top >= tr.top - 1 && mr.bottom <= tr.bottom + 1,
+          centerDelta: Math.abs((ir.left + ir.width / 2) - (mr.left + mr.width / 2)),
+          failureMarks: document.querySelectorAll('.tt-system-failed, .tt-end').length,
+        }
+      })()`)
+      assert.equal(unsupCheck.markText, 'Didn’t reach Sprout')
+      assert.equal(unsupCheck.captionText, 'This kind of image can’t be sent yet')
+      assert.match(unsupCheck.imgFilter, /grayscale/)
+      assert.equal(Number(unsupCheck.imgOpacity).toFixed(1), '0.3')
+      assert.equal(unsupCheck.captionWraps, true)
+      assert.equal(unsupCheck.captionOverflow, false, 'unsupported caption wraps cleanly on 390px phone')
+      assert.equal(unsupCheck.inside, true)
+      assert.ok(unsupCheck.centerDelta <= 2, `overlay centers over thumbnail (delta=${unsupCheck.centerDelta})`)
+      assert.equal(unsupCheck.failureMarks, 0)
+      await cdp.shot('unsupported-image')
+      assert.deepEqual(cdp.errors, [], 'unsupported image phone light: zero page errors')
     } finally {
       await cdp.close()
     }
