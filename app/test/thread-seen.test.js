@@ -262,3 +262,96 @@ test('Thread list actions Mark all as seen clears pinned, recent, folder, and ar
   assert.ok(disabledBtn)
   assert.equal(Boolean(disabledBtn.getAttribute('disabled') !== null || disabledBtn.disabled), true)
 })
+
+test('stale markRead response arriving after or during a pin PATCH never reverts pinned state', async (t) => {
+  let releaseSeen = null
+  let seenStarted = null
+  const seenInFlight = new Promise(r => { seenStarted = r })
+  let emitStream = null
+  let releasePin = null
+  let pinStarted = null
+  const pinInFlight = new Promise(r => { pinStarted = r })
+
+  const base = row('hike', 'Plan our weekend hike', '2026-12-05T11:00:00Z', { unread: 1, pinned: false })
+  const serverRow = { ...base }
+
+  const api = async (method, path, body) => {
+    if (method === 'GET' && path.startsWith('/threads/hike')) {
+      return { thread: { ...serverRow }, messages: [], has_more: false, turn: null, turns: [], marks: [], pending_permissions: [] }
+    }
+    if (method === 'PATCH' && path === '/threads/hike' && body?.seen) {
+      serverRow.unread = 0
+      const snapshot = { ...serverRow }
+      seenStarted()
+      await new Promise(r => { releaseSeen = r })
+      return snapshot
+    }
+    if (method === 'PATCH' && path === '/threads/hike' && Object.hasOwn(body ?? {}, 'pinned')) {
+      serverRow.pinned = body.pinned
+      const snapshot = { ...serverRow }
+      pinStarted()
+      await new Promise(r => { releasePin = r })
+      return snapshot
+    }
+    return {}
+  }
+
+  const { threads } = setup(t, { api })
+  // Capture the SSE stream listener by letting open() run with a controllable response.
+  const origFetch = globalThis.fetch
+  const encoder = new TextEncoder()
+  const controllers = []
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controllers.push(controller)
+      controller.enqueue(encoder.encode(': open\n\n'))
+      emitStream = (ev) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`))
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  t.after(() => {
+    for (const c of controllers) { try { c.close() } catch {} }
+    globalThis.fetch = origFetch
+  })
+
+  threads.st.threads = [{ ...base }]
+  threads.st.listLive = true
+  await threads.open('hike')
+  threads.st.open.atEnd = true
+
+  // Trigger markRead via an incoming message.done while at the bottom of the thread.
+  emitStream({ type: 'message.done', thread: 'hike', message: { id: 'm-2', author: 'sprout', kind: 'message', at: '2026-12-05T11:01:00Z', text: 'Sunrise.' } })
+  await seenInFlight
+
+  // Open the header menu and click Pin thread while markRead is still in flight.
+  threads.st.open.headerMenu = true
+  let view = threads.view()
+  const pinBtn = all(find(view, 'tt-header-menu'), 'setrow').find(node => text(find(node, 'setrow-title')) === 'Pin thread')
+  assert.ok(pinBtn, 'Pin thread shown before pinning')
+  pinBtn.fire('click')
+  await pinInFlight
+
+  // Case 1: stale markRead response (pinned: false) resolves while pin PATCH is in flight.
+  releaseSeen()
+  await new Promise(r => setTimeout(r, 10))
+  releasePin()
+  await new Promise(r => setTimeout(r, 10))
+
+  assert.equal(threads.st.open.thread.pinned, true, 'open thread stays pinned after in-flight markRead resolves')
+  assert.equal(threads.st.threads.find(x => x.id === 'hike').pinned, true, 'list row stays pinned')
+  assert.equal(threads.st.open.thread.unread, 0, 'unread cleared')
+
+  // Reopen menu -> must show Unpin thread.
+  threads.st.open.headerMenu = true
+  view = threads.view()
+  assert.ok(all(find(view, 'tt-header-menu'), 'setrow').find(node => text(find(node, 'setrow-title')) === 'Unpin thread'), 'Unpin thread shown after pinning')
+
+  // Case 2: a stale markRead response arriving AFTER pin PATCH has settled also preserves pinned: true.
+  const seenInFlight2 = new Promise(r => { seenStarted = r })
+  serverRow.pinned = false // simulate stale snapshot captured before pin
+  emitStream({ type: 'message.done', thread: 'hike', message: { id: 'm-3', author: 'sprout', kind: 'message', at: '2026-12-05T11:02:00Z', text: 'Trailhead.' } })
+  await seenInFlight2
+  releaseSeen()
+  await new Promise(r => setTimeout(r, 10))
+  assert.equal(threads.st.open.thread.pinned, true, 'late stale markRead does not revert pinned state')
+  assert.equal(threads.st.threads.find(x => x.id === 'hike').pinned, true, 'list row stays pinned after late stale markRead')
+})

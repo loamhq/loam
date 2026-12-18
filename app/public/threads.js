@@ -341,6 +341,26 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       else st.open.thread = row
     }
   }
+  // A `seen: true` PATCH response is an unordered HTTP reply that may have been
+  // computed before a concurrent pin/archive/rename PATCH. Apply only `unread`
+  // so it never reverts other thread fields or poisons `writePatch`'s stream buffer.
+  function applyUnread(summary) {
+    cancelRemoval(summary.id)
+    const at = st.threads.findIndex((t) => t.id === summary.id)
+    if (at >= 0) st.threads[at] = { ...st.threads[at], unread: summary.unread }
+    else if (st.open?.thread.id !== summary.id || (!st.open.patching && !st.open.summaryBarrier)) {
+      st.threads.push(summary)
+      st.threads.sort(compareThreads)
+    }
+    if (st.open?.thread.id === summary.id) {
+      if (st.open.streamSummary) st.open.streamSummary = { ...st.open.streamSummary, unread: summary.unread }
+      if (st.open.loading) {
+        if (st.open.latestSummary) st.open.latestSummary = { ...st.open.latestSummary, unread: summary.unread }
+      } else {
+        st.open.thread = { ...st.open.thread, unread: summary.unread }
+      }
+    }
+  }
   function listEvent(e) {
     if (e.type === 'threads.snapshot') {
       const body = readThreadList(e)
@@ -1002,7 +1022,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     try {
       const answer = await transport('PATCH', path(o.thread.id), { seen: true })
       if (answer && typeof answer === 'object' && answer.id === o.thread.id) {
-        updateRow(readThreadSummary(answer))
+        applyUnread(readThreadSummary(answer))
         redraw()
       }
       refreshList()
@@ -1257,10 +1277,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     try {
       const row = readThreadSummary(await transport('PATCH', path(t.id), { seen: true }))
       if (row.id !== t.id) throw new Error('The runtime answered for a different thread.')
-      listingRequest++; updateRow(row)
+      listingRequest++; applyUnread(row)
       if (visits.has(t.id)) {
         const saved = visits.get(t.id)
-        visits.set(t.id, { ...saved, thread: row, unread: 0, firstUnseen: null })
+        visits.set(t.id, { ...saved, thread: saved.thread ? { ...saved.thread, unread: row.unread } : row, unread: 0, firstUnseen: null })
       }
       if (st.open?.thread.id === t.id) {
         st.open.openingUnread = 0
