@@ -464,6 +464,39 @@ def format_reset_phrase(resets_at: str | None, *, now: float | None = None,
     return f"{target_local.strftime('%b')} {target_local.day} at {clock}"
 
 
+def format_back_phrase(resets_at: str | None, *, now: float | None = None,
+                       tz_name: str | None = None) -> str | None:
+    """Short local return-time phrase for the in-thread failure capsule
+    (e.g. ``9:40 PM``, ``tomorrow 2:34 AM``, ``Thu 9:40 PM``, ``Nov 29``).
+    Returns None if already passed or invalid."""
+    if not isinstance(resets_at, str) or not resets_at.strip():
+        return None
+    try:
+        target_utc = datetime.fromisoformat(resets_at.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    now_epoch = time.time() if now is None else float(now)
+    if target_utc.timestamp() <= now_epoch:
+        return None
+    try:
+        zone = ZoneInfo(tz_name or lc.TIMEZONE)
+    except Exception:  # noqa: BLE001
+        zone = timezone.utc
+    now_local = datetime.fromtimestamp(now_epoch, zone)
+    target_local = target_utc.astimezone(zone)
+    hour12 = target_local.hour % 12 or 12
+    ampm = "AM" if target_local.hour < 12 else "PM"
+    clock = f"{hour12}:{target_local.minute:02d} {ampm}"
+    day_diff = (target_local.date() - now_local.date()).days
+    if day_diff <= 0:
+        return clock
+    if day_diff == 1:
+        return f"tomorrow {clock}"
+    if day_diff < 7:
+        return f"{target_local.strftime('%a')} {clock}"
+    return f"{target_local.strftime('%b')} {target_local.day}"
+
+
 def _fast_opencode_backends() -> set[str]:
     """Read connected OpenCode backend ids from in-memory cache or local files
     only — never spawns CLI subprocesses or makes network calls."""
@@ -672,6 +705,7 @@ class Failure:
     kind: str
     summary: str
     raw: str
+    reason: str = ""
     provider: str | None = None
     provider_name: str | None = None
     backend: str | None = None
@@ -691,6 +725,7 @@ class Failure:
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "kind": self.kind,
+            "reason": self.reason or self.summary,
             "summary": self.summary,
             "raw": self.raw,
             "provider": self.provider,
@@ -713,17 +748,20 @@ class Failure:
 
     def mark_extra(self) -> dict[str, Any]:
         """Fields persisted onto a thread mark row (backward-compatible with
-        today's UI while supplying Job 2's full contract)."""
+        older clients while supplying the failure capsule's complete server-side
+        contract)."""
         extra: dict[str, Any] = {
             "kind": self.kind,
             "provider": self.provider,
             "backend": self.backend,
+            "model": self.model,
             "error": self.raw,
             "plan": self.plan,
             "resets_at": self.resets_at,
             "message_id": self.message_id,
             "source": self.source,
             "retryable": True if self.retryable else None,
+            "reason": self.reason or self.summary,
             "summary": self.summary,
             "button": self.button,
             "button_label": self.button_label,
@@ -848,6 +886,47 @@ def _summary_for(
     return f"{who} couldn't finish" if who else "Couldn't finish"
 
 
+def _reason_for(
+    kind: str,
+    provider: str | None,
+    provider_name: str | None,
+    backend: str | None,
+    raw: str,
+    *,
+    resets_at: str | None,
+    oom: bool,
+    now: float,
+) -> str:
+    """Short, single-line failure capsule reason (single source of wording on
+    the server; fits on one line beside the action on a 390 px phone)."""
+    if kind == "network":
+        return "Lost the connection"
+    if kind == "signin":
+        if provider == "opencode":
+            return "OpenCode key needed"
+        if provider_name:
+            return f"{provider_name} signed you out"
+        return "Signed out"
+    if kind == "limit":
+        back = format_back_phrase(resets_at, now=now)
+        if back:
+            return f"Limit reached · back {back}"
+        if backend == "fireworks" and _CREDIT_EXHAUSTED_RE.search(raw):
+            return "Out of Fireworks credit"
+        return "Limit reached"
+    if kind == "bad_attachment":
+        return "Couldn\u2019t read the attachment"
+    if kind == "no_room":
+        return "Loam ran out of room"
+    if kind == "killed":
+        return "Ran out of memory" if oom else "Stopped unexpectedly"
+    if kind == "empty":
+        return "Ended without a reply"
+    if provider_name:
+        return f"{provider_name} didn\u2019t answer"
+    return "Didn\u2019t finish"
+
+
 def classify(
     provider: str | None = None,
     *,
@@ -931,12 +1010,17 @@ def classify(
         kind, canon, pname, backend, raw,
         who=who, resets_at=resets_at, oom=oom, now=at_now,
     )
+    reason = _reason_for(
+        kind, canon, pname, backend, raw,
+        resets_at=resets_at, oom=oom, now=at_now,
+    )
     auto_retryable = kind == "network"
     owner_action_needed = kind in ("signin", "limit")
 
     return Failure(
         kind=kind,
         summary=summary,
+        reason=reason,
         raw=raw,
         provider=canon,
         provider_name=pname,
