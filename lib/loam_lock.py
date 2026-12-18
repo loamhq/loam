@@ -11,6 +11,7 @@ import errno
 import fcntl
 import json
 import os
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -440,12 +441,186 @@ def _say_waiting(name: str, holder: dict | None) -> None:
           file=sys.stderr, flush=True)
 
 
+_WAIT_COUNTER = [0]
+_WAIT_LOCK = threading.Lock()
+
+
+def _next_wait_counter() -> int:
+    with _WAIT_LOCK:
+        _WAIT_COUNTER[0] += 1
+        return _WAIT_COUNTER[0]
+
+
+def _ticket_prefix(name: str) -> str:
+    return f"wait-{name}.ticket-"
+
+
+def _ticket_paths(lock_dir: Path, name: str) -> list[tuple[int, Path]]:
+    """Waiter ticket paths for `name`, ordered oldest-arrival first."""
+    prefix = _ticket_prefix(name)
+    out: list[tuple[int, Path]] = []
+    try:
+        entries = list(lock_dir.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        fname = entry.name
+        if not fname.startswith(prefix):
+            continue
+        rest = fname[len(prefix):]
+        parts = rest.split("-")
+        if len(parts) != 3 or not all(part.isdigit() for part in parts):
+            continue
+        out.append((int(parts[0]), entry))
+    out.sort(key=lambda item: (item[0], item[1].name))
+    return out
+
+
+@contextmanager
+def _queue_gate(lock_dir: Path, owner: tuple[int, int] | None):
+    """Short-held mutex serializing FIFO queue inspection and ticket issue."""
+    gate_path = lock_dir / "queue.gate"
+    handle = gate_path.open("a+", encoding="utf-8")
+    _chown_lock_file(gate_path, owner)
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        handle.close()
+
+
+def _next_seq(lock_dir: Path, owner: tuple[int, int] | None) -> int:
+    """Allocate the next strictly increasing waiter sequence number.
+    Must be called under `_queue_gate`."""
+    seq_path = lock_dir / "queue.seq"
+    last = 0
+    try:
+        last = int(seq_path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        pass
+    try:
+        for entry in lock_dir.iterdir():
+            fname = entry.name
+            if fname.startswith("wait-") and ".ticket-" in fname:
+                head = fname.rsplit(".ticket-", 1)[1].split("-", 1)[0]
+                if head.isdigit() and int(head) > last:
+                    last = int(head)
+    except OSError:
+        pass
+    nxt = last + 1
+    tmp = lock_dir / f".queue.seq.{os.getpid()}.{threading.get_ident()}"
+    try:
+        tmp.write_text(f"{nxt}\n", encoding="utf-8")
+        _chown_lock_file(tmp, owner)
+        os.replace(tmp, seq_path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return nxt
+
+
+def _enqueue_ticket(lock_dir: Path, name: str, me: dict,
+                    owner: tuple[int, int] | None) -> tuple[Path, object]:
+    """Create, chown, and flock a FIFO waiter ticket under `_queue_gate`."""
+    seq = _next_seq(lock_dir, owner)
+    counter = _next_wait_counter()
+    ticket_path = lock_dir / f"{_ticket_prefix(name)}{seq:020d}-{os.getpid()}-{counter}"
+    handle = ticket_path.open("a+", encoding="utf-8")
+    _chown_lock_file(ticket_path, owner)
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(json.dumps(me))
+        handle.flush()
+    except Exception:
+        try:
+            handle.close()
+        except OSError:
+            pass
+        try:
+            ticket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return ticket_path, handle
+
+
+def _drop_ticket(handle, path: Path | None) -> None:
+    """Remove a waiter's ticket and release its flock."""
+    if path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if handle is not None:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            try:
+                handle.close()
+            except OSError:
+                pass
+
+
+def _probe_ticket_alive(ticket_path: Path) -> bool:
+    """True when a live waiter holds `ticket_path`'s flock. If the waiter is
+    gone (flock succeeds), unlink the stale ticket and return False. Opens
+    read-only without O_CREAT so a probe never resurrects an unlinked ticket."""
+    try:
+        fd = os.open(ticket_path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                return True
+            return False
+        try:
+            ticket_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    finally:
+        os.close(fd)
+
+
+def _front_waiter(lock_dir: Path, name: str, own_ticket: Path | None) -> Path | None:
+    """Return the oldest live waiter ticket for `name`, sweeping any dead
+    tickets ahead of it. Must be called under `_queue_gate`."""
+    for _seq, candidate in _ticket_paths(lock_dir, name):
+        if own_ticket is not None and candidate == own_ticket:
+            return candidate
+        if _probe_ticket_alive(candidate):
+            return candidate
+    return None
+
+
 @contextmanager
 def live(name: str, lane: str, wait_seconds: float | None = None,
          poll: float = POLL_SECONDS, on_wait=_say_waiting):
-    """Hold project `name`'s live lock for one step. ``on_wait(name, holder)``
-    is called whenever the holder seen changes, so a waiter's status is
-    always the current truth. Raises ``Busy`` after ``wait_seconds``."""
+    """Hold project `name`'s live lock for one step. Contended waiters acquire
+    the lock in strict FIFO arrival order using kernel-reclaimed per-waiter
+    flocks. ``on_wait(name, holder)`` is called whenever the holder seen
+    changes, so a waiter's status is always the current truth. Raises ``Busy``
+    after ``wait_seconds``."""
     held = [n for n in os.environ.get(LIVE_HELD_VAR, "").split(",") if n]
     if name in held:
         yield
@@ -454,26 +629,49 @@ def live(name: str, lane: str, wait_seconds: float | None = None,
     me = {"agent": os.environ.get("LOAM_WAKE") or name, "lane": lane,
           "pid": os.getpid(), "since": now_iso()}
     path = live_lock_path(name)
+    lock_dir = path.parent
     # Root deployments create the lock (and locks dir if absent) for the user who owns state.
-    owner = _ensure_lock_dir(path.parent)
+    owner = _ensure_lock_dir(lock_dir)
     path.touch(exist_ok=True)
     _chown_lock_file(path, owner)
     deadline = time.monotonic() + wait
     last_seen = object()
-    while True:
-        handle = _try_take(path, me)
-        if handle is not None:
-            break
-        holder = _read_holder(path)
-        if holder != last_seen:
-            on_wait(name, holder)
-            last_seen = holder
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise Busy(
-                f"{lane} waited {round(wait / 60, 1)} minutes for the {name} "
-                f"live lock and gave up; it is held by {describe(holder)}.")
-        time.sleep(min(poll, remaining))
+    ticket_path: Path | None = None
+    ticket_handle = None
+    handle = None
+    try:
+        while True:
+            holder = None
+            with _queue_gate(lock_dir, owner):
+                front = _front_waiter(lock_dir, name, ticket_path)
+                if front is None or front == ticket_path:
+                    handle = _try_take(path, me)
+                    if handle is not None:
+                        if ticket_handle is not None:
+                            _drop_ticket(ticket_handle, ticket_path)
+                            ticket_handle = None
+                            ticket_path = None
+                        break
+                holder = _read_holder(path)
+                if holder is None and front is not None and front != ticket_path:
+                    holder = _read_holder(front)
+                if ticket_handle is None and (deadline - time.monotonic()) > 0:
+                    ticket_path, ticket_handle = _enqueue_ticket(
+                        lock_dir, name, me, owner)
+            if holder != last_seen:
+                on_wait(name, holder)
+                last_seen = holder
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Busy(
+                    f"{lane} waited {round(wait / 60, 1)} minutes for the {name} "
+                    f"live lock and gave up; it is held by {describe(holder)}.")
+            time.sleep(min(poll, remaining))
+    finally:
+        if ticket_handle is not None:
+            _drop_ticket(ticket_handle, ticket_path)
+            ticket_handle = None
+            ticket_path = None
     previous = os.environ.get(LIVE_HELD_VAR)
     os.environ[LIVE_HELD_VAR] = ",".join(held + [name])
     try:

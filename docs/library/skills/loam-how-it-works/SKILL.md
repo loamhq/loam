@@ -438,9 +438,11 @@ on installs with a custom `vault.projects` layout: the owner's to read and
 change, and an update never overwrites a change of theirs. A job that changes
 how Loam works updates this library in the same job, so these pages stay the
 one description of Loam. Landings test outside the live lock (Loam's own
-landings queue one at a time on a separate test-queue lock so concurrent
-platform jobs do not thrash the server or discard each other's test runs, while
-keeping the live lock free), timing out a suite only when it stops making
+landings with unlanded commits queue first-come, first-served on a separate
+test-queue lock so concurrent platform jobs do not thrash the server or discard
+each other's test runs, while keeping the live lock free; jobs whose branch is
+already on `main` skip the test queue and finish promptly under the brief live
+lock), timing out a suite only when it stops making
 progress or hits its hard cap; if a landing's test suite does time out, the
 launcher terminates its process group, names the test file that was still
 running with the tail of its output, and (when outside the queue) retries once

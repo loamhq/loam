@@ -2111,12 +2111,15 @@ def _land_once(project: eng.Project, record: dict, message: str, *,
                                 target_pr, reply, cancelled)
                 finish()
         elif project.platform:
-            with queue_lock():
-                if stop_for_cancel(cancelled, result, say):
-                    return result
-                _land_tested(project, repo, tree, branch, message, keep_tree,
-                             result, say, record, cancelled, lock, finish,
-                             require_tests=bool(release), retry_lock=None)
+            if not _try_fast_land_nothing(project, repo, tree, branch,
+                                          keep_tree, result, say, record,
+                                          cancelled, lock, finish):
+                with queue_lock():
+                    if stop_for_cancel(cancelled, result, say):
+                        return result
+                    _land_tested(project, repo, tree, branch, message, keep_tree,
+                                 result, say, record, cancelled, lock, finish,
+                                 require_tests=bool(release), retry_lock=None)
         else:
             _land_tested(project, repo, tree, branch, message, keep_tree,
                          result, say, record, cancelled, lock, finish,
@@ -2671,6 +2674,51 @@ def _prepare(project, repo, tree, branch, message, result, say, record, want,
     git(tree, "update-ref", TESTED_REF, merged)
     back_to_branch(tree, branch, merged, result)
     return main_sha, tip, merged
+
+
+def _try_fast_land_nothing(project, repo, tree, branch, keep_tree, result,
+                           say, record, cancelled, lock, finish) -> bool:
+    """Fast-path for platform landings when the branch tip is already an
+    ancestor of `main` (e.g. already landed mid-job via `--land`, or zero
+    commits). Skips the serial test queue because nothing needs merging,
+    testing, or moving `main`.
+
+    Note: `notes_only` commits still go through the test queue because they
+    move `main` (merging them while another platform job is running its suite
+    would force that job to discard its test run and re-test).
+
+    Returns True when the landing finished (or stopped for cancel, uncommitted
+    files, or canonical-checkout errors), or False to fall back to the normal
+    queued `_land_tested` path.
+    """
+    if stop_for_cancel(cancelled, result, say):
+        return True
+    refresh_main(repo, tree)
+    main_sha, tip = rev(repo, MAIN), branch_tip(tree, branch)
+    if not main_sha or not tip or not is_ancestor(tree, tip, main_sha):
+        return False
+    say("landing: branch is already on main; skipping the test queue")
+    with lock():
+        say("landing: holding the live lock")
+        if stop_for_cancel(cancelled, result, say):
+            return True
+        if not canonical_ready(repo, result):
+            return True
+        refresh_main(repo, tree)
+        main_sha, tip = rev(repo, MAIN), branch_tip(tree, branch)
+        if not main_sha or not tip or not is_ancestor(tree, tip, main_sha):
+            say("landing: branch moved ahead of main; entering the test queue")
+            return False
+        dirty = dirty_files(tree)
+        if dirty:
+            result.update(reason="uncommitted", files=dirty)
+            return True
+        result["retests"] = 0
+        result["tested_under_lock"] = False
+        result["head"] = head_note(tree, branch)
+        _finish_nothing(project, record, keep_tree, result, main_sha)
+        finish()
+        return True
 
 
 def _finish_nothing(project, record, keep_tree, result, main_sha) -> None:

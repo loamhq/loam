@@ -4611,3 +4611,25 @@ listener for immediate notification in an open page.
   pre-existing stuck chat whose prior turn already carried a `bad_attachment`
   mark (or whose text-only follow-up still hits `bad_attachment`) forces a fresh
   session automatically via `turn.force_fresh` / `_RetryFresh`.
+## 2026-12-17 — platform landing queue fast-path and FIFO live locks
+
+- **Platform landings whose branch tip is already an ancestor of `main` bypass
+  the test queue (`lib/loam_worktree.py:_try_fast_land_nothing`):** Before
+  taking `queue_lock()` (`<live_lock>-test-queue`), `_land_once` refreshes
+  `main` in the clone and checks `is_ancestor(tree, tip, main_sha)`. Jobs that
+  already landed mid-run (`landed_earlier`) or committed nothing (`nothing`)
+  take only the brief live lock, re-verify under it (falling back to the queued
+  tested path if new commits appeared), run `_finish_nothing` + `finish()`, and
+  exit promptly even while another job holds the test queue. `notes_only`
+  branches intentionally stay in `queue_lock()` because merging them moves
+  `main` and would invalidate an in-flight platform test run.
+- **Strict FIFO ordering on `loam_lock.live` (`lib/loam_lock.py`):** Contended
+  waiters register monotonically sequenced per-waiter ticket files
+  (`wait-<name>.ticket-<seq>-<pid>-<counter>`) serialized by a short-held
+  `queue.gate` flock and `queue.seq` counter in `LOCK_DIR` (never matching
+  `live-*.lock` / `run-*.lock` / `agent-*.lock` globs). Each waiter holds an
+  exclusive `flock` on its own ticket; other waiters probe front tickets via
+  `O_RDONLY` + `LOCK_EX | LOCK_NB` (never `O_CREAT`, so unlinked tickets cannot
+  be resurrected) and immediately sweep dead tickets whose holder exited or was
+  `SIGKILL`ed. `wait_seconds=0` probes and late arrivals never barge ahead of a
+  live queued waiter (`tests/test_landing_queue_fifo.py`).
