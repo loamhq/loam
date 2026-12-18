@@ -22,6 +22,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import threading
@@ -1749,45 +1750,236 @@ def serve_argv(port: int) -> list[str]:
 
 
 # Keep inline images bounded, repair JPEGs missing their end marker, and
-# verify every image type (JPEG, PNG, GIF, WebP, ...) opens and re-encodes
-# cleanly before sending to OpenCode. Loam already installs ffmpeg.
+# verify every supported image type (JPEG, PNG, GIF, static/animated WebP,
+# AVIF, BMP, TIFF) opens and re-encodes cleanly before sending to OpenCode.
+# Loam already installs ffmpeg; animated WebP's first frame is unpacked in
+# pure Python from its RIFF/ANMF container and piped straight to ffmpeg.
 _IMAGE_EDGE = 2000
+_IMAGE_FALLBACK_EDGE = 1280
+_IMAGE_MAX_PIXELS = 64_000_000
 _IMAGE_RAW_LIMIT = 5 * 1024 * 1024 // 4 * 3
+_IMAGE_TIMEOUT_S = 10
+_WEBP_MAX_CHUNKS = 2048
+_WEBP_MAX_FRAME_BYTES = 64 * 1024 * 1024
+
 _IMAGE_DEMUXERS = {
     "image/jpeg": "jpeg_pipe",
     "image/png": "png_pipe",
     "image/gif": "gif_pipe",
     "image/webp": "webp_pipe",
+    "image/avif": "mov",
+    "image/bmp": "bmp_pipe",
+    "image/x-ms-bmp": "bmp_pipe",
+    "image/tiff": "tiff_pipe",
 }
+_AVIF_BRANDS = frozenset({b"avif", b"avis"})
+_UNSUPPORTED_ISOBMFF_BRANDS = frozenset({
+    b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis",
+    b"hevm", b"hevs", b"mif1", b"msf1", b"miaf", b"jxl ",
+})
+_BMP_DIB_SIZES = frozenset({12, 40, 52, 56, 64, 108, 124})
+_SVG_PROLOG_RE = re.compile(
+    r"^(?:\s|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\b[^>]*>)*<svg\b",
+    re.IGNORECASE,
+)
+_IMAGE_TOO_LARGE_RE = re.compile(r"exceeds specified max pixel count", re.IGNORECASE)
+_IMAGE_UNSUPPORTED_RE = re.compile(
+    r"not yet implemented"
+    r"|unknown decoder"
+    r"|decoder .* not found"
+    r"|unsupported (?:codec|feature|pixel|format|profile|bit depth|compression)"
+    r"|is not supported",
+    re.IGNORECASE,
+)
 
 
-def _sniff_image(path: Path, declared: str | None) -> tuple[str, str] | None:
+def _parse_isobmff_brands(head: bytes) -> set[bytes] | None:
+    """Extract major and compatible 4-byte brands from an ISOBMFF ``ftyp`` box."""
+    if len(head) < 12 or head[4:8] != b"ftyp":
+        return None
+    box_size = struct.unpack(">I", head[0:4])[0]
+    if box_size < 16:
+        return None
+    brands = {head[8:12]}
+    end = min(box_size, len(head))
+    for off in range(16, end - ((end - 16) % 4), 4):
+        brands.add(head[off:off + 4])
+    return brands
+
+
+def _looks_like_svg(head: bytes) -> bool:
+    raw = head[3:] if head.startswith(b"\xef\xbb\xbf") else head
+    text = raw.decode("latin-1", errors="ignore")
+    return bool(_SVG_PROLOG_RE.match(text))
+
+
+def _sniff_image(path: Path, declared: str | None) -> tuple[str | None, str | None, str | None]:
     """Choose a whitelisted ffmpeg image demuxer from magic bytes (falling back
-    to the declared MIME type). Unknown types return None so raw unverified
-    bytes are never sent through."""
+    to the declared MIME type) or return an honest failure reason
+    (``damaged`` or ``unsupported``). Unknown types are never sent raw and
+    types Loam has no decoder for are never called ``damaged``."""
     try:
         with path.open("rb") as fh:
-            head = fh.read(12)
+            head = fh.read(512)
     except OSError:
-        return None
+        return (None, None, "damaged")
     if not head:
-        return None
+        return (None, None, "damaged")
     if head.startswith(b"\xff\xd8\xff"):
-        return ("jpeg_pipe", "image/jpeg")
+        return ("jpeg_pipe", "image/jpeg", None)
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ("png_pipe", "image/png")
+        return ("png_pipe", "image/png", None)
     if head.startswith((b"GIF87a", b"GIF89a")):
-        return ("gif_pipe", "image/gif")
+        return ("gif_pipe", "image/gif", None)
     if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return ("webp_pipe", "image/webp")
-    demuxer = _IMAGE_DEMUXERS.get(declared or "")
-    if demuxer and declared:
-        return (demuxer, declared)
-    return None
+        return ("webp_pipe", "image/webp", None)
+    if (len(head) >= 18 and head[:2] == b"BM"
+            and struct.unpack("<I", head[14:18])[0] in _BMP_DIB_SIZES):
+        return ("bmp_pipe", "image/bmp", None)
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return ("tiff_pipe", "image/tiff", None)
+    brands = _parse_isobmff_brands(head)
+    if brands is not None:
+        if brands & _AVIF_BRANDS:
+            return ("mov", "image/avif", None)
+        if brands & _UNSUPPORTED_ISOBMFF_BRANDS:
+            return (None, None, "unsupported")
+    if (_looks_like_svg(head)
+            or head.startswith(b"\xff\x0a")
+            or head.startswith(b"\x00\x00\x00\x0cJXL \r\n\x87\n")
+            or head[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00")
+            or head[:4] == b"8BPS"
+            or head.startswith(b"\x00\x00\x00\x0cjP  \r\n\x87\n")
+            or head.startswith(b"\xff\x4f\xff\x51")
+            or head[:4] in (b"II+\x00", b"MM\x00+")):
+        return (None, None, "unsupported")
+    norm_declared = (declared or "").split(";", 1)[0].strip().lower()
+    if norm_declared in _IMAGE_DEMUXERS:
+        if norm_declared == "image/avif":
+            # Never hand non-ISOBMFF bytes to the mov demuxer.
+            return (None, None, "damaged")
+        return (_IMAGE_DEMUXERS[norm_declared], norm_declared, None)
+    return (None, None, "unsupported")
 
 
-def _valid_encoded_image(mime: str, raw: bytes) -> bool:
-    if not (0 < len(raw) <= _IMAGE_RAW_LIMIT):
+def _riff_chunk(fourcc: bytes, data: bytes) -> bytes:
+    pad = b"\x00" if len(data) & 1 else b""
+    return fourcc + struct.pack("<I", len(data)) + data + pad
+
+
+def _extract_webp_first_frame(
+    path: Path,
+) -> tuple[bytes | None, tuple[int, int, int, int] | None, str | None]:
+    """For an animated WebP (``VP8X`` with the animation flag set), unpack its
+    first ``ANMF`` frame into a standalone static RIFF WebP byte buffer so
+    ffmpeg's ``webp`` decoder can decode it without external tools.
+
+    Returns ``(webp_bytes, pad_box, fail_reason)``:
+    - Static WebP: ``(None, None, None)`` (pass the file directly to ffmpeg).
+    - Animated WebP: ``(bytes, (canvas_w, canvas_h, fx, fy) | None, None)``.
+    - Corrupt / truncated / oversized animated WebP: ``(None, None, reason)``.
+    """
+    try:
+        file_size = path.stat().st_size
+        with path.open("rb") as fh:
+            head = fh.read(12)
+            if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WEBP":
+                return (None, None, "damaged")
+            pos = 12
+            is_anim = False
+            canvas_w = canvas_h = 0
+            saw_first_chunk = False
+            chunks = 0
+            while pos + 8 <= file_size and chunks < _WEBP_MAX_CHUNKS:
+                chunks += 1
+                fh.seek(pos)
+                hdr = fh.read(8)
+                if len(hdr) < 8:
+                    return (None, None, "damaged")
+                fourcc = hdr[:4]
+                sz = struct.unpack("<I", hdr[4:8])[0]
+                if pos + 8 + sz > file_size:
+                    return (None, None, "damaged")
+                if not saw_first_chunk:
+                    saw_first_chunk = True
+                    if fourcc != b"VP8X":
+                        return (None, None, None)
+                    if sz < 10:
+                        return (None, None, "damaged")
+                    vp8x = fh.read(10)
+                    if len(vp8x) < 10:
+                        return (None, None, "damaged")
+                    is_anim = bool(vp8x[0] & 0x02)
+                    canvas_w = 1 + int.from_bytes(vp8x[4:7], "little")
+                    canvas_h = 1 + int.from_bytes(vp8x[7:10], "little")
+                    if not is_anim:
+                        return (None, None, None)
+                    if canvas_w * canvas_h > _IMAGE_MAX_PIXELS:
+                        return (None, None, "too_large")
+                elif fourcc == b"ANMF":
+                    if sz < 16:
+                        return (None, None, "damaged")
+                    if sz > _WEBP_MAX_FRAME_BYTES:
+                        return (None, None, "too_large")
+                    payload = fh.read(sz)
+                    if len(payload) < sz:
+                        return (None, None, "damaged")
+                    fx = int.from_bytes(payload[0:3], "little") * 2
+                    fy = int.from_bytes(payload[3:6], "little") * 2
+                    fw = 1 + int.from_bytes(payload[6:9], "little")
+                    fh_px = 1 + int.from_bytes(payload[9:12], "little")
+                    if fw * fh_px > _IMAGE_MAX_PIXELS:
+                        return (None, None, "too_large")
+                    sub = 16
+                    alph: bytes | None = None
+                    bitstream: tuple[bytes, bytes] | None = None
+                    while sub + 8 <= len(payload):
+                        sfcc = payload[sub:sub + 4]
+                        ssz = struct.unpack("<I", payload[sub + 4:sub + 8])[0]
+                        if sub + 8 + ssz > len(payload):
+                            return (None, None, "damaged")
+                        sdata = payload[sub + 8:sub + 8 + ssz]
+                        if sfcc == b"ALPH" and alph is None:
+                            alph = sdata
+                        elif sfcc in (b"VP8 ", b"VP8L") and bitstream is None:
+                            bitstream = (sfcc, sdata)
+                        sub += 8 + ssz + (ssz & 1)
+                    if bitstream is None:
+                        return (None, None, "damaged")
+                    bfcc, bdata = bitstream
+                    if alph is not None and bfcc == b"VP8 ":
+                        vp8x_out = (
+                            bytes([0x10, 0, 0, 0])
+                            + (fw - 1).to_bytes(3, "little")
+                            + (fh_px - 1).to_bytes(3, "little")
+                        )
+                        body = (b"WEBP" + _riff_chunk(b"VP8X", vp8x_out)
+                                + _riff_chunk(b"ALPH", alph) + _riff_chunk(bfcc, bdata))
+                    else:
+                        body = b"WEBP" + _riff_chunk(bfcc, bdata)
+                    webp_bytes = b"RIFF" + struct.pack("<I", len(body)) + body
+                    pad = None
+                    if ((fw < canvas_w or fh_px < canvas_h)
+                            and fx + fw <= canvas_w and fy + fh_px <= canvas_h):
+                        pad = (canvas_w, canvas_h, fx, fy)
+                    return (webp_bytes, pad, None)
+                pos += 8 + sz + (sz & 1)
+            return (None, None, "damaged" if is_anim else None)
+    except OSError:
+        return (None, None, "damaged")
+
+
+def _classify_ffmpeg_error(stderr: bytes) -> str:
+    text = stderr.decode("utf-8", errors="replace")
+    if _IMAGE_TOO_LARGE_RE.search(text):
+        return "too_large"
+    if _IMAGE_UNSUPPORTED_RE.search(text):
+        return "unsupported"
+    return "damaged"
+
+
+def _valid_encoded_image(mime: str, raw: bytes, *, check_size: bool = True) -> bool:
+    if not raw or (check_size and len(raw) > _IMAGE_RAW_LIMIT):
         return False
     if mime == "image/jpeg":
         return raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9")
@@ -1796,53 +1988,103 @@ def _valid_encoded_image(mime: str, raw: bytes) -> bool:
     return False
 
 
+def prepare_inline_image(item: dict) -> tuple[dict | None, str | None]:
+    """Open ``item['path']`` through ffmpeg and return ``(part, None)`` with a
+    freshly encoded viewing copy as a data URI, or ``(None, reason)`` where
+    ``reason`` is one of ``damaged``, ``unsupported``, ``too_large``, or
+    ``timed_out``. The original file on disk is never modified."""
+    raw_path = item.get("path")
+    if not raw_path:
+        return (None, "damaged")
+    path = Path(raw_path)
+    demuxer, detected_mime, sniff_err = _sniff_image(path, item.get("type"))
+    if sniff_err is not None or not demuxer or not detected_mime:
+        return (None, sniff_err or "unsupported")
+
+    stdin_bytes: bytes | None = None
+    pad_box: tuple[int, int, int, int] | None = None
+    if detected_mime == "image/webp":
+        stdin_bytes, pad_box, webp_err = _extract_webp_first_frame(path)
+        if webp_err is not None:
+            return (None, webp_err)
+
+    input_src = "pipe:0" if stdin_bytes is not None else str(path)
+    in_extra: tuple[str, ...] = ("-enable_drefs", "0") if demuxer == "mov" else ()
+    base_in = [
+        "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+        "-f", demuxer, *in_extra, "-max_pixels", str(_IMAGE_MAX_PIXELS),
+        "-threads", "1", "-i", input_src,
+        "-map", "0:v:0", "-sn", "-dn", "-an", "-map_metadata", "-1",
+        "-filter_threads", "1",
+    ]
+    if detected_mime == "image/jpeg":
+        steps: list[tuple[str, int, str, tuple[str, ...]]] = [
+            ("image/jpeg", _IMAGE_EDGE, "mjpeg", ("-q:v", "3", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", _IMAGE_EDGE, "mjpeg", ("-q:v", "6", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", _IMAGE_EDGE, "mjpeg", ("-q:v", "12", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", _IMAGE_FALLBACK_EDGE, "mjpeg", ("-q:v", "8", "-pix_fmt", "yuvj420p")),
+        ]
+    else:
+        steps = [
+            ("image/png", _IMAGE_EDGE, "png", ()),
+            ("image/jpeg", _IMAGE_EDGE, "mjpeg", ("-q:v", "3", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", _IMAGE_EDGE, "mjpeg", ("-q:v", "6", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", _IMAGE_EDGE, "mjpeg", ("-q:v", "12", "-pix_fmt", "yuvj420p")),
+            ("image/jpeg", _IMAGE_FALLBACK_EDGE, "mjpeg", ("-q:v", "8", "-pix_fmt", "yuvj420p")),
+        ]
+
+    saw_oversized = False
+    for out_mime, edge, encoder, extra in steps:
+        vf_parts: list[str] = []
+        if pad_box is not None:
+            cw, ch, fx, fy = pad_box
+            vf_parts.append(
+                f"format=rgba,pad=w='max(iw,{cw})':h='max(ih,{ch})'"
+                f":x='min({fx},max(0,{cw}-iw))':y='min({fy},max(0,{ch}-ih))':color=0x00000000"
+            )
+        vf_parts.append(
+            f"scale=w='min(iw,{edge})':h='min(ih,{edge})':force_original_aspect_ratio=decrease"
+        )
+        if out_mime == "image/png":
+            vf_parts.append("format=pix_fmts=rgb24|rgba")
+        cmd = [
+            *base_in, "-vf", ",".join(vf_parts),
+            "-frames:v", "1", "-threads", "1", "-f", "image2pipe",
+            "-c:v", encoder, *extra, "pipe:1",
+        ]
+        try:
+            res = subprocess.run(
+                cmd, input=stdin_bytes,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=_IMAGE_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return (None, "timed_out")
+        except FileNotFoundError:
+            return (None, "unsupported")
+        except (OSError, subprocess.SubprocessError):
+            return (None, "damaged")
+        if res.returncode != 0:
+            return (None, _classify_ffmpeg_error(res.stderr))
+        if _valid_encoded_image(out_mime, res.stdout):
+            encoded = base64.b64encode(res.stdout).decode("ascii")
+            return ({
+                "name": item.get("name") or path.name,
+                "uri": f"data:{out_mime};base64,{encoded}",
+            }, None)
+        if _valid_encoded_image(out_mime, res.stdout, check_size=False):
+            saw_oversized = True
+            continue
+        return (None, "damaged")
+    return (None, "too_large" if saw_oversized else "damaged")
+
+
 def inline_image(item: dict) -> dict | None:
     """Open ``item['path']`` through ffmpeg and return a freshly encoded
     viewing copy as a data URI, or ``None`` if the file cannot be decoded or
     bounded cleanly. The original file on disk is never modified."""
-    raw_path = item.get("path")
-    if not raw_path:
-        return None
-    path = Path(raw_path)
-    detected = _sniff_image(path, item.get("type"))
-    if detected is None:
-        return None
-    demuxer, detected_mime = detected
-    cmd = [
-        "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
-        "-f", demuxer, "-max_pixels", "64000000", "-threads", "1", "-i", str(path),
-        "-map_metadata", "-1", "-filter_threads", "1",
-        "-vf", (f"scale=w='min(iw,{_IMAGE_EDGE})':h='min(ih,{_IMAGE_EDGE})'"
-                ":force_original_aspect_ratio=decrease"),
-        "-frames:v", "1", "-threads", "1", "-f", "image2pipe",
-    ]
-    if detected_mime == "image/jpeg":
-        codecs: list[tuple[str, str, tuple[str, ...]]] = [
-            ("image/jpeg", "mjpeg", ("-q:v", "3", "-pix_fmt", "yuvj420p")),
-            ("image/jpeg", "mjpeg", ("-q:v", "6", "-pix_fmt", "yuvj420p")),
-        ]
-    else:
-        codecs = [
-            ("image/png", "png", ()),
-            ("image/jpeg", "mjpeg", ("-q:v", "3", "-pix_fmt", "yuvj420p")),
-            ("image/jpeg", "mjpeg", ("-q:v", "6", "-pix_fmt", "yuvj420p")),
-        ]
-    try:
-        for out_mime, encoder, extra in codecs:
-            raw = subprocess.run(
-                [*cmd, "-c:v", encoder, *extra, "pipe:1"],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                check=True, timeout=10,
-            ).stdout
-            if _valid_encoded_image(out_mime, raw):
-                encoded = base64.b64encode(raw).decode("ascii")
-                return {
-                    "name": item.get("name") or path.name,
-                    "uri": f"data:{out_mime};base64,{encoded}",
-                }
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return None
+    part, _ = prepare_inline_image(item)
+    return part
 
 
 # -- persona instructions -----------------------------------------------------

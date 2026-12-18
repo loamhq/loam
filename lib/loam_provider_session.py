@@ -4133,25 +4133,25 @@ class OpenCodeSession(Session):
             deadline = asyncio.get_running_loop().time() + 30
             for image in images:
                 part = None
+                reason = "text_only"
                 if supported:
                     try:
                         async with asyncio.timeout_at(deadline):
-                            part = await asyncio.to_thread(opencode.inline_image, image)
+                            part, reason = await asyncio.to_thread(
+                                opencode.prepare_inline_image, image)
                     except TimeoutError:
-                        pass
+                        reason = "timed_out"
                 if part:
                     files.append(part)
                 else:
                     omitted.append({
                         "path": image["path"],
                         "name": image.get("name") or Path(image["path"]).name,
-                        "reason": "damaged" if supported else "text_only",
+                        "reason": reason or "damaged",
                     })
             if omitted:
-                why = ("the attachments could not be read" if supported
-                       else "this model accepts text only")
-                notice = self._image_notice([item["name"] for item in omitted], why)
-                lines.extend(("", notice))
+                lines.append("")
+                lines.extend(self._omission_notices(omitted))
         return "\n".join(lines), files, omitted
 
     async def steer(self, text: str,
@@ -4219,20 +4219,36 @@ class OpenCodeSession(Session):
         self.last_activity = time.time()
         return event["seq"]
 
+    _OMISSION_PHRASES = {
+        "damaged": "the attachments could not be read",
+        "text_only": "this model accepts text only",
+        "unsupported": "this kind of image can't be sent yet",
+        "too_large": "the image is too large to send",
+        "timed_out": "converting the image timed out",
+    }
+
     @staticmethod
     def _image_notice(names: list[str], reason: str) -> str:
         return f"OpenCode continued without these images ({reason}): {', '.join(names)}."
 
+    @classmethod
+    def _omission_notices(cls, omitted: list[dict]) -> list[str]:
+        groups: dict[str, list[str]] = {}
+        for item in omitted:
+            reason = item.get("reason") or "damaged"
+            groups.setdefault(reason, []).append(item["name"])
+        return [
+            cls._image_notice(names, cls._OMISSION_PHRASES.get(reason, "the image could not be sent"))
+            for reason, names in groups.items()
+        ]
+
     async def _note_image_omission(self, omitted: list[dict], *,
                                    dispatch_id: str | None = None) -> None:
-        reasons = {item.get("reason") for item in omitted}
-        why = ("this model accepts text only" if reasons == {"text_only"}
-               else "the attachments could not be read")
         event: dict = {
             "type": "broker.attachment_omitted",
             "session_id": self.id,
             "attachments": omitted,
-            "text": self._image_notice([item["name"] for item in omitted], why),
+            "text": " ".join(self._omission_notices(omitted)),
         }
         if dispatch_id:
             event["dispatch_id"] = dispatch_id

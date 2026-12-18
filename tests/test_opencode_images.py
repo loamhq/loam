@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -212,12 +213,12 @@ def test_inline_image_sanitization() -> None:
            trunc_webp.read_bytes() == trunc_webp_bytes),
           (None, True))
 
-    # 6. Unknown image MIME type never falls back to raw passthrough.
+    # 6. Corrupt AVIF stub never falls back to raw passthrough (and reports damaged).
     unknown = att_dir / "mystery.avif"
     unknown.write_bytes(b"\x00\x00\x00\x18ftypavif" + b"\x00" * 64)
-    check("unknown image type is never sent raw",
-          opencode.inline_image({"path": str(unknown), "name": "mystery.avif", "type": "image/avif"}),
-          None)
+    check("corrupt AVIF stub is never sent raw and reports damaged",
+          opencode.prepare_inline_image({"path": str(unknown), "name": "mystery.avif", "type": "image/avif"}),
+          (None, "damaged"))
 
     # 7. Misnamed PNG saved with .jpg extension still decodes cleanly via magic sniffing.
     misnamed = att_dir / "actually-png.jpg"
@@ -226,6 +227,239 @@ def test_inline_image_sanitization() -> None:
     check("PNG bytes named .jpg sniffed and re-encoded cleanly",
           bool(clean_mis and clean_mis["uri"].startswith("data:image/png;base64,")),
           True)
+
+    # 8. Healthy animated WebP (lossy, lossless+alpha, and sub-rect ANMF) reaches model as first-frame PNG.
+    anim_webp = att_dir / "anim.webp"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc=duration=0.3:size=80x60:rate=10",
+         "-c:v", "libwebp_anim", "-loop", "0", "-threads", "1", str(anim_webp)],
+        check=True,
+    )
+    anim_webp_orig = anim_webp.read_bytes()
+    clean_anim_webp, err_anim_webp = opencode.prepare_inline_image(att_dict(anim_webp, "image/webp"))
+    raw_anim_webp = base64.b64decode(clean_anim_webp["uri"].split(",", 1)[1]) if clean_anim_webp else b""
+    check("healthy animated WebP (lossy) decodes to first-frame PNG, disk bytes unchanged",
+          (bool(clean_anim_webp), err_anim_webp,
+           clean_anim_webp["uri"].startswith("data:image/png;base64,") if clean_anim_webp else False,
+           raw_anim_webp.startswith(b"\x89PNG\r\n\x1a\n"), anim_webp.read_bytes() == anim_webp_orig),
+          (True, None, True, True, True))
+
+    anim_webp_alpha = att_dir / "anim-alpha.webp"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc2=duration=0.3:size=64x48:rate=10,format=yuva420p",
+         "-c:v", "libwebp_anim", "-lossless", "1", "-loop", "0", "-threads", "1", str(anim_webp_alpha)],
+        check=True,
+    )
+    clean_awa, err_awa = opencode.prepare_inline_image(att_dict(anim_webp_alpha, "image/webp"))
+    check("healthy animated WebP (lossless+alpha) decodes to first-frame PNG",
+          (bool(clean_awa), err_awa), (True, None))
+
+    # Sub-rect animated WebP (40x30 frame at x=20,y=14 on 80x60 canvas) -> padded to 80x60 canvas.
+    sub_frame = make_image_with_ffmpeg(att_dir / "sub.webp", color="red", size="40x30")
+    sub_raw = sub_frame.read_bytes()
+    sub_chunk = sub_raw[12:]
+    vp8x_anim = bytes([0x12, 0, 0, 0]) + (80 - 1).to_bytes(3, "little") + (60 - 1).to_bytes(3, "little")
+    anmf_hdr = (
+        (20 // 2).to_bytes(3, "little") + (14 // 2).to_bytes(3, "little")
+        + (40 - 1).to_bytes(3, "little") + (30 - 1).to_bytes(3, "little")
+        + (100).to_bytes(3, "little") + bytes([0x02])
+    )
+    anmf_payload = anmf_hdr + sub_chunk
+    anim_body = (
+        b"WEBP"
+        + b"VP8X" + struct.pack("<I", len(vp8x_anim)) + vp8x_anim
+        + b"ANIM" + struct.pack("<I", 6) + b"\x00\x00\x00\x00\x00\x00"
+        + b"ANMF" + struct.pack("<I", len(anmf_payload)) + anmf_payload
+        + (b"\x00" if len(anmf_payload) & 1 else b"")
+    )
+    sub_anim_webp = att_dir / "sub-anim.webp"
+    sub_anim_webp.write_bytes(b"RIFF" + struct.pack("<I", len(anim_body)) + anim_body)
+    clean_sub_aw, err_sub_aw = opencode.prepare_inline_image(att_dict(sub_anim_webp, "image/webp"))
+    sub_dims = None
+    if clean_sub_aw:
+        sub_out = att_dir / "sub_anim_out.png"
+        sub_out.write_bytes(base64.b64decode(clean_sub_aw["uri"].split(",", 1)[1]))
+        sub_dims = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height", "-of", "csv=p=0", str(sub_out)],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+    check("sub-rect animated WebP decodes cleanly onto full canvas",
+          (bool(clean_sub_aw), err_sub_aw, sub_dims), (True, None, "80,60"))
+
+    # Truncated animated WebP -> damaged, disk untouched.
+    trunc_aw = att_dir / "trunc-anim.webp"
+    trunc_aw_bytes = anim_webp_orig[: max(32, len(anim_webp_orig) // 3)]
+    trunc_aw.write_bytes(trunc_aw_bytes)
+    check("truncated animated WebP reports damaged and stays untouched",
+          (opencode.prepare_inline_image(att_dict(trunc_aw, "image/webp")),
+           trunc_aw.read_bytes() == trunc_aw_bytes),
+          ((None, "damaged"), True))
+
+    # 9. Healthy AVIF (still + animated, with and without declared MIME) -> PNG, disk untouched.
+    still_avif = att_dir / "still.avif"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+         "-i", "color=blue:size=64x48", "-frames:v", "1",
+         "-c:v", "libaom-av1", "-still-picture", "1", "-threads", "1", str(still_avif)],
+        check=True,
+    )
+    still_avif_orig = still_avif.read_bytes()
+    clean_avif, err_avif = opencode.prepare_inline_image(
+        {"path": str(still_avif), "name": "still.avif", "type": "image/avif"})
+    clean_avif_nodecl, err_avif_nodecl = opencode.prepare_inline_image(
+        {"path": str(still_avif), "name": "still.avif", "type": None})
+    check("healthy still AVIF decodes cleanly with or without declared type, untouched",
+          (bool(clean_avif), err_avif, bool(clean_avif_nodecl), err_avif_nodecl,
+           still_avif.read_bytes() == still_avif_orig),
+          (True, None, True, None, True))
+
+    anim_avif = att_dir / "anim.avif"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+         "-i", "testsrc=duration=0.3:size=64x48:rate=10",
+         "-c:v", "libaom-av1", "-f", "avif", "-threads", "1", str(anim_avif)],
+        check=True,
+    )
+    clean_aavif, err_aavif = opencode.prepare_inline_image(
+        {"path": str(anim_avif), "name": "anim.avif", "type": "image/avif"})
+    check("healthy animated AVIF decodes cleanly to first-frame PNG",
+          (bool(clean_aavif), err_aavif), (True, None))
+
+    # 10. Healthy BMP, TIFF (RGB + 16-bit), CMYK JPEG, progressive JPEG, 16-bit PNG, palette PNG.
+    bmp = make_image_with_ffmpeg(att_dir / "sample.bmp", color="purple", size="64x48")
+    tiff = make_image_with_ffmpeg(att_dir / "sample.tiff", color="orange", size="64x48")
+    check("healthy BMP and TIFF decode cleanly to PNG",
+          (bool(opencode.prepare_inline_image({"path": str(bmp), "name": "sample.bmp", "type": "image/bmp"})[0]),
+           bool(opencode.prepare_inline_image({"path": str(tiff), "name": "sample.tiff", "type": "image/tiff"})[0])),
+          (True, True))
+
+    bad_bmp = att_dir / "bad.bmp"
+    bad_bmp.write_bytes(b"BM" + struct.pack("<III", 300, 0, 54) + struct.pack("<I", 40) + b"\x00" * 282)
+    bad_tiff = att_dir / "bad.tiff"
+    bad_tiff.write_bytes(b"II*\x00" + b"\x00" * 296)
+    check("corrupt BMP and TIFF stubs report damaged",
+          (opencode.prepare_inline_image({"path": str(bad_bmp), "name": "bad.bmp", "type": "image/bmp"}),
+           opencode.prepare_inline_image({"path": str(bad_tiff), "name": "bad.tiff", "type": "image/tiff"})),
+          ((None, "damaged"), (None, "damaged")))
+
+    cmyk_jpg = att_dir / "cmyk.jpg"
+    cmyk_jpg.write_bytes(base64.b64decode(
+        "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkf"
+        "LTAtKDAlKCko/8AAFAgAEAAQBEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMF"
+        "BQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldY"
+        "WVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn"
+        "6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwD5Ur6pr6pr6poooooooooooor/2Q=="
+    ))
+    prog_jpg = att_dir / "progressive.jpg"
+    prog_jpg.write_bytes(base64.b64decode(
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSop"
+        "GR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo"
+        "KCj/wgARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/aAAwDAQACEAMQ"
+        "AAABhFIH/8QAFBABAAAAAAAAAAAAAAAAAAAAIP/aAAgBAQABBQIf/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEB"
+        "AAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAIP/aAAgBAQAGPwIf/8QAFBABAAAAAAAAAAAAAAAA"
+        "AAAAIP/aAAgBAQABPyEf/9oADAMBAAIAAwAAABAH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPxB//8QAFBEBAAAAAAAAAAAA"
+        "AAAAAAAAAP/aAAgBAgEBPxB//8QAFBABAAAAAAAAAAAAAAAAAAAAIP/aAAgBAQABPxAf/9k="
+    ))
+    check("CMYK JPEG and progressive JPEG decode cleanly to valid JPEG",
+          (bool(opencode.prepare_inline_image(att_dict(cmyk_jpg, "image/jpeg"))[0]),
+           bool(opencode.prepare_inline_image(att_dict(prog_jpg, "image/jpeg"))[0])),
+          (True, True))
+
+    png16 = att_dir / "bit16.png"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
+         "-i", "color=red:size=64x48", "-frames:v", "1", "-pix_fmt", "rgb48be", str(png16)],
+        check=True,
+    )
+    clean_p16, err_p16 = opencode.prepare_inline_image(att_dict(png16, "image/png"))
+    p16_pix = None
+    if clean_p16:
+        p16_out = att_dir / "bit16_out.png"
+        p16_out.write_bytes(base64.b64decode(clean_p16["uri"].split(",", 1)[1]))
+        p16_pix = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", str(p16_out)],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+    pal_png = att_dir / "palette.png"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:duration=0.1",
+         "-vf", "split[a][b];[a]palettegen[p];[b][p]paletteuse", "-frames:v", "1", str(pal_png)],
+        check=True,
+    )
+    clean_pal, err_pal = opencode.prepare_inline_image(att_dict(pal_png, "image/png"))
+    check("16-bit PNG (normalized to 8-bit rgb24) and palette PNG decode cleanly",
+          (bool(clean_p16), err_p16, p16_pix, bool(clean_pal), err_pal),
+          (True, None, "rgb24", True, None))
+
+    # 11. Healthy formats Loam has no decoder for (HEIC, SVG, JXL, ICO, unknown image/*) -> unsupported, NEVER damaged.
+    heic = att_dir / "iphone.heic"
+    heic.write_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64)
+    heic_as_jpg = att_dir / "iphone-renamed.jpg"
+    heic_as_jpg.write_bytes(heic.read_bytes())
+    svg = att_dir / "diagram.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="64" height="48" fill="blue"/></svg>',
+                   encoding="utf-8")
+    svg_as_png = att_dir / "diagram-renamed.png"
+    svg_as_png.write_bytes(svg.read_bytes())
+    jxl = att_dir / "photo.jxl"
+    jxl.write_bytes(b"\x00\x00\x00\x0cJXL \r\n\x87\n" + b"\x00" * 32)
+    ico = att_dir / "favicon.ico"
+    ico.write_bytes(b"\x00\x00\x01\x00\x01\x00" + b"\x00" * 32)
+    raw_cam = att_dir / "camera.dng"
+    raw_cam.write_bytes(b"RAWDATA" + b"\x00" * 32)
+    check("HEIC, HEIC-named-.jpg, SVG, SVG-named-.png, JXL, ICO, unknown image/* report unsupported (never damaged)",
+          [
+              opencode.prepare_inline_image({"path": str(heic), "name": "iphone.heic", "type": "image/heic"}),
+              opencode.prepare_inline_image({"path": str(heic_as_jpg), "name": "iphone-renamed.jpg", "type": "image/jpeg"}),
+              opencode.prepare_inline_image({"path": str(svg), "name": "diagram.svg", "type": "image/svg+xml"}),
+              opencode.prepare_inline_image({"path": str(svg_as_png), "name": "diagram-renamed.png", "type": "image/png"}),
+              opencode.prepare_inline_image({"path": str(jxl), "name": "photo.jxl", "type": "image/jxl"}),
+              opencode.prepare_inline_image({"path": str(ico), "name": "favicon.ico", "type": "image/x-icon"}),
+              opencode.prepare_inline_image({"path": str(raw_cam), "name": "camera.dng", "type": "image/x-adobe-dng"}),
+          ],
+          [(None, "unsupported")] * 7)
+    check("chat upload allowlist does not accept .heic/.svg/.bmp/.tiff",
+          [cfg.attachment_type(n) for n in ("a.heic", "a.heif", "a.svg", "a.bmp", "a.tiff")],
+          [None, None, None, None, None])
+
+    # 12. Very large valid photo tripping -max_pixels, 3.75 MiB cap, or 10s timeout -> honest reason, never damaged.
+    huge_81mp = make_image_with_ffmpeg(att_dir / "pano-81mp.png", color="green", size="9000x9000")
+    check("valid 81MP PNG tripping -max_pixels reports too_large (never damaged)",
+          opencode.prepare_inline_image(att_dict(huge_81mp, "image/png")),
+          (None, "too_large"))
+
+    # Animated WebP with canvas > 64MP also reports too_large.
+    vp8x_huge = bytes([0x02, 0, 0, 0]) + (9000 - 1).to_bytes(3, "little") + (9000 - 1).to_bytes(3, "little")
+    huge_aw_body = b"WEBP" + b"VP8X" + struct.pack("<I", len(vp8x_huge)) + vp8x_huge
+    huge_aw = att_dir / "huge-anim.webp"
+    huge_aw.write_bytes(b"RIFF" + struct.pack("<I", len(huge_aw_body)) + huge_aw_body)
+    check("animated WebP with canvas > 64MP reports too_large (never damaged)",
+          opencode.prepare_inline_image(att_dict(huge_aw, "image/webp")),
+          (None, "too_large"))
+
+    orig_cap = opencode._IMAGE_RAW_LIMIT
+    try:
+        opencode._IMAGE_RAW_LIMIT = 10
+        check("valid photo exceeding encoded byte cap reports too_large (never damaged)",
+              opencode.prepare_inline_image(att_dict(png, "image/png")),
+              (None, "too_large"))
+    finally:
+        opencode._IMAGE_RAW_LIMIT = orig_cap
+
+    orig_run = opencode.subprocess.run
+    try:
+        def fake_timeout(*_a, **_kw):
+            raise subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=10)
+        opencode.subprocess.run = fake_timeout
+        check("image conversion hitting 10s timeout reports timed_out (never damaged)",
+              opencode.prepare_inline_image(att_dict(png, "image/png")),
+              (None, "timed_out"))
+    finally:
+        opencode.subprocess.run = orig_run
 
 
 async def test_opencode_session_payload_and_steer() -> None:
@@ -309,6 +543,54 @@ async def test_opencode_session_payload_and_steer() -> None:
           (steer_seq is not None, len(steer_omitted),
            steer_omitted[0]["attachments"][0]["reason"] if steer_omitted else None),
           (True, 1, "damaged"))
+
+    # D. Healthy unsupported image (HEIC) + damaged PNG + good JPEG in one message:
+    #    sends good JPEG, emits per-file honest reasons, tells agent two separate honest sentences.
+    heic = att_dir / "sunset.heic"
+    heic.write_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64)
+    sess_mix = StubOpenCodeSession("fireworks-ai/accounts/fireworks/models/vlm", vision_rows)
+    await sess_mix.send_message(
+        "Three photos",
+        [att_dict(good, "image/jpeg"), att_dict(bad, "image/png"),
+         {"path": str(heic), "name": "sunset.heic", "size": heic.stat().st_size, "type": "image/heic"}],
+        dispatch_id="disp-mix",
+    )
+    prompt_mix = [b for m, p, b in sess_mix.sent_requests if m == "POST" and p.endswith("/prompt")][0]
+    omitted_mix = [e for e in sess_mix.emitted if e.get("type") == "broker.attachment_omitted"]
+    check("mixed message sends good image and emits distinct damaged + unsupported reasons",
+          ([f["name"] for f in prompt_mix.get("files") or []],
+           [(a["name"], a["reason"]) for a in omitted_mix[0]["attachments"]]),
+          (["shore.jpg"], [("bird.png", "damaged"), ("sunset.heic", "unsupported")]))
+    check("mixed message tells agent separate honest sentences (HEIC never called damaged)",
+          ("the attachments could not be read): bird.png." in prompt_mix["text"],
+           "this kind of image can't be sent yet): sunset.heic." in prompt_mix["text"],
+           "bird.png, sunset.heic" in prompt_mix["text"]),
+          (True, True, False))
+
+    # E. Too-large valid photo (81MP) and timed-out conversion emit their own honest reasons.
+    huge = make_image_with_ffmpeg(att_dir / "pano.png", color="green", size="9000x9000")
+    sess_big = StubOpenCodeSession("fireworks-ai/accounts/fireworks/models/vlm", vision_rows)
+    await sess_big.send_message("Big photo", [att_dict(huge, "image/png")], dispatch_id="disp-big")
+    prompt_big = [b for m, p, b in sess_big.sent_requests if m == "POST" and p.endswith("/prompt")][0]
+    omitted_big = [e for e in sess_big.emitted if e.get("type") == "broker.attachment_omitted"]
+    check("81MP valid photo emits reason='too_large' and honest agent notice",
+          (omitted_big[0]["attachments"][0]["reason"],
+           "the image is too large to send): pano.png." in prompt_big["text"]),
+          ("too_large", True))
+
+    orig_prep = opencode.prepare_inline_image
+    try:
+        opencode.prepare_inline_image = lambda _img: (None, "timed_out")
+        sess_to = StubOpenCodeSession("fireworks-ai/accounts/fireworks/models/vlm", vision_rows)
+        await sess_to.send_message("Slow photo", [att_dict(good, "image/jpeg")], dispatch_id="disp-to")
+        prompt_to = [b for m, p, b in sess_to.sent_requests if m == "POST" and p.endswith("/prompt")][0]
+        omitted_to = [e for e in sess_to.emitted if e.get("type") == "broker.attachment_omitted"]
+        check("timed-out conversion emits reason='timed_out' and honest agent notice",
+              (omitted_to[0]["attachments"][0]["reason"],
+               "converting the image timed out): shore.jpg." in prompt_to["text"]),
+              ("timed_out", True))
+    finally:
+        opencode.prepare_inline_image = orig_prep
 
 
 class FakeSession:
@@ -509,6 +791,36 @@ async def test_thread_engine_and_rescue() -> None:
               (200, False, [("ada", "damaged")]))
         check("vault Markdown record stays untouched by undelivered state",
               "undelivered" in rec_path.read_text(encoding="utf-8"), False)
+
+        # 1b. Unsupported image format flows through ThreadEngine with reason='unsupported'
+        #     (SSE + GET /v1/threads/<id> persistence, zero failure mark, never called damaged).
+        tid_unsup = make_thread("Unsupported photo", "opencode")
+        sse_u = eng.listen(tid_unsup)
+        broker.queue_script([
+            {"type": "broker.attachment_omitted",
+             "attachments": [{"path": str(other_jpg), "name": "ridge.jpg", "reason": "unsupported"}],
+             "text": "OpenCode continued without these images (this kind of image can't be sent yet): ridge.jpg."},
+            {"type": "assistant", "parent_tool_use_id": None,
+             "message": {"role": "assistant", "content": [{"type": "text", "text": "I can't read that format yet."}]}},
+            {"type": "result", "parent_tool_use_id": None, "subtype": "success",
+             "is_error": False, "num_turns": 1},
+        ])
+        m_u = eng.post_person(tid_unsup, "Check this photo", attachments=[att_dict(other_jpg, "image/jpeg")])
+        await wait_idle(eng, tid_unsup, "ada")
+        eng.unlisten(tid_unsup, sse_u)
+        u_evs = []
+        while not sse_u.empty():
+            ev = sse_u.get_nowait()
+            if ev.get("type") == "attachment.undelivered":
+                u_evs.append(ev)
+        w_u = FakeWriter()
+        await srv.threads_route("GET", [tid_unsup], {}, {}, w_u)
+        _, body_u = w_u.json()
+        msg_u = next(m for m in body_u["messages"] if m["id"] == m_u["id"])
+        check("unsupported image emits live SSE and persists reason='unsupported' without failure mark",
+              (eng.marks_for(tid_unsup), len(u_evs), u_evs[0]["reason"] if u_evs else None,
+               [(u["persona"], u["reason"]) for u in msg_u["attachments"][0].get("undelivered", [])]),
+              ([], 1, "unsupported", [("ada", "unsupported")]))
 
         # 2. Omitted image does NOT hide 'ended without a reply' if the turn posts nothing.
         tid_empty = make_thread("Empty after omission", "opencode")

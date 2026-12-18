@@ -4584,18 +4584,28 @@ listener for immediate notification in an open page.
 
 ## 2026-12-17 — OpenCode image sanitization, per-attachment undelivered marks, and stuck-chat rescue
 
-- **One re-encode door for every OpenCode image (`lib/loam_opencode.py:inline_image`):**
-  Every `image/*` attachment (JPEG, PNG, GIF, WebP, or unknown `image/*`, on both
-  `send_message` and `steer`) is sniffed by magic bytes and passed to `ffmpeg`
-  with an explicit whitelisted demuxer (`jpeg_pipe`, `png_pipe`, `gif_pipe`,
-  `webp_pipe`), never `-format_whitelist` alone (which lets `image2` match `.jpg`
-  and fail) and never raw passthrough. JPEG outputs use `mjpeg` with
-  `-pix_fmt yuvj420p` (`-q:v 3`, falling back to `-q:v 6` if over the 3.75 MiB
-  raw cap; `yuvj444p` exceeded 3.75 MiB on worst-case 2000×2000 noise and ran
-  slower with 2.3× larger output on phone photos). PNG/GIF/WebP re-encode to PNG
-  (falling back to `mjpeg` if oversized). `ffmpeg` 7.1's `webp` decoder does not
-  support animated WebP; those fail cleanly and are omitted + marked rather than
-  passed raw. Original files on disk are never touched.
+- **One re-encode door for every OpenCode image (`lib/loam_opencode.py:prepare_inline_image` / `inline_image`):**
+  Every `image/*` attachment (JPEG including CMYK/progressive, PNG including
+  16-bit/palette/APNG, GIF, static or animated WebP, still or animated AVIF,
+  BMP, TIFF, or unknown `image/*`, on both `send_message` and `steer`) is
+  sniffed by magic bytes (512-byte header) and re-encoded through `ffmpeg` with
+  an explicit whitelisted demuxer (`jpeg_pipe`, `png_pipe`, `gif_pipe`,
+  `webp_pipe`, `bmp_pipe`, `tiff_pipe`, or `mov` with `-enable_drefs 0 -map 0:v:0`
+  strictly for ISOBMFF `ftyp` boxes carrying `avif`/`avis` brands), never raw
+  passthrough. Animated WebP (`VP8X` animation bit `0x02`) is unpacked in pure
+  Python (`_extract_webp_first_frame`) from its first `ANMF` chunk into a
+  standalone static RIFF WebP piped via `stdin` (`pipe:0`) to `ffmpeg` (padding
+  sub-rect frames onto the full canvas before scaling), so zero new apt packages
+  are needed across Debian 12/13 and Ubuntu 24.04/26.04. Non-JPEG PNG output
+  normalizes pixel format to 8-bit `rgb24|rgba`, and the fallback ladder steps
+  through JPEG `-q:v 3`, `-q:v 6`, `-q:v 12`, and `1280px -q:v 8` before
+  declaring `too_large`. `prepare_inline_image` returns an honest reason on
+  failure: `damaged` only when a supported container fails decode or is empty;
+  `unsupported` for formats without a decoder (HEIC/HEIF, SVG, JXL, ICO, PSD,
+  JPEG 2000, BigTIFF, or unknown `image/*`, even when misnamed `.jpg`/`.png`);
+  `too_large` when `-max_pixels 64000000` or the 3.75 MiB raw cap trips; and
+  `timed_out` when the 10 s per-image timeout or 30 s batch deadline trips.
+  Original files on disk are never touched.
 - **Per-attachment undelivered state without touching vault Markdown
   (`lib/loam_threads.py`, `lib/loam_thread_engine.py`, `bin/session-broker`):**
   Undelivered image marks live in `<threads state>/undelivered.json` (keyed by

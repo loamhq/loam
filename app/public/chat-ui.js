@@ -180,6 +180,9 @@ function imageMissing() {
 const UNSENT_REASONS = {
   damaged: 'Damaged file',
   text_only: 'This model reads text only',
+  unsupported: 'This kind of image can’t be sent yet',
+  too_large: 'Too large to send',
+  timed_out: 'Took too long to send',
 }
 function formatNameList(names) {
   if (names.length <= 1) return names[0] ?? ''
@@ -201,7 +204,7 @@ function unsentInfo(entries, resolveName) {
   if (!who.length && !reasons.length) return null
   return {
     label: who.length ? `Didn’t reach ${formatNameList(who)}` : 'Didn’t reach agent',
-    reason: reasons.join(' · ') || 'Damaged file',
+    reason: reasons.join(' · ') || 'Couldn’t send image',
   }
 }
 // A thread read again hands over a new attachments array for the same
