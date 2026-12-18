@@ -1273,7 +1273,22 @@ class Translator:
             inner = obj.get("step_update")
             return self._step(inner if isinstance(inner, dict) else obj)
         if kind == "result":
-            return self._flush_open_root_text() + [self.result(obj.get("result") or {})]
+            res = obj.get("result") or {}
+            status = res.get("status")
+            err_text = res.get("error") if isinstance(res.get("error"), str) else ""
+            ok = status == "SUCCESS"
+            interrupted = (
+                status in ("CANCELED", "INTERRUPTED")
+                or (not ok and err_text.strip().lower() == "interrupted")
+            )
+            if ok or interrupted:
+                return self._flush_open_root_text() + [self.result(res)]
+            # Failed turn: never commit half-streamed text as a completed
+            # assistant message; ThreadEngine preserves the unfinished partial.
+            self._text.clear()
+            self._text_parent.clear()
+            self._streamed_text.clear()
+            return [self.result(res)]
         return []
 
     def _open_root_stream(self, index) -> list[dict]:

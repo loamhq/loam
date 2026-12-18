@@ -383,7 +383,7 @@ async def main():
                oc_marks[0].get("error"), oc_marks[0].get("retryable")),
               ("limit", "opencode", oc_msg, True))
 
-        # 6. General non-limit provider error never says 'ended without a reply'.
+        # 6. Transient 529 classifies as network; non-transient error classifies as provider_error.
         broker.queue_script([
             {
                 "type": "system",
@@ -405,12 +405,31 @@ async def main():
         eng.post_person(t_err, "Hello?")
         await wait_idle(eng, t_err, "ada")
         err_marks = eng.marks_for(t_err)
-        check("non-limit provider error produces provider_error mark, not 'ended without a reply'",
+        check("transient 529 overload classifies as network, not 'ended without a reply'",
               (err_marks[0].get("kind"), err_marks[0].get("error"),
                "ended without a reply" not in err_marks[0]["text"]),
-              ("provider_error", "HTTP 529 overloaded", True))
+              ("network", "HTTP 529 overloaded", True))
 
-        # 7. Genuine silent result (no error) still reports 'ended without a reply'.
+        broker.queue_script([
+            {
+                "type": "result",
+                "parent_tool_use_id": None,
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "provider": "codex",
+                "result": "Invalid model: unknown-model-99",
+            },
+        ])
+        t_perr = make_thread("Bad model", "codex")
+        eng.post_person(t_perr, "Hello again?")
+        await wait_idle(eng, t_perr, "ada")
+        perr_marks = eng.marks_for(t_perr)
+        check("non-transient provider error classifies as provider_error",
+              (perr_marks[0].get("kind"), perr_marks[0].get("error"),
+               "ended without a reply" not in perr_marks[0]["text"]),
+              ("provider_error", "Invalid model: unknown-model-99", True))
+
+        # 7. Genuine silent result (no error) reports 'ended without a reply' with kind='empty'.
         broker.queue_script([
             {
                 "type": "result",
@@ -424,9 +443,9 @@ async def main():
         eng.post_person(t_silent, "Stay quiet")
         await wait_idle(eng, t_silent, "ada")
         silent_marks = eng.marks_for(t_silent)
-        check("genuine non-error silent turn keeps 'ended without a reply'",
-              (silent_marks[0]["text"], silent_marks[0].get("kind")),
-              ("Ada's turn ended without a reply", None))
+        check("genuine non-error silent turn keeps 'ended without a reply' with kind='empty'",
+              (silent_marks[0]["text"], silent_marks[0].get("kind"), silent_marks[0].get("retryable")),
+              ("Ada's turn ended without a reply", "empty", True))
 
         # 8. Quiet job-result turn hitting a limit stays silent (no chat noise).
         broker.queue_script([

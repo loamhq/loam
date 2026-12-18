@@ -2083,7 +2083,12 @@ class Translator:
             # Match the failed assistant message so unrelated errors stay visible.
             if self._failed_step_id and self._failed_step_id == data.get("assistantMessageID"):
                 self._retrying_failed_step = True
-            return []
+            err_type, err_msg = error_details(data.get("error"))
+            return [self._base(
+                "system", subtype="api_retry", provider="opencode",
+                error=err_type or None, message=err_msg or None,
+                attempt=data.get("attempt"),
+            )]
         if (is_root and self._retrying_failed_step
                 and (is_provider_progress(kind) or kind == "session.execution.succeeded")):
             self._error = None
@@ -2258,6 +2263,10 @@ class Translator:
                     self._error = err_msg
                     self._failed_step_id = mid if isinstance(mid, str) else None
                     self._retrying_failed_step = False
+                # Never commit open half-streamed text as a completed assistant
+                # message on a failed step; drop open part tracking cleanly.
+                self._part_open.clear()
+                return []
             if is_root and self._part_open:
                 return self._close_open_root_parts()
             return []
@@ -2289,12 +2298,18 @@ class Translator:
             return []
         self.done = True
         self.turn_started = False
-        out = self._close_open_root_parts()
         if error:
             self._error = error
         if interrupted:
             self._aborted = True
         ok = not self._error and not self._aborted
+        if ok or (self._aborted and not self._error):
+            out = self._close_open_root_parts()
+        else:
+            # Turn failed or crashed: never commit open half-streamed text as a
+            # completed assistant message; ThreadEngine holds the partial.
+            self._part_open.clear()
+            out = []
         subtype = "success" if ok else (
             "error_interrupted" if self._aborted else "error_during_execution"
         )

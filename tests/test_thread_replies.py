@@ -373,9 +373,8 @@ async def main():
           [(m["persona"], m["text"]) for m in server.threads.marks_for(tid)],
           [("ada", "Ada's turn ended: its session exited")])
     import loam_attention
-    check("...the attention run receives the same failure and its thread",
-          any(r["fact"] == "Ada's turn ended: its session exited" and r["evidence"] == f"thread {tid}"
-              for r in loam_attention.pending()), True)
+    check("...a chat failure never wakes the attention agent",
+          any(r["evidence"] == f"thread {tid}" for r in loam_attention.pending()), False)
     done = [e["message"] for e in w.items() if e["type"] == "message.done"]
     marked = [e.get("text") for e in w.items() if e["type"] == "turn.mark"]
     check("...the stream says the same, and no placeholder anywhere",
@@ -415,7 +414,10 @@ async def main():
     check("...on the record or the stream",
           no_placeholder(new, w.items()), True)
 
-    # A waiting step can follow visible reply text.
+    # A waiting step can follow visible reply text. When the session exits
+    # unexpectedly before a `result`, the unfinished prose stays on the mark as
+    # `partial` instead of being saved into the Markdown record; when `result`
+    # lands, the waiting step did not wipe the reply text.
     ada.script = [
         text("Status only: the job is landing."),
         {"type": "broker.background_tasks", "count": 1,
@@ -426,12 +428,26 @@ async def main():
     await call(server, "POST", f"/v1/threads/{tid}/messages", {"text": "status?"})
     await settle(server, tid)
     new = threads.read(tid)[1][before:]
-    check("words, then the waiting step, then exit: the words are the message",
+    marks = server.threads.marks_for(tid)
+    check("words, then the waiting step, then unexpected exit: not saved to Markdown",
+          [(m["author"], m["text"]) for m in new][1:],
+          [])
+    check("...the unfinished prose is preserved on the mark as partial",
+          [(m["text"], m.get("kind"), (m.get("partial") or {}).get("text")) for m in marks],
+          [("Ada's turn ended: its session exited", "killed", "Status only: the job is landing.")])
+    ada.script = [
+        text("Status only: the job is landing."),
+        {"type": "broker.background_tasks", "count": 1,
+         "tasks": [{"description": "Brief the deploy"}]},
+        result(9),
+    ]
+    before = len(threads.read(tid)[1])
+    await call(server, "POST", f"/v1/threads/{tid}/messages", {"text": "status now?"})
+    await settle(server, tid)
+    new = threads.read(tid)[1][before:]
+    check("words, then the waiting step, then result: the words are the message",
           [(m["author"], m["text"]) for m in new][1:],
           [("ada", "Status only: the job is landing.")])
-    check("...and the ending is a mark, not a line",
-          [m["text"] for m in server.threads.marks_for(tid)],
-          ["Ada's turn ended: its session exited"])
 
     # Shutdown preserves partial replies and leaves unstarted input on disk.
     def stopping(s):
