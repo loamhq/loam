@@ -76,11 +76,19 @@ try {
       await page.locator('[data-message-id="m-stream-1"]').getByText('Let us take the ridge trail at sunrise.').waitFor()
 
       // 4. Pin, then archive the thread via thread header menu
-      await page.locator('.tt-head button[aria-label="Thread actions"], .tt-head button[title="Thread actions"]').first().click()
-      await page.getByText('Pin thread', { exact: true }).click()
-      await page.locator('.tt-head button[aria-label="Thread actions"], .tt-head button[title="Thread actions"]').first().click()
+      const threadActions = page.locator('.tt-head button[aria-label="Thread actions"], .tt-head button[title="Thread actions"]').first()
+      await threadActions.click()
+      await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith(`/api/threads/${threadId}`) && r.request().method() === 'PATCH' && r.ok()),
+        page.getByText('Pin thread', { exact: true }).click(),
+      ])
+      await page.locator('.tt-header-menu').waitFor({ state: 'detached' })
+      await threadActions.click()
       await page.getByText('Unpin thread', { exact: true }).waitFor()
-      await page.getByText('Archive thread', { exact: true }).click()
+      await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith(`/api/threads/${threadId}`) && r.request().method() === 'PATCH' && r.ok()),
+        page.getByText('Archive thread', { exact: true }).click(),
+      ])
 
       // 5. Verify it appears in Archived threads
       if (!wide) {
