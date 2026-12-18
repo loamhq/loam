@@ -360,6 +360,143 @@ try:
                         all_quota(choice["model"], None), str(TMP),
                         {"max_minutes": None}, rp, None, "P")
     check("a cancelled job is not retried", len(calls), 1)
+    (rdir / "cancelled").unlink()
+
+    # -- stale vs genuine quota refusals on resumed Antigravity jobs ----------
+    import loam_waiters as lw  # noqa: PLC0415
+
+    write_settings({"projects": {"gemapp": {"provider": "antigravity",
+                                            "tiers": {"hard": "gemini-4-hydrogen-xhigh",
+                                                      "standard": "gemini-4-hydrogen-high",
+                                                      "quick": "gemini-4-hydrogen-low"}}}})
+    stale_msg = ("Individual quota reached. Please upgrade your subscription "
+                 "to increase your limits. Resets in 48h4m25s.")
+    stale_agy_err = (
+        'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): '
+        + stale_msg
+        + '","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http",'
+        '"retryable":true,"error_id":"conv-err-7"}'
+    )
+    stale_work = stub(
+        "agy-stale-work",
+        event({"event": "init", "conversation_id": "R-1",
+               "init": {"model": "gemini-4-hydrogen-high"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 8, "state": "DONE",
+            "step_type": "user_input"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 430, "state": "DONE",
+            "step_type": "tool", "tool_name": "write_file"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 433, "state": "DONE",
+            "step_type": "agent_response"}})
+        + event({"event": "result", "result": {
+            "conversation_id": "R-1", "status": "ERROR",
+            "response": "Work done and receipt written.",
+            "error": stale_msg, "num_turns": 4, "finished_reason": "error"}})
+        + "echo 'root agent idle; waiting for 1 background task(s) to finish' >&2\n"
+        + "exit 0\n")
+    calls.clear()
+
+    def stale_argv(model, effort, text="P"):
+        calls.append((model, text))
+        return [str(stale_work), "--model", model]
+
+    choice = {"tier": "standard", "model": "gemini-4-hydrogen-high", "effort": None,
+              "from": "tier"}
+    rc, run, _, _, model, _ = job.run_antigravity(
+        gem, "antigravity", choice, stale_argv, stale_argv(choice["model"], None),
+        str(TMP), {"max_minutes": None}, rp, "R-1", "THE PROMPT")
+    outcome, note = job.antigravity_outcome(rc, run, model, True)
+    notice = lw.verdict_line({"outcome": outcome, "landing_state": "landed"})
+    check("stale resumed refusal: not retried, not quota, model unchanged",
+          (len(calls), rc, run.failed, run.quota, model, choice.get("retry")),
+          (1, 0, None, False, "gemini-4-hydrogen-high", None))
+    check("stale resumed refusal: receipt outcome, model row and notice carry no refusal",
+          (outcome, note, "quota" in job.model_text(choice),
+           "quota" in notice or "48h4m25s" in notice),
+          ("completed", "", False, False))
+
+    # Genuine mid-run refusal after real work still triggers the one lower-tier retry,
+    # and if the retry succeeds on the same conversation while carrying the stale
+    # refusal in its result, the job finishes cleanly.
+    midrun_quota = stub(
+        "agy-midrun-quota",
+        event({"event": "init", "conversation_id": "R-1",
+               "init": {"model": "gemini-4-hydrogen-high"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 10, "state": "DONE",
+            "step_type": "agent_response"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 11, "state": "DONE",
+            "step_type": "tool", "tool_name": "run_command"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 12, "state": "DONE",
+            "step_type": "error_message"}})
+        + event({"event": "result", "result": {
+            "conversation_id": "R-1", "status": "ERROR",
+            "response": "Partial work", "error": stale_msg,
+            "num_turns": 2, "finished_reason": "error"}})
+        + f"echo 'error: {stale_msg}' >&2\n"
+        + f"echo '{stale_agy_err}' >&2\n"
+        + "exit 3\n")
+    calls.clear()
+
+    def midrun_then_stale_ok(model, effort, text="P"):
+        calls.append((model, text))
+        script = midrun_quota if model == "gemini-4-hydrogen-high" else stale_work
+        return [str(script), "--model", model]
+
+    choice = {"tier": "standard", "model": "gemini-4-hydrogen-high", "effort": None,
+              "from": "tier"}
+    rc, run, _, _, model, _ = job.run_antigravity(
+        gem, "antigravity", choice, midrun_then_stale_ok,
+        midrun_then_stale_ok(choice["model"], None),
+        str(TMP), {"max_minutes": None}, rp, "R-1", "THE PROMPT")
+    outcome, _ = job.antigravity_outcome(rc, run, model, True)
+    check("mid-run genuine refusal: retries once on quick and completes despite stale result",
+          (len(calls), rc, run.failed, run.quota, model, choice["retry"]["tier"], outcome),
+          (2, 0, None, False, "gemini-4-hydrogen-low", "quick", "completed"))
+
+    # Genuine immediate refusal on both attempts (like 20261217-142458-c58fe731):
+    # retries once and reports out of quota in the outcome and briefer notice.
+    genuine_imm = stub(
+        "agy-genuine-imm",
+        event({"event": "init", "conversation_id": "R-1",
+               "init": {"model": "gemini-4-hydrogen-xhigh"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 5, "state": "DONE",
+            "step_type": "user_input"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 6, "state": "DONE",
+            "step_type": "system_message"}})
+        + event({"event": "step_update", "step_update": {
+            "conversation_id": "R-1", "step_index": 7, "state": "DONE",
+            "step_type": "error_message"}})
+        + event({"event": "result", "result": {
+            "conversation_id": "R-1", "status": "ERROR",
+            "response": "", "error": stale_msg,
+            "num_turns": 3, "finished_reason": "error"}})
+        + f"echo 'error: {stale_msg}' >&2\n"
+        + f"echo '{stale_agy_err}' >&2\n"
+        + "exit 3\n")
+    calls.clear()
+
+    def both_imm(model, effort, text="P"):
+        calls.append((model, text))
+        return [str(genuine_imm), "--model", model]
+
+    choice = {"tier": "hard", "model": "gemini-4-hydrogen-xhigh", "effort": None,
+              "from": "tier"}
+    rc, run, _, _, model, _ = job.run_antigravity(
+        gem, "antigravity", choice, both_imm, both_imm(choice["model"], None),
+        str(TMP), {"max_minutes": None}, rp, "R-1", "THE PROMPT")
+    outcome, _ = job.antigravity_outcome(rc, run, model, False)
+    notice = lw.verdict_line({"outcome": outcome})
+    check("genuine resumed refusal: retries once and reports out of quota",
+          (len(calls), rc, run.quota, model, "out of quota" in outcome,
+           "out of quota" in notice),
+          (2, 3, True, "gemini-4-hydrogen-high", True, True))
 
     # -- the brief tool's signature ------------------------------------------
     src = (AGENTS / "mcp" / "engineer_server.py").read_text()

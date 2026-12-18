@@ -132,8 +132,24 @@ def side_call_failure(failed: str | None, job_model: str | None) -> str | None:
         or other.startswith(job_model) else other
 
 
-STEP_SILENT = ("user_input", "checkpoint")
+# Stderr lines `agy` prints when THIS run itself ends in an error (e.g.
+# `error: Individual quota reached...`, `AGY_ERROR: {...}`, `error: interrupted`).
+# Benign lifecycle notices such as `root agent idle; waiting for 1 background
+# task(s) to finish` do not match.
+STDERR_ERROR_RE = re.compile(
+    r"^\s*(?:AGY_ERROR:|error:)|" + QUOTA_RE.pattern,
+    re.I | re.M,
+)
+
+
+def stderr_has_error(text: str | None) -> bool:
+    """True when a run's own stderr reports an error or quota refusal."""
+    return bool(text and STDERR_ERROR_RE.search(text))
+
+
+STEP_SILENT = ("user_input", "checkpoint", "system_message")
 STEP_TEXT = ("agent_response",)
+STEP_ERROR = ("error_message",)
 
 
 def instructions(workdir: Path, platform: bool = False) -> str:
@@ -260,9 +276,13 @@ class Run:
         self.model: str | None = None
         self.tool_calls = 0
         self.responses = 0
+        self.error_steps = 0
+        self.responses_after_error = 0
         self.num_turns: int | None = None
         self.status: str | None = None
+        self.finished_reason: str | None = None
         self.failed: str | None = None
+        self.stale_error: str | None = None
         # This run's tokens: the sum of its steps' usage. The result's usage
         # is the whole conversation's (caused 2026-11-15: a continuation's
         # result carried its parent's tokens and its own), kept beside it.
@@ -289,9 +309,15 @@ class Run:
             step = event.get("step_update")
             step = step if isinstance(step, dict) else event
             self.conversation_id = self.conversation_id or step.get("conversation_id")
-            if step.get("state") != "DONE":
-                return
+            state_name = step.get("state")
             stype = step.get("step_type")
+            if stype in STEP_ERROR:
+                if state_name in ("DONE", "ERROR"):
+                    self.error_steps += 1
+                    self.responses_after_error = 0
+                return
+            if state_name != "DONE":
+                return
             if isinstance(step.get("usage"), dict):
                 self._stepped = True
                 for key, value in step["usage"].items():
@@ -301,6 +327,9 @@ class Run:
                 return
             if stype in STEP_TEXT:
                 self.responses += 1
+                sub = step.get("subagent_info")
+                if not (isinstance(sub, dict) and sub):
+                    self.responses_after_error += 1
             else:
                 self.tool_calls += 1
         elif kind == "result":
@@ -308,6 +337,7 @@ class Run:
             res = event.get("result") if isinstance(event.get("result"), dict) else {}
             self.conversation_id = res.get("conversation_id") or self.conversation_id
             self.status = res.get("status")
+            self.finished_reason = res.get("finished_reason")
             self.num_turns = res.get("num_turns")
             whole = {k: v for k, v in (res.get("usage") or {}).items()
                      if isinstance(v, int) and k in self.usage}
@@ -332,6 +362,40 @@ class Run:
         for: the CLI started a new one in place of an id it did not know."""
         return bool(self.asked and self.conversation_id
                     and self.conversation_id != self.asked)
+
+
+def is_stale_result_error(returncode: int, state: Run, stderr_text: str) -> bool:
+    """True when a print-mode ``result`` carries a stale or recovered
+    trajectory error rather than a failure of this run.
+
+    ``agy`` 1.5.12 builds ``result`` by scanning the conversation's SQLite
+    trajectory from step 0: an earlier ``error_message`` row (such as a quota
+    refusal from a previous job in the same conversation, or a transient API
+    error this run recovered from) makes ``result.status`` ``"ERROR"`` with
+    that old message even when this run finished cleanly. A genuine failure
+    exits non-zero (3 for quota, 1 otherwise), prints ``error:`` /
+    ``AGY_ERROR:`` to stderr, and ends without a subsequent root
+    ``agent_response``.
+    """
+    if returncode != 0:
+        return False
+    if not state.seen_result or not state.failed:
+        return False
+    if state.capped or state.resumed_other:
+        return False
+    if not (state.asked or state.error_steps > 0):
+        return False
+    if (state.finished_reason or "").lower() == "interrupted":
+        return False
+    if (state.status or "").upper() in ("CANCELED", "INTERRUPTED"):
+        return False
+    if state.failed.strip().lower() == "interrupted":
+        return False
+    if state.responses_after_error <= 0:
+        return False
+    if stderr_has_error(stderr_text):
+        return False
+    return True
 
 
 def run(command: list[str], cwd: str, timeout: int | None, job_dir: Path,
@@ -379,6 +443,14 @@ def run(command: list[str], cwd: str, timeout: int | None, job_dir: Path,
         returncode = proc.wait()
         if stuck:
             stuck.stop()
+    if not timed_out.is_set() and state.seen_result and state.failed:
+        try:
+            stderr_text = stderr.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            stderr_text = ""
+        if is_stale_result_error(returncode, state, stderr_text):
+            state.stale_error = state.failed
+            state.failed = None
     if returncode == 0 and not state.seen_result and not state.failed:
         state.failed = "no result event (the stream ended without one)"
     if state.resumed_other and not state.failed:
