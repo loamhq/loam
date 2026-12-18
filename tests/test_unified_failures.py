@@ -921,6 +921,45 @@ def test_non_chat_and_activity() -> None:
         cw.env_for_lane = orig_cw_env
         wake.lane_prompt = orig_lane_prompt
 
+    # 6. Out-of-band credential file updates auto-clear recorded auth refusals
+    #    on Antigravity (TOKEN_FILE) and OpenCode (GO_AUTH_FILE / fireworks.env).
+    import loam_antigravity as agy_mod
+    import loam_keys as keys_mod
+    import loam_opencode as oc_mod
+    orig_agy_tok = agy_mod.TOKEN_FILE
+    orig_oc_go = oc_mod.GO_AUTH_FILE
+    orig_keys_dir = keys_mod.keys_dir
+    try:
+        cred_dir = TMP / "creds"
+        cred_dir.mkdir(parents=True, exist_ok=True)
+        agy_tok = cred_dir / "antigravity-oauth-token"
+        oc_go = cred_dir / "go-auth.json"
+        fw_env = cred_dir / "fireworks.env"
+        agy_tok.write_text("old", encoding="utf-8")
+        oc_go.write_text("{}", encoding="utf-8")
+        fw_env.write_text("FIREWORKS_API_KEY=old\n", encoding="utf-8")
+        os.utime(agy_tok, (1_700_000_000, 1_700_000_000))
+        os.utime(oc_go, (1_700_000_000, 1_700_000_000))
+        os.utime(fw_env, (1_700_000_000, 1_700_000_000))
+        agy_mod.TOKEN_FILE = agy_tok
+        oc_mod.GO_AUTH_FILE = oc_go
+        keys_mod.keys_dir = lambda: cred_dir
+
+        failures.record_auth_refusal("antigravity", "UNAUTHENTICATED", source="test")
+        failures.record_auth_refusal("opencode", "Invalid API key", source="test")
+        before = set(failures.active_auth_refusals().keys())
+        os.utime(agy_tok, (1_700_000_100, 1_700_000_100))
+        os.utime(fw_env, (1_700_000_100, 1_700_000_100))
+        after = set(failures.active_auth_refusals().keys())
+        check("credential mtime advance auto-clears Antigravity and OpenCode auth refusals",
+              ("antigravity" in before and "opencode" in before,
+               "antigravity" not in after and "opencode" not in after),
+              (True, True))
+    finally:
+        agy_mod.TOKEN_FILE = orig_agy_tok
+        oc_mod.GO_AUTH_FILE = orig_oc_go
+        keys_mod.keys_dir = orig_keys_dir
+
 
 async def main() -> None:
     try:

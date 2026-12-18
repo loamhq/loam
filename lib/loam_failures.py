@@ -918,8 +918,8 @@ def auth_refusals_path() -> Path:
 
 
 def _cred_mtime(provider: str) -> float | None:
-    """Best-effort mtime of the provider's local credential file, so an SSH
-    re-login outside the broker automatically clears a recorded auth refusal."""
+    """Best-effort mtime of the provider's local credential file(s), so an SSH
+    re-login or out-of-band key write automatically clears a recorded refusal."""
     try:
         if provider == "claude-code":
             import loam_broker  # noqa: PLC0415
@@ -929,10 +929,16 @@ def _cred_mtime(provider: str) -> float | None:
             import loam_codex  # noqa: PLC0415
             p = loam_codex.AUTH_PATH
             return p.stat().st_mtime if p.is_file() else None
+        if provider == "antigravity":
+            import loam_antigravity  # noqa: PLC0415
+            p = loam_antigravity.TOKEN_FILE
+            return p.stat().st_mtime if p.is_file() else None
         if provider == "opencode":
+            import loam_keys  # noqa: PLC0415
             import loam_opencode  # noqa: PLC0415
-            p = loam_opencode.go_key_path() if hasattr(loam_opencode, "go_key_path") else None
-            return p.stat().st_mtime if (p and p.is_file()) else None
+            paths = [loam_opencode.GO_AUTH_FILE, loam_keys.keys_dir() / "fireworks.env"]
+            mtimes = [p.stat().st_mtime for p in paths if p and p.is_file()]
+            return max(mtimes) if mtimes else None
     except Exception:  # noqa: BLE001
         return None
     return None
