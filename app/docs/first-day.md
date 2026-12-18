@@ -47,17 +47,23 @@ an ID-only system message from the broker. The page reads the current
 roster when a creation message arrives or is loaded from history, and on
 its five-second heartbeat while the thread is open.
 
-## A failed turn is a system line (`failedTurnInfo`, `threads.js`)
+## A failed turn stays inside the agent’s own turn (`failedTurnInfo`, `threads.js`)
 
-A turn that ends in the provider's error is not the agent speaking. Claude
-Code records it as its own stand-in reply (`model: "<synthetic>"`, the raw
-error as its text); the engine records "<name>'s turn failed: …". Either is
-drawn as a system line that says what happened and what to do, for example
-"Iris couldn't reach Claude. Sign in again in Settings › Connections." with **Go
-to Providers**; a usage limit says the provider has paused replies; anything
-else says the turn didn't finish and to send again. The raw error is behind
-**Details**. A real reply that only mentions an error is left alone: it has
-to be the stand-in, or an error result with nothing done.
+A turn that fails or exits without finishing is not drawn as a centered system
+card or a finished reply. Instead it stays inside that agent’s own turn
+(`.tt-author-run`: face, name, model) and ends with one calm capsule (`.tt-end`):
+an amber dot (`--warning`), the server’s short `reason`, a disclosure chevron,
+and one fitting action (**Try again**, **Switch model** when another model is
+available, **Sign in**, or **Check key**; unreadable attachments omit the action
+button). While Loam or the provider is retrying (`turn.retrying`), the existing
+awaiting line reads `<Name> · Reconnecting…` with no capsule yet. Unfinished
+visible words held on `mark.partial` render muted (`.say.agent.tt-cut`, no
+footer) until a new reply produces visible text and replaces them cleanly.
+Tapping the reason opens the capsule in place to reveal the raw error text and
+**Ask `<agent>` about this**. Any new reply clears the capsule automatically
+(there is no manual `×` dismiss button). Historical pre-unified records
+(`model: "<synthetic>"` or `"<name>'s turn failed: …"`) still map cleanly
+through `failedTurnInfo`; a real reply that only mentions an error is left alone.
 
 ## Dictation without a key (`plugins/dictation/page/engine.js`)
 

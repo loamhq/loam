@@ -1,14 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { applyThreadEvent, withMarks } from '../public/thread-record.js'
-import { failedTurnInfo, providerLimitNotice } from '../public/thread-experience.js'
+import { failedTurnInfo, providerLimitNotice, threadWaiting } from '../public/thread-experience.js'
 
-// A turn's mark (2026-11-19, batch B step 5): host state drawn on the turn,
-// never a message in the record.
+// Turn marks & failure capsule view model: server-classified short reasons,
+// local timezone limit return time, half-reply preservation across turn.started,
+// and Reconnecting… awaiting state on both native and Loam retries.
 
-const open = () => ({ thread: { id: 't-1', members: [{ persona: 'ada' }] }, messages: [], typing: new Set(), permissions: new Map() })
+const open = () => ({
+  thread: { id: 't-1', members: [{ persona: 'ada', working: false }] },
+  messages: [],
+  typing: new Set(),
+  permissions: new Map(),
+})
 
-test('a mark arrives on the stream, sits after what was said before it, and goes when that member next starts', () => {
+test('a mark arrives on the stream, sits after what was said before it, and goes when that member next starts (unless replacing partial)', () => {
   const o = open()
   o.messages = [
     { id: 'm1', author: 'owner', kind: 'message', text: 'hi', at: '2026-11-19T10:00:00Z' },
@@ -22,14 +28,37 @@ test('a mark arrives on the stream, sits after what was said before it, and goes
   assert.equal(drawn[1].mark, true)
   applyThreadEvent(o, { type: 'turn.started', persona: 'ada' })
   assert.deepEqual(o.marks, [])
+
+  // Replacing partial mark survives turn.started and clears on visible delta
+  applyThreadEvent(o, {
+    type: 'turn.mark', persona: 'ada', text: "Ada's turn is retrying",
+    at: '2026-11-19T10:06:00Z', kind: 'network',
+    partial: { text: 'Half a thought' }, replacing: true,
+  })
+  applyThreadEvent(o, { type: 'turn.started', persona: 'ada', engine: 'claude-code' })
+  assert.equal(o.marks.length, 1)
+  assert.equal(o.marks[0].replacing, true)
+  applyThreadEvent(o, { type: 'message.delta', persona: 'ada', draft: 'Fresh reply' })
+  assert.deepEqual(o.marks, [])
 })
 
-test('a snapshot carries the marks; a cleared mark and the thread\'s own mark', () => {
+test('a snapshot carries the marks and retrying state; both native and Loam retries show Reconnecting…', () => {
   const o = open()
-  applyThreadEvent(o, { type: 'thread.snapshot', members: o.thread.members, turns: [],
-    marks: [{ persona: null, text: 'Nobody to reach: bring someone in first', at: '2026-11-19T10:00:00Z' },
-            { persona: 'ada', text: 'Ada is archived', at: '2026-11-19T10:00:01Z' }] })
+  applyThreadEvent(o, {
+    type: 'thread.snapshot',
+    members: o.thread.members,
+    turns: [{ persona: 'ada', engine: 'claude-code', retrying: { attempt: 1, max_attempts: 3, delay_ms: 5000, reason: 'network', native: false } }],
+    marks: [
+      { persona: null, text: 'Nobody to reach: bring someone in first', at: '2026-11-19T10:00:00Z' },
+      { persona: 'ada', text: 'Ada is archived', at: '2026-11-19T10:00:01Z' },
+    ],
+  })
   assert.equal(o.marks.length, 2)
+  assert.equal(threadWaiting(o, 'ada', 'Ada', 0).text, 'Ada · Reconnecting…')
+
+  applyThreadEvent(o, { type: 'turn.retrying', persona: 'ada', attempt: 2, reason: 'overloaded_error', native: true })
+  assert.equal(threadWaiting(o, 'ada', 'Ada', 0).text, 'Ada · Reconnecting…')
+
   applyThreadEvent(o, { type: 'turn.mark', persona: 'ada', text: null })
   assert.deepEqual(o.marks.map((m) => m.persona), [null])
   const drawn = withMarks([{ id: 'draft:bo', author: 'bo', streaming: true }], o.marks)
@@ -37,7 +66,7 @@ test('a snapshot carries the marks; a cleared mark and the thread\'s own mark', 
   assert.equal(withMarks(o.messages, []), o.messages)
 })
 
-test('a usage-limit mark preserves structured fields and formats the reset in the owner timezone', () => {
+test('a usage-limit mark preserves structured fields and formats the short back time in the owner timezone', () => {
   const o = open()
   o.messages = [{ id: 'm1', author: 'owner', kind: 'message', text: 'Hello Ada', at: '2026-11-29T06:48:00Z' }]
   const raw = "You've hit your usage limit. Upgrade to Pro, or try again at Nov 29th, 2026 2:34 AM."
@@ -48,26 +77,33 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
     at: '2026-11-29T06:48:02Z',
     kind: 'limit',
     provider: 'codex',
+    model: 'gpt-5-codex',
     plan: 'plus',
+    reason: 'Limit reached · back 2:34 AM',
+    summary: "You've hit your limit until tomorrow at 2:34am",
     resets_at: '2026-11-29T10:34:10Z',
     error: raw,
     message_id: 'm1',
     retryable: true,
+    button: 'switch_model',
+    button_label: 'Switch model',
   })
   const drawn = withMarks(o.messages, o.marks)
   assert.equal(drawn.length, 2)
   assert.equal(drawn[1].kind, 'system')
   assert.equal(drawn[1].failureKind, 'limit')
   assert.equal(drawn[1].engine, 'codex')
-  assert.equal(drawn[1].plan, 'plus')
+  assert.equal(drawn[1].model, 'gpt-5-codex')
+  assert.equal(drawn[1].reason, 'Limit reached · back 2:34 AM')
+  assert.equal(drawn[1].button, 'switch_model')
   assert.equal(drawn[1].resets_at, '2026-11-29T10:34:10Z')
   assert.equal(drawn[1].message_id, 'm1')
   assert.equal(drawn[1].retryable, true)
 
   const now = Date.parse('2026-11-29T06:48:05Z')
   const twoProviders = [
-    { id: 'codex', name: 'ChatGPT', connected: true, sign_in: { label: 'Sign in with ChatGPT' } },
-    { id: 'claude-code', name: 'Claude', connected: true, sign_in: { label: 'Sign in with Claude' } },
+    { id: 'codex', name: 'ChatGPT', connected: true },
+    { id: 'claude-code', name: 'Claude', connected: true },
   ]
   const pt = failedTurnInfo(drawn[1], {
     agentName: () => 'Ada',
@@ -76,10 +112,9 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
     timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
   })
   assert.equal(pt.kind, 'limit')
-  assert.equal(pt.summary, 'You’ve reached the usage limit on your ChatGPT Plus plan.')
-  assert.equal(pt.note, 'Resets tomorrow at 2:34 AM. Wait until then, or choose another model for this chat to continue now.')
-  assert.equal(pt.canSwitchModel, true)
-  assert.equal(pt.retryable, true)
+  assert.equal(pt.reason, 'Limit reached · back Sun 2:34 AM')
+  assert.equal(pt.button, 'switch_model')
+  assert.equal(pt.buttonLabel, 'Switch model')
   assert.equal(pt.raw, raw)
 
   const et = failedTurnInfo(drawn[1], {
@@ -88,10 +123,7 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
     now,
     timeContext: { locale: 'en-US', timeZone: 'America/New_York' },
   })
-  assert.equal(et.summary, 'You’ve reached the usage limit on your ChatGPT Plus plan.')
-  assert.equal(et.note, 'Resets at 5:34 AM. Your message is saved — try again once it resets.')
-  assert.equal(et.canSwitchModel, false)
-  assert.equal(et.action, 'providers')
+  assert.equal(et.reason, 'Limit reached · back 5:34 AM')
 
   const afterReset = failedTurnInfo(drawn[1], {
     agentName: () => 'Ada',
@@ -99,79 +131,58 @@ test('a usage-limit mark preserves structured fields and formats the reset in th
     now: Date.parse('2026-11-29T10:35:00Z'),
     timeContext: { locale: 'en-US', timeZone: 'America/Los_Angeles' },
   })
-  assert.equal(afterReset.note, 'The limit should have reset — you can try again now.')
+  assert.equal(afterReset.reason, 'Limit reached', 'stale past reset time drops cleanly')
 })
 
-test('provider errors for Claude, Gemini, OpenCode and non-limit failures use Connections names', () => {
+test('server-driven capsule fields preserve exact reason and action for all providers and kinds', () => {
   const providers = [
-    { id: 'claude-code', name: 'Claude', connected: true, sign_in: { label: 'Sign in with Claude' } },
-    { id: 'codex', name: 'ChatGPT', connected: true, sign_in: { label: 'Sign in with ChatGPT' } },
-    { id: 'antigravity', name: 'Gemini', connected: true, sign_in: { label: 'Sign in with Google' } },
-    { id: 'opencode', name: 'OpenCode', connected: true, login: { plan: 'Fireworks & OpenCode Go' } },
+    { id: 'claude-code', name: 'Claude', connected: true },
+    { id: 'codex', name: 'ChatGPT', connected: true },
+    { id: 'antigravity', name: 'Gemini', connected: true },
+    { id: 'opencode', name: 'OpenCode', connected: true },
   ]
-  const claudeMax = failedTurnInfo({
-    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'limit', engine: 'claude-code', plan: 'claude_max', retryable: true,
-    text: "Ada's turn failed: You've hit your usage limit",
-    error: "You've hit your usage limit",
-  }, { agentName: () => 'Ada', providers })
-  assert.equal(claudeMax.summary, 'You’ve reached the usage limit on your Claude Max plan.')
 
-  const agy = failedTurnInfo({
+  const limitSingle = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'limit', engine: 'antigravity', retryable: true,
-    text: "Ada's turn failed: RESOURCE_EXHAUSTED: exhausted your capacity",
-    error: 'RESOURCE_EXHAUSTED: exhausted your capacity',
-  }, { agentName: () => 'Ada', providers })
-  assert.equal(agy.kind, 'limit')
-  assert.equal(agy.summary, 'You’ve reached the usage limit on Gemini.')
-  assert.equal(agy.canSwitchModel, true)
-  assert.equal(agy.retryable, true)
+    failureKind: 'limit', engine: 'claude-code', retryable: true,
+    reason: 'Limit reached', button: 'retry', button_label: 'Try again',
+    text: "Ada's turn failed: rate limit", error: 'rate limit',
+  }, { agentName: () => 'Ada', providers: [{ id: 'claude-code', name: 'Claude', connected: true }] })
+  assert.equal(limitSingle.reason, 'Limit reached')
+  assert.equal(limitSingle.button, 'retry')
+  assert.equal(limitSingle.buttonLabel, 'Try again')
 
-  const agyPlan = failedTurnInfo({
+  const badAtt = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'limit', engine: 'antigravity', plan: 'ai_pro', retryable: true,
-    text: "Ada's turn failed: RESOURCE_EXHAUSTED: exhausted your capacity",
-    error: 'RESOURCE_EXHAUSTED: exhausted your capacity',
+    failureKind: 'bad_attachment', engine: 'claude-code',
+    reason: 'Couldn’t read the attachment',
+    text: "Ada's turn failed: invalid_image", error: 'invalid_image',
   }, { agentName: () => 'Ada', providers })
-  assert.equal(agyPlan.summary, 'You’ve reached the usage limit on your Gemini AI Pro plan.')
+  assert.equal(badAtt.kind, 'bad_attachment')
+  assert.equal(badAtt.reason, 'Couldn’t read the attachment')
+  assert.equal(badAtt.button, null)
 
-  const oc = failedTurnInfo({
+  const ocKey = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'limit', engine: 'opencode', retryable: true,
-    text: "Ada's turn failed: Free usage exceeded, subscribe to Go",
-    error: 'Free usage exceeded, subscribe to Go',
+    failureKind: 'signin', engine: 'opencode', backend: 'fireworks',
+    reason: 'OpenCode key needed',
+    button: 'check_key', button_label: 'Check key',
+    button_target: { page: 'api-key', provider: 'fireworks' },
+    text: "Ada's turn failed: 401 invalid api key", error: '401 invalid api key',
   }, { agentName: () => 'Ada', providers })
-  assert.equal(oc.kind, 'limit')
-  assert.equal(oc.summary, 'You’ve reached the usage limit on OpenCode.')
+  assert.equal(ocKey.reason, 'OpenCode key needed')
+  assert.equal(ocKey.button, 'check_key')
+  assert.equal(ocKey.buttonLabel, 'Check key')
+  assert.deepEqual(ocKey.buttonTarget, { page: 'api-key', provider: 'fireworks' })
 
-  const ocGo = failedTurnInfo({
+  const oom = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'limit', engine: 'opencode', plan: 'OpenCode Go', retryable: true,
-    text: "Ada's turn failed: usage limit reached",
-    error: 'usage limit reached',
+    failureKind: 'killed', engine: 'antigravity', retryable: true,
+    reason: 'Ran out of memory', button: 'retry', button_label: 'Try again',
+    text: "Ada's turn ended", error: 'oom-kill',
   }, { agentName: () => 'Ada', providers })
-  assert.equal(ocGo.summary, 'You’ve reached the usage limit on your OpenCode Go plan.')
-
-  const overload = failedTurnInfo({
-    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'provider_error', engine: 'claude-code', retryable: true,
-    text: "Ada's turn failed: HTTP 529 overloaded",
-    error: 'HTTP 529 overloaded',
-  }, { agentName: () => 'Ada', providers })
-  assert.equal(overload.kind, 'failed')
-  assert.equal(overload.summary, 'Claude is temporarily unavailable.')
-  assert.equal(overload.raw, 'HTTP 529 overloaded')
-  assert.equal(overload.retryable, true)
-
-  const generic = failedTurnInfo({
-    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'provider_error', engine: 'codex', retryable: true,
-    text: "Ada's turn failed: upstream protocol error",
-    error: 'upstream protocol error',
-  }, { agentName: () => 'Ada', providers })
-  assert.equal(generic.summary, 'Ada’s turn failed on ChatGPT.')
-  assert.match(generic.note, /Your message is saved/)
+  assert.equal(oom.reason, 'Ran out of memory')
+  assert.equal(oom.button, 'retry')
 })
 
 test('providerLimitNotice shows a quiet pre-send line only while an account limit reset is still ahead', () => {
@@ -195,7 +206,6 @@ test('providerLimitNotice shows a quiet pre-send line only while an account limi
     canSwitchModel: true,
   })
   assert.equal(providerLimitNotice(codex, { now: Date.parse('2026-11-29T10:35:00Z') }), null, 'silent once reset passed')
-  // Antigravity per-model bucket exhaustion must not trigger a blanket composer warning.
   const agyBucketOnly = {
     id: 'antigravity', name: 'Antigravity', connected: true,
     usage: { buckets: { b1: { utilization: 1.0, resets_at: '2026-11-29T10:34:10Z' } } },
@@ -203,9 +213,9 @@ test('providerLimitNotice shows a quiet pre-send line only while an account limi
   assert.equal(providerLimitNotice(agyBucketOnly, { now }), null)
 })
 
-test('non-owner failure marks (background job receipts and internal wakeups) never claim the owner message failed', () => {
+test('non-owner failure marks (background job receipts and internal wakeups) stay non-retryable', () => {
   const providers = [
-    { id: 'antigravity', name: 'Gemini', connected: true, sign_in: { label: 'Sign in with Google' } },
+    { id: 'antigravity', name: 'Gemini', connected: true },
   ]
   const o = open()
   o.messages = [{ id: 'm1', author: 'owner', kind: 'message', text: 'Earlier message', at: '2026-12-04T19:50:00Z' }]
@@ -217,57 +227,15 @@ test('non-owner failure marks (background job receipts and internal wakeups) nev
     kind: 'provider_error',
     source: 'job',
     provider: 'antigravity',
+    reason: 'Gemini didn’t answer',
     error: 'upstream protocol error',
   })
   const drawn = withMarks(o.messages, o.marks)
   assert.equal(drawn[1].failureSource, 'job')
 
   const jobErr = failedTurnInfo(drawn[1], { agentName: () => 'Ada', providers })
-  assert.equal(jobErr.kind, 'failed')
-  assert.equal(jobErr.summary, 'Ada couldn’t process a background job update on Gemini.')
-  assert.doesNotMatch(jobErr.note, /Your message is saved|Send your message again/i)
-  assert.match(jobErr.note, /Your messages aren’t affected/)
+  assert.equal(jobErr.kind, 'provider_error')
+  assert.equal(jobErr.reason, 'Gemini didn’t answer')
   assert.equal(jobErr.retryable, false)
-
-  const bgLimit = failedTurnInfo({
-    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'limit', failureSource: 'background', engine: 'antigravity',
-    resets_at: '2026-12-05T10:34:10Z',
-    text: "Ada's background update failed: usage limit reached",
-    error: 'usage limit reached',
-  }, {
-    agentName: () => 'Ada',
-    providers,
-    now: Date.parse('2026-12-05T06:48:05Z'),
-    timeContext: { locale: 'en-US', timeZone: 'America/New_York' },
-  })
-  assert.equal(bgLimit.kind, 'limit')
-  assert.doesNotMatch(bgLimit.note, /Your message is saved/i)
-  assert.match(bgLimit.note, /Your messages aren’t affected/)
-  assert.equal(bgLimit.retryable, false)
-
-  const bgOverload = failedTurnInfo({
-    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'provider_error', failureSource: 'job', engine: 'antigravity',
-    text: "Ada's background job update failed: HTTP 529 overloaded",
-    error: 'HTTP 529 overloaded',
-  }, { agentName: () => 'Ada', providers })
-  assert.match(bgOverload.summary, /background job update/)
-  assert.doesNotMatch(bgOverload.note, /Your message is saved/i)
-
-  const bgFallback = failedTurnInfo({
-    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    text: "Ada's background job update failed: process crashed",
-  }, { agentName: () => 'Ada', providers })
-  assert.equal(bgFallback.summary, 'Ada’s background job update didn’t finish.')
-  assert.doesNotMatch(bgFallback.note, /Send your message again|Your message is saved/i)
-  assert.equal(bgFallback.retryable, false)
-
-  const mentionErr = failedTurnInfo({
-    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
-    failureKind: 'provider_error', failureSource: 'mention', engine: 'antigravity',
-    text: "Ada's turn failed: upstream error",
-    error: 'upstream error',
-  }, { agentName: () => 'Ada', providers })
-  assert.doesNotMatch(mentionErr.note, /Your message is saved/i)
+  assert.equal(jobErr.button, null)
 })

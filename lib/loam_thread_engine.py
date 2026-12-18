@@ -2671,7 +2671,14 @@ class ThreadEngine:
                                              meta["engines"].get(turn.persona))
             engine = choice["provider"]
             if not engine:
-                self.mark(turn.thread_id, turn.persona, SETUP)
+                self.mark(
+                    turn.thread_id, turn.persona, SETUP,
+                    kind="signin", reason="No provider connected",
+                    summary=SETUP, error=SETUP,
+                    button="signin", button_label="Sign in",
+                    button_target={"page": "providers"},
+                    owner_action_needed=True,
+                )
                 return None
             model = turn.model or (meta.get("models") or {}).get(turn.persona) or choice["model"]
             raw_effort = (meta.get("efforts") or {}).get(turn.persona) or choice["effort"]
@@ -3874,11 +3881,16 @@ class ThreadEngine:
         first visible text."""
         prior = existing if isinstance(existing, dict) else (
             (self._marks_all().get(thread_id) or {}).get(persona or "") or {})
+        active = self.turns.get((thread_id, persona)) or {}
+        prov = prior.get("provider") or active.get("engine")
+        mdl = prior.get("model") or active.get("model")
         row = {
             **prior,
             "persona": persona or None,
             "text": prior.get("text") or f"{threads.display(persona)}'s turn is retrying",
             "at": prior.get("at") or threads.now_iso(),
+            **({"provider": prov} if prov else {}),
+            **({"model": mdl} if mdl else {}),
             "partial": partial,
             "replacing": True,
         }

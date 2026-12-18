@@ -717,9 +717,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function event(e, ticket) {
     const o = st.open
     if (!o || ticket !== generation) return
-    if (['thread.snapshot', 'members', 'turn.started', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done', 'broker.user_message', 'attachment.undelivered'].includes(e.type)) cancelRemoval(o.thread.id)
+    if (['thread.snapshot', 'members', 'turn.started', 'turn.retrying', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done', 'broker.user_message', 'attachment.undelivered'].includes(e.type)) cancelRemoval(o.thread.id)
     if (e.type === 'turn.started') awaitingSince.delete(e.persona)
-    if (['thread.snapshot', 'members', 'turn.started', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done', 'attachment.undelivered'].includes(e.type)) o.eventVersion = (o.eventVersion ?? 0) + 1
+    if (['thread.snapshot', 'members', 'turn.started', 'turn.retrying', 'turn.step', 'turn.waiting', 'turn.mark', 'turn.finished', 'message.delta', 'message.done', 'attachment.undelivered'].includes(e.type)) o.eventVersion = (o.eventVersion ?? 0) + 1
     const wasNewMessage = e.type === 'message.done' && Boolean(e.message?.id) && !o.messages.some(m => m.id === e.message.id)
     const shouldCollapseDrafts = e.type === 'turn.started' || e.type === 'broker.user_message' || (wasNewMessage && e.message?.kind !== 'system')
     if (shouldCollapseDrafts && agentDrafts.expanded.size) {
@@ -2228,16 +2228,28 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           }) })
       })
     const full = !m.preset && !mine && !m.streaming && !Array.isArray(m.steps), load = st.open.replySteps?.entries.get(m.id)
-    const generating = m.streaming && memberGenerating(st.open, m.author)
+    const reconnecting = m.streaming && !mine && (st.open.reconnecting?.has(m.author) || (st.open.turns ?? []).some((t) => t.persona === m.author && t.retrying))
+    const generating = m.streaming && (memberGenerating(st.open, m.author) || reconnecting)
     const hasSteps = !mine && segments.some((part) => part.did?.length || part.steps?.length)
+    const replacingMark = m.streaming && !mine && !replyHasContent(m)
+      ? (st.open.marks ?? []).find((mk) => mk.persona === m.author && mk.partial && mk.replacing)
+      : null
+    const heldPartial = replacingMark ? failedPartialNodes(replacingMark.partial, m) : null
+    const showBody = !(generating && !replyHasContent(m) && !hasSteps)
+    const showWaiting = generating && (
+      !showBody
+      || reconnecting
+      || (replyHasContent(m)
+        ? (!m.text || st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting)
+        : (hasSteps && (st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting || !st.open.steps?.get(m.author))))
+    )
     return h('article', { class: `tt-message${mine ? ' mine' : ''}${st.open.highlightedReply === m.id ? ' tt-reply-highlight' : ''}${canReply(m) ? ' tt-replyable' : ''}`, tabindex: '-1', key: m.viewKey ?? m.id, 'data-message-id': m.id, 'data-full-steps': full ? '' : null, 'data-live-member': generating ? m.author : null,
       onpointerdown: (e) => gesture.down(e, m), onpointermove: (e) => gesture.move(e), onpointerup: () => gesture.up(), onpointercancel: () => gesture.reset(), onclick: (e) => gesture.click(e) },
       canReply(m) ? h('span', { class: 'tt-swipe-reply', 'aria-hidden': 'true', text: '↩' }) : null,
       !mine ? messageQuote(m) : null,
-      generating && !replyHasContent(m) && !hasSteps ? waitingLine(m.author) : body,
-      generating && (replyHasContent(m)
-        ? (!m.text || st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting)
-        : (hasSteps && (st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting || !st.open.steps?.get(m.author)))) ? waitingLine(m.author) : null,
+      heldPartial,
+      showBody ? body : null,
+      showWaiting ? waitingLine(m.author) : null,
       !mine && lastText < 0 ? files : null, !mine && lastText < 0 ? footer : null,
       load?.status === 'error' ? h('div', { class: 'tt-steps-retry muted', role: 'status' }, 'Steps couldn’t be loaded. ', button('Try again', () => st.open.replySteps.ensure(m.id, true), { class: 'quietlink' }), ' ', askAgentButton({
         message: 'Steps couldn’t be loaded.',
@@ -2268,69 +2280,136 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       redraw()
     }
   }
-  async function dismissMark(m) {
-    const o = st.open
-    if (!o || !m?.mark) return
-    const key = m.persona ?? ''
-    if (o.dismissingMarks?.has(key)) return
-    o.dismissingMarks ??= new Set()
-    o.dismissingMarks.add(key)
-    o.error = ''
-    redraw()
-    try {
-      const res = await transport('POST', `${path(o.thread.id)}/dismiss-mark`, {
-        persona: m.persona ?? null,
-      })
-      if (st.open === o) {
-        if (Array.isArray(res?.marks)) o.marks = res.marks
-        else o.marks = (o.marks ?? []).filter((mark) => (mark.persona ?? null) !== (m.persona ?? null))
-      }
-    } catch (e) {
-      if (st.open === o) o.error = e.message
-    } finally {
-      o.dismissingMarks?.delete(key)
-      if (st.open === o) redraw()
-    }
+  function openFailureSettings(target, engine) {
+    if (!openSettings) return
+    if (target?.page === 'api-key' && target?.provider) { openSettings('api-key', target.provider); return }
+    if (target?.page === 'provider' && target?.provider) { openSettings('provider', target.provider); return }
+    if (target?.page === 'providers') { openSettings('providers'); return }
+    if (engine) { openSettings('provider', engine); return }
+    openSettings('providers')
   }
-  // A turn that failed with the provider's error is a system line, not the
-  // agent speaking it: what happened, where to fix it, the raw words behind
-  // Details (failedTurnInfo).
-  function failedTurnLine(m, info) {
+  // Unfinished visible prose from a failed turn stays muted on screen until a
+  // new reply begins generating and replaces it (no footer/time/copy icons).
+  function failedPartialNodes(partial, m) {
+    if (!partial || typeof partial !== 'object') return null
+    const segs = Array.isArray(partial.segments) && partial.segments.length
+      ? partial.segments.filter((part) => typeof part?.text === 'string' && part.text.trim())
+      : (typeof partial.text === 'string' && partial.text.trim() ? [{ text: partial.text }] : [])
+    if (!segs.length) return null
+    const quote = typeof partial.reply_to === 'string' && partial.reply_to
+      ? messageQuote({ id: `${m.id}:partial`, reply_to: partial.reply_to })
+      : null
+    return [
+      quote,
+      ...segs.map((part, idx) => h('div', { class: 'line left', key: `cut:${m.id}:${idx}` },
+        agentProse(mentionMarkdown(part.text), { class: 'say agent md tt-cut' }))),
+    ]
+  }
+  // A failed turn ends inside the agent's own turn with one calm capsule:
+  // amber dot, short reason, chevron | one fitting action; tap the reason to
+  // open raw error text and "Ask <agent> about this" in place.
+  function failureCapsule(m, info) {
     const o = st.open
-    const canDismiss = Boolean(m.mark)
-    const dismissing = Boolean(canDismiss && o?.dismissingMarks?.has(m.persona ?? ''))
-    const busy = Boolean(o?.retrying || o?.sending || dismissing)
-    const ask = info.kind !== 'setup' ? askAgentButton({
-      message: [info.summary, info.note].filter(Boolean).join(' '),
+    const key = `end:${o.thread.id}:${m.id}`
+    const opened = openMessages.has(key)
+    const moreId = `tt-end-more-${encodeURIComponent(o.thread.id)}-${encodeURIComponent(m.id)}`
+    const busy = Boolean(o?.retrying || o?.sending)
+    const toggle = () => {
+      if (openMessages.has(key)) openMessages.delete(key)
+      else openMessages.add(key)
+      redraw()
+    }
+    let actionBtn = null
+    if (info.button === 'retry') {
+      const retryGlyph = icon.retry(14)
+      retryGlyph.setAttribute('aria-hidden', 'true')
+      actionBtn = h('button', {
+        type: 'button',
+        class: 'tt-end-act',
+        disabled: busy,
+        onclick: () => retryTurn(m),
+      }, retryGlyph, h('span', { text: info.buttonLabel || 'Try again' }))
+    } else if (info.button === 'switch_model') {
+      actionBtn = h('button', {
+        type: 'button',
+        class: 'tt-end-act',
+        onclick: () => openConfiguration(),
+      }, h('span', { text: info.buttonLabel || 'Switch model' }))
+    } else if ((info.button === 'signin' || info.button === 'check_key') && openSettings) {
+      actionBtn = h('button', {
+        type: 'button',
+        class: 'tt-end-act',
+        onclick: () => openFailureSettings(info.buttonTarget, info.engine),
+      }, h('span', { text: info.buttonLabel || (info.button === 'check_key' ? 'Check key' : 'Sign in') }))
+    }
+    const chev = icon.chevronDown(12)
+    chev.setAttribute('aria-hidden', 'true')
+    chev.setAttribute('class', 'tt-end-chev')
+    const rawMeta = [info.provider, info.attempts > 1 ? `${info.attempts} attempts` : null].filter(Boolean).join(' · ')
+    const rawText = rawMeta && info.raw && !info.raw.includes(rawMeta) ? `${info.raw}\n${rawMeta}` : (info.raw || info.reason)
+    const ask = askAgentButton({
+      variant: 'capsule',
+      message: info.summary || info.reason,
       detail: info.raw || undefined,
       surface: `thread-turn-${info.kind}`,
       inThread: true,
       thread: o?.thread,
       panel: sidePanel ? 'side' : 'main',
       avoidEngine: ['limit', 'signin'].includes(info.kind) ? info.engine : null,
-      variant: 'pill',
-      className: 'tt-failed-ask',
-    }) : null
-    const dismissLabel = info.agent ? `Dismiss ${info.agent}’s error notice` : 'Dismiss notice'
-    return h('div', { class: `exitline tt-system tt-system-failed${canDismiss ? ' has-dismiss' : ''}`, key: m.id, 'data-message-id': m.id, 'data-failure': info.kind },
-      canDismiss ? h('button', {
-        type: 'button',
-        class: 'tt-failed-dismiss',
-        'aria-label': dismissLabel,
-        title: 'Dismiss',
-        disabled: dismissing || o?.retrying === m.persona,
-        onclick: () => dismissMark(m),
-      }, h('span', { 'aria-hidden': 'true', text: '×' })) : null,
-      h('p', { class: 'tt-failed-summary', text: info.summary }),
-      info.note ? h('p', { class: 'tt-failed-note', text: info.note }) : null,
-      h('div', { class: 'tt-failed-actions' },
-        info.canSwitchModel ? button('Choose another model', () => openConfiguration(), { class: 'pillbtn tt-failed-model' }) : null,
-        info.retryable ? button(o?.retrying === m.persona ? 'Trying again…' : 'Try again', () => retryTurn(m), { class: 'pillbtn tt-failed-retry', disabled: busy }) : null,
-        info.action === 'providers' && openSettings ? button('Go to Connections', () => openSettings('providers'), { class: 'pillbtn tt-failed-go' }) : null,
-        ask,
-        info.kind !== 'setup' ? h('details', { class: 'tt-failed-details', open: openMessages.has(`failed:${st.open.thread.id}:${m.id}`), ontoggle: (event) => { if (event.currentTarget.isConnected) { if (event.currentTarget.open) openMessages.add(`failed:${st.open.thread.id}:${m.id}`); else openMessages.delete(`failed:${st.open.thread.id}:${m.id}`) } } },
-          h('summary', { text: 'Details' }),
-          h('pre', { class: 'tt-failed-raw', text: info.raw })) : null))
+      skipObserve: !opened,
+    })
+    return h('div', { class: 'line left', key: `end:${m.id}` },
+      h('div', { class: 'tt-end', 'data-open': String(opened), 'data-failure': info.kind, 'data-has-action': String(Boolean(actionBtn)) },
+        h('div', { class: 'tt-end-top' },
+          h('button', {
+            type: 'button',
+            class: 'tt-end-why',
+            'aria-expanded': String(opened),
+            'aria-controls': moreId,
+            onclick: toggle,
+          },
+            h('span', { class: 'tt-end-dot', 'aria-hidden': 'true' }),
+            h('span', { class: 'tt-end-reason', text: info.reason }),
+            chev),
+          actionBtn),
+        h('div', { class: 'tt-end-more', id: moreId, inert: !opened ? true : null, 'aria-hidden': !opened ? 'true' : null },
+          h('div', { class: 'tt-end-more-inner' },
+            h('pre', { class: 'tt-end-raw', text: rawText }),
+            ask))))
+  }
+  function failedTurnArticle(m, info) {
+    const o = st.open
+    const persona = info.persona || m.persona || m.author
+    const retryingNow = Boolean(info.replacing || (persona && o?.retrying === persona))
+    return h('article', {
+      class: 'tt-message tt-message-failed',
+      tabindex: '-1',
+      key: m.viewKey ?? m.id,
+      'data-message-id': m.id,
+      'data-failure': info.kind,
+    },
+      failedPartialNodes(info.partial, m),
+      retryingNow && persona ? waitingLine(persona) : failureCapsule(m, info))
+  }
+  function syncFailureAnnouncement(o, displayMessages) {
+    o.announcedFailures ??= new Set()
+    let latest = null
+    for (const m of displayMessages) {
+      const info = failedTurnInfo(m, { agentName: name, engineOf, providers: providerCatalog() })
+      if (!info || info.replacing) continue
+      const persona = info.persona || m.persona || m.author || ''
+      if (persona && o.retrying === persona) continue
+      const key = `${persona}:${m.at ?? ''}:${info.kind}:${info.reason}`
+      latest = { key, text: info.agent ? `${info.agent}: ${info.reason}` : info.reason }
+    }
+    if (!latest) {
+      o.failureAnnouncement = ''
+      return
+    }
+    if (!o.announcedFailures.has(latest.key)) {
+      o.announcedFailures.add(latest.key)
+      o.failureAnnouncement = latest.text
+    }
   }
   const engineOf = (display) => {
     const id = catalog().find((a) => a.name === display)?.id ?? String(display).toLowerCase()
@@ -2373,6 +2452,23 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function messageRuns(messages, { beforeAll = [], afterById = new Map() } = {}) {
     const out = []
     let run = null
+    const liveDraftAuthors = new Set(messages.filter((row) => row.streaming && !isOwner(row.author) && showReply(st.open, row)).map((row) => row.author))
+    const appendToAuthorRun = (author, engine, model, bulletin, viewKey, id, article) => {
+      const labels = replyChip({ engine, model }, fixtureProviders ?? providers())
+      const tooltip = [labels.provider, modelTooltip((fixtureProviders ?? providers()).find((p) => p.id === engine), model)].filter(Boolean).join(' · ')
+      const identity = JSON.stringify([author, engine, model, bulletin, viewKey])
+      if (run?.identity !== identity) {
+        const node = h('section', { class: 'tt-author-run', key: `author:${viewKey ?? id}`, 'data-author': author, 'aria-label': name(author), style: { '--tt-author-tone': look(author).color } },
+          h('span', { class: 'tt-author-anchor', 'aria-hidden': 'true' }),
+          h('div', { class: 'tt-speaker' }, h('div', { class: 'tt-author-pill' }, avatar(author, 24), h('span', { class: 'tt-author-name', text: name(author) }),
+            labels.provider || labels.model ? h('span', { class: 'tt-author-meta', tabindex: '0', role: 'img', title: tooltip, 'aria-label': tooltip },
+              labels.provider ? h('span', { class: 'tt-author-provider' }, providerMark(engine, 12, providerGlyph(engine))) : null,
+              labels.model ? h('span', { class: 'tt-author-model', text: labels.model }) : null) : null,
+            bulletin ? h('span', { class: 'tag', text: 'woke' }) : null)))
+        run = { identity, node }; out.push(node)
+      }
+      run.node.appendChild(article)
+    }
     if (beforeAll.length) out.push(...beforeAll.map((p) => permission(p)))
     for (const m of messages) {
       if (m.id === st.open.firstUnseen && st.open.openingUnread > 0) {
@@ -2382,8 +2478,19 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       }
       const failed = failedTurnInfo(m, { agentName: name, engineOf, providers: providerCatalog() })
       if (failed) {
-        run = null
-        out.push(failedTurnLine(m, failed))
+        const persona = failed.persona || m.persona || (m.kind !== 'system' ? m.author : null)
+        // While a retry is running with a live draft, the draft itself carries
+        // the muted partial + awaiting line inside one agent turn.
+        if (persona && (failed.replacing || st.open.retrying === persona) && liveDraftAuthors.has(persona)) continue
+        if (persona) {
+          const member = st.open.thread.members.find((a) => a.persona === persona)
+          const engine = failed.engine ?? member?.engine ?? null
+          const model = failed.model ?? member?.model ?? member?.default_model ?? null
+          appendToAuthorRun(persona, engine, model, false, m.viewKey, m.id, failedTurnArticle(m, failed))
+        } else {
+          run = null
+          out.push(failureCapsule(m, failed))
+        }
       } else {
         const agent = m.kind !== 'system' && (st.open.thread.members.some((a) => a.persona === m.author) || catalog().some((a) => a.id === m.author))
         if (agent && !showReply(st.open, m)) continue
@@ -2391,20 +2498,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           run = null
           out.push(message(m), noteActions(m))
         } else {
-          const labels = replyChip(m, fixtureProviders ?? providers())
-          const tooltip = [labels.provider, modelTooltip((fixtureProviders ?? providers()).find((p) => p.id === m.engine), m.model)].filter(Boolean).join(' · ')
-          const identity = JSON.stringify([m.author, m.engine, m.model, m.kind === 'bulletin', m.viewKey])
-          if (run?.identity !== identity) {
-            const node = h('section', { class: 'tt-author-run', key: `author:${m.viewKey ?? m.id}`, 'data-author': m.author, 'aria-label': name(m.author), style: { '--tt-author-tone': look(m.author).color } },
-              h('span', { class: 'tt-author-anchor', 'aria-hidden': 'true' }),
-              h('div', { class: 'tt-speaker' }, h('div', { class: 'tt-author-pill' }, avatar(m.author, 24), h('span', { class: 'tt-author-name', text: name(m.author) }),
-                labels.provider || labels.model ? h('span', { class: 'tt-author-meta', tabindex: '0', role: 'img', title: tooltip, 'aria-label': tooltip },
-                  labels.provider ? h('span', { class: 'tt-author-provider' }, providerMark(m.engine, 12, providerGlyph(m.engine))) : null,
-                  labels.model ? h('span', { class: 'tt-author-model', text: labels.model }) : null) : null,
-                m.kind === 'bulletin' ? h('span', { class: 'tag', text: 'woke' }) : null)))
-            run = { identity, node }; out.push(node)
-          }
-          run.node.appendChild(message(m))
+          appendToAuthorRun(m.author, m.engine, m.model, m.kind === 'bulletin', m.viewKey, m.id, message(m))
         }
       }
       const anchored = afterById.get(m.id)
@@ -2856,6 +2950,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     }))
     const messages = pending.length ? withPending(o.messages, pending) : withPending(o.messages, o.pending)
     const displayMessages = groupJoinNotices(withMarks(messages, o.marks), catalog())
+    syncFailureAnnouncement(o, displayMessages)
     const isMessageVisible = (m) => {
       if (failedTurnInfo(m, { agentName: name, engineOf, providers: providerCatalog() })) return true
       const agent = m.kind !== 'system' && (o.thread.members.some((a) => a.persona === m.author) || catalog().some((a) => a.id === m.author))
@@ -2899,6 +2994,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         button('Keep thread', () => { o.confirmDelete = false; o.focusActions = true; redraw() }),
         button('Delete permanently', deleteThread, { class: 'pillbtn tt-danger', disabled: o.patching })), { title: 'Delete thread?', anchor: '[aria-label="Thread actions"]', close: () => { o.confirmDelete = false; redraw() } }) : null,
       h('section', { key: 'conversation', class: `tt-conversation pane-body${o.listeners.size ? ' has-listeners' : ''}`, inert: (o.extensionView && hasExtensionView(o.extensionView)) ? true : null, style: { '--tt-listening-inset': `${LISTENING_INSET}px` } },
+        h('div', { class: 'sr-only tt-failure-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', text: o.failureAnnouncement || '' }),
         h('div', { class: 'msgs tt-stream', role: 'log', 'aria-label': 'Thread messages', style: { paddingBottom: o.dockHeight ? `${o.dockHeight + 10 + o.listeningInset}px` : '' }, 'aria-busy': String(o.loading || o.typing.size > 0), onscroll: (e) => {
           const was = o.atEnd, previous = o.scrollTop ?? e.target.scrollTop
           if (Math.abs(e.target.scrollTop - previous) > 1) { o.openingBoundary = null; o.replyAnchor = null; o.taskReplyAnchor = null; o.readingPosition = readingAnchor(e.target) }

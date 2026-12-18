@@ -75,6 +75,7 @@ export function applyThreadEvent(open, e) {
   open.steps ??= new Map()
   open.progress ??= new Map()
   open.waiting ??= new Map()
+  open.reconnecting ??= new Map()
   open.activeTurns ??= new Set()
   open.liveReplies ??= new Map()
   if (['thread.snapshot', 'members'].includes(e.type) && Array.isArray(e.members)) {
@@ -104,7 +105,7 @@ export function applyThreadEvent(open, e) {
       if (member.working && !turns.some((t) => t.persona === member.persona)) continuing.add(member.persona)
     }
     open.activeTurns.clear()
-    open.typing.clear(); open.steps.clear(); open.waiting.clear()
+    open.typing.clear(); open.steps.clear(); open.waiting.clear(); open.reconnecting.clear()
     for (const id of open.progress.keys()) if (!continuing.has(id)) open.progress.delete(id)
     for (const id of open.liveReplies.keys()) if (!continuing.has(id)) open.liveReplies.delete(id)
     open.turns = turns
@@ -115,12 +116,13 @@ export function applyThreadEvent(open, e) {
       open.activeTurns.add(turn.persona)
       open.typing.add(turn.persona)
       if (turn.waiting) open.waiting.set(turn.persona, turn.waiting)
+      if (turn.retrying) open.reconnecting.set(turn.persona, turn.retrying)
       const member = open.thread.members.find((m) => m.persona === turn.persona)
       const parked = (member?.working === false && member.background > 0) || (member?.working == null && turn.on_background)
       const reply = parked
         && open.messages.findLast((m) => !m.streaming && m.author === turn.persona && m.kind !== 'system')
       if (reply && !open.messages.some((m) => m.streaming && m.author === turn.persona)) open.liveReplies.set(turn.persona, reply.id)
-      else if (!open.liveReplies.has(turn.persona) && member?.working !== false && !parked) {
+      else if (!open.liveReplies.has(turn.persona) && (member?.working !== false || turn.retrying) && !parked) {
         const draft = draftFor(open, turn.persona, turn)
         if (turn.step) open.steps.set(turn.persona, { type: 'turn.step', persona: turn.persona, label: turn.step, steps: turn.steps ?? turn.did?.length ?? 1 })
         const snapParts = normalizeTurnSegments(turn)
@@ -198,28 +200,52 @@ export function applyThreadEvent(open, e) {
         open.steps.delete(member.persona)
         open.progress.delete(member.persona)
         open.waiting.delete(member.persona)
+        open.reconnecting.delete(member.persona)
         open.messages = open.messages.filter((m) => !(m.id === `draft:${member.persona}` && !m.text))
       }
     }
   }
   if (e.type === 'turn.started') {
-    if (open.marks?.length) open.marks = open.marks.filter((m) => m.persona !== e.persona)
+    // Preserve a replacing partial mark until the retry produces its first visible text.
+    if (open.marks?.length) open.marks = open.marks.filter((m) => m.persona !== e.persona || (m.partial && m.replacing))
     open.liveReplies.delete(e.persona)
     open.turns = [...(open.turns ?? []).filter((t) => t.persona !== e.persona), e]
     open.activeTurns.add(e.persona)
     open.typing.add(e.persona); open.steps.delete(e.persona); open.progress.delete(e.persona); open.waiting.delete(e.persona)
+    if (e.retrying) open.reconnecting.set(e.persona, e.retrying)
+    else open.reconnecting.delete(e.persona)
     open.messages = open.messages.filter((m) => m.id !== `draft:${e.persona}`)
     draftFor(open, e.persona, e)
+  }
+  if (e.type === 'turn.retrying') {
+    const info = {
+      attempt: e.attempt ?? 1,
+      ...(Number.isInteger(e.max_attempts) ? { max_attempts: e.max_attempts } : {}),
+      ...(Number.isFinite(e.delay_ms) ? { delay_ms: e.delay_ms } : {}),
+      reason: e.reason ?? 'network',
+      native: Boolean(e.native),
+    }
+    open.reconnecting.set(e.persona, info)
+    open.typing.add(e.persona)
+    open.waiting.delete(e.persona)
+    open.steps.delete(e.persona)
+    if (!info.native) {
+      open.progress.delete(e.persona)
+      const draft = open.messages.find((m) => m.id === `draft:${e.persona}`)
+      if (draft) Object.assign(draft, { text: '', segments: [] })
+    }
+    draftFor(open, e.persona)
   }
   if (e.type === 'turn.finished') {
     open.turns = (open.turns ?? []).filter((t) => t.persona !== e.persona)
     open.activeTurns.delete(e.persona)
-    open.typing.delete(e.persona); open.steps.delete(e.persona); open.progress.delete(e.persona); open.waiting.delete(e.persona)
+    open.typing.delete(e.persona); open.steps.delete(e.persona); open.progress.delete(e.persona); open.waiting.delete(e.persona); open.reconnecting.delete(e.persona)
     open.messages = open.messages.filter((m) => m.id !== `draft:${e.persona}`)
   }
   if (e.type === 'turn.waiting') { open.typing.add(e.persona); open.waiting.set(e.persona, e.text) }
   if (e.type === 'turn.step') {
     open.waiting.delete(e.persona)
+    open.reconnecting.delete(e.persona)
     open.typing.add(e.persona); open.steps.set(e.persona, e)
     // A background wait belongs to the header task list, never a reply step.
     if (e.waiting) return
@@ -243,11 +269,15 @@ export function applyThreadEvent(open, e) {
     if (Number.isInteger(e.steps)) draft.snapshotSteps = e.steps
   }
   if (e.type === 'message.delta') {
-    open.typing.add(e.persona); open.steps.delete(e.persona); open.waiting.delete(e.persona)
+    open.typing.add(e.persona); open.steps.delete(e.persona); open.waiting.delete(e.persona); open.reconnecting.delete(e.persona)
+    const nextText = e.draft ?? e.text ?? ''
+    if (nextText.trim() && open.marks?.length) {
+      open.marks = open.marks.filter((m) => !(m.persona === e.persona && m.replacing))
+    }
     const draft = draftFor(open, e.persona), id = draft.id, at = open.messages.indexOf(draft)
     // `reply_to` rides on the delta once the reply's opening named it: the
     // quote shows while the words come in, in the place it keeps when posted.
-    const message = { ...draft, id, author: e.persona, text: e.draft ?? e.text ?? '', kind: 'message', did: [], segments: open.progress.get(e.persona) ?? [],
+    const message = { ...draft, id, author: e.persona, text: nextText, kind: 'message', did: [], segments: open.progress.get(e.persona) ?? [],
       ...(typeof e.reply_to === 'string' ? { reply_to: e.reply_to } : {}),
       ...(at >= 0 && open.messages[at].trailingDid ? { trailingDid: open.messages[at].trailingDid } : {}), streaming: true }
     if (at < 0) open.messages.push(message); else open.messages[at] = message
@@ -272,7 +302,7 @@ export function applyThreadEvent(open, e) {
       // 2026-11-16): whatever was posted while it worked stays above it.
       if (draftAt >= 0) open.messages.splice(draftAt, 1)
       if (!open.activeTurns.has(message.author)) open.typing.delete(message.author)
-      open.steps.delete(message.author); open.waiting.delete(message.author)
+      open.steps.delete(message.author); open.waiting.delete(message.author); open.reconnecting.delete(message.author)
     }
     const at = open.messages.findIndex((m) => m.id === message.id)
     if (at >= 0) open.messages[at] = message
@@ -398,9 +428,20 @@ export function withMarks(messages, marks) {
       at: mark.at,
       ...(mark.kind ? { failureKind: mark.kind } : {}),
       ...(mark.provider ? { engine: mark.provider } : {}),
+      ...(mark.model ? { model: mark.model } : {}),
+      ...(mark.backend ? { backend: mark.backend } : {}),
       ...(mark.plan ? { plan: mark.plan } : {}),
       ...(mark.resets_at ? { resets_at: mark.resets_at } : {}),
       ...(mark.error ? { error: mark.error } : {}),
+      ...(mark.reason ? { reason: mark.reason } : {}),
+      ...(mark.summary ? { summary: mark.summary } : {}),
+      ...(mark.button ? { button: mark.button } : {}),
+      ...(mark.button_label ? { button_label: mark.button_label } : {}),
+      ...(mark.button_target ? { button_target: mark.button_target } : {}),
+      ...(typeof mark.owner_action_needed === 'boolean' ? { owner_action_needed: mark.owner_action_needed } : {}),
+      ...(Number.isInteger(mark.attempts) && mark.attempts > 1 ? { attempts: mark.attempts } : {}),
+      ...(mark.partial && typeof mark.partial === 'object' ? { partial: mark.partial } : {}),
+      ...(mark.replacing ? { replacing: true } : {}),
       ...(mark.message_id ? { message_id: mark.message_id } : {}),
       ...(mark.source ? { failureSource: mark.source } : {}),
       ...(mark.retryable ? { retryable: true } : {}),
