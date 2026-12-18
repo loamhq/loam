@@ -44,6 +44,7 @@ import { authenticatedFetch as fetch, authExpired, expireAuth, failureSentence }
 
 import { blockView, toolSummary, foldFacts, foldsAsStep, contextWords, compactionWords, modelShortName } from './transcript.js'
 import { createFiles, folderView, fileView, fitPreviewTables, addSheet, parseFilesPath, listFromURL, filesHref, FILES_LOCATION_HIDDEN, isFolder, nameOf as fileNameOf, resolveOf, missingSentence, externalHref, vaultUrlRef, formatText, uploadAccept, ROOT_LOOK, parentOf, drawnTypeOf, bytesAre, downloadHref, sameFileAddress, linkTarget } from './files.js'
+import { fitPluginGalleries } from './plugin-gallery.js'
 import { createActivity } from './activity.js'
 import { createApps, canFrame, buildAppThread, appURL, pluginAppRoot, findAppByURL, missingAppMessage } from './apps.js'
 import { SETTINGS_SECTIONS, settingsHome } from './app-shape.js'
@@ -1314,7 +1315,7 @@ function render() {
       focusActivityWaiting = false
     }
   }
-  running.syncDialog(); fitPreviewTables(root); page.fitMine(); landOnFragment(); menuSurfaces.sync(); for (const ctrl of filesControllers()) ctrl.focusRename(); files.revealOpen(root); revealThemeChoice(); notifications.syncPresence(activeVisibleThreads()); registry.emit('rendered', { root, screen: state.screen })
+  running.syncDialog(); fitPreviewTables(root); fitPluginGalleries(root); page.fitMine(); landOnFragment(); menuSurfaces.sync(); for (const ctrl of filesControllers()) ctrl.focusRename(); files.revealOpen(root); revealThemeChoice(); notifications.syncPresence(activeVisibleThreads()); registry.emit('rendered', { root, screen: state.screen })
   page.syncDraftHeight(); sidePanel.host.syncDraftHeight()
 }
 

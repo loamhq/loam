@@ -1701,6 +1701,29 @@ def run_antigravity(project: eng.Project, runtime: str, choice: dict, argv_for,
     return returncode, agy_run, timed_out, argv, job_model, job_effort
 
 
+def antigravity_outcome(returncode: int, agy_run: agy_job.Run,
+                        job_model: str | None,
+                        has_receipt: bool) -> tuple[str, str]:
+    """Return ``(outcome, body_note)`` for a finished Antigravity session."""
+    side = (agy_job.side_call_failure(agy_run.failed, job_model)
+            if returncode == 0 and has_receipt else None)
+    if side:
+        # The job's work is done and its receipt written; the error is one
+        # of Antigravity's own side calls on another model (lib/loam_agy_job.py
+        # side_call_failure). The job lands, and the receipt says so.
+        note = ("\n\n*Antigravity reported an error after the work was done, on "
+                f"one of its own side calls to `{side}` "
+                f"(not this job's model, `{job_model}`): `{(agy_run.failed or '')[:300]}`. "
+                "The job's receipt was written, so it is counted as finished "
+                "and lands.*")
+        return "completed", note
+    if returncode != 0 or agy_run.failed:
+        return (f"exited {returncode} (antigravity: "
+                f"{'out of quota: ' if agy_run.quota else ''}"
+                f"{agy_run.failed or 'no error in its result'})"), ""
+    return "completed", ""
+
+
 def run_opencode(project: eng.Project, runtime: str, choice: dict,
                  command_for_port, instructions_file: Path,
                  mcp_servers: dict[str, dict] | None, workdir: str,
@@ -3286,22 +3309,10 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                    f"{ceiling['oom_kill']} OOM kill(s) in the unit)")
     elif codex_run and (returncode != 0 or codex_run.failed):
         outcome = f"exited {returncode} (codex: {codex_run.failed or 'no error event'})"
-    elif agy_run and returncode == 0 and p["receipt"].is_file() \
-            and agy_job.side_call_failure(agy_run.failed, job_model):
-        # The job's work is done and its receipt written; the error is one
-        # of Antigravity's own side calls on another model (lib/loam_agy_job.py
-        # side_call_failure). The job lands, and the receipt says so.
-        outcome = "completed"
-        body += ("\n\n*Antigravity reported an error after the work was done, on "
-                 f"one of its own side calls to "
-                 f"`{agy_job.side_call_failure(agy_run.failed, job_model)}` "
-                 f"(not this job's model, `{job_model}`): `{agy_run.failed[:300]}`. "
-                 "The job's receipt was written, so it is counted as finished "
-                 "and lands.*")
-    elif agy_run and (returncode != 0 or agy_run.failed):
-        outcome = (f"exited {returncode} (antigravity: "
-                   f"{'out of quota: ' if agy_run.quota else ''}"
-                   f"{agy_run.failed or 'no error in its result'})")
+    elif agy_run:
+        outcome, note = antigravity_outcome(
+            returncode, agy_run, job_model, p["receipt"].is_file())
+        body += note
     elif oc_run and (returncode != 0 or oc_run.failed):
         if oc_run.account_refused:
             outcome = f"account_refused (opencode: {oc_run.refusal_text or oc_run.failed})"

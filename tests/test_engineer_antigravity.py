@@ -299,6 +299,205 @@ try:
     check("a resume onto a new conversation: a failure",
           (run.resumed_other, "C-old" in (run.failed or "")), (True, True))
 
+    # -- stale vs genuine trajectory errors (agy 1.5.12 fixtures) ----------
+    def step_for(cid, index, stype, state, **rest) -> dict:
+        return {"event": "step_update", "step_update": {
+            "conversation_id": cid, "step_index": index, "state": state,
+            "step_type": stype, **rest}}
+
+    quota_msg = ("Individual quota reached. Please upgrade your subscription "
+                 "to increase your limits. Resets in 48h4m25s.")
+    agy_err_line = (
+        'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): '
+        + quota_msg
+        + '","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http",'
+        '"retryable":true,"error_id":"conv-err-7"}'
+    )
+    check("stderr_has_error: benign idle wait and empty stderr are clean",
+          (aj.stderr_has_error(""),
+           aj.stderr_has_error("root agent idle; waiting for 1 background task(s) to finish\n"),
+           aj.stderr_has_error("warning: run ended with no output and no recorded error\n")),
+          (False, False, False))
+    check("stderr_has_error: error:/AGY_ERROR:/quota lines are errors",
+          (aj.stderr_has_error(f"error: {quota_msg}\n"),
+           aj.stderr_has_error(f"{agy_err_line}\n"),
+           aj.stderr_has_error("root agent idle; waiting for 1 background task(s) to finish\n"
+                               "error: interrupted\n")),
+          (True, True, True))
+
+    # 1. Resumed run that did real work and exited 0 with no refusal on stderr,
+    # while agy's result carried an earlier refusal from the same conversation.
+    stale_resumed = stub(
+        event({"event": "init", "conversation_id": "C-stale",
+               "init": {"model": "gemini-4-hydrogen-high"}})
+        + event(step_for("C-stale", 8, "user_input", "DONE"))
+        + event(step_for("C-stale", 430, "tool", "DONE", tool_name="write_file"))
+        + event(step_for("C-stale", 433, "agent_response", "DONE",
+                         usage={"input_tokens": 2643, "output_tokens": 1164,
+                                "thinking_tokens": 122, "cache_read_tokens": 99354}))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-stale", "status": "ERROR",
+            "response": "Finished all requested changes and wrote the receipt.",
+            "error": quota_msg, "duration_seconds": 5250.8, "num_turns": 4,
+            "finished_reason": "error"}})
+        + "echo 'root agent idle; waiting for 1 background task(s) to finish' >&2\n"
+        + "exit 0\n")
+    rc, run, _ = aj.run([str(stale_resumed)], str(ws), 30, jd, jd / "err",
+                        resumed="C-stale")
+    check("stale resumed refusal: exit 0, not failed, not quota, stale kept",
+          (rc, run.failed, run.quota, run.stale_error, run.error_steps,
+           run.responses_after_error),
+          (0, None, False, quota_msg, 0, 1))
+    check("stale resumed refusal: outcome is completed",
+          job.antigravity_outcome(rc, run, "gemini-4-hydrogen-high", True),
+          ("completed", ""))
+
+    # 2. Resumed run with stale refusal and empty stderr.
+    stale_empty_stderr = stub(
+        event({"event": "init", "conversation_id": "C-stale",
+               "init": {"model": "gemini-4-hydrogen-low"}})
+        + event(step_for("C-stale", 434, "user_input", "DONE"))
+        + event(step_for("C-stale", 435, "system_message", "DONE"))
+        + event(step_for("C-stale", 438, "agent_response", "DONE"))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-stale", "status": "ERROR",
+            "response": "Already landed.", "error": quota_msg,
+            "num_turns": 5, "finished_reason": "error"}})
+        + "exit 0\n")
+    rc, run, _ = aj.run([str(stale_empty_stderr)], str(ws), 30, jd, jd / "err",
+                        resumed="C-stale")
+    check("stale resumed refusal with empty stderr: cleared, system_message silent",
+          (rc, run.failed, run.quota, run.tool_calls, run.responses),
+          (0, None, False, 0, 1))
+
+    # 3. Genuine immediate refusal on a resumed conversation (exit 3 + AGY_ERROR + error_message).
+    genuine_immediate = stub(
+        event({"event": "init", "conversation_id": "C-stale",
+               "init": {"model": "gemini-4-hydrogen-high"}})
+        + event(step_for("C-stale", 5, "user_input", "DONE"))
+        + event(step_for("C-stale", 6, "system_message", "DONE"))
+        + event(step_for("C-stale", 7, "error_message", "DONE"))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-stale", "status": "ERROR", "response": "",
+            "error": quota_msg, "duration_seconds": 62.9, "num_turns": 3,
+            "finished_reason": "error"}})
+        + f"echo 'error: {quota_msg}' >&2\n"
+        + f"echo '{agy_err_line}' >&2\n"
+        + "exit 3\n")
+    rc, run, _ = aj.run([str(genuine_immediate)], str(ws), 30, jd, jd / "err",
+                        resumed="C-stale")
+    check("genuine immediate refusal: exit 3, quota=True, failed kept, not stale",
+          (rc, run.quota, run.failed, run.stale_error, run.error_steps,
+           run.responses_after_error, run.tool_calls),
+          (3, True, quota_msg, None, 1, 0, 0))
+    check("genuine immediate refusal: outcome names out of quota",
+          job.antigravity_outcome(rc, run, "gemini-4-hydrogen-high", False)[0],
+          f"exited 3 (antigravity: out of quota: {quota_msg})")
+
+    # 4. Genuine mid-run refusal AFTER real work (exit 3 + AGY_ERROR + trailing error_message).
+    midrun_msg = ("Individual quota reached. Please upgrade your subscription "
+                  "to increase your limits. Resets in 63h42m1s.")
+    midrun_err = (
+        'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): '
+        + midrun_msg
+        + '","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http",'
+        '"retryable":true,"error_id":"conv-err-185"}'
+    )
+    genuine_midrun = stub(
+        event({"event": "init", "conversation_id": "C-mid",
+               "init": {"model": "gemini-4-hydrogen-high"}})
+        + event(step_for("C-mid", 0, "user_input", "DONE"))
+        + event(step_for("C-mid", 182, "agent_response", "DONE"))
+        + event(step_for("C-mid", 183, "tool", "DONE", tool_name="read_file"))
+        + event(step_for("C-mid", 184, "tool", "DONE", tool_name="run_command"))
+        + event(step_for("C-mid", 185, "error_message", "DONE"))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-mid", "status": "ERROR",
+            "response": "Partial work before truncation",
+            "error": midrun_msg, "num_turns": 1, "finished_reason": "error"}})
+        + "echo 'root agent idle; waiting for 1 background task(s) to finish' >&2\n"
+        + f"echo 'error: {midrun_msg} (response may be truncated)' >&2\n"
+        + f"echo '{midrun_err}' >&2\n"
+        + "exit 3\n")
+    rc, run, _ = aj.run([str(genuine_midrun)], str(ws), 30, jd, jd / "err")
+    check("genuine mid-run refusal: exit 3, quota=True even after real work",
+          (rc, run.quota, run.failed, run.stale_error, run.responses,
+           run.error_steps, run.responses_after_error),
+          (3, True, midrun_msg, None, 1, 1, 0))
+
+    # 5. Each individual guard protects against misclassifying a real refusal:
+    # (a) trailing error_message (even if exit 0 and clean stderr, or only subagent replied after)
+    rc0_trailing_err = stub(
+        event({"event": "init", "conversation_id": "C-g1", "init": {}})
+        + event(step_for("C-g1", 1, "agent_response", "DONE"))
+        + event(step_for("C-g1", 2, "error_message", "DONE"))
+        + event(step_for("C-g1", 3, "agent_response", "DONE",
+                         subagent_info={"id": "sub-1", "name": "helper"}))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-g1", "status": "ERROR",
+            "error": quota_msg, "finished_reason": "error"}})
+        + "exit 0\n")
+    rc, run, _ = aj.run([str(rc0_trailing_err)], str(ws), 30, jd, jd / "err")
+    check("guard: trailing error_message (even with subagent reply) stays quota",
+          (rc, run.quota, run.stale_error), (0, True, None))
+
+    # (b) error on this run's own stderr (even if exit 0 and root agent_response ran)
+    rc0_stderr_err = stub(
+        event({"event": "init", "conversation_id": "C-g2", "init": {}})
+        + event(step_for("C-g2", 1, "agent_response", "DONE"))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-g2", "status": "ERROR",
+            "error": quota_msg, "finished_reason": "error"}})
+        + f"echo '{agy_err_line}' >&2\n"
+        + "exit 0\n")
+    rc, run, _ = aj.run([str(rc0_stderr_err)], str(ws), 30, jd, jd / "err",
+                        resumed="C-g2")
+    check("guard: AGY_ERROR on stderr keeps refusal even on exit 0",
+          (rc, run.quota, run.stale_error), (0, True, None))
+
+    # (c) interrupted result is never treated as stale
+    rc0_interrupted = stub(
+        event({"event": "init", "conversation_id": "C-g3", "init": {}})
+        + event(step_for("C-g3", 1, "agent_response", "DONE"))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-g3", "status": "ERROR",
+            "error": "interrupted", "finished_reason": "interrupted"}})
+        + "exit 0\n")
+    rc, run, _ = aj.run([str(rc0_interrupted)], str(ws), 30, jd, jd / "err",
+                        resumed="C-g3")
+    check("guard: interrupted result is never treated as stale",
+          (rc, run.failed, run.stale_error), (0, "interrupted", None))
+
+    # (d) fresh run with no prior conversation and no error_message step is NOT stale
+    fresh_rc0_err = stub(
+        event({"event": "init", "conversation_id": "C-fresh", "init": {}})
+        + event(step_for("C-fresh", 1, "agent_response", "DONE"))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-fresh", "status": "ERROR",
+            "error": quota_msg, "finished_reason": "error"}})
+        + "exit 0\n")
+    rc, run, _ = aj.run([str(fresh_rc0_err)], str(ws), 30, jd, jd / "err")
+    check("guard: fresh run with no error_message step is not treated as stale",
+          (rc, run.quota, run.stale_error), (0, True, None))
+
+    # (e) mid-run transient error followed by real recovery (root agent_response), exit 0, clean stderr
+    recovered_midrun = stub(
+        event({"event": "init", "conversation_id": "C-rec", "init": {}})
+        + event(step_for("C-rec", 229, "error_message", "DONE"))
+        + event(step_for("C-rec", 243, "tool", "DONE", tool_name="write_file"))
+        + event(step_for("C-rec", 244, "agent_response", "DONE"))
+        + event({"event": "result", "result": {
+            "conversation_id": "C-rec", "status": "ERROR",
+            "response": "Recovered and finished.",
+            "error": "NOT_FOUND (code 404): Requested entity was not found.",
+            "finished_reason": "error"}})
+        + "exit 0\n")
+    rc, run, _ = aj.run([str(recovered_midrun)], str(ws), 30, jd, jd / "err")
+    check("recovered mid-run transient error: exit 0 + root reply clears stale error",
+          (rc, run.failed, run.quota, run.error_steps, run.responses_after_error,
+           "404" in (run.stale_error or "")),
+          (0, None, False, 1, 1, True))
+
     # -- the cap and the clock ---------------------------------------------
     old_cap = eng.MAX_TURNS
     eng.MAX_TURNS = 3
