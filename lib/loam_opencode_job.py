@@ -54,6 +54,7 @@ from pathlib import Path
 import loam_codex as codex
 import loam_codex_job as codex_job
 import loam_engineer as eng
+import loam_failures as failures
 import loam_opencode as opencode
 import loam_stuck
 
@@ -87,45 +88,8 @@ STARTUP_TIMEOUT_S = 45.0
 SSE_OPEN_TIMEOUT_S = 15.0
 POLL_S = 1.0
 
-AUTH_STATUS_CODES = frozenset({401, 403})
-QUOTA_STATUS_CODES = frozenset({402, 429})
-
-_AUTH_RE = re.compile(
-    r"\b(?:401|403)\b"
-    r"|unauthorized"
-    r"|invalid api key"
-    r"|incorrect api key"
-    r"|api key\s+(?:is\s+)?(?:missing|invalid|revoked|expired|rejected)"
-    r"|authentication(?:\s+failed|\s+error)?"
-    r"|not logged in"
-    r"|forbidden"
-    r"|entitlement"
-    r"|no active .*subscription"
-    r"|providerautherror"
-    r"|provider\.go-access"
-    r"|go-access"
-    r"|autherror",
-    re.IGNORECASE,
-)
-
-_QUOTA_RE = re.compile(
-    r"\b(?:402|429)\b"
-    r"|insufficient_quota"
-    r"|insufficient\s+(?:credits?|balance|funds)"
-    r"|out of credits?"
-    r"|credit balance"
-    r"|payment required"
-    r"|billing"
-    r"|usage exceeded"
-    r"|usage limit"
-    r"|spend limit"
-    r"|rate.?limit"
-    r"|resource_exhausted"
-    r"|\bquota\b"
-    r"|exhausted your capacity"
-    r"|subscribe",
-    re.IGNORECASE,
-)
+AUTH_STATUS_CODES = failures.AUTH_STATUS_CODES
+QUOTA_STATUS_CODES = failures.QUOTA_STATUS_CODES
 
 
 def instructions(workdir: Path, platform: bool = False) -> str:
@@ -230,15 +194,15 @@ def _backend_guidance(model: str | None, *, quota: bool = False) -> str:
 def classify_error(message: str | None, *, kind: str | None = None,
                    status_code: int | None = None) -> tuple[bool, bool, bool]:
     """Return ``(account_refused, quota, auth_error)`` for an OpenCode failure."""
-    joined = " ".join(part for part in (kind, message) if part).strip()
-    is_auth = (status_code in AUTH_STATUS_CODES) or bool(joined and _AUTH_RE.search(joined))
-    is_quota = (status_code in QUOTA_STATUS_CODES) or bool(joined and _QUOTA_RE.search(joined))
-    # OpenCode Go returns 403 / provider.go-access with "subscribe" text when a
-    # key has no active Go subscription — treat as auth/entitlement rather than
-    # a tier-retryable quota hit.
-    if is_auth and (status_code in AUTH_STATUS_CODES or (kind or "").lower() == "provider.go-access"):
-        if not (joined and re.search(r"usage exceeded|usage limit|credit balance|out of credits", joined, re.I)):
-            is_quota = False
+    f = failures.classify(
+        "opencode",
+        raw_error=message,
+        error_category=kind,
+        status_code=status_code,
+        can_switch_model=False,
+    )
+    is_auth = f.kind == "signin"
+    is_quota = f.kind == "limit"
     return (is_auth or is_quota), is_quota, is_auth
 
 

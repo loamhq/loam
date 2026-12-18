@@ -61,6 +61,7 @@ from pathlib import Path
 import loam_antigravity as agy
 import loam_codex_job as codex_job
 import loam_engineer as eng
+import loam_failures as failures
 import loam_stuck
 
 PROVIDER_LINE = (
@@ -99,12 +100,9 @@ CONVERSATIONS = agy.HOME / "antigravity-cli" / "conversations"
 # The harness a Claude engineer's settings deny it to Edit, as Codex's.
 HARNESS = codex_job.HARNESS
 
-# How a quota failure reads: the CLI's own matcher, as its 1.5.9 binary
-# carries it (`const QUOTA_RE = ...`, read 2026-11-15), and its "Out of
-# credits". Not caused on this login yet; the outcome names it when an
-# error matches, so the receipt says "out of quota" rather than an exit code.
-QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|"
-                      r"rate.?limit|out of credits", re.I)
+# Shared quota/limit matcher from lib/loam_failures.py (kept under QUOTA_RE
+# for callers that import it directly).
+QUOTA_RE = failures.LIMIT_RE
 
 # A side call's failure (caused 2026-11-19, job 20261118-203030-08dd33be).
 # Beside the job's own conversation Antigravity makes "implicit" calls of

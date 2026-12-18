@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loam_codex as codex
+import loam_failures as failures
 import loam_permissions
 import loam_waiters as lw
 
@@ -264,13 +265,8 @@ class AppServer:
             self.proc.wait()
 
 
-ACCOUNT_WORDS = ("401", "unauthorized", "not logged in", "log in", "login",
-                 "usage limit", "usagelimitexceeded", "rate limit")
-
-
 def _account_words(text: str | None) -> bool:
-    flat = (text or "").lower()
-    return any(word in flat for word in ACCOUNT_WORDS)
+    return failures.is_account_refusal(text)
 
 
 def _usage_add(into: dict, total: dict) -> None:

@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loam_codex as codex
+import loam_failures as failures
 import loam_opencode as opencode
 import loam_waiters as lw
 
@@ -53,15 +54,6 @@ STARTUP_TIMEOUT_S = 30.0
 PROBE_TIMEOUT_S = 120.0
 POLL_S = 2.0
 
-ACCOUNT_WORDS = (
-    "401", "403", "unauthorized", "invalid api key", "incorrect api key",
-    "authentication", "not logged in", "log in", "login",
-    "entitlement", "subscription", "subscribe", "usage exceeded",
-    "insufficient_quota", "quota", "usage limit", "rate limit",
-    "billing", "credit balance", "go-access",
-)
-
-
 class OpenCodeWakeError(Exception):
     """OpenCode could not run the lane: not started, not answering, or refused."""
 
@@ -75,8 +67,7 @@ class OpenCodeResumeError(OpenCodeWakeError):
 
 
 def _account_words(text: str | None) -> bool:
-    flat = (text or "").lower()
-    return any(word in flat for word in ACCOUNT_WORDS)
+    return failures.is_account_refusal(text)
 
 
 def lane_block(lane_label: str, lane_path: Path, lane_text: str) -> str:

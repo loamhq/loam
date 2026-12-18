@@ -298,6 +298,11 @@ def save_go_key(raw_key: str) -> dict:
         if parsed:
             _save_combined_usage(go_usage=parsed)
     invalidate_cache()
+    try:
+        import loam_failures  # noqa: PLC0415
+        loam_failures.clear_auth_refusal("opencode")
+    except Exception:  # noqa: BLE001
+        pass
     state = login_state(fresh=True)
     return {"ok": True, "message": why, "state": state}
 
@@ -2319,30 +2324,26 @@ class Translator:
         return out
 
 
-_TERMINAL_RETRY_WORDS = (
-    "usage exceeded", "subscribe", "entitlement", "insufficient_quota",
-    "credit balance", "billing", "invalid api key", "incorrect api key",
-    "unauthorized", "authentication", "forbidden", "401", "403",
-    "go-access",
-)
-
-
 def is_terminal_retry(payload: dict | None) -> str | None:
     """When OpenCode schedules a retry (2.x ``session.retry.scheduled`` data
     or 1.x ``session.status`` ``type == 'retry'``) on a non-transient
-    account/quota/entitlement error (or after repeated failed retries), return
-    its message so Loam interrupts instead of spinning in backoff."""
+    account/quota/entitlement/bad-request error (or after repeated failed
+    retries), return its message so Loam interrupts instead of spinning."""
     if not isinstance(payload, dict):
         return None
+    import loam_failures as failures  # noqa: PLC0415
     attempt = payload.get("attempt")
     if isinstance(payload.get("error"), dict):
         err = payload["error"]
         err_type, msg = error_details(err)
         status = err.get("status")
-        flat = f"{err_type} {msg}".lower()
-        if err_type == "provider.go-access" or status in (401, 403):
-            return msg or "Provider quota or authentication error"
-        if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+        if not isinstance(status, int) or isinstance(status, bool):
+            data = err.get("data") if isinstance(err.get("data"), dict) else {}
+            st = data.get("statusCode")
+            status = st if isinstance(st, int) and not isinstance(st, bool) else None
+        if (failures.is_account_refusal(msg, category=err_type, status_code=status)
+                or failures.is_bad_attachment_error(msg)
+                or (isinstance(status, int) and status == 400)):
             return msg or "Provider quota or authentication error"
         if isinstance(attempt, int) and attempt >= 4:
             return msg or f"OpenCode failed after {attempt} retries"
@@ -2350,8 +2351,8 @@ def is_terminal_retry(payload: dict | None) -> str | None:
     if payload.get("type") != "retry":
         return None
     msg = str(payload.get("message") or "").strip()
-    flat = msg.lower()
-    if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+    if (failures.is_account_refusal(msg)
+            or failures.is_bad_attachment_error(msg)):
         return msg or "Provider quota or authentication error"
     if isinstance(attempt, int) and attempt >= 4:
         return msg or f"OpenCode failed after {attempt} retries"
