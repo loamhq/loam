@@ -120,14 +120,24 @@ async def wait_settled(engine, timeout_s: float = 15.0) -> None:
     raise TimeoutError("threads did not settle in time")
 
 
-async def stop_all(broker) -> None:
-    for s in list(broker.sessions.values()):
+async def stop_all(broker, extra=()) -> None:
+    seen: set[int] = set()
+    sessions = []
+    for s in (*broker.sessions.values(), *extra):
+        if id(s) not in seen:
+            seen.add(id(s))
+            sessions.append(s)
+    for s in sessions:
         if (s.is_live()
                 or (s.proc is not None and s.proc.returncode is None)
                 or (s._stopping_event is not None and not s._stopping_event.is_set())):
             await s.stop()
-        if s.stdout_task is not None and not s.stdout_task.done():
-            await s.stdout_task
+        for task in (s.stdout_task, getattr(s, "stderr_task", None)):
+            if task is not None and not task.done():
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
 
 def mark_of(engine, tid: str, persona: str) -> str | None:
@@ -285,10 +295,12 @@ async def main() -> None:
         # send_message without producing any words or steps.
         orig_prepare2 = engine._prepare_turn
         injected = False
+        abandoned4 = []
 
         async def prepare_with_reclaim_exit(turn, meta, eng, model, effort):
             nonlocal injected
             sess, kept, prompt, through = await orig_prepare2(turn, meta, eng, model, effort)
+            abandoned4.append(sess)
             if not injected:
                 injected = True
                 real_send = sess.send_message
@@ -332,7 +344,7 @@ async def main() -> None:
               (1, "replied", "pressure", 1, 2, "claude-code", True, True, True, True))
         await engine.handoffs.close()
         engine.stop_all_tails()
-        await stop_all(broker)
+        await stop_all(broker, abandoned4)
 
         # -- 5. Negative control: unexpected crash (no reason) still marks ----
         broker = broker_mod.Broker()
@@ -340,9 +352,11 @@ async def main() -> None:
         t_crash = threads.create("probe1", title="Unexpected Crash")["id"]
         threads.update(t_crash, engines={"probe1": "claude-code"})
         orig_prepare3 = engine._prepare_turn
+        abandoned5 = []
 
         async def prepare_with_crash(turn, meta, eng, model, effort):
             sess, kept, prompt, through = await orig_prepare3(turn, meta, eng, model, effort)
+            abandoned5.append(sess)
 
             async def send_then_crash(text, attachments=None, *, dispatch_id=None):
                 await sess.emit({"type": "broker.exit", "session_id": sess.id,
@@ -367,7 +381,7 @@ async def main() -> None:
               (1, True, 0))
         await engine.handoffs.close()
         engine.stop_all_tails()
-        await stop_all(broker)
+        await stop_all(broker, abandoned5)
 
         # -- 6. Exhausting all 3 retries writes 1 turn_retried(exhausted) -----
         broker = broker_mod.Broker()
@@ -376,11 +390,13 @@ async def main() -> None:
         threads.update(t_exhaust, engines={"probe1": "claude-code"})
         orig_prepare4 = engine._prepare_turn
         exhaust_attempts = 0
+        abandoned6 = []
 
         async def prepare_always_reclaim(turn, meta, eng, model, effort):
             nonlocal exhaust_attempts
             exhaust_attempts += 1
             sess, kept, prompt, through = await orig_prepare4(turn, meta, eng, model, effort)
+            abandoned6.append(sess)
 
             async def send_then_room_stop(text, attachments=None, *, dispatch_id=None):
                 sess._stop_reason = "room"
@@ -415,14 +431,14 @@ async def main() -> None:
               (4, 1, "exhausted", "room", 3, 4, True, True, True, True))
         await engine.handoffs.close()
         engine.stop_all_tails()
-        await stop_all(broker)
+        await stop_all(broker, abandoned6)
     finally:
         cfg.memory = real_memory
         cfg.EVICT_GRACE_S = real_grace
         te.CAP_RETRY_S = real_retry
 
     print(f"\n{sum(results)}/{len(results)} passed")
-    sys.exit(0 if all(results) else 1)
+    return all(results)
 
 
 def run() -> None:
@@ -455,7 +471,8 @@ def run() -> None:
         waiters.THREADS_STATE = threads.STATE
         loam_lock.LOCK_DIR = root / "locks"
         loam_lock.LOCK_DIR.mkdir()
-        asyncio.run(main())
+        ok = asyncio.run(main())
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

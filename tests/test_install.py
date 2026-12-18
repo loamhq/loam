@@ -821,6 +821,13 @@ def cases() -> int:
     check("no-data-disk install opens pre-existing 0750 home to 0755",
           (oct(os.stat(existing_home).st_mode & 0o777), run_mock.call_count), ("0o755", 0))
 
+    # -- step 3: fresh installs include librsvg2-bin (rsvg-convert for shortcut icons)
+    check("fresh install packages include librsvg2-bin on Debian and Ubuntu",
+          ("librsvg2-bin" in inst.apt_packages("debian"),
+           "librsvg2-bin" in inst.apt_packages("ubuntu"),
+           ("librsvg2-bin", "rsvg-convert") in li.RUNTIME_PACKAGES),
+          (True, True, True))
+
     print(f"\n{'OK' if not FAILURES else f'{FAILURES} FAILED'}")
     return 1 if FAILURES else 0
 

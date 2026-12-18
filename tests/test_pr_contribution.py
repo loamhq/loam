@@ -982,6 +982,8 @@ def main() -> int:
                 def broker(self): return "ok"
                 def gateway(self): return "ok"
                 def deploy(self): return "ok"
+                def packages_needed(self): return False
+                def packages(self): return "ok"
                 def app(self): return "ok"
                 def swap_needed(self): return False
                 def swap(self): return "ok"

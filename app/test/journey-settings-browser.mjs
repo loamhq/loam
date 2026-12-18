@@ -63,7 +63,10 @@ try {
         } else {
           // On phone, navigate back to Settings root if inside a sub-page
           const back = settings.locator('.backbtn')
-          if (await back.count()) await back.first().click()
+          if (await back.count()) {
+            await back.first().click()
+            await back.waitFor({ state: 'detached' })
+          }
           await settings.locator('.setrow', { hasText: name }).first().click()
         }
       }
@@ -83,13 +86,18 @@ try {
       // 3. Agents: open Sprout profile, switch to its Settings tab, and change provider
       await openSection('Agents')
       await settings.locator('section[aria-label="Agents"] .setrow', { hasText: 'Sprout' }).first().click()
-      await settings.getByRole('tab', { name: 'Settings', exact: true }).or(settings.getByRole('button', { name: 'Settings', exact: true })).first().click()
+      await settings.getByRole('tab', { name: 'Settings', exact: true }).click()
       const providerSelect = settings.getByLabel('Provider', { exact: true })
       await providerSelect.waitFor()
-      await providerSelect.selectOption('codex')
-      await page.waitForFunction(() => document.querySelector('.sheet.settings select')?.value === 'codex')
+      const waitProfilePatch = () => page.waitForResponse((r) => r.url().endsWith('/api/agents/sprout') && r.request().method() === 'PATCH' && r.ok())
+      await Promise.all([waitProfilePatch(), providerSelect.selectOption('codex')])
+      await page.waitForFunction(() => {
+        const sel = document.querySelector('.sheet.settings select')
+        return Boolean(sel && !sel.disabled && sel.value === 'codex')
+      })
       assert.equal(await providerSelect.inputValue(), 'codex')
       await settings.locator('.backbtn').first().click()
+      await settings.locator('section[aria-label="Agents"]').waitFor()
 
       // 4. Connections & Plugins load cleanly
       await openSection('Connections')
@@ -101,7 +109,9 @@ try {
       if (wide) {
         await page.keyboard.press('Escape')
       } else {
-        await settings.locator('.backbtn').first().click()
+        const back = settings.locator('.backbtn')
+        await back.first().click()
+        await back.waitFor({ state: 'detached' })
         await settings.getByRole('button', { name: /Close/ }).first().click()
       }
       await settings.waitFor({ state: 'detached' })

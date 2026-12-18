@@ -144,6 +144,12 @@ class FakeBox(up.Box):
     def deploy(self) -> str:
         return self._hit("deploy")
 
+    def packages_needed(self) -> bool:
+        return False
+
+    def packages(self) -> str:
+        return self._hit("packages")
+
     def app(self) -> str:
         return self._hit("app")
 
