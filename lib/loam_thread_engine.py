@@ -3948,7 +3948,7 @@ class ThreadEngine:
                                       path: str, persona: str,
                                       reason: str) -> dict:
         row = threads.record_undelivered(thread_id, msg_id, path, persona, reason)
-        steps.log(f"{thread_id} {persona}: attachment {Path(path).name} on {msg_id} "
+        steps.log(f"{thread_id} {persona}: attachment {os.path.basename(path)} on {msg_id} "
                   f"did not reach agent ({reason})")
         self.publish(thread_id, {"type": "attachment.undelivered", **row})
         return row

@@ -639,3 +639,19 @@ have never met.
   `st.failed` `onerror` fallback to letter tiles alongside `rowIcon()`. See
   `test/plugin-gallery.test.js`, `test/plugin-gallery-browser.mjs`, and
   [filmstrip captures](../docs/evidence/plugin-gallery-filmstrip/README.md).
+- **Undelivered image marks on owner thumbnails (`public/chat-ui.js`,
+  `public/thread-record.js`, `public/threads.js`, `public/ui.js`,
+  `public/style.css`):** When an image attachment carries `undelivered:
+  [{persona, reason, at}]` (from `GET /v1/threads/:id`, `thread.snapshot`, or
+  live `attachment.undelivered` SSE), `messageFiles()` renders
+  `.message-image.tt-unsent` (`cursor: default`, no `href`, excluded from
+  `openImageView`) with greyscale `opacity: .3` image, `.tt-unsent-mark`
+  (`icon.imageOff(20)` + `Didn’t reach <agent>`), and the reason caption
+  (`Damaged file` / `This model reads text only`). If the browser cannot decode
+  the damaged file (`onerror`), `.tt-unsent` transitions to `.no-preview` (using
+  the rounded `--paper-rule` / `--paper-hover-alpha` frame without rendering
+  `.reply-image-missing`). Exclude `:not(.tt-unsent)` from the single-image
+  `width: auto` rule and center `object-position` on `.say .message-image.tt-unsent
+  img` so a single narrow unsent image aligns beneath its centered mark. See
+  `test/undelivered-image.test.js`, `test/undelivered-image-browser.mjs`, and
+  [captures](../docs/evidence/undelivered-image/README.md).
