@@ -616,3 +616,26 @@ have never met.
   `.market-lead-quiet`, and `.market-row-btn` carry specificity above
   `button-tiers.css`'s `(0,6,1)` `:root :is(...).on` rule. See `docs/market.md`
   and [front-page captures](../docs/evidence/market-front-page/README.md).
+- **Plugin screenshots filmstrip (`public/plugin-gallery.js`,
+  `public/market.css`, `public/style.css`, `public/app.js`,
+  `public/page/market.js`):** Both Market listing pages and Settings › Plugins
+  render `screenshots` as one fixed-height horizontal filmstrip (`--shot-h`:
+  `260px` desktop Market, `200px` phone Market, `210px` desktop Settings,
+  `190px` phone Settings) with `.plugin-shot-img { height: var(--shot-h); width: auto }`
+  so wide desktop and tall phone captures sit side by side at their exact
+  natural aspect ratios with zero cropping or letterboxing. `.plugin-shot` uses
+  `width: min-content; min-width: var(--shot-min-w)` to keep captions within
+  each picture's width (2-line clamp) while `.plugin-gallery-one .plugin-shot`
+  switches to `width: fit-content; max-width: min(100%, var(--shot-one-max-w))`
+  so a single screenshot expands deliberately rather than collapsing against
+  `min-content`. `.plugin-gallery-row` bleeds across `--gallery-pad` with
+  `scroll-padding-inline: var(--gallery-pad)` and `overscroll-behavior-x: contain`.
+  `fitPluginGalleries(root)` (called in `app.js` alongside `fitPreviewTables`)
+  observes rows and shots via `ResizeObserver` and keeps per-key `edgeState` so
+  `morph()` preserves mouse-only `.plugin-gallery-step` prev/next button
+  visibility (omitting `.iconbtn` so `button-tiers.css` leaves their frosted
+  paper pill paint intact) and moves focus cleanly if a focused step button
+  hides at an end. `tile()` and `blobMark()` in `page/market.js` also share
+  `st.failed` `onerror` fallback to letter tiles alongside `rowIcon()`. See
+  `test/plugin-gallery.test.js`, `test/plugin-gallery-browser.mjs`, and
+  [filmstrip captures](../docs/evidence/plugin-gallery-filmstrip/README.md).

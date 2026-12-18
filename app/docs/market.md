@@ -109,7 +109,15 @@ editorial layout.*
   mark, their name, "Made N things in the Market" (`madeBy`), and the links
   they chose to show as pills, each with its own mark
   (`public/creator-links.js`; the kind comes from the host, `link_kind`);
-  with no links, only the name. Then the body: the plugin's README at the
+  with no links, only the name. Then, when the plugin declares `screenshots`
+  in `PLUGIN.md`, a single fixed-height horizontal filmstrip
+  (`public/plugin-gallery.js`: `260 px` tall on desktop, `200 px` on a phone;
+  scaled to `210 px` / `190 px` in Settings › Plugins), where wide and phone
+  shots sit side by side at their natural aspect ratios with captions underneath,
+  snap aligned to the text column via `scroll-padding-inline`, quiet mouse-only
+  previous/next arrows that appear only when more lies that way, and tap/click
+  opening `openImageView` (a single screenshot renders larger without scroll or
+  arrows). Then the body: the plugin's README at the
   tag as an article about 640px wide ("From the maker's README"; its
   `PLUGIN.md` guide, "In its maker's words", when it has none), drawn by the
   app's Markdown renderer with its folder's pictures, headings in the

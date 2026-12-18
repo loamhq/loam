@@ -244,7 +244,9 @@ export function mount(host) {
     if (cover) return h('span', { class: `market-tile market-tile-${size} market-tile-cover`, 'aria-hidden': 'true' }, coverImg(entry, cover, 'market-tile-img'))
     if (kindOf(entry) === 'theme' && themeState(entry.id) === 'ready') return h('span', { class: `theme-preview market-tile market-tile-${size} market-tile-theme`, 'data-look': entry.id, 'aria-hidden': 'true' },
       h('span', { class: 'market-tile-dot espresso' }), h('span', { class: 'market-tile-dot foam' }))
-    if (d?.body?.icon) return h('img', { class: `market-tile market-tile-${size} market-tile-img`, src: fileURL(entry.id, 'icon'), alt: '', loading: 'lazy', key: `icon:${entry.id}` })
+    const iconSrc = d?.body?.icon ? fileURL(entry.id, 'icon') : null
+    if (iconSrc && !st.failed.has(iconSrc)) return h('img', { class: `market-tile market-tile-${size} market-tile-img`, src: iconSrc, alt: '', loading: 'lazy', key: `icon:${entry.id}`,
+      onerror: () => { st.failed.add(iconSrc); host.schedule() } })
     const hue = hueOf(entry.id)
     return h('span', { class: `market-tile market-tile-${size}`, 'aria-hidden': 'true', style: { '--tile': `var(${hue})` }, text: (entry.name || entry.id).trim().charAt(0).toUpperCase() })
   }
@@ -353,7 +355,9 @@ export function mount(host) {
     const d = st.details.get(entry.id), kind = kindOf(entry), cover = kind === 'theme' ? coverOf(entry) : null
     const base = `market-blob ${cls}`.trim()
     if (cover) return h('span', { class: `${base} market-blob-photo`, 'aria-hidden': 'true' }, coverImg(entry, cover, 'market-blob-img market-blob-cover'))
-    if (d?.body?.icon) return h('span', { class: base, 'aria-hidden': 'true' }, h('img', { class: 'market-blob-img', src: fileURL(entry.id, 'icon'), alt: '', loading: 'lazy', decoding: 'async', key: `icon:${entry.id}` }))
+    const iconSrc = d?.body?.icon ? fileURL(entry.id, 'icon') : null
+    if (iconSrc && !st.failed.has(iconSrc)) return h('span', { class: base, 'aria-hidden': 'true' }, h('img', { class: 'market-blob-img', src: iconSrc, alt: '', loading: 'lazy', decoding: 'async', key: `icon:${entry.id}`,
+      onerror: () => { st.failed.add(iconSrc); host.schedule() } }))
     if (kind === 'theme' && themeState(entry.id) === 'ready') return h('span', { class: `${base} theme-preview market-blob-theme`, 'data-look': entry.id, 'aria-hidden': 'true' },
       h('span', { class: 'market-tile-dot espresso' }), h('span', { class: 'market-tile-dot foam' }))
     return h('span', { class: `${base} market-blob-letter`, 'aria-hidden': 'true', style: { '--tile': `var(${hueOf(entry.id)})` }, text: (entry.name || entry.id).trim().charAt(0).toUpperCase() })

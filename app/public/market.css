@@ -727,20 +727,76 @@
 .market-phone .theme-show-choices { width: 100%; }
 .market-phone .theme-show-choices button { flex: 1 1 auto; min-height: 44px; }
 
-/* A plugin's screenshots (plugin-gallery.js): two to a row on a desktop and
- * one on a phone, each a framed picture of one moment with its line under it,
- * large enough that its words read; a tap opens it full size. */
-.plugin-gallery { padding: 36px 0 8px; }
-.plugin-gallery-row { list-style: none; margin: 0; padding: 4px 4px 18px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xl) var(--space-xl); }
-.plugin-gallery-one .plugin-gallery-row { grid-template-columns: minmax(0, 720px); }
-.plugin-shot { display: flex; flex-direction: column; gap: var(--space-xs); min-width: 0; }
+/* A plugin's screenshots (plugin-gallery.js): one fixed-height horizontal
+ * filmstrip under the title block, each picture keeping its own aspect ratio
+ * with its caption underneath; a tap opens it full size. Quiet prev/next
+ * buttons appear at the ends on desktop with a mouse only when more lies that
+ * way. A single picture sits larger so it reads as deliberate, not a lone
+ * thumbnail in an empty row. */
+.plugin-gallery {
+  --shot-h: 260px; --shot-min-w: 152px; --shot-gap: 16px; --gallery-pad: 0px;
+  --shot-one-max-h: 420px; --shot-one-max-w: 720px;
+  padding: 24px 0 4px; min-width: 0;
+}
+.market-page-listing .plugin-gallery { --gallery-pad: var(--space-2xl); }
+.plugin-gallery-stage { position: relative; min-width: 0; }
+.plugin-gallery-row {
+  position: relative; list-style: none; margin: 0 calc(-1 * var(--gallery-pad));
+  padding: 6px var(--gallery-pad) 10px; display: flex; flex-direction: row; align-items: flex-start; gap: var(--shot-gap);
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; scroll-padding-inline: var(--gallery-pad); scrollbar-width: none;
+}
+.plugin-gallery-row::-webkit-scrollbar { display: none; }
+.plugin-shot {
+  flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  scroll-snap-align: start; width: min-content; min-width: var(--shot-min-w);
+}
 /* Each picture carries its own frame (rounded corners and a soft shadow on a
  * transparent margin, tools/frame-shot.py), so the button adds none. */
-.plugin-shot-open { display: block; padding: 0; border: 0; background: none; border-radius: var(--radius-lg); cursor: zoom-in; aspect-ratio: 17 / 11;
-  transition: transform var(--motion-normal) var(--ease-standard); }
-.plugin-shot-img { display: block; width: 100%; height: 100%; object-fit: contain; }
-@media (hover: hover) { .plugin-shot-open:hover { transform: translateY(-3px); } }
-@media (prefers-reduced-motion: reduce) { .plugin-shot-open { transition: none; } .plugin-shot-open:hover { transform: none; } }
-.plugin-shot-caption { margin: 0 0 0 4px; font-size: 14.5px; line-height: 1.45; color: var(--paper-ink-2); }
-.market-phone .plugin-gallery { padding-top: var(--space-xl); }
-.market-phone .plugin-gallery-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-lg); }
+.plugin-shot-open {
+  display: block; flex: none; padding: 0; border: 0; background: none; border-radius: var(--radius-lg);
+  cursor: zoom-in; line-height: 0; transition: transform var(--motion-normal) var(--ease-standard);
+}
+.plugin-shot-img { display: block; height: var(--shot-h); width: auto; max-width: none; }
+@media (hover: hover) { .plugin-shot-open:hover { transform: translateY(-2px); } }
+.plugin-shot-caption {
+  margin: 0; padding-inline: 4px; width: 100%; box-sizing: border-box;
+  font-size: 13.5px; line-height: 1.4; color: var(--paper-ink-2);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word;
+}
+.plugin-gallery-step {
+  position: absolute; top: calc(var(--shot-h) / 2 + 6px); transform: translateY(-50%); z-index: 2;
+  width: 40px; height: 40px; padding: 0; border-radius: var(--radius-pill);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  background: color-mix(in srgb, var(--paper-raised) 92%, transparent);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  color: var(--paper-ink-2); border: 1px solid var(--paper-rule-strong); box-shadow: var(--shadow-float);
+  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.plugin-gallery-step[hidden] { display: none; }
+.plugin-gallery-step.prev { left: calc(-1 * var(--gallery-pad) + 12px); }
+.plugin-gallery-step.next { right: calc(-1 * var(--gallery-pad) + 12px); }
+.plugin-gallery-step.next svg { transform: scaleX(-1); }
+@media (hover: hover) {
+  .plugin-gallery-step:hover { background: var(--paper-raised); color: var(--paper-ink); }
+}
+.plugin-gallery-step:active { background: var(--paper-pressed); color: var(--paper-ink); }
+@media (hover: none), (pointer: coarse) { .plugin-gallery-step { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .plugin-shot-open, .plugin-gallery-step { transition: none; }
+  .plugin-shot-open:hover { transform: none; }
+}
+.plugin-gallery-one .plugin-gallery-row {
+  overflow-x: visible; margin-inline: 0; padding: 6px 0 10px; scroll-snap-type: none;
+}
+.plugin-gallery-one .plugin-shot { width: fit-content; max-width: min(100%, var(--shot-one-max-w)); }
+.plugin-gallery-one .plugin-shot-open { max-width: 100%; }
+.plugin-gallery-one .plugin-shot-img {
+  height: auto; width: auto; max-height: var(--shot-one-max-h); max-width: 100%;
+}
+.market-phone .plugin-gallery {
+  --shot-h: 200px; --shot-min-w: 128px; --shot-gap: 12px; --gallery-pad: var(--space-lg);
+  --shot-one-max-h: 400px; --shot-one-max-w: 100%;
+  padding: var(--space-lg) 0 4px;
+}
+.market-phone .plugin-gallery-step { display: none; }
