@@ -188,6 +188,9 @@ def step_label(block: dict) -> str:
 RECLAIM_RETRIES = 3
 FRESH_RETRIES = 1
 IN_FLIGHT_DELAYS = (0.25, 0.5, 1.0, 1.5, 2.0, 2.0)
+# Quiet bounded retry schedule for transient pre-tool network/5xx failures
+# (~55 s total across 3 retries = 4 attempts). Overridable in tests.
+NETWORK_RETRY_DELAYS = failures.CHAT_RETRY_DELAYS
 SILENT_REPLY_TOKEN = "NO_REPLY"
 
 
@@ -215,6 +218,16 @@ class _TurnInFlight(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class _RetryNetwork(Exception):
+    """Transient pre-tool network/5xx failure; retry quietly inside run_turn
+    without emitting turn.finished/turn.started flicker or a continuation prompt."""
+
+    def __init__(self, failure: dict, *, partial: dict | None = None) -> None:
+        super().__init__(failure.get("error") or "network")
+        self.failure = failure
+        self.partial = partial
 
 
 class Turn:
@@ -944,6 +957,9 @@ class ThreadEngine:
         # (thread id, persona) -> the lock one steer at a time holds
         # (2026-11-14), so rapid messages go in in their order.
         self.steer_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        # (thread id, persona) -> wake event interrupting a quiet retry backoff
+        # immediately if the owner stops the turn.
+        self._retry_wake: dict[tuple[str, str], asyncio.Event] = {}
 
     # -- the turns in flight ---------------------------------------------------
 
@@ -2170,6 +2186,9 @@ class ThreadEngine:
         if key is None:
             return None
         self.turns[key]["ended_by"] = by
+        wake = self._retry_wake.get(key)
+        if wake is not None:
+            wake.set()
         return key[0]
 
     def ended_line(self, thread_id: str, persona: str, by: str) -> dict:
@@ -2354,6 +2373,8 @@ class ThreadEngine:
         start_key = f"{turn.thread_id}/{turn.persona}/{turn.input_id}/{engine}"
         if getattr(turn, "fresh_retries", 0):
             start_key += f"/fresh-{turn.fresh_retries}"
+        if getattr(turn, "network_retries", 0):
+            start_key += f"/net-{turn.network_retries}"
         try:
             while True:
                 try:
@@ -2632,8 +2653,79 @@ class ThreadEngine:
         self.publish(turn.thread_id, {"type": "turn.started", "persona": turn.persona,
                                       "engine": engine, "model": model,
                                       **({"effort": effort} if effort else {})})
+        while True:
+            try:
+                return await self._run_attempt(turn, meta, engine, model, effort)
+            except _RetryNetwork as exc:
+                turn.network_retries += 1
+                turn.total_attempts += 1
+                turn.dispatch = None
+                if exc.partial:
+                    turn.held_partial = exc.partial
+                    self._mark_replacing(turn.thread_id, turn.persona, exc.partial)
+                    turn.force_fresh = True
+                delay_s = float(NETWORK_RETRY_DELAYS[turn.network_retries - 1])
+                retry_info = {
+                    "attempt": turn.network_retries,
+                    "max_attempts": len(NETWORK_RETRY_DELAYS),
+                    "delay_ms": int(round(delay_s * 1000)),
+                    "reason": exc.failure["kind"],
+                    "native": False,
+                }
+                active = self.turns.get(turn.key)
+                if active is not None:
+                    for field in ("step", "steps", "did", "segments", "draft", "reply_to"):
+                        active.pop(field, None)
+                    active["turn_open"] = False
+                    active["retrying"] = retry_info
+                self.publish(turn.thread_id, {
+                    "type": "turn.retrying",
+                    "persona": turn.persona,
+                    **retry_info,
+                })
+                steps.log(f"{turn.thread_id} {turn.persona}: transient {exc.failure['kind']} "
+                          f"failure before any tool call; retrying quietly in "
+                          f"{delay_s:.1f}s ({turn.network_retries}/{len(NETWORK_RETRY_DELAYS)})")
+                wake = asyncio.Event()
+                self._retry_wake[turn.key] = wake
+                try:
+                    if delay_s > 0:
+                        try:
+                            await asyncio.wait_for(wake.wait(), timeout=delay_s)
+                        except TimeoutError:
+                            pass
+                finally:
+                    if self._retry_wake.get(turn.key) is wake:
+                        self._retry_wake.pop(turn.key, None)
+                active = self.turns.get(turn.key)
+                ended_by_wait = (active or {}).get("ended_by")
+                if ended_by_wait:
+                    if active is not None:
+                        active.pop("retrying", None)
+                    if turn.held_partial is not None:
+                        turn.held_partial = None
+                        self.clear_mark(turn.thread_id, turn.persona)
+                    turn.completed = True
+                    line = self.ended_line(turn.thread_id, turn.persona, ended_by_wait)
+                    self.publish(turn.thread_id, {"type": "message.done", "message": line})
+                    return None
+                if getattr(self.broker, "stopping", False):
+                    if active is not None:
+                        active.pop("retrying", None)
+                    turn.posted = False
+                    turn.completed = False
+                    return None
+                meta, _, _ = threads.read(turn.thread_id)
+
+    async def _run_attempt(self, turn: Turn, meta: dict, engine: str,
+                           model: str | None, effort: str | None) -> dict | None:
         recovering = turn.dispatch is not None
         same_host = False
+        dispatch_key = (
+            (turn.dispatch.get("dispatch_id") if isinstance(turn.dispatch, dict) else None)
+            or (f"{turn.input_id}-r{turn.network_retries}"
+                if turn.input_id and turn.network_retries > 0 else turn.input_id)
+        )
         if recovering:
             intent = turn.dispatch
             remote = getattr(self.broker, "remote", False)
@@ -2647,7 +2739,7 @@ class ThreadEngine:
             kept, prompt, through = intent["previous"], intent["prompt"], intent["through"]
             history = session.replay(intent["since"])
             receipt = next((e["seq"] for e in history if e.get("type") == "broker.user_message"
-                            and e.get("dispatch_id") == turn.input_id), None)
+                            and e.get("dispatch_id") == dispatch_key), None)
             same_host = session.incarnation == intent["incarnation"]
             if receipt is None and not same_host:
                 # The old host exited before its journalled write. A new
@@ -2678,6 +2770,7 @@ class ThreadEngine:
                     raise OSError("turn must have a durable input before dispatch")
                 turn.dispatch = {
                     "session_id": session.id, "incarnation": session.incarnation,
+                    "dispatch_id": dispatch_key,
                     "engine": engine, "model": model, "effort": effort,
                     "previous": kept, "through": through, "since": session.seq,
                     "prompt": prompt, "started_ts": self.turns[turn.key]["started_ts"],
@@ -2718,6 +2811,10 @@ class ThreadEngine:
         synthetic_error: str | None = None
         synthetic_text: str | None = None
         has_real_output = False
+        # Irrevocable once any tool call, subagent, background task, permission
+        # request, or Codex late item starts in this attempt. No auto-retry
+        # (network, reclaim, or fresh-session) may ever run after this flips.
+        had_tool_activity = False
         result_error: dict | None = None
         failed_partial: dict | None = None
         last_context: dict | None = None
@@ -2749,6 +2846,7 @@ class ThreadEngine:
                 if closed_said else "")
             active = self.turns.get(turn.key)
             if active is not None and not extra.get("waiting"):
+                active.pop("retrying", None)
                 active["step"] = label
                 active["steps"] = len(reply.did)
                 active["did"] = [dict(d) for d in reply.did[-50:]]
@@ -2829,7 +2927,7 @@ class ThreadEngine:
             try:
                 if turn.dispatch:
                     if receipt is None or (same_host and session.state == "running"):
-                        receipt = await session.dispatch(turn.input_id, prompt, turn.attachments)
+                        receipt = await session.dispatch(dispatch_key, prompt, turn.attachments)
                     if kept:
                         await self.recover_late(turn, session, kept, engine, model, before=receipt)
                 elif turn.attachments:
@@ -2856,6 +2954,25 @@ class ThreadEngine:
                         and not getattr(self.broker, "stopping", False)
                         and turn.in_flight_retries < len(IN_FLIGHT_DELAYS)):
                     raise _TurnInFlight(str(getattr(exc, "message", None) or exc)) from exc
+                if (not getattr(self.broker, "stopping", False)
+                        and not (isinstance(exc, OSError)
+                                 and (turn.dispatch or getattr(self.broker, "remote", False)))
+                        and not (self.turns.get(turn.key) or {}).get("ended_by")
+                        and turn.network_retries < len(NETWORK_RETRY_DELAYS)):
+                    raw_exc = str(getattr(exc, "message", None) or exc)
+                    pre_fail = classify_turn_failure(
+                        turn.persona, engine,
+                        provider_error=raw_exc,
+                        model=model,
+                        stored_usage=_stored_provider_usage(engine),
+                        message_id=_turn_message_id(turn.reason),
+                        retryable=not turn.posted,
+                        source=_turn_failure_source(turn.reason),
+                        attempts=turn.total_attempts,
+                        partial=turn.held_partial,
+                    )
+                    if pre_fail["failure"].auto_retryable:
+                        raise _RetryNetwork(pre_fail, partial=turn.held_partial) from exc
                 raise
             # The once-only mark, with no await between the send and it.
             turn.sent = True
@@ -2942,19 +3059,51 @@ class ThreadEngine:
                     err_cat = event.get("error")
                     if isinstance(err_cat, str) and err_cat.strip():
                         api_retry_error = err_cat.strip()
-                elif kind == "stream_event" and top:
+                    retry_reason = (
+                        api_retry_error
+                        or (event.get("message") if isinstance(event.get("message"), str)
+                            and event["message"].strip() else None)
+                        or "network"
+                    )
+                    attempt_val = event.get("attempt")
+                    max_val = event.get("max_retries")
+                    delay_val = event.get("retry_delay_ms")
+                    retry_info: dict = {
+                        "attempt": (int(attempt_val)
+                                    if isinstance(attempt_val, int) and attempt_val > 0 else 1),
+                        "reason": retry_reason,
+                        "native": True,
+                    }
+                    if isinstance(max_val, int) and max_val > 0:
+                        retry_info["max_attempts"] = max_val
+                    if isinstance(delay_val, (int, float)) and delay_val >= 0:
+                        retry_info["delay_ms"] = int(delay_val)
+                    active = self.turns.get(turn.key)
+                    if active is not None:
+                        active["retrying"] = retry_info
+                    self.publish(turn.thread_id, {
+                        "type": "turn.retrying",
+                        "persona": turn.persona,
+                        **retry_info,
+                    })
+                elif kind == "stream_event":
                     inner = event.get("event") or {}
-                    delta = inner.get("delta") or {}
-                    if inner.get("type") == "content_block_delta" and \
-                            delta.get("type") == "text_delta":
-                        chunk = delta.get("text") or ""
-                        if chunk.strip():
-                            has_real_output = True
-                        if turn.reclaims > 0 and not turn.reclaim_recorded and chunk.strip():
-                            self._record_turn_retried(
-                                turn, "replied", session=session, provider=engine)
-                        reply.add_delta(chunk)
-                        emit_draft()
+                    if (inner.get("type") == "content_block_start"
+                            and (inner.get("content_block") or {}).get("type") in (
+                                "tool_use", "server_tool_use", "mcp_tool_use")):
+                        had_tool_activity = True
+                    if top:
+                        delta = inner.get("delta") or {}
+                        if inner.get("type") == "content_block_delta" and \
+                                delta.get("type") == "text_delta":
+                            chunk = delta.get("text") or ""
+                            if chunk.strip():
+                                has_real_output = True
+                            if turn.reclaims > 0 and not turn.reclaim_recorded and chunk.strip():
+                                self._record_turn_retried(
+                                    turn, "replied", session=session, provider=engine)
+                            reply.add_delta(chunk)
+                            emit_draft()
                 elif kind == "assistant":
                     heard = True
                     empty_until = None
@@ -2983,16 +3132,20 @@ class ThreadEngine:
                                 reply.said(text)
                                 if text.strip() and reply.draft.strip() != reply.shown.strip():
                                     emit_draft()
-                        elif block.get("type") == "tool_use":
+                        elif block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                             has_real_output = True
+                            had_tool_activity = True
                             label = step_label(block)
                             step(label if top else "↳ " + label, top)
                 elif kind in ("broker.permission_request",
                               "broker.permission_resolved"):
+                    if kind == "broker.permission_request":
+                        had_tool_activity = True
                     self.publish(turn.thread_id, {
                         **event, "persona": turn.persona,
                         "session_id": session.id})
                 elif kind == "broker.background_tasks" and event.get("count"):
+                    had_tool_activity = True
                     self.note_launched(turn.key, event, reply, posted)
                     # The harness says work it launched is still running
                     # (2026-11-09): an explicit waiting state on the stream.
@@ -3011,6 +3164,8 @@ class ThreadEngine:
                     steps.log(f"{turn.thread_id} {turn.persona}: an empty result "
                               f"(num_turns 0) is not the end of the turn")
                 elif kind == "result" and top:
+                    if event.get("had_tool_activity"):
+                        had_tool_activity = True
                     ctx = event.get("context")
                     if isinstance(ctx, dict) and isinstance(ctx.get("used"), int):
                         last_context = {"used": ctx["used"], "window": ctx.get("window")}
@@ -3149,13 +3304,14 @@ class ThreadEngine:
             )
         through = turn.read_through or through
         seen = through
+        had_tools = had_tool_activity or bool(reply.did)
         if (unexpected_exit or (ended in ("exit", "closed") and not ended_by) or failure is not None) \
                 and not posted \
                 and (unexpected_exit or not _spoken_for_turn(turn, reply)) \
                 and not ended_by:
             seen = (kept or {}).get("through") or "m0"
             if (ended == "exit" and exit_reason in RECLAIM_REASONS
-                    and not reply.did
+                    and not had_tools
                     and not stopping):
                 if turn.reclaims < RECLAIM_RETRIES:
                     threads.remember_session(turn.thread_id, turn.persona, session.id,
@@ -3167,15 +3323,28 @@ class ThreadEngine:
             if (engine == "antigravity"
                     and failure is not None
                     and agy.is_not_found_error(failure.get("error"))
+                    and not had_tools
                     and not stopping):
                 if turn.fresh_retries < FRESH_RETRIES:
                     threads.remember_session(turn.thread_id, turn.persona, session.id,
                                              engine, seen, seq=turn.cursor,
                                              context=session_context(session), watch=False)
                     raise _RetryFresh(failure["error"])
+            if (failure is not None
+                    and failure["failure"].auto_retryable
+                    and not had_tools
+                    and not stopping
+                    and turn.network_retries < len(NETWORK_RETRY_DELAYS)):
+                threads.remember_session(turn.thread_id, turn.persona, session.id,
+                                         engine, seen, seq=turn.cursor,
+                                         context=session_context(session), watch=False)
+                raise _RetryNetwork(failure, partial=partial)
             why_unseen = failure["kind"] if failure is not None else ended
             steps.log(f"{turn.thread_id} {turn.persona}: turn ended ({why_unseen}) "
                       f"before any reply; its messages stay new to the next turn")
+        active = self.turns.get(turn.key)
+        if active is not None:
+            active.pop("retrying", None)
         turn_ctx = session_context(session, last_context)
         due = self.summary_due(turn, session, context=turn_ctx) if ended in ("result", "handed") else None
         threads.remember_session(turn.thread_id, turn.persona, session.id,

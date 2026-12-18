@@ -42,8 +42,10 @@ broker_mod = importlib.util.module_from_spec(spec)
 loader.exec_module(broker_mod)
 engine_mod = broker_mod.loam_thread_engine
 
-# Avoid reading host provider usage files during unit tests.
+# Avoid reading host provider usage files during unit tests, and keep retry
+# backoff fast for deterministic tests.
 engine_mod._stored_provider_usage = lambda _engine: None
+engine_mod.NETWORK_RETRY_DELAYS = (0.01, 0.01, 0.01)
 
 results = []
 
@@ -383,8 +385,9 @@ async def main():
                oc_marks[0].get("error"), oc_marks[0].get("retryable")),
               ("limit", "opencode", oc_msg, True))
 
-        # 6. Transient 529 classifies as network; non-transient error classifies as provider_error.
-        broker.queue_script([
+        # 6. Transient 529 auto-retries quietly then classifies as network;
+        # non-transient error classifies as provider_error with no auto-retry.
+        overload_script = [
             {
                 "type": "system",
                 "subtype": "provider_error",
@@ -400,15 +403,18 @@ async def main():
                 "provider": "codex",
                 "result": "HTTP 529 overloaded",
             },
-        ])
+        ]
+        for _ in range(4):
+            broker.queue_script(overload_script)
         t_err = make_thread("Overload", "codex")
         eng.post_person(t_err, "Hello?")
         await wait_idle(eng, t_err, "ada")
         err_marks = eng.marks_for(t_err)
-        check("transient 529 overload classifies as network, not 'ended without a reply'",
+        check("transient 529 overload retries 3 times then classifies as network",
               (err_marks[0].get("kind"), err_marks[0].get("error"),
+               err_marks[0].get("attempts"),
                "ended without a reply" not in err_marks[0]["text"]),
-              ("network", "HTTP 529 overloaded", True))
+              ("network", "HTTP 529 overloaded", 4, True))
 
         broker.queue_script([
             {
