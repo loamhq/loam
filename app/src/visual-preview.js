@@ -302,6 +302,7 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
 
       const renderId = 'r1'
       let renderSent = false
+      let nudged = false
       let lastSize = null
       let settleTimer = null
       let resolveSize
@@ -318,7 +319,7 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
             if (!renderSent) return
             if (data.renderId !== undefined && data.renderId !== renderId) return
             const h = Math.max(1, Math.min(6000, Math.ceil(Number(data.height) || 1)))
-            iframe.style.height = h + 'px'
+            if (h > 1) iframe.style.height = h + 'px'
             lastSize = {
               height: h,
               canExpand: Boolean(data.canExpand),
@@ -326,9 +327,25 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
             }
             if (settleTimer) clearTimeout(settleTimer)
             // Wait past visual-frame.js's 60ms re-measure + font load settle.
-            // If an older deployed visual-frame.html emitted an empty 1px pre-render
-            // ResizeObserver size right as render was posted, hold longer for the real size.
-            const settleDelay = (data.renderId === undefined && h <= 1) ? 800 : 150
+            // If the sandboxed OOPIF reported height <= 1 before its viewport
+            // width synced (or an older deployed frame emitted a pre-render 1px
+            // size), hold longer and nudge a re-measure for the real height.
+            const settleDelay = h <= 1 ? 1500 : 150
+            if (h <= 1 && !nudged) {
+              nudged = true
+              setTimeout(() => {
+                if (lastSize && lastSize.height <= 1) {
+                  iframe.contentWindow?.postMessage({
+                    loamVisual: true,
+                    id,
+                    type: 'theme',
+                    tokens: snap.tokens,
+                    mode: payload.mode,
+                    fontsCss,
+                  }, '*')
+                }
+              }, 250)
+            }
             settleTimer = setTimeout(() => resolveSize(lastSize), settleDelay)
           }
         })
@@ -336,6 +353,10 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
 
       host.appendChild(iframe)
       await readyPromise
+      await Promise.race([
+        new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+        new Promise((r) => setTimeout(r, 150)),
+      ])
 
       renderSent = true
       iframe.contentWindow.postMessage({

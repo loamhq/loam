@@ -4,7 +4,7 @@ import { pluginGallery } from './plugin-gallery.js'
 import { createThemeShowcase } from './theme-showcase.js'
 import { themePreview } from './theme-preview.js'
 import { themeImageURL, themeImagePosition } from './theme-image.js'
-import { listingAddress, personalUpdate, skippedUpdate } from './market-card.js'
+import { listingAddress, personalUpdate, personalUpdateDraft, skippedUpdate } from './market-card.js'
 import { settingsRow } from './chat-ui.js'
 import { modelLabel, providerDisplayName } from './providers.js'
 import { askAgentButton, errorActions } from './error-handoff.js'
@@ -75,7 +75,8 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
   const savingEntries = new Set()
   const button = (text, onclick, cls = 'pillbtn', props = {}) => h('button', { type: 'button', class: cls, text, onclick, ...props })
   const notice = (text, bad = true) => text ? h('p', { class: `plugin-notice${bad ? ' err' : ''}`, role: bad ? 'alert' : 'status', text }) : null
-  let updates = null, checking = null, updateWrite = null, reviewAnswer = null
+  let updates = null, checking = null, updateWrite = null, reviewAnswer = null, updateError = null
+  const errorFor = (row, info) => (updateError?.key === row.key && (!info || !updateError.version || updateError.version === info.version) ? updateError.text : null)
   async function checkUpdates({ quiet = false } = {}) {
     if (checking) return checking
     checking = host.api('GET', '/plugin-updates', undefined, { quiet }).then(async out => {
@@ -121,18 +122,43 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
   }
   async function decideUpdate(row, info, review) {
     if (updateWrite || !row || !info) return
-    updateWrite = row.key; st.error = ''; changed()
+    updateWrite = row.key; st.error = ''; updateError = null; changed()
     try {
-      const out = await host.api('PATCH', `/plugins/${encodeURIComponent(row.id)}`, { review, version: info.version })
-      if (out.adopted) { reviewAnswer = null; await loader.refresh() }
-      else if (info.personal) reviewAnswer = { key: row.key, version: info.version, text: out.skipped ? skippedUpdate(out.skipped) : 'Your agent has the update.' }
-      else if (out.skipped && updates?.plugins?.[row.id]?.version === info.version) {
+      const payload = review === 'ask'
+        ? { review, version: info.version, notify: false }
+        : { review, version: info.version }
+      const out = await host.api('PATCH', `/plugins/${encodeURIComponent(row.id)}`, payload)
+      if (out.adopted) {
+        reviewAnswer = null
+        await loader.refresh()
+        await checkUpdates({ quiet: true })
+        return
+      }
+      if (review === 'ask' && info.personal) {
+        const draft = personalUpdateDraft(row.name || row.id, info.version, row.id)
+        const opened = await host.askAgentWithDraft?.(draft)
+        if (opened?.ok) {
+          reviewAnswer = null
+          checkUpdates({ quiet: true })
+          return
+        }
+        const message = opened?.error || 'No agent is awake right now. Wake an agent in Settings › Agents, then try again.'
+        updateError = { key: row.key, version: info.version, text: message }
+        await checkUpdates({ quiet: true })
+        return
+      }
+      if (info.personal) {
+        reviewAnswer = { key: row.key, version: info.version, text: out.skipped ? skippedUpdate(out.skipped) : 'Your agent has the update.' }
+      }
+      if (out.skipped && updates?.plugins?.[row.id]?.version === info.version) {
         const nextPlugins = { ...updates.plugins }
         delete nextPlugins[row.id]
         updates = { ...updates, plugins: nextPlugins }
       }
       await checkUpdates({ quiet: true })
-    } catch (error) { st.error = error.message }
+    } catch (error) {
+      updateError = { key: row.key, version: info.version, text: error.message }
+    }
     finally { updateWrite = null; changed() }
   }
   function heldUpdates() {
@@ -160,6 +186,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
   function heldUpdateCard(item) {
     const { row, info } = item
     const busy = Boolean(updateWrite)
+    const cardError = errorFor(row, info)
     const fromTo = item.currentVersion && item.version && item.currentVersion !== item.version
       ? `Version ${item.currentVersion} → ${item.version}`
       : item.version ? `Version ${item.version}` : 'Plugin update'
@@ -181,7 +208,8 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
           : [
               button('Decline', () => decideUpdate(row, info, 'skip'), 'pillbtn content-mark', { disabled: busy, 'aria-label': `Decline ${item.name} ${item.version}` }),
               button('Review update', () => reviewUpdate(row, info), 'pillbtn primary', { disabled: busy }),
-            ]))
+            ]),
+      cardError ? h('p', { class: 'activity-waiting-plugin-error', role: 'alert', text: cardError }) : null)
   }
   async function setAuto(row) {
     if (updateWrite) return
@@ -196,20 +224,22 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
   }
   function updateControls(row) {
     if (typeof row.auto_update !== 'boolean') return null
-    const info = status(row), words = updateLine(row)
+    const info = status(row), words = updateLine(row), cardError = errorFor(row, info)
     if (row.edited || row.custom_copy || row.personal || info?.personal) {
       const answer = reviewAnswer?.key === row.key && (!info || info.version === reviewAnswer.version) ? reviewAnswer.text : null
       return h('section', { class: 'rows plugin-updates', 'aria-label': 'Plugin updates' },
         h('div', { class: 'setrow' }, h('span', { class: 'setrow-who', role: 'status', text: answer || (info ? words : 'Your changes are kept when Loam checks for updates.') })),
         info?.personal ? h('div', { class: 'setrow' },
           button('Keep my version', () => decideUpdate(row, info, 'skip'), 'pillbtn', { disabled: Boolean(updateWrite) }),
-          button('Ask my agent', () => decideUpdate(row, info, 'ask'), 'pillbtn primary', { disabled: Boolean(updateWrite) })) : null)
+          button('Ask my agent', () => decideUpdate(row, info, 'ask'), 'pillbtn primary', { disabled: Boolean(updateWrite) })) : null,
+        cardError ? h('div', { class: 'setrow plugin-updates-error' }, notice(cardError)) : null)
     }
     return h('section', { class: 'rows plugin-updates', 'aria-label': 'Plugin updates' },
       info || words ? h('div', { class: 'setrow plugin-updates-row' }, h('span', { class: 'setrow-who', text: words }),
         info ? h('div', { class: 'plugin-updates-acts' },
           info.held ? button('Decline', () => decideUpdate(row, info, 'skip'), 'pillbtn content-mark', { disabled: Boolean(updateWrite), 'aria-label': `Decline ${row.name || row.id} ${info.version}` }) : null,
           button(info.held ? 'Review update' : 'Update', () => reviewUpdate(row, info), 'pillbtn content-mark', { disabled: Boolean(updateWrite) })) : null) : null,
+      cardError ? h('div', { class: 'setrow plugin-updates-error' }, notice(cardError)) : null,
       h('div', { class: 'setrow' }, h('div', { class: 'setrow-who' },
         h('div', { class: 'setrow-title', text: 'Update automatically' }),
         h('div', { class: 'setrow-sub', text: row.custom_copy ? 'Updates apply to the original. Your copy stays yours.' : 'Updates that ask for more access wait for your yes.' })),
@@ -225,13 +255,13 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     if (row?.on) host.registry?.emit('plugin.settings.opened', { id: row.id })
   }
   function clear() {
-    st.selected = null; st.detail = null; st.error = ''
+    st.selected = null; st.detail = null; st.error = ''; updateError = null
     images = null
     changed()
   }
   const select = row => host.appModalHistory ? host.goSettings('plugins', row.id) : open(row)
   async function open(row) {
-    hostSettings = null; secretSettings = null; reviewAnswer = null; savingEntries.clear()
+    hostSettings = null; secretSettings = null; reviewAnswer = null; updateError = null; savingEntries.clear()
     images = null
     reviewer = null; reviewerRequest = null
     st.selected = row; st.detail = null; st.detailError = ''; st.opening = true; st.guide = false; st.remove = false; st.error = ''; st.focusDetail = true; changed()

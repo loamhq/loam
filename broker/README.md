@@ -134,7 +134,7 @@ on everything but `/up`.
 | route | does |
 |---|---|
 | `GET /up` | `{"ok": true}`. No token. |
-| `GET /v1/agent-availability` | Installation-wide `agents_can_run`, `why` (plain sentences in display order), and an optional owner `action`. Before the first tick on a newly seeded install, availability is unknown (null) for up to one period. The bearer-protected read checks the freshness of `check.json`, then reads the current active roster, its providers' login state and recent wake outcomes. |
+| `GET /v1/agent-availability` | Installation-wide `agents_can_run`, `why` (plain sentences in display order), and an optional owner `action`. Before the first tick on a newly seeded install, availability is unknown (null) for up to one period. The bearer-protected read checks the freshness of `check.json`, then reads the current active roster, its providers' login state, live server-side sign-in refusals (`<state>/provider-auth-refusals.json`, recorded immediately by any chat turn, wake, cron, engineer job or nightly review and cleared on sign-in, key save, credential file change or any successful run) and recent wake outcomes. |
 | `GET /v1/limits` | `attachment_max_bytes`, `video_attachment_max_bytes`, `inline_image_max_bytes`, `attachment_types`, `attachment_extensions`, the Files upload limits, and the resumable chunked upload limits (`large_file_threshold_bytes`, `resumable_upload_max_bytes`, `resumable_upload_chunk_bytes`, `resumable_upload_available_bytes`). See “Attachments” and “Resumable large uploads” below. |
 | `GET /v1/limit-events[?days=N][&kind=<kind>][&limit=N]` | Durable memory limit-event counts by kind, active pressure/swap episodes, box memory snapshot, and recent raw events for the last `days` (default 7, `0` = all) from `<state>/limits/events.jsonl` (`lib/loam_limits.py`). `400` on unknown `kind` or invalid number. |
 | `GET /v1/agents` | the personas, derived from disk, each with its name and uploaded face |
@@ -5345,7 +5345,7 @@ hours on; an idle one ended and resumed by id).
 | `GET /v1/threads/writer` | the record writer's counts since the broker started: `{since, replies, late_recovered, late_prompt, fanout, parallel, delivered_while_waiting, reply_to, carried, rotated, steps_written, steps_failed, last_failure}` (2026-11-10; `rotated` 2026-11-11: turns that started a fresh session because the old one passed the context threshold). `parallel`: turns started while another member's ran; `late_prompt`: replies the after-result watch posted as they finished; `fanout`: turns `@all` made beyond its message's own mentions |
 | `GET /v1/threads/imported[?session=<id>]` | classic chats imported as threads (2026-11-11, below): `{imported: {session id: thread id}}`, or for one session `{session, thread}` and `404` for one never imported. What a link or bookmark to a classic chat is sent through. Each imported thread's row also carries `imported_from` (the session id) and `source` (its transcript, vault-relative); both null on every other thread |
 | `POST /v1/threads/:id/dismiss-mark {persona?: persona\|null}` | persistently clears that member's (or the thread's own, when `persona` is null/empty) turn mark from `marks.json` and broadcasts `turn.mark` with `text: null` to thread SSE clients → `{ok, cleared, marks}` |
-| `GET /v1/threads/:id/events?after=<msg id>[&steps=full]` | SSE: `thread.snapshot{turn, turns, marks, pending, members}`, `members{members, background, working}` (2026-11-10), `turn.started{persona, engine}`, `message.delta{persona, text, draft}`, `turn.step{persona, label, steps, after_result?}`, `message.done{message}` (with `message.steps` on `?steps=full`), `member.joined{persona, by}`, `thread.changed{summary}`, `turn.waiting{persona, text}`, `turn.mark{persona, text, at}` (2026-11-19), `turn.finished{persona}`, and `broker.permission_request`/`broker.permission_resolved` with `persona` and `session_id`, answered on `POST /v1/sessions/<session_id>/permissions/<request_id>` as today |
+| `GET /v1/threads/:id/events?after=<msg id>[&steps=full]` | SSE: `thread.snapshot{turn, turns, marks, pending, members}`, `members{members, background, working}` (2026-11-10), `turn.started{persona, engine}`, `turn.retrying{persona, attempt, max_attempts?, delay_ms?, reason, native}`, `message.delta{persona, text, draft}`, `turn.step{persona, label, steps, after_result?}`, `message.done{message}` (with `message.steps` on `?steps=full`), `member.joined{persona, by}`, `thread.changed{summary}`, `turn.waiting{persona, text}`, `turn.mark{persona, text, at, ...}` (2026-11-19), `turn.finished{persona}`, and `broker.permission_request`/`broker.permission_resolved` with `persona` and `session_id`, answered on `POST /v1/sessions/<session_id>/permissions/<request_id>` as today |
 
 The stream opens with `thread.snapshot`: `turns` is every turn in flight,
 earliest first, and `turn` the earliest (`{persona, engine}`, or null), and
@@ -5373,24 +5373,33 @@ answers, or ends with the mark "Cleo couldn't get a seat: the box stayed
 full for five minutes (…). Tag @Cleo to try again." The broker's route-level
 text never reaches a thread.
 
-**Turn marks (2026-11-19, batch B step 5).** The thread's record holds only
+**Turn marks (2026-11-19, batch B step 5; unified failure fields 2026-12-17).** The thread's record holds only
 what the owner and the agents wrote. What Loam knows about a turn that could
 not run or ended without a reply is a mark on that member's turn, not a
-message: `ThreadEngine.mark(thread, persona, text)` keeps it in
+message: `ThreadEngine.mark(thread, persona, text, **extra)` keeps it in
 `<threads state>/marks.json` (one per member; the thread's own, `persona:
 null`, for "Nobody to reach" and the agent-chain pause), streams
-`turn.mark{persona, text, at}`, and `GET` and `thread.snapshot` carry
-`marks`. A member's mark goes when its next turn starts, when that member posts
-into the thread out of band (`POST /v1/threads/:id/posted` or recovered late
-reply), or when the owner dismisses it (`POST /v1/threads/:id/dismiss-mark`)
-— each streaming `turn.mark` with `text: null`; the thread's own mark goes when
-the owner next writes or dismisses it. The marks: a
-seat that never came, "X is archived, so it won't answer…", "X's turn
-failed: …", "X's turn ended: …", "X's turn ended without a reply", "Paused
-after N turns between agents…". Lines recording what someone did ("Sam
-brought in Ada", "Sam made Iris the default", "Sam ended Iris's turn", a
-draft made or revised) are still in the record. Old records are not
-rewritten.
+`turn.mark{persona, text, at, ...}`, and `GET` and `thread.snapshot` carry
+`marks`. Failure marks come from `lib/loam_failures.py` and keep all legacy
+fields (`persona`, `text`, `at`, `kind`, `provider`, `error`, `plan`,
+`resets_at`, `message_id`, `source`, `retryable`) while adding structured
+fields (`summary`, `backend`, `button`, `button_label`, `button_target`,
+`owner_action_needed`, `attempts`, `partial`, `replacing`). Transient pre-tool
+connection drops retry quietly (`turn.retrying{persona, attempt, max_attempts?,
+delay_ms?, reason, native}` and `turn["retrying"]` on snapshots) with no
+continuation prompt and never auto-retry once any tool has started. Half-replies
+interrupted by a failure or unexpected exit are preserved in `partial`
+(`{text, segments?, reply_to?}`) on the mark rather than saved to Markdown, and
+held with `replacing: true` across retries until the new reply produces its
+first visible text. A member's mark goes when its next turn starts (unless
+holding `partial` with `replacing: true`), when that member posts into the
+thread out of band (`POST /v1/threads/:id/posted` or recovered late reply), or
+when the owner dismisses it (`POST /v1/threads/:id/dismiss-mark`) — each
+streaming `turn.mark` with `text: null`; the thread's own mark goes when the
+owner next writes or dismisses it. Chat turn failures stay in the thread and
+never wake the Settings › Agents attention persona. Lines recording what someone
+did ("Sam brought in Ada", "Sam made Iris the default", "Sam ended Iris's turn",
+a draft made or revised) are still in the record. Old records are not rewritten.
 
 **Every turn is told the time.** The prompt's head carries "It is now
 Monday, 2026-11-09, 9:25 AM PST (America/Los_Angeles)", fresh or resumed,

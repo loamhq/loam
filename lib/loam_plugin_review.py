@@ -228,7 +228,7 @@ def track(data, pid, origin, link=None):
     return {"original": base, "folder": str(folder)}
 
 
-def offer(pid, base, candidate, *, skip=False):
+def offer(pid, base, candidate, *, skip=False, notify=True, force=False):
     """Persist a decision by upstream version. Retry a failed attention write."""
     with p.locked():
         data = p.load_list()
@@ -239,7 +239,10 @@ def offer(pid, base, candidate, *, skip=False):
         record = data.setdefault("copies", {}).setdefault(pid, {"base": base})
         version = candidate["version"]
         if not skip and version in record.get("skipped", []):
-            return {"skipped": version}
+            if not force:
+                return {"skipped": version}
+            record["skipped"] = [v for v in record["skipped"] if v != version]
+            p._save_list(data)
         if skip:
             if skip and version not in record.setdefault("skipped", []):
                 record["skipped"].append(version)
@@ -253,7 +256,7 @@ def offer(pid, base, candidate, *, skip=False):
             record["offer"] = candidate
             record.pop("draft", None)
             p._save_list(data)
-        if record.get("told") != candidate["source"]["commit"]:
+        if notify and record.get("told") != candidate["source"]["commit"]:
             result = loam_attention.tell(
                 f"{pid} has a new version, {version}. Your person's own changes are safe.",
                 by="plugin-updates", key=f"{pid}-{candidate['source']['commit']}-copy",
@@ -465,7 +468,8 @@ def action(pid, fields):
                              **({"tree_files": preview["tree_files"]} if preview.get("tree_files") else {}),
                              "declaration": preview["declaration"],
                              "source": {**preview["source"], "via": fields.get("via", "link")}}
-                return offer(pid, base, candidate, skip=op == "skip")
+                notify = fields.get("notify", True) is not False
+                return offer(pid, base, candidate, skip=op == "skip", notify=notify, force=op == "ask")
             candidate = record.get("offer")
             if not candidate:
                 if op == "skip" and fields.get("version"):
@@ -484,7 +488,8 @@ def action(pid, fields):
             if op in ("ask", "skip"):
                 if candidate["version"] != fields.get("version"):
                     refuse("The available version changed. Check again.")
-                return offer(pid, base, candidate, skip=op == "skip")
+                notify = fields.get("notify", True) is not False
+                return offer(pid, base, candidate, skip=op == "skip", notify=notify, force=op == "ask")
             if op == "prepare":
                 return prepare(data, pid, record)
             if op == "preview":

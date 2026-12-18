@@ -107,6 +107,7 @@ import loam_claim_start
 import loam_config as lc
 import loam_deploy
 import loam_engineer
+import loam_install
 import loam_live
 import loam_lock
 import loam_release_notes
@@ -164,6 +165,9 @@ TRIGGERS = {
                "dirs": ["deploy/", "broker/firewall.sh",
                         "systemd/system/loam-claim.service",
                         "systemd/system/loam-broker-firewall.service"]},
+    # Additive system packages required by the runtime/app (lib/loam_install.py,
+    # RUNTIME_PACKAGES): installs only missing packages, never removes on rollback.
+    "packages": {"script": "", "dirs": ["lib/loam_install.py"]},
     "app": {"script": "bin/deploy", "dirs": ["app/", "deploy/"]},
     # Tiered swap (zram + local swapfile, lib/loam_swap.py): leaves operator
     # swap untouched, ensures swap on installs that had none.
@@ -187,6 +191,7 @@ STEP_WORDS = {
     "broker": "Restarting the broker when every session is idle",
     "gateway": "Restarting the plugin gateway",
     "deploy": "Regenerating the web front and the app's unit",
+    "packages": "Checking required system packages",
     "app": "Starting the app on the release now in place",
     "swap": "Checking swap space",
     "host": "Installing the host history's timer",
@@ -201,6 +206,7 @@ STEP_WORDS = {
     "undo-broker": "Restarting the broker on the previous release",
     "undo-gateway": "Restarting the plugin gateway on the previous release",
     "undo-deploy": "Regenerating the web front from the previous release",
+    "undo-packages": "Leaving system packages intact",
     "undo-app": "Starting the app on the previous release",
     "undo-swap": "Leaving swap state intact",
     "undo-host": "Putting the host history's timer back as the previous release had it",
@@ -490,7 +496,7 @@ def import_closure(rev: str, script: str) -> set[str]:
 def needs(step: str, old: str, new: str, changed: list[str]) -> bool:
     spec = TRIGGERS[step]
     pre = prefix()
-    reads = import_closure(new, spec["script"]) | import_closure(old, spec["script"])
+    reads = (import_closure(new, spec["script"]) | import_closure(old, spec["script"])) if spec.get("script") else set()
     for entry in spec.get("also", []):
         reads |= import_closure(new, entry) | import_closure(old, entry)
     if not reads and not spec["dirs"]:
@@ -1858,6 +1864,41 @@ class Box:
         self._root(self.bin("gen-deploy"))
         return "rendered"
 
+    def packages_needed(self) -> bool:
+        """True when this release ships ``bin/loam-install`` on a real install
+        and the host is missing an additive system package from
+        ``loam_install.RUNTIME_PACKAGES`` (for example ``librsvg2-bin`` for
+        app shortcut icons). Catches installs that skipped the release that
+        added it."""
+        if not (runtime() / "bin" / "loam-install").is_file():
+            return False
+        if not lc.is_install_config():
+            return False
+        return bool(missing_runtime_packages()) and bool(shutil.which("apt-get"))
+
+    def packages(self) -> str:
+        """Install any missing additive system packages from
+        ``loam_install.RUNTIME_PACKAGES`` via apt-get. Leaves already-installed
+        packages untouched and never removes packages on rollback."""
+        missing = missing_runtime_packages()
+        if not missing:
+            return "required system packages are already installed"
+        if not shutil.which("apt-get"):
+            return f"apt-get not available; skipped {', '.join(missing)}"
+        env = ["sudo", "-n", "env", "DEBIAN_FRONTEND=noninteractive"]
+        upd = subprocess.run([*env, "apt-get", "update", "-q"],
+                             capture_output=True, text=True, check=False, timeout=600)
+        if upd.returncode != 0:
+            raise RuntimeError((upd.stderr or upd.stdout).strip()[-1500:]
+                               or f"apt-get update exited {upd.returncode}")
+        inst = subprocess.run(
+            [*env, "apt-get", "install", "-y", "-q", "--no-install-recommends", *missing],
+            capture_output=True, text=True, check=False, timeout=1800)
+        if inst.returncode != 0:
+            raise RuntimeError((inst.stderr or inst.stdout).strip()[-1500:]
+                               or f"apt-get install exited {inst.returncode}")
+        return f"installed {', '.join(missing)}"
+
     def app(self) -> str:
         """Every app that runs from this checkout, on what is checked out
         now: the new release after a move, the old one on an undo."""
@@ -1897,6 +1938,13 @@ class Box:
                               check=False)
         return "the host history's timer is off: this release has none" + (
             "" if done.returncode == 0 else f" ({done.stderr.strip()[-200:]})")
+
+
+def missing_runtime_packages() -> list[str]:
+    """Packages from ``loam_install.RUNTIME_PACKAGES`` whose binary is not on
+    PATH. Empty when the box already has every required tool."""
+    pkgs = getattr(loam_install, "RUNTIME_PACKAGES", ())
+    return [pkg for pkg, binary in pkgs if not shutil.which(binary)]
 
 
 # Root's Python bytecode, outside the checkout (bin/loam-install's too).
@@ -2277,7 +2325,7 @@ def verify(version: str) -> str:
 
 
 REGEN = ("units", "agents", "providers", "provider-memory", "broker", "gateway",
-         "deploy", "app", "swap", "host")
+         "deploy", "packages", "app", "swap", "host")
 
 
 def _regenerate(run: Run, box: Box, old: str, new: str, changed: list[str],
@@ -2285,6 +2333,9 @@ def _regenerate(run: Run, box: Box, old: str, new: str, changed: list[str],
     for name in REGEN:
         if needs(name, old, new, changed):
             run.step(name, getattr(box, name.replace("-", "_")))
+            done.append(name)
+        elif name == "packages" and box.packages_needed():
+            run.step(name, box.packages)
             done.append(name)
         elif name == "swap" and box.swap_needed():
             run.step(name, box.swap)
@@ -2529,6 +2580,9 @@ def _undo(run: Run, box: Box, old_commit: str, backup: str | None,
             run.skip("undo-broker", "the broker was not restarted (its restart "
                      "deferred: the box was not idle), so it runs the previous "
                      "release already")
+            continue
+        if name == "packages" and name in done:
+            run.skip("undo-packages", "installed system packages are left in place")
             continue
         if (name in done
                 or (name == "broker" and run.rec.get("failed_step") == "broker")

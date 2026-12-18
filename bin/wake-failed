@@ -13,10 +13,12 @@ import importlib.util
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import loam_config as lc  # noqa: E402
+import loam_failures as failures  # noqa: E402
 
 AGENTS = lc.ROOT
 UNIT_PREFIX = "loam-wake-"
@@ -161,14 +163,26 @@ def main() -> int:
         f"of its own (2026-11-16)."
     )
     print(reason, file=sys.stderr)
+    oom = result == "oom-kill"
+    failure = failures.classify(
+        run_state.get("provider"),
+        raw_error=reason,
+        explicit_kind="killed",
+        oom=oom,
+        who=agent if agent not in ("engineer", "reviewer") else None,
+    )
+    finished = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = {
-        "ts": started, "ok": False, "stage": "died_mid_run", "lane": lane,
+        "ts": started, "started": started, "finished": finished,
+        "ok": False, "stage": "died_mid_run", "lane": lane,
+        "provider": run_state.get("provider"),
+        "error": reason, "failure": failure.activity_dict(),
         "systemd_result": result, "exec_main_code": code,
         "exec_main_status": status, "reported_by": "wake-failed",
     }
     if agent == "reviewer":
         from loam_inbox import record_fault  # noqa: PLC0415
-        record_fault(agent, vault, reason)
+        record_fault(agent, vault, failure.attention_fact("Nightly reviewer", detail=reason))
         with (lc.LOGS / "reviewer.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload) + "\n")
     else:
@@ -182,6 +196,7 @@ def main() -> int:
                   else loam_cron.REFLECTION)
         loam_schedule.record_fire(
             agent, record, "killed", lane=lane, started=started,
+            finished=finished,
             stage=f"systemd result={result} code={code} status={status}",
             reported_by="wake-failed")
 

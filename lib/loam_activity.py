@@ -196,7 +196,7 @@ def produced(event: dict) -> dict | None:
         out["wake_log"] = str(WAKE_LOGS / f"wake-{agent}.jsonl")
         out["line"] = {k: line[k] for k in (
             "ts", "finished", "ok", "stage", "vault_ref", "total_cost_usd",
-            "error", "reported_by") if k in line}
+            "error", "failure", "reported_by") if k in line}
     if event.get("outcome") in ("failed", "killed", "missed"):
         out["failure_log"] = str(FAILURE_LOG)
     return out or None
@@ -209,6 +209,20 @@ def _fire_item(event: dict) -> dict:
     item["actor"] = "loam"
     item["stage"] = event.get("stage") or event.get("detail")
     item["produced"] = produced(event)
+    outcome = item.get("outcome")
+    if outcome in ("failed", "killed", "missed"):
+        line = (item["produced"] or {}).get("line") or {}
+        fail = line.get("failure")
+        if isinstance(fail, dict):
+            item["failure"] = dict(fail)
+            if fail.get("summary"):
+                item["why"] = fail["summary"]
+        elif outcome == "killed":
+            stage_txt = str(item.get("stage") or "")
+            item["why"] = ("Ran out of memory" if "oom-kill" in stage_txt
+                           else "Stopped unexpectedly")
+        elif outcome == "missed":
+            item["why"] = "Missed its scheduled time"
     return item
 
 
@@ -297,6 +311,9 @@ def finished_jobs() -> list[dict]:
                     continue
                 job_id = path.parent.name
                 label = job.job_label(project, job_id)
+                fail = result.get("failure") if isinstance(result.get("failure"), dict) else None
+                why = (fail.get("summary")
+                       if (fail and not result.get("ok")) else None)
                 cached = _JOBS[path] = (mtime, {
                     "id": f"job:{job_id}", "kind": "job", "job": job_id,
                     "ts": result.get("finished") or ls.iso(
@@ -306,6 +323,8 @@ def finished_jobs() -> list[dict]:
                     "project": label["project"], "scope": label.get("scope"),
                     "title": label["title"], "ok": result.get("ok"), "stage": result.get("stage"),
                     "outcome": result.get("outcome") or result.get("stage"),
+                    **({"why": why} if why else {}),
+                    **({"failure": dict(fail)} if fail else {}),
                     "landing": result.get("landing_state"),
                     "landed_sha": result.get("landed_sha"),
                     "receipt": result.get("vault_receipt"),
@@ -458,7 +477,9 @@ def job_rows(recent: int = RECENT_SECONDS, now: datetime | None = None,
             since=item.get("ts"), started=item.get("started"),
             finished=item.get("ts"), outcome=outcome_word(item),
             outcome_detail=item.get("outcome") or item.get("stage"),
-            ok=item.get("ok"), receipt=_vault_path(item.get("receipt")))
+            ok=item.get("ok"), receipt=_vault_path(item.get("receipt")),
+            **({"why": item["why"]} if item.get("why") else {}),
+            **({"failure": item["failure"]} if item.get("failure") else {}))
     active: list[dict] = []
     seen: set[str] = set(done)
     for slot in live.get("slots") or []:
@@ -570,6 +591,77 @@ def setting_changes() -> list[dict]:
     return out
 
 
+_REVIEWER_CACHE: dict[Path, tuple[float, list[dict]]] = {}
+
+
+def reviewer_runs() -> list[dict]:
+    """Nightly reviewer runs from ``logs/reviewer.jsonl`` as Activity ``fire``
+    items so failed or killed reviews appear in Activity with a plain ``why``."""
+    path = WAKE_LOGS / "reviewer.jsonl"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return []
+    cached = _REVIEWER_CACHE.get(path)
+    if cached is not None and cached[0] == mtime:
+        return [dict(r) for r in cached[1]]
+    rows: list[dict] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for idx, raw in enumerate(lines):
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        ok = bool(rec.get("ok"))
+        stage = rec.get("stage")
+        run_id = rec.get("run") or rec.get("ts") or rec.get("started") or str(idx)
+        persona = rec.get("persona")
+        title = f"Nightly review ({persona})" if persona else "Nightly review"
+        outcome = ("ran" if ok
+                   else "killed" if stage == "died_mid_run"
+                   else "failed")
+        item: dict = {
+            "id": f"review:{run_id}",
+            "kind": "fire",
+            "agent": "reviewer",
+            "actor": "loam",
+            "record": "nightly review",
+            "title": title,
+            "lane": rec.get("lane") or "review",
+            "ts": rec.get("finished") or rec.get("ts") or rec.get("started"),
+            "started": rec.get("started") or rec.get("ts"),
+            "finished": rec.get("finished"),
+            "ok": ok,
+            "outcome": outcome,
+            "stage": stage or rec.get("outcome"),
+        }
+        if not ok:
+            fail = rec.get("failure") if isinstance(rec.get("failure"), dict) else None
+            if fail:
+                item["failure"] = dict(fail)
+                if fail.get("summary"):
+                    item["why"] = fail["summary"]
+            if "why" not in item:
+                if stage == "died_mid_run":
+                    item["why"] = ("Ran out of memory"
+                                   if rec.get("systemd_result") == "oom-kill"
+                                   else "Stopped unexpectedly")
+                elif rec.get("error"):
+                    item["why"] = str(rec["error"])[:240]
+                elif rec.get("outcome"):
+                    item["why"] = str(rec["outcome"])[:240]
+        rows.append(item)
+    _REVIEWER_CACHE[path] = (mtime, rows)
+    return [dict(r) for r in rows]
+
+
 # ---------------------------------------------------------------------------
 # Activity.
 # ---------------------------------------------------------------------------
@@ -597,6 +689,7 @@ def items(store: dict | None = None) -> list[dict]:
     import loam_update
     out += loam_update.activity_items()
     out += setting_changes()
+    out += reviewer_runs()
     out += finished_jobs()
     for item in out:
         item["seen"] = _is_seen(item, store)

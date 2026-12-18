@@ -253,31 +253,33 @@ providers — Claude, ChatGPT, Gemini or OpenCode.
 
 **App shortcuts.** When Loam is installed to a phone home screen or desktop, long-pressing (or right-clicking) Loam’s icon opens shortcuts directly into an action without flashing Home or repeating on reload, both cold and while Loam is already open (`launch_handler: focus-existing`). Loam ships **New thread** (`loam.new-thread`), **Files quick actions** contributes **New note** and **Add to daily** while its switch and Actions setting allow them, and the **Dictation** Market plugin (1.4.0+) contributes **Talk** (which opens straight into recording at the owner’s chosen target: new thread with default agent, a chosen agent, an existing thread, today’s daily note, or a new note). **Settings › Shortcuts** (`shortcuts.enabled`) lets the owner turn shortcuts on or off, reorder them (phones show the first 4; desktop shows up to 10), reset to defaults, and configure plugin shortcut options such as where **Talk** opens. Every installable app plugin (`/x/<id>/`) also carries its own `contributes['web.shortcut']` entries on its own installed icon’s manifest (`/app-manifests/<id>/manifest.webmanifest`), with rasterised 96×96 and 192×192 PNG icons. Chrome picks up manifest changes automatically when an installed app is opened, typically within a day.
 
-**When something needs attention.** The app shows a turn’s status in its thread when it is waiting for room,
-hit a provider usage limit or error (with when a limit resets and a way to switch models, try again, or dismiss the card — and posting into the thread out of band clears that agent’s stale failure mark automatically),
-could not run or ended without a reply. Any actionable error shown in the app also offers a one-tap handoff to an agent — from inside a thread or anywhere else (Files, Apps, Settings, Activity, Market, Share, or a failed plugin page) — always opening a fresh dedicated thread for that issue and leaving the original thread untouched (addressed to the thread's agent when from a thread, or the agent chosen to hear when Loam needs attention from elsewhere; never sent automatically, and omitted when the server cannot be reached, the session has ended, or no agent can run). In the new thread it appears as a quiet card (`You asked <Name> about an error`) with folded details, while the agent receives the exact words shown, the page and route (including the source thread's title and `/threads/<id>` when it came from a thread), what was tapped or the request and status that failed, the time, the Loam version, and whether it repeated in the session (nothing from notes or other threads). The agent reassures the owner first and then decides whether to explain, fix it here, offer a report to Loam's makers on the owner's yes, or both (`loam-filing-a-bug-or-feature`). An agent whose own
+**When something needs attention.** Every provider (Claude, ChatGPT, Gemini and OpenCode) and every run (chat turns, wakes, crons, engineer jobs and the nightly reviewer) classifies failures through one shared classifier (`lib/loam_failures.py`). In a chat, transient connection drops that happen before any tool has started retry quietly on their own (three attempts over roughly a minute, never issuing a continuation prompt and never auto-retrying once a tool has started). The app shows a turn’s status in its thread when it is waiting for room,
+hit a provider usage limit, sign-in/key refusal, attachment refusal, connection loss or error (with when a limit resets when known and a way to switch models when another model is available, sign in or check a key, try again, or dismiss the card — and posting into the thread out of band clears that agent’s stale failure mark automatically),
+could not run or ended without a reply. If a turn fails or exits mid-reply, its unfinished visible words are held on that failure mark instead of being saved as a finished reply in the Markdown thread record (and no push notification fires); on retry, those words stay held until the new reply produces its first visible text, or stay if the retry fails too. Any actionable error shown in the app also offers a one-tap handoff to an agent — from inside a thread or anywhere else (Files, Apps, Settings, Activity, Market, Share, or a failed plugin page) — always opening a fresh dedicated thread for that issue and leaving the original thread untouched (addressed to the thread's agent when from a thread, or the agent chosen to hear when Loam needs attention from elsewhere; never sent automatically, and omitted when the server cannot be reached, the session has ended, or no agent can run). In the new thread it appears as a quiet card (`You asked <Name> about an error`) with folded details, while the agent receives the exact words shown, the page and route (including the source thread's title and `/threads/<id>` when it came from a thread), what was tapped or the request and status that failed, the time, the Loam version, and whether it repeated in the session (nothing from notes or other threads). The agent reassures the owner first and then decides whether to explain, fix it here, offer a report to Loam's makers on the owner's yes, or both (`loam-filing-a-bug-or-feature`). An agent whose own
 most recent scheduled run failed also sees that failure at the top of its next turn.
-Failed or refused runs (including the reviewer), failed chat turns, drift, memory pressure,
+Chat turn failures stay in their thread and never wake the Settings › Agents attention agent.
+Unattended wakes, crons, engineer jobs and the nightly reviewer also retry pre-tool transient connection drops quietly (three attempts over three minutes) before failing. A failed engineer job reports back to the chat that briefed it; the attention agent hears of it only when that delivery cannot be made or when only the owner can fix it (such as an expired sign-in, key or usage limit). Failed or refused wakes, crons and nightly reviewer runs, drift, memory pressure,
 checks, plugin events and updates go to the agent the owner chose in
 Settings › Agents (the first agent, unless they change it), as the input of
-a run of its own, told once. That agent decides whether to act, tell the owner, or record
+a run of its own, told once (repeating failures keep a 3-day quiet window). That agent decides whether to act, tell the owner, or record
 what happened in a thread, its memory or elsewhere. On installs with the first-weeks starter, release news
 worth sharing goes to the original Hello thread. If the owner deletes Hello,
-the chosen agent shares news in another thread or with a notification. The failure log and Activity keep the quiet record.
+the chosen agent shares news in another thread or with a notification. The failure log and Activity keep the quiet record (including plain failure reasons and nightly reviewer runs).
 
 **Activity.** Open Activity from the desktop rail or from Settings on a phone.
 Server resources shows memory, the estimated number of additional sessions that
 can start, one-minute CPU load against the shared CPU count, and used and free
 space on the vault disk. Open Storage breakdown to see which groups use the
 space and when they were measured. Running now lists conversations and jobs.
-History lets you filter earlier work by kind and agent. The Activity tab on an
-agent’s profile opens that agent’s history.
+History lets you filter earlier work by kind and agent, and failed runs (wakes,
+crons, engineer jobs and the nightly reviewer) carry a plain reason for what went
+wrong. The Activity tab on an agent’s profile opens that agent’s history.
 
 **How Loam watches itself.** One check runs every fifteen minutes, and it is
 the only thing in Loam that watches Loam on a clock. It reads a fixed list
 of facts: every agent that is not archived finished its daily reflection in
 the last 26 hours; the session host answers; no provider login an agent runs
-on is gone or within three days of expiring; an agent is awake to hear; no
+on is gone, refused by the provider or within three days of expiring; an agent is awake to hear; no
 memory pressure; the memory history is still written; every disk Loam
 writes to has room; no unit of Loam's own machinery (the sweeps, the off-box
 backup, the host's history) has failed; every enabled plugin server can start
@@ -287,7 +289,13 @@ agent's file check. When every fact is true it writes one file and does
 nothing else: no run, no cost. A fact that is false, or that cannot be read,
 goes to the agent that hears when Loam needs attention, told once like any
 other problem. If a run handed facts fails, they are handed over again
-later, never dropped. The file (`check.json` in Loam's state, `bin/loam-check
+later, never dropped. When any live run (a chat turn, wake, cron, engineer job
+or nightly review) gets a server-side sign-in or key refusal, Loam records that
+refusal immediately so availability (`bin/loam-check --status` and
+`/v1/agent-availability`) flips right away without waiting for the next
+quarter-hour check or local token expiry clock, and clears it automatically as
+soon as the provider is signed in again, its key is saved, its credentials
+change on disk, or a run on that provider succeeds. The file (`check.json` in Loam's state, `bin/loam-check
 --status`) says each fact with where to look, whether agents can run and
 why not, and if the check itself crashed. When no agent can run or Loam's
 check has stopped, the app shows one status line with the reason and a next

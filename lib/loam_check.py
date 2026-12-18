@@ -614,14 +614,17 @@ def run_status(at: float, names: list[str], states: dict) -> dict:
                 "action": {"kind": "providers", "label": "Open Connections"}}
     connected = {p for p, state in states.items() if state.get("connected")}
     refused = refused_providers(at, names, connected)
-    if connected - refused:
+    import loam_failures as failures  # noqa: PLC0415
+    auth_refused = set(failures.active_auth_refusals(at)) & connected
+    if connected - (refused | auth_refused):
         return {"agents_can_run": True, "why": [], "action": None}
 
     why, action = [], None
     for provider, state in states.items():
         name = PROVIDER_NAMES[provider]
-        if state.get("connected") is False:
-            reason = f"Sign in to {name} again"
+        if state.get("connected") is False or provider in auth_refused:
+            reason = ("Check your OpenCode key" if provider == "opencode"
+                      else f"Sign in to {name} again")
             if action is None:
                 action = {"kind": "provider", "provider": provider, "label": reason}
             why.append(reason)

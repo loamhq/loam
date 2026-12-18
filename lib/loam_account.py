@@ -29,36 +29,12 @@ Two signals, the structured one first:
 
 from __future__ import annotations
 
-import re
+import loam_failures as failures
 
-# Error categories that mean the account, not the run, is the problem. From
-# the CLI's stream-json docs (read 2026-09-30) for the api_retry event;
-# `rate_limit` is also what the transcript entry carried on 09-15.
-ACCOUNT_ERRORS = frozenset({
-    "billing_error", "rate_limit", "authentication_failed", "account_on_hold",
-})
-
-# The upgrade verifier's four phrases (09-16) and the provider's
-# other refusals: a subscription usage limit, an API credit balance, a
-# billing hold, an expired or invalid credential. Phrases, not words: this
-# is run over a failed run's final text, and "billing" alone could be the
-# model talking about something else.
-REFUSAL_RE = re.compile(
-    r"spend limit"
-    r"|usage credits"
-    r"|\brate_limit\b"
-    r"|out of usage"
-    r"|hit your (?:usage )?limit"
-    r"|usage limit reached"
-    r"|usage exceeded"
-    r"|credit balance is too low"
-    r"|\b(?:billing_error|account_on_hold|authentication_failed)\b"
-    r"|account (?:is )?on hold"
-    r"|invalid api key"
-    r"|oauth token has expired"
-    r"|please run /login",
-    re.IGNORECASE,
-)
+# Kept as compatibility aliases backed by the single classifier in
+# lib/loam_failures.py.
+ACCOUNT_ERRORS = failures.ACCOUNT_ERRORS
+REFUSAL_RE = failures.PROSE_REFUSAL_RE
 
 
 class AccountRefused(Exception):
@@ -69,7 +45,7 @@ class AccountRefused(Exception):
 
 
 def matches(text: str | None) -> bool:
-    return bool(text) and bool(REFUSAL_RE.search(text))
+    return failures.is_prose_refusal(text)
 
 
 def kind_from_event(event: dict) -> str | None:

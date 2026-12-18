@@ -96,7 +96,8 @@ try {
       // 3b. Switch to Installed view and verify the newly installed app appears
       await page.locator('.market .backbtn').first().click()
       await page.locator('.market-switch button', { hasText: 'Installed' }).click()
-      assert.equal(await page.locator('.market-switch button', { hasText: 'Installed' }).getAttribute('aria-pressed'), 'true')
+      await page.locator('.market-switch button[aria-pressed="true"]', { hasText: 'Installed' }).waitFor()
+      assert.equal(await page.locator('.market-switch button', { hasText: 'Browse' }).getAttribute('aria-pressed'), 'false')
       await page.locator('.market-section-app .market-row-open', { hasText: 'Habit wall' }).waitFor()
 
       // Close Market and return to the thread with agent Market cards

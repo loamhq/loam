@@ -50,6 +50,15 @@ RESERVED = {"www", "auth", "api", "app", "admin", "mail", "files", "vault", "doc
 # The label the wildcard check asks for. A record for `*.<name>` answers it.
 PROBE_LABEL = "loam-check"
 
+# Additive system packages needed by Loam's runtime and web app that older
+# installs may not have yet: `(apt_package, binary_name)`. Fresh installs
+# include them in step 3 (`bin/loam-install`), and updates install any whose
+# binary is missing (`lib/loam_update.py`, `packages` step).
+RUNTIME_PACKAGES: tuple[tuple[str, str], ...] = (
+    # Draws home-screen app shortcut icons (`app/src/app-manifest.js`).
+    ("librsvg2-bin", "rsvg-convert"),
+)
+
 STEPS = (
     (1, "preflight", "Checking this server"),
     (2, "name", "Checking the name"),

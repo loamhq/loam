@@ -204,6 +204,12 @@ class FakeBox(up.Box):
     def deploy(self):
         return self._do("deploy")
 
+    def packages_needed(self) -> bool:
+        return False
+
+    def packages(self):
+        return self._do("packages")
+
     def app(self):
         return self._do("app")
 
@@ -298,7 +304,7 @@ check("...only what reads what changed ran: the library and the units (systemd/)
       box.calls, ["library", "units"])
 check("...the others recorded as skipped, with why",
       [s["name"] for s in rec["steps"] if s["status"] == "skipped"],
-      ["agents", "providers", "provider-memory", "broker", "gateway", "deploy", "app", "swap", "host"])
+      ["agents", "providers", "provider-memory", "broker", "gateway", "deploy", "packages", "app", "swap", "host"])
 check("...the generated app settings survived and the updater sees a clean tree",
       (app_settings.read_text(), up.dirt("stock")), ("{}\n", []))
 (cache / "example.cpython-313.pyc").unlink()
@@ -529,16 +535,24 @@ check("the closure: bin/session-broker reads lib/loam_threads.py through its imp
 check("...so 1.0.0 → 1.2.0 needs the broker and the units, not the agents",
       {s: up.needs(s, old, new, changed) for s in up.REGEN},
       {"units": True, "agents": False, "providers": False, "provider-memory": False,
-       "broker": True, "gateway": False, "deploy": False, "app": False, "swap": False, "host": False})
+       "broker": True, "gateway": False, "deploy": False, "packages": False,
+       "app": False, "swap": False, "host": False})
 check("...a change to the app's folder needs the app redeployed, and nothing else",
       {s: up.needs(s, old, new, ["app/src/server.js"]) for s in up.REGEN},
       {"units": False, "agents": False, "providers": False, "provider-memory": False,
-       "broker": False, "gateway": False, "deploy": False, "app": True, "swap": False, "host": False})
+       "broker": False, "gateway": False, "deploy": False, "packages": False,
+       "app": True, "swap": False, "host": False})
 check("...a release that moves a CLI pin (lib/loam_pins.py) puts the CLIs at it, "
       "re-pins their memory and restarts the broker, and nothing else",
       {s: up.needs(s, old, new, ["lib/loam_pins.py"]) for s in up.REGEN},
       {"units": False, "agents": False, "providers": True, "provider-memory": True,
-       "broker": True, "gateway": False, "deploy": False, "app": False, "swap": False, "host": False})
+       "broker": True, "gateway": False, "deploy": False, "packages": False,
+       "app": False, "swap": False, "host": False})
+check("...a change to lib/loam_install.py triggers the packages step only",
+      {s: up.needs(s, old, new, ["lib/loam_install.py"]) for s in up.REGEN},
+      {"units": False, "agents": False, "providers": False, "provider-memory": False,
+       "broker": False, "gateway": False, "deploy": False, "packages": True,
+       "app": False, "swap": False, "host": False})
 check("...a change to swap helper or unit needs swap, not gen-units",
       (up.needs("swap", old, new, ["systemd/system/loam-swap.service"]),
        up.needs("units", old, new, ["systemd/system/loam-swap.service"])), (True, False))
@@ -969,6 +983,51 @@ rec = up.apply(target="1.1.0", accept_library_edits=True, box=sbox, tell=False)
 check("swap runs automatically on update when host has no swap yet",
       ("swap" in sbox.calls, any(s["name"] == "swap" and s["status"] == "done" for s in rec["steps"])),
       (True, True))
+
+# (6) Box.packages_needed() installs missing runtime packages (e.g. librsvg2-bin) on update,
+# even when lib/loam_install.py did not change between releases, and Box.packages() is a
+# zero-subprocess no-op when the binary is already present.
+class PackagesCatchupBox(FakeBox):
+    def packages_needed(self) -> bool:
+        return True
+
+
+install(INSTALL)
+seed_library()
+pbox = PackagesCatchupBox()
+rec = up.apply(target="1.1.0", accept_library_edits=True, box=pbox, tell=False)
+check("packages step runs on update when a required runtime binary is missing",
+      ("packages" in pbox.calls,
+       any(s["name"] == "packages" and s["status"] == "done" for s in rec["steps"]),
+       up.REGEN.index("packages") < up.REGEN.index("app")),
+      (True, True, True))
+
+apt_cmds: list[list[str]] = []
+
+
+def _fake_apt_run(argv, **_kw):
+    apt_cmds.append(list(argv))
+    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+
+with (_patch.object(up.shutil, "which", side_effect=lambda name: None if name == "rsvg-convert" else f"/usr/bin/{name}"),
+      _patch.object(up.subprocess, "run", side_effect=_fake_apt_run)):
+    msg_installed = up.Box().packages()
+check("Box.packages() installs missing librsvg2-bin via noninteractive apt-get",
+      (msg_installed, len(apt_cmds),
+       apt_cmds[0][-3:] if apt_cmds else [],
+       apt_cmds[1][-5:] if len(apt_cmds) > 1 else []),
+      ("installed librsvg2-bin", 2,
+       ["apt-get", "update", "-q"],
+       ["install", "-y", "-q", "--no-install-recommends", "librsvg2-bin"]))
+
+apt_cmds.clear()
+with (_patch.object(up.shutil, "which", return_value="/usr/bin/rsvg-convert"),
+      _patch.object(up.subprocess, "run", side_effect=_fake_apt_run)):
+    msg_present = up.Box().packages()
+check("Box.packages() is a no-op when required binaries are already present",
+      (msg_present, apt_cmds),
+      ("required system packages are already installed", []))
 
 # (1) Real-subprocess re-exec test: upgrading to a release whose loam_config gained a new
 # attribute referenced by loam_deploy (the exact 0.2.31 -> 0.2.34 BROWSER_OUTPUT skew) AND

@@ -29,7 +29,7 @@
 // list is the link's words, plain.
 import { h, icon, kept, blob, on as onNode } from '../ui.js'
 import { MAKERS_SITE } from '../makers.js'
-import { personalUpdate, skippedUpdate } from '../market-card.js'
+import { personalUpdate, personalUpdateDraft, skippedUpdate } from '../market-card.js'
 import { agentLook } from '../sessions.js'
 import { menuSurface } from '../menu-surface.js'
 import { sheetHandle } from '../chat-ui.js'
@@ -907,7 +907,12 @@ export function mount(host) {
     }
     host.schedule()
   }
-  function closeInstall() { st.install = null; clearTimeout(linkTimer); host.schedule() }
+  function closeInstall({ clearFocus = false } = {}) {
+    if (clearFocus) st.returnFocus = null
+    st.install = null
+    clearTimeout(linkTimer)
+    host.schedule()
+  }
   async function confirmInstall() {
     const job = st.install
     if (!job?.preview?.confirm || job.phase !== 'ready') return
@@ -1054,10 +1059,27 @@ export function mount(host) {
       if (job.phase !== 'ready') return
       job.phase = 'installing'; job.error = ''; host.schedule()
       try {
-        const out = await host.api('PATCH', `/plugins/${encodeURIComponent(p.id)}`,
-          { review, link: p.source.url, via: link ? 'link' : 'market', version: p.version })
+        const payload = review === 'ask'
+          ? { review, link: p.source.url, via: link ? 'link' : 'market', version: p.version, notify: false }
+          : { review, link: p.source.url, via: link ? 'link' : 'market', version: p.version }
+        const out = await host.api('PATCH', `/plugins/${encodeURIComponent(p.id)}`, payload)
         if (st.install !== job) return
         if (out.adopted) { closeInstall(); await load(true); host.pluginSettingsUI?.checkUpdates?.({ quiet: true }); return }
+        if (review === 'ask') {
+          const draft = personalUpdateDraft(name, p.version, p.id)
+          const opened = await host.askAgentWithDraft?.(draft)
+          if (opened?.ok) {
+            st.returnFocus = null
+            if (st.install === job) closeInstall()
+            host.pluginSettingsUI?.checkUpdates?.({ quiet: true })
+            return
+          }
+          if (st.install !== job) return
+          job.phase = 'ready'
+          job.error = opened?.error || 'No agent is awake right now. Wake an agent in Settings › Agents, then try again.'
+          host.schedule()
+          return
+        }
         job.phase = 'answered'
         job.answer = out.skipped ? skippedUpdate(out.skipped) : 'Your agent has the update.'
         host.pluginSettingsUI?.checkUpdates?.({ quiet: true })
@@ -1067,7 +1089,7 @@ export function mount(host) {
     const card = h('div', { class: `sheet market-install${link ? ' market-link-found' : ''}`, key: `install:${job.id}` }, sheetHandle(closeInstall),
       personal ? [h('h2', { class: 'display sheet-title', tabindex: '-1', text: name }),
         h('p', { class: 'note', role: 'status', text: job.answer || personalUpdate(p.version) }),
-        job.error ? h('p', { role: 'alert', text: job.error }) : null,
+        job.error ? h('p', { class: 'plugin-notice err', role: 'alert', text: job.error }) : null,
         h('div', { class: 'market-install-acts' }, job.answer ? button('Done', closeInstall, 'pillbtn primary') : [
           button('Keep my version', () => decide('skip'), 'pillbtn', { disabled: job.phase !== 'ready' }),
           button('Ask my agent', () => decide('ask'), 'pillbtn primary', { disabled: job.phase !== 'ready' })])] :
@@ -1218,5 +1240,5 @@ export function mount(host) {
     else if (current?.back) toSettings()
     else close()
   }
-  return { backMarketOverlay, marketCards: cardsFor, marketState: st, openMarket, openMarketInstall: openInstall, openLinkInstall, marketNodes, marketInstallNodes: installNodes, marketSync: sync, marketDoor: settingsDoor, marketFindMore: findMore, marketLinkDoor: linkDoor, loadMarket: load }
+  return { backMarketOverlay, marketCards: cardsFor, marketState: st, openMarket, openMarketInstall: openInstall, closeMarketInstall: closeInstall, openLinkInstall, marketNodes, marketInstallNodes: installNodes, marketSync: sync, marketDoor: settingsDoor, marketFindMore: findMore, marketLinkDoor: linkDoor, loadMarket: load }
 }

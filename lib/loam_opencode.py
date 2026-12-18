@@ -298,6 +298,11 @@ def save_go_key(raw_key: str) -> dict:
         if parsed:
             _save_combined_usage(go_usage=parsed)
     invalidate_cache()
+    try:
+        import loam_failures  # noqa: PLC0415
+        loam_failures.clear_auth_refusal("opencode")
+    except Exception:  # noqa: BLE001
+        pass
     state = login_state(fresh=True)
     return {"ok": True, "message": why, "state": state}
 
@@ -2078,7 +2083,12 @@ class Translator:
             # Match the failed assistant message so unrelated errors stay visible.
             if self._failed_step_id and self._failed_step_id == data.get("assistantMessageID"):
                 self._retrying_failed_step = True
-            return []
+            err_type, err_msg = error_details(data.get("error"))
+            return [self._base(
+                "system", subtype="api_retry", provider="opencode",
+                error=err_type or None, message=err_msg or None,
+                attempt=data.get("attempt"),
+            )]
         if (is_root and self._retrying_failed_step
                 and (is_provider_progress(kind) or kind == "session.execution.succeeded")):
             self._error = None
@@ -2253,6 +2263,10 @@ class Translator:
                     self._error = err_msg
                     self._failed_step_id = mid if isinstance(mid, str) else None
                     self._retrying_failed_step = False
+                # Never commit open half-streamed text as a completed assistant
+                # message on a failed step; drop open part tracking cleanly.
+                self._part_open.clear()
+                return []
             if is_root and self._part_open:
                 return self._close_open_root_parts()
             return []
@@ -2284,12 +2298,18 @@ class Translator:
             return []
         self.done = True
         self.turn_started = False
-        out = self._close_open_root_parts()
         if error:
             self._error = error
         if interrupted:
             self._aborted = True
         ok = not self._error and not self._aborted
+        if ok or (self._aborted and not self._error):
+            out = self._close_open_root_parts()
+        else:
+            # Turn failed or crashed: never commit open half-streamed text as a
+            # completed assistant message; ThreadEngine holds the partial.
+            self._part_open.clear()
+            out = []
         subtype = "success" if ok else (
             "error_interrupted" if self._aborted else "error_during_execution"
         )
@@ -2319,30 +2339,26 @@ class Translator:
         return out
 
 
-_TERMINAL_RETRY_WORDS = (
-    "usage exceeded", "subscribe", "entitlement", "insufficient_quota",
-    "credit balance", "billing", "invalid api key", "incorrect api key",
-    "unauthorized", "authentication", "forbidden", "401", "403",
-    "go-access",
-)
-
-
 def is_terminal_retry(payload: dict | None) -> str | None:
     """When OpenCode schedules a retry (2.x ``session.retry.scheduled`` data
     or 1.x ``session.status`` ``type == 'retry'``) on a non-transient
-    account/quota/entitlement error (or after repeated failed retries), return
-    its message so Loam interrupts instead of spinning in backoff."""
+    account/quota/entitlement/bad-request error (or after repeated failed
+    retries), return its message so Loam interrupts instead of spinning."""
     if not isinstance(payload, dict):
         return None
+    import loam_failures as failures  # noqa: PLC0415
     attempt = payload.get("attempt")
     if isinstance(payload.get("error"), dict):
         err = payload["error"]
         err_type, msg = error_details(err)
         status = err.get("status")
-        flat = f"{err_type} {msg}".lower()
-        if err_type == "provider.go-access" or status in (401, 403):
-            return msg or "Provider quota or authentication error"
-        if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+        if not isinstance(status, int) or isinstance(status, bool):
+            data = err.get("data") if isinstance(err.get("data"), dict) else {}
+            st = data.get("statusCode")
+            status = st if isinstance(st, int) and not isinstance(st, bool) else None
+        if (failures.is_account_refusal(msg, category=err_type, status_code=status)
+                or failures.is_bad_attachment_error(msg)
+                or (isinstance(status, int) and status == 400)):
             return msg or "Provider quota or authentication error"
         if isinstance(attempt, int) and attempt >= 4:
             return msg or f"OpenCode failed after {attempt} retries"
@@ -2350,8 +2366,8 @@ def is_terminal_retry(payload: dict | None) -> str | None:
     if payload.get("type") != "retry":
         return None
     msg = str(payload.get("message") or "").strip()
-    flat = msg.lower()
-    if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+    if (failures.is_account_refusal(msg)
+            or failures.is_bad_attachment_error(msg)):
         return msg or "Provider quota or authentication error"
     if isinstance(attempt, int) and attempt >= 4:
         return msg or f"OpenCode failed after {attempt} retries"

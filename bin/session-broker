@@ -507,6 +507,8 @@ class LoginFlow:
         if renewed:
             self.state = "done"
             self.message = None
+            import loam_failures  # noqa: PLC0415
+            loam_failures.clear_auth_refusal("claude-code")
         else:
             self.state = "failed"
             self.message = message or "the CLI exited without a new login"
@@ -655,6 +657,8 @@ class CodexLoginFlow:
         login = codex.login_state()
         if code == 0 and login["connected"]:
             self.state, self.message = "done", None
+            import loam_failures  # noqa: PLC0415
+            loam_failures.clear_auth_refusal("codex")
         else:
             self.state = "failed"
             self.message = (cfg.login_message(self._buf)
@@ -818,6 +822,8 @@ class AntigravityLoginFlow:
             await asyncio.to_thread(agy.remember_account, account)
             await asyncio.to_thread(agy.login_state, True)
             self.state, self.message = "done", None
+            import loam_failures  # noqa: PLC0415
+            loam_failures.clear_auth_refusal("antigravity")
         else:
             self.state = "failed"
             self.message = (cfg.login_message(self._buf, self._secret)
@@ -2292,6 +2298,25 @@ class Server:
                     # again as a run's.
                     kicked = await asyncio.to_thread(
                         loam_results.to_headless, record, outcome)
+                    if (isinstance(kicked, str) and kicked.startswith("failed:")
+                            and (record.get("result") or {}).get("ok") is False):
+                        import loam_attention  # noqa: PLC0415
+                        res = record.get("result") or {}
+                        fail = res.get("failure") if isinstance(res.get("failure"), dict) else {}
+                        why = fail.get("summary") or res.get("outcome") or "failed"
+                        owner_fix = bool(fail.get("owner_action_needed"))
+                        fix_note = (
+                            "Only the owner can fix this."
+                            if owner_fix
+                            else "No owner sign-in or account action is required."
+                        )
+                        loam_attention.tell(
+                            f"Failed engineer job ({record.get('project') or 'unknown'}) could not "
+                            f"be delivered to its chat ({outcome}): {why}. {fix_note}",
+                            by="broker",
+                            evidence=str(res.get("vault_receipt") or record.get("job_dir") or ""),
+                            detail=f"Job {record.get('job')}: {kicked}",
+                        )
                     outcome = f"{outcome}; handed to a run ({kicked})"
                 if outcome == "already delivered":
                     continue  # said when it was; a record that would not go
