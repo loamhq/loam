@@ -229,6 +229,25 @@ def withdraw(keys: set[str]) -> None:
             _write(STATE / SEEN, seen)
 
 
+def withdraw_prefix(prefix: str) -> None:
+    """Cancel any queued notices whose key starts with ``prefix``."""
+    if not prefix:
+        return
+    _guard_state("attention withdraw")
+    if not STATE.is_dir():
+        return
+    with _queue_lock():
+        cancelled = [r for r in pending() if isinstance(r.get("key"), str) and r["key"].startswith(prefix)]
+        if cancelled:
+            done(cancelled)
+        seen = _load_seen()
+        stale = [k for k in seen if isinstance(k, str) and k.startswith(prefix)]
+        if stale:
+            for k in stale:
+                seen.pop(k, None)
+            _write(STATE / SEEN, seen)
+
+
 def tell(fact: str, *, by: str = "loam", key: str | None = None,
          evidence: str | None = None, detail: str | None = None,
          kick: bool = True, to: str | None = None) -> str:

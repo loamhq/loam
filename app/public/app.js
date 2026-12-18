@@ -66,7 +66,7 @@ import { createNotifications } from './notifications.js'
 import { createShortcuts } from './shortcuts.js'
 import { createPendingCards, renderCard } from './reply-cards.js'
 import { waitingBannerView } from './chat-slot.js'
-import { createWhatsNew, createWhatsNewActions } from './whats-new.js'
+import { createWhatsNew, createWhatsNewActions, resolveWhatsNewAgent } from './whats-new.js'
 import { createTheme } from './theme.js'
 import { agentLook, createAgents, providerGlyph, longAgo } from './sessions.js'
 import { connectedCount, providerRows, providerDetail, loginView, listedModelName } from './providers.js'
@@ -304,7 +304,7 @@ const moved = Object.fromEntries(Object.entries({
   settings: "backInSettings settingsBody settingsSheet settingsItems settingsDialog settingsPlugins settingsAppearance settingsNotifications settingsShortcuts settingsChats goSettings settingsBack settingsHead tile settingsRoot settingsFiles settingsAgents settingsProviders settingsApiKey settingsAccount settingsConnections settingsWhatsNew settingsAbout apiKeys settingsProvider usageCard providersWarn integrationsWarn listWords settingsIntegrations githubOutcome connectCard githubCard GH_PILLS githubPills githubConfirm githubLinks openReviewerSettings",
   layout: "nav profileScreen profileBody desk rail filesList listColumn setCollapsed mainPane profilePane filesPane",
   sheets: "openSheet closeSheet sheetTop SHEET_SETTLE_MS pickerNodes filesSheetNodes sheetNodes",
-  market: "backMarketOverlay marketCards marketState openMarket openMarketInstall openLinkInstall marketNodes marketInstallNodes marketSync marketDoor marketFindMore marketLinkDoor loadMarket"
+  market: "backMarketOverlay marketCards marketState openMarket openMarketInstall closeMarketInstall openLinkInstall marketNodes marketInstallNodes marketSync marketDoor marketFindMore marketLinkDoor loadMarket"
 }).flatMap(([group, names]) => names.split(' ').map(name => [name, group])))
 const sendKeys = composerKeys({ api, changed: () => schedule(), initial: globalThis.__loamAppearance?.sendKey ?? null })
 const notifications = createNotifications({ api, changed: () => schedule() })
@@ -408,6 +408,32 @@ function updateMessage() {
     node,
   }
 }
+async function askAgentWithDraft(draft) {
+  if (typeof draft !== 'string' || !draft.trim()) {
+    return { ok: false, error: 'Nothing to ask your agent.' }
+  }
+  const wait = []
+  if (!state.agentsReady && !threads.st.fixture) wait.push(loadAgents().catch(() => {}))
+  if (attentionLoading) wait.push(attentionLoading.catch(() => {}))
+  if (wait.length) await Promise.all(wait)
+  const persona = resolveWhatsNewAgent({
+    agents: state.agents.list,
+    catalog: threads.catalog?.() ?? [],
+    attentionPersona: state.attentionPersona,
+  })
+  if (!persona) {
+    return { ok: false, error: 'No agent is awake right now. Wake an agent in Settings › Agents, then try again.' }
+  }
+  page.closeMarketInstall?.({ clearFocus: true })
+  if (state.sheet) page.closeSheet()
+  appModalHistory.leave()
+  openPlace('chats')
+  files.closeFile()
+  apps.st.selected = null
+  threads.create(persona, { draft: draft.trim() })
+  schedule()
+  return { ok: true, persona }
+}
 const whatsNewActions = createWhatsNewActions({
   getAgents: () => state.agents.list,
   getCatalog: () => threads.catalog?.() ?? [],
@@ -450,6 +476,7 @@ const shell = Object.defineProperties({}, {
   notifications: { get: () => notifications },
   shortcuts: { get: () => shortcuts },
   openNewThread: { get: () => openNewThread },
+  askAgentWithDraft: { get: () => askAgentWithDraft },
   draw: { get: () => render },
   revealSurface: { get: () => revealSurface },
   pendingCards: { get: () => pendingCards },
