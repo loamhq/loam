@@ -413,6 +413,7 @@ class Run:
         self.effort: str | None = effort
         self.steps = 0
         self.tool_calls = 0
+        self.had_tool_activity = False
         self.responses = 0
         self.turns = 0
         self.subagents = 0
@@ -564,7 +565,12 @@ class Run:
                 self._tool_names[call_id] = name
             return None
 
+        if kind == "session.tool.called":
+            self.had_tool_activity = True
+            return None
+
         if kind in ("session.tool.success", "session.tool.failed"):
+            self.had_tool_activity = True
             call_id = data.get("id")
             if call_id not in self._seen_tools:
                 if isinstance(call_id, str):

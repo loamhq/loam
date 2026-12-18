@@ -37,6 +37,7 @@ import loam_agy_files as agy_files  # noqa: E402
 import loam_agy_job as agy_job  # noqa: E402
 import loam_codex_job as codex_job  # noqa: E402
 import loam_engineer as eng  # noqa: E402
+import loam_failures as failures  # noqa: E402
 import loam_opencode_job as opencode_job  # noqa: E402
 import loam_ci  # noqa: E402
 import loam_github  # noqa: E402
@@ -72,6 +73,110 @@ TIMEOUT_EXIT = 124
 # paid session. Keep their receipts local. Forward the opt-in explicitly because a
 # transient unit does not inherit the caller's environment.
 PROBE_SECONDS_VAR = "LOAM_ENGINEER_PROBE_SECONDS"
+
+# Quiet retry backoff for pre-tool transient network/5xx failures in unattended
+# engineer jobs (3 min total across 3 retries). Overridable in tests.
+UNATTENDED_RETRY_DELAYS = failures.UNATTENDED_RETRY_DELAYS
+
+
+def _retry_delays() -> tuple[float, ...]:
+    raw = os.environ.get("LOAM_ENGINEER_RETRY_DELAYS")
+    if raw is not None:
+        raw = raw.strip()
+        if not raw:
+            return ()
+        try:
+            return tuple(float(x.strip()) for x in raw.split(",") if x.strip())
+        except ValueError:
+            return UNATTENDED_RETRY_DELAYS
+    return UNATTENDED_RETRY_DELAYS
+
+
+def _sleep_cancelable(seconds: float, cancel_marker: Path) -> bool:
+    """Sleep up to ``seconds``, returning True early if ``cancel_marker`` appears."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while time.monotonic() < deadline:
+        if cancel_marker.is_file():
+            return True
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+    return cancel_marker.is_file()
+
+
+def _stderr_tail(path: Path, limit: int = 800) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return text[-limit:] if len(text) > limit else text
+
+
+def _classify_job_failure(
+    runtime: str,
+    *,
+    outcome: str,
+    returncode: int,
+    timed_out: bool,
+    capped: bool,
+    ceiling: dict,
+    codex_run=None,
+    agy_run=None,
+    oc_run=None,
+    envelope: dict | None = None,
+    ran_as: str | None = None,
+    stderr_path: Path | None = None,
+    model: str | None = None,
+    attempts: int = 1,
+) -> tuple[failures.Failure, str | None]:
+    """Classify a failed engineer job across all four providers via ``loam_failures``.
+    Returns ``(Failure, claude_api_cause)``."""
+    env = envelope or {}
+    err_cat: str | None = None
+    status_code: int | None = None
+    raw: str | None = None
+    claude_cause: str | None = None
+
+    if codex_run is not None:
+        raw = codex_run.failed or (stderr_path and _stderr_tail(stderr_path)) or outcome
+    elif agy_run is not None:
+        raw = agy_run.failed or (stderr_path and _stderr_tail(stderr_path)) or outcome
+    elif oc_run is not None:
+        raw = oc_run.refusal_text or oc_run.failed or (stderr_path and _stderr_tail(stderr_path)) or outcome
+        err_cat = oc_run.error_kind
+        status_code = oc_run.error_status
+    else:
+        claude_cause = loam_session.api_error(ran_as)
+        if claude_cause:
+            kind_part, sep, said_part = claude_cause.partition(": ")
+            if sep:
+                err_cat = kind_part.strip() or None
+                raw = said_part.strip() or claude_cause
+            else:
+                raw = claude_cause
+        if not raw:
+            res = env.get("result")
+            stderr_text = _stderr_tail(stderr_path) if stderr_path else ""
+            raw = (res.strip() if isinstance(res, str) and res.strip() else "") or stderr_text or outcome
+
+    explicit_kind: str | None = None
+    oom = False
+    if ceiling.get("oom_kill") and returncode != 0:
+        explicit_kind = "killed"
+        oom = True
+    elif timed_out or capped:
+        explicit_kind = "killed"
+
+    f = failures.classify(
+        runtime,
+        raw_error=raw or outcome,
+        error_category=err_cat,
+        status_code=status_code,
+        model=model,
+        stored_usage=failures.stored_provider_usage(runtime),
+        explicit_kind=explicit_kind,
+        oom=oom,
+        attempts=attempts,
+    )
+    return f, claude_cause
 
 # Inject the local write guard at launch so project settings remain portable. Guard
 # failure must refuse the tool call.
@@ -2980,6 +3085,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     codex_run = None
     agy_run = None
     oc_run = None
+    net_attempt = 0
     import loam_recent  # noqa: PLC0415
     vault_snap = loam_recent.snapshot_vault(vault) if not probe else {}
     snap_started = time.time()
@@ -2999,40 +3105,97 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         else:
             # Before the run, so a job that is killed without printing an
             # envelope still leaves behind the one thing a continuation needs.
-            if codex:
-                # The thread id is written the moment Codex names it, for
-                # the reason the Claude id is written before the run.
-                p["session"].unlink(missing_ok=True)
-                returncode, codex_run, timed_out = codex_job.run(
-                    argv, str(workdir), ceiling_seconds(meta), p["dir"],
-                    p["stderr"], on_thread=lambda tid: p["session"].write_text(
-                        tid + "\n", encoding="utf-8"))
-                envelope = {"session_id": codex_run.thread_id,
-                            "result": codex_run.failed}
-            elif antigravity:
-                # The conversation id, the moment the CLI names it.
-                p["session"].unlink(missing_ok=True)
-                returncode, agy_run, timed_out, argv, job_model, job_effort = \
-                    run_antigravity(project, runtime, choice, agy_argv, argv,
-                                    str(workdir), meta, p, resume_from, prompt)
-                envelope = {"session_id": agy_run.conversation_id,
-                            "result": agy_run.failed,
-                            "num_turns": agy_run.num_turns}
-            elif on_opencode:
-                # The OpenCode session id, written as soon as created or forked.
-                p["session"].unlink(missing_ok=True)
-                returncode, oc_run, timed_out, job_model, job_effort = \
-                    run_opencode(project, runtime, choice, oc_command_for_port,
-                                 oc_instructions_file, oc_mcp_servers,
-                                 str(workdir), meta, p, resume_from, prompt)
-                envelope = {"session_id": oc_run.session_id,
-                            "result": oc_run.failed or oc_run.reply,
-                            "num_turns": oc_run.turns,
-                            "total_cost_usd": oc_run.cost_usd}
-            else:
-                p["session"].write_text(session_id + "\n", encoding="utf-8")
-                returncode, envelope, timed_out = run_session(
-                    argv, str(workdir), ceiling_seconds(meta), p)
+            delays = _retry_delays()
+            net_attempt = 0
+            while True:
+                if codex:
+                    # The thread id is written the moment Codex names it, for
+                    # the reason the Claude id is written before the run.
+                    p["session"].unlink(missing_ok=True)
+                    returncode, codex_run, timed_out = codex_job.run(
+                        argv, str(workdir), ceiling_seconds(meta), p["dir"],
+                        p["stderr"], on_thread=lambda tid: p["session"].write_text(
+                            tid + "\n", encoding="utf-8"))
+                    envelope = {"session_id": codex_run.thread_id,
+                                "result": codex_run.failed}
+                    attempt_ok = returncode == 0 and not codex_run.failed
+                    had_tools = bool(codex_run.had_tool_activity or codex_run.tool_calls > 0)
+                    attempt_capped = codex_run.capped
+                elif antigravity:
+                    # The conversation id, the moment the CLI names it.
+                    p["session"].unlink(missing_ok=True)
+                    returncode, agy_run, timed_out, argv, job_model, job_effort = \
+                        run_antigravity(project, runtime, choice, agy_argv, argv,
+                                        str(workdir), meta, p, resume_from, prompt)
+                    envelope = {"session_id": agy_run.conversation_id,
+                                "result": agy_run.failed,
+                                "num_turns": agy_run.num_turns}
+                    attempt_ok = returncode == 0 and not agy_run.failed
+                    had_tools = bool(agy_run.had_tool_activity or agy_run.tool_calls > 0)
+                    attempt_capped = agy_run.capped
+                elif on_opencode:
+                    # The OpenCode session id, written as soon as created or forked.
+                    p["session"].unlink(missing_ok=True)
+                    returncode, oc_run, timed_out, job_model, job_effort = \
+                        run_opencode(project, runtime, choice, oc_command_for_port,
+                                     oc_instructions_file, oc_mcp_servers,
+                                     str(workdir), meta, p, resume_from, prompt)
+                    envelope = {"session_id": oc_run.session_id,
+                                "result": oc_run.failed or oc_run.reply,
+                                "num_turns": oc_run.turns,
+                                "total_cost_usd": oc_run.cost_usd}
+                    attempt_ok = returncode == 0 and not oc_run.failed
+                    had_tools = bool(oc_run.had_tool_activity or oc_run.tool_calls > 0)
+                    attempt_capped = oc_run.capped
+                else:
+                    p["session"].write_text(session_id + "\n", encoding="utf-8")
+                    returncode, envelope, timed_out = run_session(
+                        argv, str(workdir), ceiling_seconds(meta), p)
+                    attempt_ok = (returncode == 0
+                                  and envelope.get("subtype") in (None, "success"))
+                    sid_now = envelope.get("session_id") or session_id
+                    num_t = envelope.get("num_turns")
+                    had_tools = (
+                        loam_session.has_tool_activity(sid_now, resume_from)
+                        or (isinstance(num_t, int) and num_t > 1)
+                    )
+                    attempt_capped = loam_session.turn_cap_hit(envelope)
+
+                if (attempt_ok or timed_out or attempt_capped or had_tools
+                        or p["cancelled"].is_file() or p["receipt"].is_file()
+                        or oom_kills().get("oom_kill")
+                        or net_attempt >= len(delays)):
+                    break
+                pre_fail, _ = _classify_job_failure(
+                    runtime,
+                    outcome=f"exited {returncode}",
+                    returncode=returncode,
+                    timed_out=timed_out,
+                    capped=attempt_capped,
+                    ceiling=oom_kills(),
+                    codex_run=codex_run,
+                    agy_run=agy_run,
+                    oc_run=oc_run,
+                    envelope=envelope,
+                    ran_as=envelope.get("session_id") or (None if codex or antigravity or on_opencode else session_id),
+                    stderr_path=p["stderr"],
+                    model=job_model,
+                    attempts=net_attempt + 1,
+                )
+                if not pre_fail.auto_retryable:
+                    break
+                delay = delays[net_attempt]
+                net_attempt += 1
+                landing_say(p)(
+                    f"transient {pre_fail.kind} failure before any tool call; "
+                    f"retrying quietly in {delay:.1f}s ({net_attempt}/{len(delays)})"
+                )
+                if _sleep_cancelable(delay, p["cancelled"]):
+                    break
+                if runtime == "claude":
+                    old_sid = session_id
+                    session_id = eng.new_session_id()
+                    argv = [session_id if a == old_sid else a for a in argv]
     finally:
         if not probe:
             try:
@@ -3105,12 +3268,15 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                  else oc_run.round_trips if oc_run
                  else None if codex or antigravity or on_opencode
                  else loam_session.round_trips(ran_as, resume_from))
+    capped = bool(
+        codex_run.capped if codex_run
+        else agy_run.capped if agy_run
+        else oc_run.capped if oc_run
+        else loam_session.turn_cap_hit(envelope)
+    )
     if timed_out:
         outcome = f"cut off at the {meta['max_minutes']}-minute ceiling its brief set"
-    elif (codex_run.capped if codex_run
-          else agy_run.capped if agy_run
-          else oc_run.capped if oc_run
-          else loam_session.turn_cap_hit(envelope)):
+    elif capped:
         outcome = f"cut off at the {eng.MAX_TURNS}-round-trip cap, mid-run"
     elif ceiling.get("oom_kill") and returncode != 0:
         # The CLI was the process killed (SIGKILL, so -9), or something it
@@ -3142,7 +3308,11 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         else:
             outcome = f"exited {returncode} (opencode: {oc_run.failed or 'no error event'})"
     elif returncode != 0 or (subtype and subtype != "success"):
-        outcome = f"exited {returncode} (subtype={subtype})"
+        claude_err = loam_session.api_error(ran_as)
+        if claude_err:
+            outcome = f"exited {returncode} (claude: {claude_err[:240]})"
+        else:
+            outcome = f"exited {returncode} (subtype={subtype})"
     else:
         outcome = "completed"
 
@@ -3355,14 +3525,45 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             pass
 
     ok = outcome == "completed" and p["receipt"].is_file() and cancelled is None
-    is_account_refused = (cancelled is None and oc_run is not None
-                          and oc_run.account_refused and not ok)
+    job_failure: failures.Failure | None = None
+    if ok and not probe:
+        failures.clear_auth_refusal(runtime)
+    elif not ok and cancelled is None and not probe:
+        job_failure, _ = _classify_job_failure(
+            runtime,
+            outcome=outcome,
+            returncode=returncode,
+            timed_out=timed_out,
+            capped=capped,
+            ceiling=final_oom or ceiling,
+            codex_run=codex_run,
+            agy_run=agy_run,
+            oc_run=oc_run,
+            envelope=envelope,
+            ran_as=ran_as,
+            stderr_path=p["stderr"],
+            model=job_model,
+            attempts=net_attempt + 1,
+        )
+        if job_failure.kind == "signin":
+            failures.record_auth_refusal(
+                runtime, job_failure.raw, source=f"engineer-job:{job_id}",
+            )
+    is_account_refused = (
+        cancelled is None and not ok
+        and (
+            (job_failure is not None and job_failure.kind in ("signin", "limit"))
+            or (oc_run is not None and oc_run.account_refused)
+        )
+    )
+    failure_dict = job_failure.activity_dict() if job_failure is not None else None
     write_result(p, {
         "ok": ok,
         "stage": ("cancelled" if cancelled is not None
                   else "account_refused" if is_account_refused
                   else "done"),
         "outcome": outcome,
+        **({"failure": failure_dict} if failure_dict else {}),
         **({"ran_since": facts["started"], "ran_for": facts["duration"],
             "commits": branch_commits(record)} if cancelled is not None else {}),
         "vault_receipt": str(target) if target else None,
@@ -3373,6 +3574,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         eng.log_line({
             "ts": facts["started"], "finished": facts["finished"], "ok": ok,
             **({"stage": "account_refused"} if is_account_refused else {}),
+            **({"failure": failure_dict} if failure_dict else {}),
             "job_id": job_id, "project": project.name, "briefed_by": meta["briefed_by"],
             "outcome": outcome, "num_turns": num_turns, "api_turns": api_turns,
             "max_turns": eng.MAX_TURNS,
@@ -3397,6 +3599,20 @@ def run_inner(project: eng.Project, job_id: str) -> int:
             "landing_tested_under_lock": landing.get("tested_under_lock"),
             "dispatched": (dispatch or {}).get("job_id"),
         })
+        if job_failure is not None:
+            # A failed engineer job reports to the chat it was briefed from; the
+            # attention agent hears of it only when only the owner can fix it
+            # (sign-in / limit) or no chat/waiter delivery can be made.
+            has_chat = bool(meta.get("thread"))
+            has_waiter = any(r.get("job") == job_id for r in loam_waiters.records())
+            if job_failure.owner_action_needed or (not has_chat and not has_waiter):
+                import loam_attention  # noqa: PLC0415
+                loam_attention.tell(
+                    job_failure.attention_fact(f"Engineer job ({project.name})"),
+                    by="engineer",
+                    evidence=str(target or p["result"]),
+                    detail=f"Job {job_id} ({meta['title']}): {outcome}",
+                )
     p["landing"].unlink(missing_ok=True)
     loam_lock._release(tree_handle)  # noqa: SLF001
     free_slot()      # already free since the session ended; a no-op here

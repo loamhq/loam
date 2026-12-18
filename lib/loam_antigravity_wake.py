@@ -180,6 +180,7 @@ class Outcome:
     model: str | None = None
     turns: int = 0
     tool_calls: int = 0
+    had_tool_activity: bool = False
     subagents: int = 0
     num_turns: int | None = None
     error: str | None = None
@@ -249,6 +250,8 @@ def parse_stream(lines, *, model: str | None = None,
                 delta = step.get("text_delta") or ""
                 if delta:
                     root_text[idx] = root_text.get(idx, "") + delta
+            if stype and stype not in agy.SILENT_STEPS and stype not in agy.TEXT_STEPS:
+                out.had_tool_activity = True
             if state != "DONE":
                 continue
             out.events.append(f"step:{stype}")

@@ -266,3 +266,34 @@ def round_trips(session_id: str | None, forked_from: str | None = None) -> int |
         if inherited:
             ids = ids - inherited
     return len(ids)
+
+
+def has_tool_activity(session_id: str | None, forked_from: str | None = None) -> bool:
+    """True when this session (excluding inherited parent messages on a fork)
+    contains any tool call block, so callers never auto-retry after side effects."""
+    path = session_file(session_id)
+    if path is None:
+        return False
+    inherited = (_assistant_ids(forked_from) or set()) if forked_from else set()
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                if "tool_use" not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if entry.get("type") != "assistant":
+                    continue
+                msg = entry.get("message") or {}
+                if inherited and msg.get("id") in inherited:
+                    continue
+                for block in msg.get("content") or []:
+                    if isinstance(block, dict) and block.get("type") in (
+                        "tool_use", "server_tool_use", "mcp_tool_use",
+                    ):
+                        return True
+    except OSError:
+        return False
+    return False

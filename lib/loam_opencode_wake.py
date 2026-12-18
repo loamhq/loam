@@ -100,6 +100,7 @@ class Outcome:
     model: str | None = None
     turns: int = 0
     tool_calls: int = 0
+    had_tool_activity: bool = False
     subagents: int = 0
     error: str | None = None
     error_kind: str | None = None
@@ -561,7 +562,12 @@ def drive(server: OpenCodeServer, session_id: str, prompt: str, *,
                     out.reply = txt
             continue
 
+        if kind == "session.tool.called":
+            out.had_tool_activity = True
+            continue
+
         if kind in ("session.tool.success", "session.tool.failed"):
+            out.had_tool_activity = True
             out.events.append((sid, "part:tool"))
             call_id = data.get("id")
             if call_id not in seen_tools:

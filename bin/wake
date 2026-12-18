@@ -31,6 +31,7 @@ import loam_config as lc  # noqa: E402
 import loam_due  # noqa: E402
 
 import loam_cron  # noqa: E402
+import loam_failures as failures  # noqa: E402
 import loam_loading  # noqa: E402
 import loam_lock  # noqa: E402
 import loam_profile  # noqa: E402
@@ -243,6 +244,24 @@ def vault_diff(vault: Path, since: str | None, agent: str | None = None,
             f"here. {listed}"), head
 
 
+# Quiet retry backoff for pre-tool transient network/5xx failures in unattended
+# wakes and crons (3 min total across 3 retries). Overridable in tests.
+UNATTENDED_RETRY_DELAYS = failures.UNATTENDED_RETRY_DELAYS
+
+
+def _retry_delays() -> tuple[float, ...]:
+    raw = os.environ.get("LOAM_WAKE_RETRY_DELAYS")
+    if raw is not None:
+        raw = raw.strip()
+        if not raw:
+            return ()
+        try:
+            return tuple(float(x.strip()) for x in raw.split(",") if x.strip())
+        except ValueError:
+            return UNATTENDED_RETRY_DELAYS
+    return UNATTENDED_RETRY_DELAYS
+
+
 def mark_running(agent: str, started: str, vault: Path, lane: str) -> None:
     """Record the lane and the vault used by this run so its failure reporter can
     finish bookkeeping after an abrupt exit. Normal exits remove the marker.
@@ -252,7 +271,7 @@ def mark_running(agent: str, started: str, vault: Path, lane: str) -> None:
     (STATE_DIR / f"{agent}.running").write_text(
         json.dumps({
             "ts": started, "pid": os.getpid(), "vault": str(vault),
-            "lane": lane,
+            "lane": lane, "provider": LANE_PROVIDER,
         }),
         encoding="utf-8",
     )
@@ -304,6 +323,36 @@ LOCK_WAIT_S: float | None = None
 NOT_ENABLED: str | None = None
 
 
+def _classify_wake_failure(payload: dict) -> dict:
+    """Classify a failed wake/cron payload through the shared failure table."""
+    existing = payload.get("failure")
+    if isinstance(existing, dict) and existing.get("kind") and existing.get("summary"):
+        return existing
+    stage = payload.get("stage")
+    provider = payload.get("provider")
+    raw = str(payload.get("error") or payload.get("stderr") or payload.get("detail") or "")
+    explicit_kind = None
+    oom = False
+    if stage == "died_mid_run":
+        explicit_kind = "killed"
+        oom = payload.get("systemd_result") == "oom-kill"
+    elif stage == "lock_timeout":
+        explicit_kind = "no_room"
+    elif payload.get("mem_oom_kill"):
+        explicit_kind = "killed"
+        oom = True
+    f = failures.classify(
+        provider,
+        raw_error=raw or str(stage or "failed"),
+        error_category=payload.get("error_kind"),
+        model=payload.get("model"),
+        stored_usage=failures.stored_provider_usage(provider),
+        explicit_kind=explicit_kind,
+        oom=oom,
+    )
+    return f.activity_dict()
+
+
 def log_line(agent: str, payload: dict) -> None:
     if LOCK_WAIT_S is not None:
         payload.setdefault("lock_wait_s", LOCK_WAIT_S)
@@ -313,18 +362,41 @@ def log_line(agent: str, payload: dict) -> None:
         payload.setdefault("effort", LANE_EFFORT)
     if LANE_NOTE:
         payload.setdefault("provider_not_honoured", LANE_NOTE)
+    lane = payload.get("lane") or "reflection"
+    failure_dict: dict | None = None
+    if payload.get("ok") is True and payload.get("stage") != "not_enabled":
+        failures.clear_auth_refusal(payload.get("provider"))
+    elif payload.get("ok") is False and payload.get("stage") != "not_enabled":
+        failure_dict = _classify_wake_failure(payload)
+        payload["failure"] = failure_dict
+        if failure_dict.get("kind") == "signin" and payload.get("provider"):
+            failures.record_auth_refusal(
+                payload.get("provider"),
+                str(failure_dict.get("raw") or payload.get("error") or ""),
+                source=f"wake:{agent}/{lane}",
+            )
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with (LOG_DIR / f"wake-{agent}.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(payload) + "\n")
     # The attention lane already retains failed deliveries for retry. Reporting
     # its own refusal back into that queue would generate a second incident.
-    lane = payload.get("lane") or "reflection"
     if payload.get("ok") is False and lane != "attention" and payload.get("stage") != "not_enabled":
         import loam_attention
         import loam_lane_notice
         reason = loam_lane_notice.cause_of(payload)
-        loam_attention.tell(f"{agent}'s {loam_lane_notice.lane_label(lane)} failed: {reason}",
-                            by="wake", evidence=str(LOG_DIR / f"wake-{agent}.jsonl"))
+        summary = (failure_dict or {}).get("summary")
+        owner_fix = bool((failure_dict or {}).get("owner_action_needed"))
+        fix_note = (
+            "Only the owner can fix this."
+            if owner_fix
+            else "No owner sign-in or account action is required."
+        )
+        head = f"{agent}'s {loam_lane_notice.lane_label(lane)} failed"
+        if summary:
+            fact = f"{head} ({summary}): {reason}. {fix_note}"
+        else:
+            fact = f"{head}: {reason}. {fix_note}"
+        loam_attention.tell(fact, by="wake", evidence=str(LOG_DIR / f"wake-{agent}.jsonl"))
 
 
 def account_refused(agent: str, vault: Path, started: str, lane: str,
@@ -438,9 +510,25 @@ def _main() -> int:
     record = cron or loam_cron.REFLECTION
     fire = {"outcome": "failed", "stage": None}
     if LANE_PROVIDER is None:
-        print(f"wake: {LANE_NOTE}", file=sys.stderr)
-        loam_schedule.record_fire(agent, record, "skipped", lane=lane,
-                                  started=started, finished=now_iso(), stage=LANE_NOTE)
+        finished = now_iso()
+        why_note = LANE_NOTE or "Connect a provider in Settings › Connections."
+        print(f"wake: {why_note}", file=sys.stderr)
+        record_failure(agent, vault, f"{lane}: no provider connected ({why_note})")
+        log_line(agent, {
+            "ts": started, "finished": finished, "ok": False,
+            "stage": "no_provider", "lane": lane, "error": why_note,
+            "failure": {
+                "kind": "signin",
+                "summary": "No AI provider is connected",
+                "owner_action_needed": True,
+                "button": "signin",
+                "button_label": "Sign in",
+                "button_target": {"page": "providers"},
+                "raw": why_note[:500],
+            },
+        })
+        loam_schedule.record_fire(agent, record, "failed", lane=lane,
+                                  started=started, finished=finished, stage=why_note)
         return 0
     try:
         with loam_lock.hold(agent, lane, info={"engine": LANE_PROVIDER,
@@ -665,22 +753,52 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
     step("prompt")
     prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
     step("launch")
-    try:
-        out = cw.run(project, text, prompt, model=LANE_MODEL, effort=LANE_EFFORT,
-                     timeout=loam_cron.lane_timeout_s(agent, lane), env=env)
-    except cw.CodexWakeError as exc:
-        finished = now_iso()
-        if exc.refused:
-            return account_refused(agent, vault, started, lane, "invoke", str(exc),
-                                   finished=finished, **cgroup_memory())
-        reason = f"{lane}: codex could not run the lane: {exc}"
-        print(reason, file=sys.stderr)
-        record_failure(agent, vault, reason)
-        log_line(agent, {"ts": started, "finished": finished, "ok": False,
-                         "stage": "invoke", "lane": lane, "error": str(exc),
-                         **cgroup_memory()})
-        return 4
-    CRASH["launched"] = True
+    delays = _retry_delays()
+    attempt = 0
+    while True:
+        try:
+            out = cw.run(project, text, prompt, model=LANE_MODEL, effort=LANE_EFFORT,
+                         timeout=loam_cron.lane_timeout_s(agent, lane), env=env)
+        except cw.CodexWakeError as exc:
+            if (not exc.refused and attempt < len(delays)
+                    and failures.classify(LANE_PROVIDER, raw_error=str(exc)).auto_retryable):
+                delay = delays[attempt]
+                attempt += 1
+                print(f"{lane}: transient network error before any tool call; "
+                      f"retrying in {delay:.1f}s ({attempt}/{len(delays)})",
+                      file=sys.stderr)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            finished = now_iso()
+            if exc.refused:
+                return account_refused(agent, vault, started, lane, "invoke", str(exc),
+                                       finished=finished, **cgroup_memory())
+            reason = f"{lane}: codex could not run the lane: {exc}"
+            print(reason, file=sys.stderr)
+            record_failure(agent, vault, reason)
+            log_line(agent, {"ts": started, "finished": finished, "ok": False,
+                             "stage": "invoke", "lane": lane, "error": str(exc),
+                             **cgroup_memory()})
+            return 4
+        CRASH["launched"] = True
+        if (not out.ok and not cw.account_refusal(out)
+                and not (out.had_tool_activity or out.tool_calls or out.subagents)
+                and not cgroup_memory().get("mem_oom_kill")
+                and attempt < len(delays)
+                and failures.classify(
+                    LANE_PROVIDER, raw_error=out.error,
+                    error_category=out.error_kind, model=LANE_MODEL,
+                ).auto_retryable):
+            delay = delays[attempt]
+            attempt += 1
+            print(f"{lane}: transient Codex network failure before any tool call; "
+                  f"retrying in {delay:.1f}s ({attempt}/{len(delays)})",
+                  file=sys.stderr)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+        break
     step("record")
     finished = now_iso()
     memory = cgroup_memory()
@@ -772,24 +890,54 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
     step("prompt")
     prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
     step("launch")
-    try:
-        out = aw.run(project, label, lane_path, lane_text, prompt,
-                     model=LANE_MODEL, effort=LANE_EFFORT,
-                     timeout=loam_cron.lane_timeout_s(agent, lane),
-                     env=env, vault=vault)
-    except aw.AntigravityWakeError as exc:
-        finished = now_iso()
-        if exc.refused:
-            return account_refused(agent, vault, started, lane, "invoke", str(exc),
-                                   finished=finished, **cgroup_memory())
-        reason = f"{lane}: antigravity could not run the lane: {exc}"
-        print(reason, file=sys.stderr)
-        record_failure(agent, vault, reason)
-        log_line(agent, {"ts": started, "finished": finished, "ok": False,
-                         "stage": "invoke", "lane": lane, "error": str(exc),
-                         **cgroup_memory()})
-        return 4
-    CRASH["launched"] = True
+    delays = _retry_delays()
+    attempt = 0
+    while True:
+        try:
+            out = aw.run(project, label, lane_path, lane_text, prompt,
+                         model=LANE_MODEL, effort=LANE_EFFORT,
+                         timeout=loam_cron.lane_timeout_s(agent, lane),
+                         env=env, vault=vault)
+        except aw.AntigravityWakeError as exc:
+            if (not exc.refused and attempt < len(delays)
+                    and failures.classify(LANE_PROVIDER, raw_error=str(exc)).auto_retryable):
+                delay = delays[attempt]
+                attempt += 1
+                print(f"{lane}: transient Antigravity network error before any tool call; "
+                      f"retrying in {delay:.1f}s ({attempt}/{len(delays)})",
+                      file=sys.stderr)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            finished = now_iso()
+            if exc.refused:
+                return account_refused(agent, vault, started, lane, "invoke", str(exc),
+                                       finished=finished, **cgroup_memory())
+            reason = f"{lane}: antigravity could not run the lane: {exc}"
+            print(reason, file=sys.stderr)
+            record_failure(agent, vault, reason)
+            log_line(agent, {"ts": started, "finished": finished, "ok": False,
+                             "stage": "invoke", "lane": lane, "error": str(exc),
+                             **cgroup_memory()})
+            return 4
+        CRASH["launched"] = True
+        if (not out.ok and not aw.account_refusal(out)
+                and not (out.had_tool_activity or out.tool_calls or out.subagents)
+                and not cgroup_memory().get("mem_oom_kill")
+                and attempt < len(delays)
+                and failures.classify(
+                    LANE_PROVIDER, raw_error=out.error,
+                    error_category=out.error_kind, model=LANE_MODEL,
+                ).auto_retryable):
+            delay = delays[attempt]
+            attempt += 1
+            print(f"{lane}: transient Antigravity network failure before any tool call; "
+                  f"retrying in {delay:.1f}s ({attempt}/{len(delays)})",
+                  file=sys.stderr)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+        break
     step("record")
     finished = now_iso()
     memory = cgroup_memory()
@@ -884,23 +1032,53 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
     step("prompt")
     prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
     step("launch")
-    try:
-        out = ow.run(project, label, lane_path, lane_text, prompt,
-                     model=LANE_MODEL, effort=LANE_EFFORT,
-                     timeout=loam_cron.lane_timeout_s(agent, lane), env=env)
-    except ow.OpenCodeWakeError as exc:
-        finished = now_iso()
-        if exc.refused:
-            return account_refused(agent, vault, started, lane, "invoke", str(exc),
-                                   finished=finished, **cgroup_memory())
-        reason = f"{lane}: opencode could not run the lane: {exc}"
-        print(reason, file=sys.stderr)
-        record_failure(agent, vault, reason)
-        log_line(agent, {"ts": started, "finished": finished, "ok": False,
-                         "stage": "invoke", "lane": lane, "error": str(exc),
-                         **cgroup_memory()})
-        return 4
-    CRASH["launched"] = True
+    delays = _retry_delays()
+    attempt = 0
+    while True:
+        try:
+            out = ow.run(project, label, lane_path, lane_text, prompt,
+                         model=LANE_MODEL, effort=LANE_EFFORT,
+                         timeout=loam_cron.lane_timeout_s(agent, lane), env=env)
+        except ow.OpenCodeWakeError as exc:
+            if (not exc.refused and attempt < len(delays)
+                    and failures.classify(LANE_PROVIDER, raw_error=str(exc)).auto_retryable):
+                delay = delays[attempt]
+                attempt += 1
+                print(f"{lane}: transient OpenCode network error before any tool call; "
+                      f"retrying in {delay:.1f}s ({attempt}/{len(delays)})",
+                      file=sys.stderr)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            finished = now_iso()
+            if exc.refused:
+                return account_refused(agent, vault, started, lane, "invoke", str(exc),
+                                       finished=finished, **cgroup_memory())
+            reason = f"{lane}: opencode could not run the lane: {exc}"
+            print(reason, file=sys.stderr)
+            record_failure(agent, vault, reason)
+            log_line(agent, {"ts": started, "finished": finished, "ok": False,
+                             "stage": "invoke", "lane": lane, "error": str(exc),
+                             **cgroup_memory()})
+            return 4
+        CRASH["launched"] = True
+        if (not out.ok and not ow.account_refusal(out)
+                and not (out.had_tool_activity or out.tool_calls or out.subagents)
+                and not cgroup_memory().get("mem_oom_kill")
+                and attempt < len(delays)
+                and failures.classify(
+                    LANE_PROVIDER, raw_error=out.error,
+                    error_category=out.error_kind, model=LANE_MODEL,
+                ).auto_retryable):
+            delay = delays[attempt]
+            attempt += 1
+            print(f"{lane}: transient OpenCode network failure before any tool call; "
+                  f"retrying in {delay:.1f}s ({attempt}/{len(delays)})",
+                  file=sys.stderr)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+        break
     step("record")
     finished = now_iso()
     memory = cgroup_memory()
@@ -1089,31 +1267,65 @@ def run(project: Path, agent: str, vault: Path, started: str,
             lane_temp = Path(handle.name)
 
     step("launch")
-    # The run's own session id, known before it starts (2026-11-19): a brief
-    # made in it records this, so its result can resume it.
-    session_id = str(uuid.uuid4())
-    os.environ[loam_waiters.SESSION_ENV] = session_id
+    delays = _retry_delays()
+    attempt = 0
     try:
-        result = subprocess.run(
-            claude_argv(agent, lane, prompt, lane_temp, session_id=session_id,
-                        workspace=project),
-            cwd=str(project), capture_output=True, text=True, check=False,
-            timeout=loam_cron.lane_timeout_s(agent, lane),
-            stdin=subprocess.DEVNULL,
-        )
+        while True:
+            # The run's own session id, known before it starts (2026-11-19): a brief
+            # made in it records this, so its result can resume it.
+            session_id = str(uuid.uuid4())
+            os.environ[loam_waiters.SESSION_ENV] = session_id
+            result = subprocess.run(
+                claude_argv(agent, lane, prompt, lane_temp, session_id=session_id,
+                            workspace=project),
+                cwd=str(project), capture_output=True, text=True, check=False,
+                timeout=loam_cron.lane_timeout_s(agent, lane),
+                stdin=subprocess.DEVNULL,
+            )
+            CRASH["launched"] = True
+            envelope = {}
+            try:
+                envelope = json.loads(result.stdout or "{}")
+            except json.JSONDecodeError:
+                pass
+            subtype = envelope.get("subtype")
+            if result.returncode == 0 and (not subtype or subtype == "success"):
+                break
+            if loam_session.turn_cap_hit(envelope) or cgroup_memory().get("mem_oom_kill"):
+                break
+            sid = envelope.get("session_id") or session_id
+            cause = loam_session.api_error(sid)
+            err_kind, _, err_said = (cause or "").partition(": ")
+            reply_raw = envelope.get("result") or result.stdout or ""
+            if refusal(err_said or reply_raw, kind=err_kind or None) or refusal(result.stderr):
+                break
+            num_t = envelope.get("num_turns")
+            had_tools = (
+                loam_session.has_tool_activity(sid)
+                or (isinstance(num_t, int) and num_t > 1)
+            )
+            if (not had_tools and attempt < len(delays)
+                    and failures.classify(
+                        LANE_PROVIDER,
+                        raw_error=(err_said or result.stderr or reply_raw),
+                        error_category=err_kind or None,
+                        model=LANE_MODEL,
+                    ).auto_retryable):
+                delay = delays[attempt]
+                attempt += 1
+                print(f"{lane}: transient Claude network failure before any tool call; "
+                      f"retrying in {delay:.1f}s ({attempt}/{len(delays)})",
+                      file=sys.stderr)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            break
     finally:
         if lane_temp is not None:
             lane_temp.unlink(missing_ok=True)
-    CRASH["launched"] = True
     step("record")
     finished = now_iso()
     memory = cgroup_memory()
-
-    envelope = {}
-    try:
-        envelope = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError:
-        pass
     reply = envelope.get("result") or result.stdout or ""
     subtype = envelope.get("subtype")
     # Two counts with the same name in different mouths. `num_turns` is the

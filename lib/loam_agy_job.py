@@ -257,6 +257,7 @@ class Run:
         self.conversation_id: str | None = None
         self.model: str | None = None
         self.tool_calls = 0
+        self.had_tool_activity = False
         self.responses = 0
         self.num_turns: int | None = None
         self.status: str | None = None
@@ -287,9 +288,11 @@ class Run:
             step = event.get("step_update")
             step = step if isinstance(step, dict) else event
             self.conversation_id = self.conversation_id or step.get("conversation_id")
+            stype = step.get("step_type")
+            if stype and stype not in STEP_SILENT and stype not in STEP_TEXT:
+                self.had_tool_activity = True
             if step.get("state") != "DONE":
                 return
-            stype = step.get("step_type")
             if isinstance(step.get("usage"), dict):
                 self._stepped = True
                 for key, value in step["usage"].items():

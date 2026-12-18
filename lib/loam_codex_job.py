@@ -259,6 +259,7 @@ class Run:
     def __init__(self):
         self.thread_id: str | None = None
         self.tool_calls = 0
+        self.had_tool_activity = False
         self.turns = 0
         self.failed: str | None = None
         self.usage = {"input_tokens": 0, "cached_input_tokens": 0,
@@ -273,8 +274,12 @@ class Run:
         kind = event.get("type")
         if kind == "thread.started":
             self.thread_id = event.get("thread_id")
+        elif kind == "item.started":
+            if (event.get("item") or {}).get("type") in TOOL_ITEMS:
+                self.had_tool_activity = True
         elif kind == "item.completed":
             if (event.get("item") or {}).get("type") in TOOL_ITEMS:
+                self.had_tool_activity = True
                 self.tool_calls += 1
         elif kind == "turn.completed":
             self.turns += 1
