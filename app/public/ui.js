@@ -523,6 +523,11 @@ export const icon = {
       ['circle', { cx: 8.5, cy: 9.5, r: 1.6 }],
       ['path', { d: 'M4 17l4.5-4.5L12 16l3.5-3.5L20 17' }],
     ]),
+  imageOff: (s = 20) =>
+    svg(s, [
+      ['rect', { x: 2.5, y: 3.5, width: 15, height: 13, rx: 2.5 }],
+      ['path', { d: 'M3 17 17 3' }],
+    ], { stroke: 1.6, viewBox: '0 0 20 20' }),
   // A camera body with its lens and the bump the shutter sits on, drawn on the
   // same 24-unit grid and stroke as `image` beside it in the + sheet.
   camera: (s = 14) =>
