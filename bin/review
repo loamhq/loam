@@ -86,6 +86,7 @@ import loam_due  # noqa: E402
 import loam_contributions as contributions  # noqa: E402
 
 import loam_engineer as eng  # noqa: E402
+import loam_failures as failures  # noqa: E402
 import loam_agy_files as agy_files  # noqa: E402
 import loam_agy_job as agy_job  # noqa: E402
 import loam_antigravity as agy  # noqa: E402
@@ -149,6 +150,91 @@ NEWBORN_DAYS = 7
 # session, so the lane can be proved -- two runs cannot overlap -- with a real lock, marker, heartbeat
 # and record, and no model call. Nothing in a unit sets it.
 PROBE_VAR = "LOAM_REVIEWER_PROBE_SECONDS"
+
+# Quiet retry backoff for pre-tool transient network/5xx failures in unattended
+# reviewer runs (3 min total across 3 retries). Overridable in tests.
+UNATTENDED_RETRY_DELAYS = failures.UNATTENDED_RETRY_DELAYS
+
+
+def _retry_delays() -> tuple[float, ...]:
+    raw = os.environ.get("LOAM_REVIEWER_RETRY_DELAYS")
+    if raw is not None:
+        raw = raw.strip()
+        if not raw:
+            return ()
+        try:
+            return tuple(float(x.strip()) for x in raw.split(",") if x.strip())
+        except ValueError:
+            return UNATTENDED_RETRY_DELAYS
+    return UNATTENDED_RETRY_DELAYS
+
+
+def _classify_review_failure(
+    provider: str | None,
+    *,
+    outcome: str,
+    returncode: int,
+    timed_out: bool,
+    capped: bool,
+    oom: bool,
+    agy_run=None,
+    codex_run=None,
+    opencode_run=None,
+    envelope: dict | None = None,
+    stderr_path: Path | None = None,
+    model: str | None = None,
+    attempts: int = 1,
+) -> tuple[failures.Failure, str | None]:
+    env = envelope or {}
+    err_cat: str | None = None
+    status_code: int | None = None
+    raw: str | None = None
+    claude_cause: str | None = None
+
+    if agy_run is not None:
+        raw = agy_run.failed or outcome
+    elif codex_run is not None:
+        raw = codex_run.failed or outcome
+    elif opencode_run is not None:
+        raw = opencode_run.refusal_text or opencode_run.failed or outcome
+        err_cat = opencode_run.error_kind
+        status_code = opencode_run.error_status
+    else:
+        claude_cause = loam_session.api_error(env.get("session_id"))
+        if claude_cause:
+            kind_part, sep, said_part = claude_cause.partition(": ")
+            if sep:
+                err_cat = kind_part.strip() or None
+                raw = said_part.strip() or claude_cause
+            else:
+                raw = claude_cause
+        if not raw:
+            res = env.get("result")
+            stderr_text = ""
+            if stderr_path and stderr_path.is_file():
+                try:
+                    stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace").strip()[-800:]
+                except OSError:
+                    pass
+            raw = (res.strip() if isinstance(res, str) and res.strip() else "") or stderr_text or outcome
+
+    explicit_kind: str | None = None
+    if oom and returncode != 0:
+        explicit_kind = "killed"
+    elif timed_out or capped:
+        explicit_kind = "killed"
+    f = failures.classify(
+        provider,
+        raw_error=raw or outcome,
+        error_category=err_cat,
+        status_code=status_code,
+        model=model,
+        stored_usage=failures.stored_provider_usage(provider),
+        explicit_kind=explicit_kind,
+        oom=bool(oom and returncode != 0),
+        attempts=attempts,
+    )
+    return f, claude_cause
 
 # Belt and braces with the settings' deny list. With the flag on, the tool
 # is absent from the session's list entirely rather than refused when
@@ -724,7 +810,7 @@ def run(pinned: str | None) -> int:
     marker = WAKE_STATE / f"{AGENT}.running"
     marker.write_text(json.dumps({
         "ts": started, "pid": os.getpid(), "vault": str(VAULT), "lane": LANE,
-        "run": run_id,
+        "run": run_id, "provider": PROVIDER,
     }), encoding="utf-8")
 
     stop = threading.Event()
@@ -741,72 +827,124 @@ def run(pinned: str | None) -> int:
     agy_run = None
     codex_run = None
     opencode_run = None
+    net_attempt = 0
     probe = probe_seconds()
     try:
         if probe:
             time.sleep(probe)
             returncode = 0
-        elif antigravity:
-            workdir = agy_workspace(run_dir)
-            (run_dir / "runtime").write_text("antigravity\n", encoding="utf-8")
-            before_files = agy_files.snapshot()
-            returncode, agy_run, timed_out = agy_job.run(
-                agy_argv(run_dir, prompt), str(workdir), WALL_SECONDS, run_dir,
-                run_dir / "session-stderr.log", stop_quiet_commands=True)
-            envelope = {"session_id": agy_run.conversation_id,
-                        "subtype": "success" if not agy_run.failed else "error",
-                        "num_turns": agy_run.num_turns}
-            try:
-                agy_files.write_record(run_dir, agy_files.attribute(
-                    before_files, [agy_run.conversation_id]))
-            except OSError as exc:
-                print(f"review: the Antigravity files record was not written: "
-                      f"{exc}", file=sys.stderr)
-        elif on_codex:
-            workdir = run_dir / "codex"
-            workdir.mkdir()
-            (run_dir / "runtime").write_text("codex\n", encoding="utf-8")
-            returncode, codex_run, timed_out = codex_job.run(
-                codex_argv(prompt, outbox), str(workdir), WALL_SECONDS, run_dir,
-                run_dir / "session-stderr.log", max_turns=MAX_TURNS or 0, record_stream=False,
-                stop_quiet_commands=True)
-            envelope = {"session_id": codex_run.thread_id, "num_turns": codex_run.turns}
-        elif on_opencode:
-            workdir, instr, servers = opencode_setup(run_dir, outbox)
-            (run_dir / "runtime").write_text("opencode\n", encoding="utf-8")
-            returncode, opencode_run, timed_out = opencode_job.run(
-                cwd=str(workdir),
-                timeout=WALL_SECONDS,
-                job_dir=run_dir,
-                stderr=run_dir / "session-stderr.log",
-                prompt=prompt,
-                instructions_file=instr,
-                mcp_servers=servers,
-                model=MODEL,
-                effort=EFFORT,
-                max_turns=MAX_TURNS or 0,
-                record_stream=True,
-                stop_quiet_commands=True,
-                allow_approvals=False,
-                disable_builtin_tools=True,
-                agent=OPENCODE_AGENT,
-                ephemeral=True,
-            )
-            envelope = {"session_id": opencode_run.session_id,
-                        "subtype": "success" if not opencode_run.failed else "error",
-                        "num_turns": opencode_run.turns,
-                        "total_cost_usd": opencode_run.cost_usd}
         else:
-            result = subprocess.run(
-                claude_argv(prompt), cwd=str(REVIEWER), capture_output=True, text=True,
-                check=False, timeout=WALL_SECONDS, stdin=subprocess.DEVNULL,
-            )
-            returncode = result.returncode
-            (run_dir / "session-stderr.log").write_text(result.stderr or "", encoding="utf-8")
-            try:
-                envelope = json.loads(result.stdout or "{}")
-            except json.JSONDecodeError:
-                envelope = {}
+            delays = _retry_delays()
+            while True:
+                if antigravity:
+                    workdir = agy_workspace(run_dir)
+                    (run_dir / "runtime").write_text("antigravity\n", encoding="utf-8")
+                    before_files = agy_files.snapshot()
+                    returncode, agy_run, timed_out = agy_job.run(
+                        agy_argv(run_dir, prompt), str(workdir), WALL_SECONDS, run_dir,
+                        run_dir / "session-stderr.log", stop_quiet_commands=True)
+                    envelope = {"session_id": agy_run.conversation_id,
+                                "subtype": "success" if not agy_run.failed else "error",
+                                "num_turns": agy_run.num_turns}
+                    try:
+                        agy_files.write_record(run_dir, agy_files.attribute(
+                            before_files, [agy_run.conversation_id]))
+                    except OSError as exc:
+                        print(f"review: the Antigravity files record was not written: "
+                              f"{exc}", file=sys.stderr)
+                    attempt_ok = returncode == 0 and not agy_run.failed
+                    had_tools = bool(agy_run.had_tool_activity or agy_run.tool_calls > 0)
+                    attempt_capped = agy_run.capped
+                elif on_codex:
+                    workdir = run_dir / "codex"
+                    workdir.mkdir(exist_ok=True)
+                    (run_dir / "runtime").write_text("codex\n", encoding="utf-8")
+                    returncode, codex_run, timed_out = codex_job.run(
+                        codex_argv(prompt, outbox), str(workdir), WALL_SECONDS, run_dir,
+                        run_dir / "session-stderr.log", max_turns=MAX_TURNS or 0, record_stream=False,
+                        stop_quiet_commands=True)
+                    envelope = {"session_id": codex_run.thread_id, "num_turns": codex_run.turns}
+                    attempt_ok = returncode == 0 and not codex_run.failed
+                    had_tools = bool(codex_run.had_tool_activity or codex_run.tool_calls > 0)
+                    attempt_capped = codex_run.capped
+                elif on_opencode:
+                    workdir, instr, servers = opencode_setup(run_dir, outbox)
+                    (run_dir / "runtime").write_text("opencode\n", encoding="utf-8")
+                    returncode, opencode_run, timed_out = opencode_job.run(
+                        cwd=str(workdir),
+                        timeout=WALL_SECONDS,
+                        job_dir=run_dir,
+                        stderr=run_dir / "session-stderr.log",
+                        prompt=prompt,
+                        instructions_file=instr,
+                        mcp_servers=servers,
+                        model=MODEL,
+                        effort=EFFORT,
+                        max_turns=MAX_TURNS or 0,
+                        record_stream=True,
+                        stop_quiet_commands=True,
+                        allow_approvals=False,
+                        disable_builtin_tools=True,
+                        agent=OPENCODE_AGENT,
+                        ephemeral=True,
+                    )
+                    envelope = {"session_id": opencode_run.session_id,
+                                "subtype": "success" if not opencode_run.failed else "error",
+                                "num_turns": opencode_run.turns,
+                                "total_cost_usd": opencode_run.cost_usd}
+                    attempt_ok = returncode == 0 and not opencode_run.failed
+                    had_tools = bool(opencode_run.had_tool_activity or opencode_run.tool_calls > 0)
+                    attempt_capped = opencode_run.capped
+                else:
+                    result = subprocess.run(
+                        claude_argv(prompt), cwd=str(REVIEWER), capture_output=True, text=True,
+                        check=False, timeout=WALL_SECONDS, stdin=subprocess.DEVNULL,
+                    )
+                    returncode = result.returncode
+                    (run_dir / "session-stderr.log").write_text(result.stderr or "", encoding="utf-8")
+                    try:
+                        envelope = json.loads(result.stdout or "{}")
+                    except json.JSONDecodeError:
+                        envelope = {}
+                    attempt_ok = (returncode == 0
+                                  and envelope.get("subtype") in (None, "success"))
+                    num_t = envelope.get("num_turns")
+                    had_tools = (
+                        loam_session.has_tool_activity(envelope.get("session_id"))
+                        or (isinstance(num_t, int) and num_t > 1)
+                    )
+                    attempt_capped = loam_session.turn_cap_hit(envelope)
+
+                outbox_has_files = any(p.is_file() for p in outbox.rglob("*")) if outbox.is_dir() else False
+                mem_changed = any(before.get(n) != t for n, t in memory_snapshot().items())
+                if (attempt_ok or timed_out or attempt_capped or had_tools
+                        or outbox_has_files or mem_changed
+                        or net_attempt >= len(delays)):
+                    break
+                pre_fail, _ = _classify_review_failure(
+                    PROVIDER,
+                    outcome=f"exited {returncode}",
+                    returncode=returncode,
+                    timed_out=timed_out,
+                    capped=attempt_capped,
+                    oom=False,
+                    agy_run=agy_run,
+                    codex_run=codex_run,
+                    opencode_run=opencode_run,
+                    envelope=envelope,
+                    stderr_path=run_dir / "session-stderr.log",
+                    model=MODEL,
+                    attempts=net_attempt + 1,
+                )
+                if not pre_fail.auto_retryable:
+                    break
+                delay = delays[net_attempt]
+                net_attempt += 1
+                print(f"{LANE}: transient {pre_fail.kind} failure before any tool call; "
+                      f"retrying in {delay:.1f}s ({net_attempt}/{len(delays)})",
+                      file=sys.stderr)
+                if delay > 0:
+                    time.sleep(delay)
     except subprocess.TimeoutExpired:
         timed_out = True
     finally:
@@ -857,13 +995,58 @@ def run(pinned: str | None) -> int:
     else:
         outcome = "completed, reviewed nobody"
     ok = outcome.startswith("completed")
+    rev_failure: failures.Failure | None = None
+    claude_cause: str | None = None
+    oom = 0
+    if ok and not probe:
+        failures.clear_auth_refusal(PROVIDER)
+    elif not ok:
+        import loam_limits  # noqa: PLC0415
+        oom = loam_limits.cgroup_oom_kills()
+        if oom and returncode != 0:
+            loam_limits.record_safe(
+                "oom_kill",
+                outcome="killed",
+                subject={"agent": AGENT, "lane": LANE},
+                detail={"source": "cgroup_memory_events", "oom_kills": oom,
+                        "returncode": returncode, "provider": PROVIDER},
+            )
+        if not probe:
+            capped = bool((session and session.capped) or loam_session.turn_cap_hit(envelope))
+            rev_failure, claude_cause = _classify_review_failure(
+                PROVIDER,
+                outcome=outcome,
+                returncode=returncode,
+                timed_out=timed_out,
+                capped=capped,
+                oom=bool(oom),
+                agy_run=agy_run,
+                codex_run=codex_run,
+                opencode_run=opencode_run,
+                envelope=envelope,
+                stderr_path=run_dir / "session-stderr.log",
+                model=(opencode_run.model if opencode_run and opencode_run.model else MODEL),
+                attempts=net_attempt + 1,
+            )
+            if rev_failure.kind == "signin":
+                failures.record_auth_refusal(
+                    PROVIDER, rev_failure.raw, source=f"review:{run_id}",
+                )
+    is_account_refused = (
+        not ok and (
+            (rev_failure is not None and rev_failure.kind in ("signin", "limit"))
+            or (opencode_run is not None and opencode_run.account_refused)
+        )
+    )
+    failure_dict = rev_failure.activity_dict() if rev_failure is not None else None
 
     record = {
         "run": run_id, "lane": LANE, "persona": persona, "pinned": pinned,
         "started": started, "finished": iso(finished_at),
         "duration_s": round((finished_at - started_at).total_seconds()),
         "outcome": outcome, "ok": ok,
-        **({"stage": "account_refused"} if (opencode_run and opencode_run.account_refused) else {}),
+        **({"stage": "account_refused"} if is_account_refused else {}),
+        **({"failure": failure_dict} if failure_dict else {}),
         "delivered": delivered,
         "note_copy": str(NOTES / persona / Path(delivered).name) if delivered else None,
         "memory_pages_written": pages, "runs_md_written": "runs.md" in changed,
@@ -884,21 +1067,16 @@ def run(pinned: str | None) -> int:
     log_line(record)
 
     if not ok:
-        import loam_limits  # noqa: PLC0415
-        oom = loam_limits.cgroup_oom_kills()
-        if oom and returncode != 0:
-            loam_limits.record_safe(
-                "oom_kill",
-                outcome="killed",
-                subject={"agent": AGENT, "lane": LANE},
-                detail={"source": "cgroup_memory_events", "oom_kills": oom,
-                        "returncode": returncode, "provider": PROVIDER},
-            )
-        cause = (None if probe or antigravity or on_codex or on_opencode
-                 else loam_session.api_error(envelope.get("session_id")))
-        notice(f"{LANE} run {run_id}: {outcome}"
-               + (f" — {cause[:300]}" if cause else "")
-               + f". Record: {run_dir}/run.json.")
+        cause = claude_cause
+        if rev_failure is not None:
+            detail_text = outcome + (f" — {cause[:300]}" if cause else "")
+            notice(f"{LANE} run {run_id}: "
+                   + rev_failure.attention_fact("Nightly reviewer", detail=detail_text)
+                   + f" Record: {run_dir}/run.json.")
+        else:
+            notice(f"{LANE} run {run_id}: {outcome}"
+                   + (f" — {cause[:300]}" if cause else "")
+                   + f". Record: {run_dir}/run.json.")
     print(json.dumps({k: record[k] for k in (
         "run", "persona", "outcome", "delivered", "api_turns", "total_cost_usd")}))
     return 0 if ok else 4
@@ -936,7 +1114,22 @@ def main() -> int:
     if loam_claim_start.unclaimed():
         return 0
     if PROVIDER is None:
-        print("review: Connect a provider in Settings › Connections to run the reviewer.", file=sys.stderr)
+        why_note = "Connect a provider in Settings › Connections to run the reviewer."
+        stamp = iso(now_utc())
+        notice(f"{LANE}: Nightly reviewer failed: No AI provider is connected. Only the owner can fix this.")
+        log_line({
+            "ts": stamp, "started": stamp, "finished": stamp,
+            "ok": False, "stage": "no_provider", "lane": LANE, "error": why_note,
+            "failure": {
+                "kind": "signin",
+                "summary": "No AI provider is connected",
+                "owner_action_needed": True,
+                "button": "signin",
+                "button_label": "Sign in",
+                "button_target": {"page": "providers"},
+                "raw": why_note,
+            },
+        })
         return 0
     refusal = preflight()
     if refusal:

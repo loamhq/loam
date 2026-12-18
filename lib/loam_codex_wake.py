@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loam_codex as codex
+import loam_failures as failures
 import loam_permissions
 import loam_waiters as lw
 
@@ -172,6 +173,7 @@ class Outcome:
     model: str | None = None
     turns: int = 0                 # root turns, the first and every wake
     tool_calls: int = 0            # tool items completed, every thread
+    had_tool_activity: bool = False  # any tool item or subagent started
     subagents: int = 0             # subagent threads that ran
     error: str | None = None
     error_kind: str | None = None  # Codex's codexErrorInfo, when it gave one
@@ -264,13 +266,8 @@ class AppServer:
             self.proc.wait()
 
 
-ACCOUNT_WORDS = ("401", "unauthorized", "not logged in", "log in", "login",
-                 "usage limit", "usagelimitexceeded", "rate limit")
-
-
 def _account_words(text: str | None) -> bool:
-    flat = (text or "").lower()
-    return any(word in flat for word in ACCOUNT_WORDS)
+    return failures.is_account_refusal(text)
 
 
 def _usage_add(into: dict, total: dict) -> None:
@@ -487,7 +484,10 @@ def drive(server: AppServer, thread_id: str, prompt: str, *,
             if isinstance(total, dict) and thread:
                 totals[thread] = total
             continue
+        if method == "item/started" and item.get("type") in TOOL_ITEMS:
+            out.had_tool_activity = True
         if method == "item/completed" and item.get("type") in TOOL_ITEMS:
+            out.had_tool_activity = True
             out.tool_calls += 1
         if thread and thread != thread_id:
             if (method == "item/completed" and item.get("type") == "agentMessage"

@@ -812,6 +812,12 @@ def set_shared(pid: str, body, by: str | None = None) -> dict:
     _write_env(keys_dir() / f"{pid}.env", merged, keep_other=False)
     _record(pid, {"at": _now(), "ok": True, "why": why, "by": by, **extra})
     _record(f"{pid}:refused", None)
+    if pid == "fireworks":
+        try:
+            import loam_failures  # noqa: PLC0415
+            loam_failures.clear_auth_refusal("opencode")
+        except Exception:  # noqa: BLE001
+            pass
     sync()
     return one(pid)
 

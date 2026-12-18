@@ -1194,14 +1194,23 @@ class Translator:
                                      message={"role": "user",
                                               "content": [tool_result(item)]})]
         if method == "turn/completed":
+            turn = params.get("turn") or {}
+            status = turn.get("status")
+            ok = status == "completed"
+            interrupted = status == "interrupted" and not turn.get("error")
             out = []
-            for item_id in list(self._text):
-                leftover = self._text.get(item_id, "")
-                if leftover:
-                    out.extend(self._close_message({"id": item_id, "text": leftover}))
-                else:
-                    self._text.pop(item_id, None)
-            out.append(self.result(params.get("turn") or {}))
+            if ok or interrupted:
+                for item_id in list(self._text):
+                    leftover = self._text.get(item_id, "")
+                    if leftover:
+                        out.extend(self._close_message({"id": item_id, "text": leftover}))
+                    else:
+                        self._text.pop(item_id, None)
+            else:
+                # Failed turn: never promote unfinished streamed text into a
+                # completed assistant message; ThreadEngine holds the partial.
+                self._text.clear()
+            out.append(self.result(turn))
             return out
         if method == "error":
             # A retry Codex will make by itself is the CLI's `api_retry`; an
@@ -1300,6 +1309,8 @@ class Translator:
             modelUsage=model_usage,
             result=(error or {}).get("message") if error else None,
             provider="codex", turn_id=turn.get("id") or self.turn_id,
-            codex_status=status)
+            codex_status=status,
+            **({"had_tool_activity": True} if (not ok and self._late) else {}))
+        self._late.clear()
         self.turn_id = None
         return out

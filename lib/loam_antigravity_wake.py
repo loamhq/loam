@@ -41,6 +41,7 @@ import loam_agy_job as agy_job
 import loam_antigravity as agy
 import loam_broker as cfg
 import loam_codex as codex
+import loam_failures as failures
 import loam_waiters as lw
 
 WAKE_NOTE = (
@@ -61,14 +62,6 @@ PROBE_DENIED = (
     "execute_url(*)",
 )
 
-ACCOUNT_WORDS = (
-    "401", "403", "unauthorized", "not logged in", "log in", "sign in",
-    "authentication", "invalid api key", "quota", "resource_exhausted",
-    "exhausted your capacity", "rate limit", "rate_limit", "out of credits",
-    "billing", "subscription",
-)
-
-
 class AntigravityWakeError(Exception):
     """Antigravity could not run the lane: not started, not answering, or refused."""
 
@@ -80,10 +73,7 @@ class AntigravityWakeError(Exception):
 def _account_words(text: str | None) -> bool:
     if not text:
         return False
-    if loam_account.matches(text) or agy_job.QUOTA_RE.search(text) or agy.SIGN_IN_RE.search(text):
-        return True
-    flat = text.lower()
-    return any(word in flat for word in ACCOUNT_WORDS)
+    return failures.is_account_refusal(text) or bool(agy.SIGN_IN_RE.search(text))
 
 
 def lane_block(lane_label: str, lane_path: Path, lane_text: str) -> str:
@@ -190,6 +180,7 @@ class Outcome:
     model: str | None = None
     turns: int = 0
     tool_calls: int = 0
+    had_tool_activity: bool = False
     subagents: int = 0
     num_turns: int | None = None
     error: str | None = None
@@ -259,6 +250,8 @@ def parse_stream(lines, *, model: str | None = None,
                 delta = step.get("text_delta") or ""
                 if delta:
                     root_text[idx] = root_text.get(idx, "") + delta
+            if stype and stype not in agy.SILENT_STEPS and stype not in agy.TEXT_STEPS:
+                out.had_tool_activity = True
             if state != "DONE":
                 continue
             out.events.append(f"step:{stype}")

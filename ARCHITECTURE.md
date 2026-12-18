@@ -60,10 +60,12 @@ Entry points: `install.sh`, `bin/loam`, `bin/loam-install`, `bin/loam-config`,
 - `lib/loam_host.py`, `lib/loam_data_disk.py`, `lib/loam_swap.py`,
   `lib/loam_storage.py`, `lib/loam_pressure.py`, `lib/loam_limits.py`,
   `lib/loam_check.py`, `lib/loam_units.py`, `lib/loam_autocommit.py`,
-  `lib/loam_attention.py`, `lib/loam_usage_recorder.py`, `lib/loam_launches.py`, `lib/loam_offline.py`
+  `lib/loam_attention.py`, `lib/loam_failures.py`, `lib/loam_usage_recorder.py`,
+  `lib/loam_launches.py`, `lib/loam_offline.py`
   — host history, optional data disk, swap, disk/RAM pressure sampling, memory
   admission sizing, quarter-hour health checks, systemd unit rendering,
-  autocommit, system attention queue, usage recording and the test offline guard.
+  autocommit, system attention queue, unified provider failure classification
+  and live sign-in refusal state, usage recording and the test offline guard.
 
 ### 2. Session broker, session host and threads
 Entry points: `bin/session-broker`, `bin/session-host`, `bin/session-services`,
