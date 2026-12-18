@@ -53,15 +53,21 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 
+import loam_agy_files
 import loam_antigravity as agy
 import loam_codex_job as codex_job
 import loam_engineer as eng
 import loam_stuck
+
+SILENCE_POLL_S = 20.0
+SETTLE_WINDOW_S = 8.0
 
 PROVIDER_LINE = (
     "You are a project engineer running on Antigravity (`agy --print`), "
@@ -302,8 +308,12 @@ class Run:
             return
         kind = event.get("event")
         if kind == "init":
-            self.conversation_id = event.get("conversation_id") or self.conversation_id
             init = event.get("init") if isinstance(event.get("init"), dict) else {}
+            self.conversation_id = (
+                event.get("conversation_id")
+                or init.get("conversation_id")
+                or self.conversation_id
+            )
             self.model = init.get("model") or self.model
         elif kind == "step_update":
             step = event.get("step_update")
@@ -409,6 +419,8 @@ def run(command: list[str], cwd: str, timeout: int | None, job_dir: Path,
     server and tool children of its own)."""
     stream = job_dir / STREAM
     state = Run(resumed)
+    baseline = loam_agy_files.transcript_baseline(resumed)
+    recovered = False
     with open(stderr, "w", encoding="utf-8") as err, \
             open(stream, "a", encoding="utf-8") as out:
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
@@ -426,8 +438,120 @@ def run(command: list[str], cwd: str, timeout: int | None, job_dir: Path,
         watcher.start()
         stuck = (loam_stuck.Watch(proc.pid, loam_stuck.agy_busy, job_dir).start()
                  if stop_quiet_commands else None)
+
+        lines_q: queue.Queue[str | None] = queue.Queue()
+
+        def pump_stdout() -> None:
+            if proc.stdout is None:
+                lines_q.put(None)
+                return
+            try:
+                for line in proc.stdout:
+                    lines_q.put(line)
+            except OSError:
+                pass
+            finally:
+                lines_q.put(None)
+
+        stdout_thread = threading.Thread(target=pump_stdout, daemon=True)
+        stdout_thread.start()
+
         assert proc.stdout is not None
-        for line in proc.stdout:
+        last_stdout_at = time.monotonic()
+        settled_sig = None
+        settled_since: float | None = None
+        while True:
+            silence_s = max(0.01, float(SILENCE_POLL_S))
+            settle_s = max(0.0, float(SETTLE_WINDOW_S))
+            if settled_since is not None:
+                wait_s = max(0.01, settle_s - (time.monotonic() - settled_since))
+                wait_s = min(wait_s, silence_s)
+            else:
+                wait_s = max(0.01, silence_s - (time.monotonic() - last_stdout_at))
+            try:
+                line = lines_q.get(timeout=wait_s)
+            except queue.Empty:
+                conv_id = state.conversation_id or resumed
+                if (not conv_id or state.seen_result or state.capped
+                        or timed_out.is_set()):
+                    last_stdout_at = time.monotonic()
+                    continue
+                snap = loam_agy_files.inspect_turn(conv_id, baseline)
+                if not lines_q.empty() or timed_out.is_set():
+                    continue
+                if snap["status"] in ("done", "error"):
+                    now_mono = time.monotonic()
+                    sig = snap["signature"]
+                    if sig != settled_sig:
+                        settled_sig = sig
+                        settled_since = now_mono
+                        if settle_s > 0:
+                            continue
+                    elif now_mono - (settled_since or now_mono) < settle_s:
+                        continue
+                    recovered = True
+                    usage = snap.get("usage") or snap.get("step_usage")
+                    if isinstance(snap.get("model"), str) and snap["model"]:
+                        state.model = snap["model"]
+                    if isinstance(usage, dict):
+                        for key in state.usage:
+                            val = usage.get(key)
+                            if isinstance(val, int) and not isinstance(val, bool):
+                                state.usage[key] = val
+                        state._stepped = True
+                    synthetic_events: list[dict] = []
+                    if snap["status"] == "done":
+                        reply = snap.get("reply") if isinstance(snap.get("reply"), str) else ""
+                        if reply:
+                            synthetic_events.append({
+                                "event": "step_update",
+                                "step_update": {
+                                    "conversation_id": conv_id,
+                                    "step_index": snap.get("step_index"),
+                                    "step_type": "agent_response",
+                                    "state": "DONE",
+                                    "text": reply,
+                                },
+                            })
+                        res_obj: dict = {
+                            "conversation_id": conv_id,
+                            "status": "SUCCESS",
+                            "response": reply,
+                            "num_turns": snap.get("num_turns"),
+                            "finished_reason": "stop",
+                        }
+                        if isinstance(usage, dict):
+                            res_obj["usage"] = usage
+                        synthetic_events.append({"event": "result", "result": res_obj})
+                    else:
+                        err_msg = (snap.get("error")
+                                   or "Antigravity turn terminated with an error")
+                        res_obj = {
+                            "conversation_id": conv_id,
+                            "status": "ERROR",
+                            "error": err_msg,
+                            "num_turns": snap.get("num_turns"),
+                            "finished_reason": "error",
+                        }
+                        if isinstance(usage, dict):
+                            res_obj["usage"] = usage
+                        synthetic_events.append({"event": "result", "result": res_obj})
+                    for ev in synthetic_events:
+                        syn_line = json.dumps(ev) + "\n"
+                        out.write(syn_line)
+                        out.flush()
+                        state.read(syn_line)
+                    codex_job.end(proc)
+                    break
+                settled_sig = None
+                settled_since = None
+                last_stdout_at = time.monotonic()
+                continue
+            if line is None:
+                break
+            last_stdout_at = time.monotonic()
+            settled_sig = None
+            settled_since = None
             out.write(line)
             out.flush()
             if stuck:
@@ -441,8 +565,11 @@ def run(command: list[str], cwd: str, timeout: int | None, job_dir: Path,
                 state.capped = True
                 codex_job.end(proc)
         returncode = proc.wait()
+        stdout_thread.join(timeout=2.0)
         if stuck:
             stuck.stop()
+    if recovered and not timed_out.is_set():
+        returncode = 0 if not state.failed else 1
     if not timed_out.is_set() and state.seen_result and state.failed:
         try:
             stderr_text = stderr.read_text(encoding="utf-8", errors="replace")

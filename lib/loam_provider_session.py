@@ -2974,6 +2974,8 @@ class AntigravitySession(Session):
     STARTUP_TIMEOUT_S = 45.0
     STOP_STDIN_GRACE_S = 1.0
     TURN_EXIT_GRACE_S = 5.0
+    SILENCE_POLL_S = 20.0
+    SETTLE_WINDOW_S = 8.0
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -2990,6 +2992,10 @@ class AntigravitySession(Session):
         self._turn_previews: tempfile.TemporaryDirectory | None = None
         self._exit_emitted = False
         self._dispatching_turn = False
+        self._turn_dispatched = False
+        self._turn_started_mono = 0.0
+        self._turn_transcript_baseline: dict | None = None
+        self._turn_wake: asyncio.Event | None = None
         self._turn_saw_event = False
         self._turn_retried = False
         self._turn_resend: tuple[str, list[Path], bool] | None = None
@@ -3097,12 +3103,14 @@ class AntigravitySession(Session):
         translator.model = resolved_model or self.model
         translator.conversation_id = resume_id
         init_ready = asyncio.Event()
+        turn_wake = asyncio.Event()
         detached = {"value": False}
 
         self._agy = translator
         self._cached_init = None
         self._init_ready = init_ready
         self._init_error = None
+        self._turn_wake = turn_wake
         self._process_cost = None
         self._process_turns = 0
         self.images_tool = self.has_images_tool()
@@ -3127,7 +3135,7 @@ class AntigravitySession(Session):
         self._proc_config_sig = config_sig
         self._proc_needs_restart = False
         task = asyncio.create_task(
-            self._pump_stdout_proc(proc, translator, init_ready, detached))
+            self._pump_stdout_proc(proc, translator, init_ready, detached, turn_wake))
         self.stdout_task = task
         asyncio.create_task(self._pump_stderr(proc))
 
@@ -3327,6 +3335,7 @@ class AntigravitySession(Session):
         self._turn_previews = previews
         self._turn_saw_event = False
         self._turn_retried = False
+        self._turn_dispatched = False
         self._turn_resend = (prompt, extra_dirs, poisoned)
         self._agy.begin_turn(started_at=time.monotonic())
         emitted_init = False
@@ -3334,12 +3343,16 @@ class AntigravitySession(Session):
             await Session._handle(self, dict(self._cached_init))
             emitted_init = True
         try:
+            await self._prepare_turn_baseline()
             await self._write_turn(self.proc, prompt)
+            self._mark_turn_dispatched()
         except (BrokenPipeError, ConnectionResetError, OSError):
             # The idle process exited right before we wrote to its stdin:
             # detach the dead handle and respawn once with the same conversation.
             if self._stop_requested:
                 self._turn_resend = None
+                self._turn_dispatched = False
+                self._turn_transcript_baseline = None
                 self._cleanup_previews()
                 self._turn_active = False
                 raise self._not_running_error()
@@ -3353,14 +3366,31 @@ class AntigravitySession(Session):
                 self._agy.begin_turn(started_at=time.monotonic())
                 if not emitted_init and self._cached_init is not None:
                     await Session._handle(self, dict(self._cached_init))
+                await self._prepare_turn_baseline()
                 await self._write_turn(self.proc, prompt)
+                self._mark_turn_dispatched()
             except (BrokerError, OSError) as exc:
                 self._turn_resend = None
+                self._turn_dispatched = False
+                self._turn_transcript_baseline = None
                 self._cleanup_previews()
                 err = exc.message if isinstance(exc, BrokerError) else str(exc)
                 await Session._handle(self, self._agy.result(
                     {"status": "ERROR", "error": f"Antigravity could not send its turn: {err}"}))
         return event["seq"]
+
+    async def _prepare_turn_baseline(self) -> None:
+        import loam_agy_files  # noqa: PLC0415
+        conv_id = self._agy.conversation_id or self.thread_id
+        self._turn_transcript_baseline = await asyncio.to_thread(
+            loam_agy_files.transcript_baseline, conv_id
+        )
+
+    def _mark_turn_dispatched(self) -> None:
+        self._turn_started_mono = time.monotonic()
+        self._turn_dispatched = True
+        if self._turn_wake is not None:
+            self._turn_wake.set()
 
     def _conversation_poisoned(self, conversation: str | None) -> bool:
         """True when resuming ``conversation`` would keep inheriting an earlier
@@ -3382,6 +3412,8 @@ class AntigravitySession(Session):
         self.exit_code = code
         self.state = "exited"
         self._unsaved = None
+        self._turn_dispatched = False
+        self._turn_transcript_baseline = None
         self._cleanup_previews()
         await self.close_pending("ended")
         self._clear_background()
@@ -3397,13 +3429,191 @@ class AntigravitySession(Session):
         for queue in list(self.subscribers):
             queue.put_nowait(None)
 
+    async def _recover_silent_turn(self, proc, translator,
+                                   detached: dict[str, bool],
+                                   conv_id: str, snap: dict) -> None:
+        """Close a silent-stdout turn from its settled on-disk transcript/DB
+        state and recycle the broken-stdout process so the next turn starts on
+        a healthy stream."""
+        self._proc_needs_restart = True
+        self._turn_resend = None
+        self._turn_dispatched = False
+        self._turn_transcript_baseline = None
+        self._cleanup_previews()
+        await self._close_process(proc, None, detached, grace_s=0.0)
+        if self._exit_emitted or not self._turn_active or translator.done:
+            return
+        if conv_id and self.thread_id != conv_id:
+            self.thread_id = conv_id
+        translator.conversation_id = conv_id or translator.conversation_id
+        model = snap.get("model")
+        if isinstance(model, str) and model:
+            translator.model = model
+        status = snap.get("status")
+        step_index = snap.get("step_index")
+        synthetic: list[dict] = []
+        if status == "done":
+            reply = snap.get("reply") if isinstance(snap.get("reply"), str) else ""
+            idx = step_index if step_index is not None else "recovered"
+            if reply or (step_index is not None and step_index in translator._text):
+                step_payload: dict = {
+                    "conversation_id": conv_id,
+                    "step_index": idx,
+                    "step_type": "agent_response",
+                    "state": "DONE",
+                    "text": reply,
+                }
+                if isinstance(snap.get("step_usage"), dict):
+                    step_payload["usage"] = snap["step_usage"]
+                synthetic.append({"event": "step_update", "step_update": step_payload})
+            res_payload: dict = {
+                "conversation_id": conv_id,
+                "status": "SUCCESS",
+                "response": reply,
+            }
+            if snap.get("num_turns"):
+                res_payload["num_turns"] = snap["num_turns"]
+            usage = snap.get("usage") or snap.get("step_usage")
+            if isinstance(usage, dict):
+                res_payload["usage"] = usage
+            synthetic.append({"event": "result", "result": res_payload})
+            print(f"pump: {self.id[:8]}: recovered silent-stdout turn from "
+                  f"transcript (conv={conv_id[:8]}, step={step_index})",
+                  file=sys.stderr, flush=True)
+        else:
+            err_text = (snap.get("error")
+                        or "Antigravity turn terminated with an error")
+            res_payload = {
+                "conversation_id": conv_id,
+                "status": "ERROR",
+                "error": err_text,
+            }
+            if snap.get("num_turns"):
+                res_payload["num_turns"] = snap["num_turns"]
+            if isinstance(snap.get("usage"), dict):
+                res_payload["usage"] = snap["usage"]
+            synthetic.append({"event": "result", "result": res_payload})
+            print(f"pump: {self.id[:8]}: recovered silent-stdout error from "
+                  f"transcript/db (conv={conv_id[:8]}, step={step_index})",
+                  file=sys.stderr, flush=True)
+        try:
+            for raw in synthetic:
+                for event in translator.feed(raw):
+                    await Session._handle(self, event)
+        except OSError as exc:
+            print(f"pump: {self.id[:8]}: {exc}", file=sys.stderr, flush=True)
+            if self._unsaved is None:
+                self._unsaved = _not_saved_reason(exc)
+
     async def _pump_stdout_proc(self, proc, translator,
                                 init_ready: asyncio.Event,
-                                detached: dict[str, bool]) -> None:
+                                detached: dict[str, bool],
+                                turn_wake: asyncio.Event) -> None:
+        import loam_agy_files  # noqa: PLC0415
+        read_task: asyncio.Task[bytes] | None = None
+        wake_task: asyncio.Task | None = None
+        last_stdout_at = time.monotonic()
+        settled_sig = None
+        settled_since: float | None = None
         try:
             assert proc.stdout is not None
             while True:
-                line = await proc.stdout.readline()
+                if detached["value"]:
+                    break
+                if read_task is None:
+                    read_task = asyncio.create_task(proc.stdout.readline())
+                watch = (
+                    init_ready.is_set()
+                    and self._turn_active
+                    and self._turn_dispatched
+                    and not translator.done
+                    and not self._stop_requested
+                )
+                if watch:
+                    if wake_task is not None and not wake_task.done():
+                        wake_task.cancel()
+                        try:
+                            await wake_task
+                        except asyncio.CancelledError:
+                            pass
+                        wake_task = None
+                    silence_s = max(0.01, float(self.SILENCE_POLL_S))
+                    settle_s = max(0.0, float(self.SETTLE_WINDOW_S))
+                    anchor = max(last_stdout_at, self._turn_started_mono)
+                    if settled_since is not None:
+                        wait_s = max(0.01, settle_s - (time.monotonic() - settled_since))
+                        wait_s = min(wait_s, silence_s)
+                    else:
+                        wait_s = max(0.01, silence_s - (time.monotonic() - anchor))
+                    done_set, _ = await asyncio.wait(
+                        {read_task}, timeout=wait_s,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                else:
+                    settled_sig = None
+                    settled_since = None
+                    if wake_task is None:
+                        wake_task = asyncio.create_task(turn_wake.wait())
+                    done_set, _ = await asyncio.wait(
+                        {read_task, wake_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if wake_task in done_set:
+                        wake_task = None
+                        turn_wake.clear()
+                        last_stdout_at = time.monotonic()
+                        if read_task not in done_set:
+                            continue
+
+                if read_task not in done_set:
+                    # Silence interval elapsed during an active turn: inspect
+                    # agy's on-disk transcript / DB for completion or error.
+                    conv_id = translator.conversation_id or self.thread_id
+                    if not conv_id:
+                        last_stdout_at = time.monotonic()
+                        continue
+                    snap = await asyncio.to_thread(
+                        loam_agy_files.inspect_turn,
+                        conv_id,
+                        self._turn_transcript_baseline,
+                    )
+                    if (detached["value"] or not self._turn_active
+                            or not self._turn_dispatched
+                            or translator.done or self._stop_requested):
+                        continue
+                    if read_task is not None and read_task.done():
+                        # Stdout produced a line while we inspected disk; prefer stdout.
+                        continue
+                    if snap["status"] in ("done", "error"):
+                        now_mono = time.monotonic()
+                        sig = snap["signature"]
+                        settle_s = max(0.0, float(self.SETTLE_WINDOW_S))
+                        if sig != settled_sig:
+                            settled_sig = sig
+                            settled_since = now_mono
+                            if settle_s > 0:
+                                continue
+                        elif now_mono - (settled_since or now_mono) < settle_s:
+                            continue
+                        read_task.cancel()
+                        try:
+                            await read_task
+                        except asyncio.CancelledError:
+                            pass
+                        read_task = None
+                        await self._recover_silent_turn(
+                            proc, translator, detached, conv_id, snap)
+                        return
+                    settled_sig = None
+                    settled_since = None
+                    last_stdout_at = time.monotonic()
+                    continue
+
+                line = read_task.result()
+                read_task = None
+                last_stdout_at = time.monotonic()
+                settled_sig = None
+                settled_since = None
                 if not line:
                     break
                 text = line.decode("utf-8", "replace").strip()
@@ -3451,6 +3661,8 @@ class AntigravitySession(Session):
                                     and self.thread_id != translator.conversation_id):
                                 self.thread_id = translator.conversation_id
                             self._turn_resend = None
+                            self._turn_dispatched = False
+                            self._turn_transcript_baseline = None
                             self._cleanup_previews()
                             if agy.is_poisoned_result(event):
                                 self._proc_needs_restart = True
@@ -3491,7 +3703,9 @@ class AntigravitySession(Session):
                     await self._spawn_process(resume_id, extra_dirs=extra_dirs)
                     if not self._stop_requested:
                         self._agy.begin_turn(started_at=time.monotonic())
+                        await self._prepare_turn_baseline()
                         await self._write_turn(self.proc, prompt)
+                        self._mark_turn_dispatched()
                         return
                 except (BrokerError, OSError):
                     pass
@@ -3515,11 +3729,20 @@ class AntigravitySession(Session):
                         and self.thread_id != translator.conversation_id):
                     self.thread_id = translator.conversation_id
                 self._turn_resend = None
+                self._turn_dispatched = False
+                self._turn_transcript_baseline = None
                 self._cleanup_previews()
                 await Session._handle(self, final_result)
             self._turn_resend = None
             await self._finish_exit(code)
         finally:
+            for pending in (read_task, wake_task):
+                if pending is not None and not pending.done():
+                    pending.cancel()
+                    try:
+                        await pending
+                    except BaseException:  # noqa: BLE001
+                        pass
             if not init_ready.is_set():
                 init_ready.set()
             if self.proc is proc and proc.returncode is not None:

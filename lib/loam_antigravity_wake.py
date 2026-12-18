@@ -28,20 +28,26 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import signal
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import loam_account
+import loam_agy_files
 import loam_agy_job as agy_job
 import loam_antigravity as agy
 import loam_broker as cfg
 import loam_codex as codex
 import loam_waiters as lw
+
+SILENCE_POLL_S = 20.0
+SETTLE_WINDOW_S = 8.0
 
 WAKE_NOTE = (
     "This run is launched through Loam's wake launcher on Antigravity "
@@ -203,89 +209,98 @@ class Outcome:
         return self.tool_calls + self.turns
 
 
-def parse_stream(lines, *, model: str | None = None,
-                 on_session=None) -> tuple[Outcome, bool]:
-    """Consume ``agy --output-format stream-json`` lines into ``(Outcome, seen_result)``."""
-    out = Outcome(model=model)
-    usage = {
-        "input_tokens": 0,
-        "cache_read_tokens": 0,
-        "output_tokens": 0,
-        "thinking_tokens": 0,
-    }
-    stepped = False
-    seen_result = False
-    seen_subagents: set[str] = set()
-    root_text: dict[object, str] = {}
-    reported_session: str | None = None
+class _StreamParser:
+    """Incremental parser for ``agy --output-format stream-json`` lines."""
 
-    def note_session(cid: str | None) -> None:
-        nonlocal reported_session
-        if cid and cid != reported_session:
-            reported_session = cid
-            if on_session is not None:
-                on_session(cid)
+    def __init__(self, *, model: str | None = None, on_session=None) -> None:
+        self.out = Outcome(model=model)
+        self.usage = {
+            "input_tokens": 0,
+            "cache_read_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+        }
+        self.stepped = False
+        self.seen_result = False
+        self._seen_subagents: set[str] = set()
+        self._root_text: dict[object, str] = {}
+        self._reported_session: str | None = None
+        self._on_session = on_session
 
-    for line in lines:
+    def _note_session(self, cid: str | None) -> None:
+        if cid and cid != self._reported_session:
+            self._reported_session = cid
+            if self._on_session is not None:
+                self._on_session(cid)
+
+    def feed_line(self, line: str) -> None:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            return
         if not isinstance(event, dict):
-            continue
+            return
+        self.feed_event(event)
+
+    def feed_event(self, event: dict) -> None:
+        out = self.out
         kind = event.get("event")
         if kind == "init":
-            out.conversation_id = event.get("conversation_id") or out.conversation_id
-            note_session(out.conversation_id)
             init = event.get("init") if isinstance(event.get("init"), dict) else {}
+            out.conversation_id = (
+                event.get("conversation_id")
+                or init.get("conversation_id")
+                or out.conversation_id
+            )
+            self._note_session(out.conversation_id)
             out.model = init.get("model") or out.model
             out.events.append("init")
         elif kind == "step_update":
             step = event.get("step_update")
             step = step if isinstance(step, dict) else event
             out.conversation_id = out.conversation_id or step.get("conversation_id")
-            note_session(out.conversation_id)
+            self._note_session(out.conversation_id)
             stype = step.get("step_type")
             state = step.get("state")
             sub = step.get("subagent_info")
             is_sub = isinstance(sub, dict) and bool(sub)
             if is_sub:
                 sub_id = str(sub.get("id") or sub.get("name") or step.get("step_index"))
-                if sub_id not in seen_subagents:
-                    seen_subagents.add(sub_id)
+                if sub_id not in self._seen_subagents:
+                    self._seen_subagents.add(sub_id)
                     out.subagents += 1
             if stype in agy.TEXT_STEPS and not is_sub:
                 idx = step.get("step_index")
                 delta = step.get("text_delta") or ""
                 if delta:
-                    root_text[idx] = root_text.get(idx, "") + delta
+                    self._root_text[idx] = self._root_text.get(idx, "") + delta
             if state != "DONE":
-                continue
+                return
             out.events.append(f"step:{stype}")
             if isinstance(step.get("usage"), dict):
-                stepped = True
-                for key in usage:
+                self.stepped = True
+                for key in self.usage:
                     val = step["usage"].get(key)
                     if isinstance(val, int) and not isinstance(val, bool):
-                        usage[key] += val
+                        self.usage[key] += val
             if stype in agy.SILENT_STEPS:
-                continue
+                return
             if stype in agy.TEXT_STEPS:
                 if not is_sub:
                     out.turns += 1
             else:
                 out.tool_calls += 1
         elif kind == "result":
-            seen_result = True
+            self.seen_result = True
             res = event.get("result") if isinstance(event.get("result"), dict) else {}
             out.conversation_id = res.get("conversation_id") or out.conversation_id
-            note_session(out.conversation_id)
+            self._note_session(out.conversation_id)
             out.num_turns = res.get("num_turns")
-            if not stepped and isinstance(res.get("usage"), dict):
-                for key in usage:
+            if not self.stepped and isinstance(res.get("usage"), dict):
+                for key in self.usage:
                     val = res["usage"].get(key)
                     if isinstance(val, int) and not isinstance(val, bool):
-                        usage[key] = val
+                        self.usage[key] = val
             status = res.get("status")
             out.events.append(f"result:{status}")
             resp = res.get("response")
@@ -297,15 +312,66 @@ def parse_stream(lines, *, model: str | None = None,
                 out.ok = False
                 out.error_kind = status if isinstance(status, str) else None
                 err = res.get("error")
-                out.error = err if isinstance(err, str) and err.strip() else (out.error_kind or "Antigravity turn failed")
+                out.error = (
+                    err if isinstance(err, str) and err.strip()
+                    else (out.error_kind or "Antigravity turn failed")
+                )
 
-    if not out.reply and root_text:
-        parts = [v for v in root_text.values() if v.strip()]
-        if parts:
-            out.reply = parts[-1]
-    if any(usage.values()):
-        out.usage = {k: v for k, v in usage.items() if v}
-    return out, seen_result
+    def apply_recovery(self, conv_id: str, snap: dict) -> None:
+        if isinstance(snap.get("model"), str) and snap["model"]:
+            self.out.model = snap["model"]
+        usage = snap.get("usage") or snap.get("step_usage")
+        if isinstance(usage, dict):
+            # Prefer the full recovered turn usage from disk over partial stdout totals.
+            self.stepped = False
+            for key in self.usage:
+                val = usage.get(key)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    self.usage[key] = val
+        if snap.get("status") == "done":
+            reply = snap.get("reply") if isinstance(snap.get("reply"), str) else ""
+            if self.out.turns == 0:
+                self.out.turns = int(snap.get("num_turns") or 1)
+            self.feed_event({
+                "event": "result",
+                "result": {
+                    "conversation_id": conv_id,
+                    "status": "SUCCESS",
+                    "response": reply,
+                    "num_turns": snap.get("num_turns"),
+                    "usage": usage,
+                },
+            })
+        else:
+            err_text = snap.get("error") or "Antigravity turn terminated with an error"
+            self.feed_event({
+                "event": "result",
+                "result": {
+                    "conversation_id": conv_id,
+                    "status": "ERROR",
+                    "error": err_text,
+                    "num_turns": snap.get("num_turns"),
+                    "usage": usage,
+                },
+            })
+
+    def finish(self) -> tuple[Outcome, bool]:
+        if not self.out.reply and self._root_text:
+            parts = [v for v in self._root_text.values() if v.strip()]
+            if parts:
+                self.out.reply = parts[-1]
+        if any(self.usage.values()):
+            self.out.usage = {k: v for k, v in self.usage.items() if v}
+        return self.out, self.seen_result
+
+
+def parse_stream(lines, *, model: str | None = None,
+                 on_session=None) -> tuple[Outcome, bool]:
+    """Consume ``agy --output-format stream-json`` lines into ``(Outcome, seen_result)``."""
+    parser = _StreamParser(model=model, on_session=on_session)
+    for line in lines:
+        parser.feed_line(line)
+    return parser.finish()
 
 
 def _end_group(proc: subprocess.Popen) -> None:
@@ -322,9 +388,12 @@ def _end_group(proc: subprocess.Popen) -> None:
 def _exec_agy(cmd: list[str], cwd: Path, *, env: dict,
               model: str | None = None,
               timeout: float | None = None,
-              on_session=None) -> Outcome:
+              on_session=None,
+              resume_id: str | None = None) -> Outcome:
     """Spawn ``agy``, stream NDJSON events, enforce optional wall-clock timeout,
+    recover silently-completed turns from on-disk transcripts when stdout stalls,
     and return ``Outcome``."""
+    baseline = loam_agy_files.transcript_baseline(resume_id)
     try:
         proc = subprocess.Popen(
             cmd,
@@ -354,6 +423,23 @@ def _exec_agy(cmd: list[str], cwd: Path, *, env: dict,
     stderr_thread = threading.Thread(target=drain_stderr, daemon=True)
     stderr_thread.start()
 
+    lines_q: queue.Queue[str | None] = queue.Queue()
+
+    def pump_stdout() -> None:
+        if proc.stdout is None:
+            lines_q.put(None)
+            return
+        try:
+            for line in proc.stdout:
+                lines_q.put(line)
+        except OSError:
+            pass
+        finally:
+            lines_q.put(None)
+
+    stdout_thread = threading.Thread(target=pump_stdout, daemon=True)
+    stdout_thread.start()
+
     timed_out = threading.Event()
     done = threading.Event()
 
@@ -365,20 +451,71 @@ def _exec_agy(cmd: list[str], cwd: Path, *, env: dict,
 
         threading.Thread(target=clock, daemon=True).start()
 
+    parser = _StreamParser(model=model, on_session=on_session)
+    recovered = False
+    last_stdout_at = time.monotonic()
+    settled_sig = None
+    settled_since: float | None = None
+
     try:
         assert proc.stdout is not None
-        out, seen_result = parse_stream(proc.stdout, model=model, on_session=on_session)
+        while True:
+            silence_s = max(0.01, float(SILENCE_POLL_S))
+            settle_s = max(0.0, float(SETTLE_WINDOW_S))
+            if settled_since is not None:
+                wait_s = max(0.01, settle_s - (time.monotonic() - settled_since))
+                wait_s = min(wait_s, silence_s)
+            else:
+                wait_s = max(0.01, silence_s - (time.monotonic() - last_stdout_at))
+            try:
+                line = lines_q.get(timeout=wait_s)
+            except queue.Empty:
+                conv_id = parser.out.conversation_id or resume_id
+                if not conv_id or parser.seen_result or timed_out.is_set():
+                    last_stdout_at = time.monotonic()
+                    continue
+                snap = loam_agy_files.inspect_turn(conv_id, baseline)
+                if not lines_q.empty() or timed_out.is_set():
+                    continue
+                if snap["status"] in ("done", "error"):
+                    now_mono = time.monotonic()
+                    sig = snap["signature"]
+                    if sig != settled_sig:
+                        settled_sig = sig
+                        settled_since = now_mono
+                        if settle_s > 0:
+                            continue
+                    elif now_mono - (settled_since or now_mono) < settle_s:
+                        continue
+                    parser.apply_recovery(conv_id, snap)
+                    recovered = True
+                    _end_group(proc)
+                    break
+                settled_sig = None
+                settled_since = None
+                last_stdout_at = time.monotonic()
+                continue
+            if line is None:
+                break
+            last_stdout_at = time.monotonic()
+            settled_sig = None
+            settled_since = None
+            parser.feed_line(line)
+        out, seen_result = parser.finish()
         returncode = proc.wait()
     finally:
         done.set()
         if proc.poll() is None:
             _end_group(proc)
+        stdout_thread.join(timeout=2.0)
         stderr_thread.join(timeout=2.0)
 
     if timed_out.is_set():
         raise subprocess.TimeoutExpired(agy.AGY, timeout or 0)
 
     stderr_tail = "; ".join(ln for ln in stderr_lines[-5:] if ln)
+    if recovered:
+        return out
     if not seen_result:
         out.ok = False
         if returncode != 0:
@@ -487,6 +624,7 @@ def run(workspace: Path, lane_label: str, lane_path: Path | None,
         return _exec_agy(
             cmd, workspace, env=run_env, model=model, timeout=timeout,
             on_session=lambda cid: lw.write_session_file(session_file, cid),
+            resume_id=resume_id,
         )
     finally:
         shutil.rmtree(extra_dir, ignore_errors=True)

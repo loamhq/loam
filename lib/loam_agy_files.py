@@ -668,3 +668,356 @@ def has_terminal_error(conversation: str | None) -> bool:
         if con is not None:
             con.close()
     return any(_error_step_is_terminal(row[0]) for row in rows)
+
+
+# -- silent-stdout transcript inspection (2026-12-17) ---------------------------
+#
+# In Antigravity 1.5.12, a transient mid-turn stream reset causes ``agy`` to
+# record a hidden retry ``ERROR_MESSAGE`` step and finish the turn internally
+# (writing every remaining step and the final ``PLANNER_RESPONSE`` to
+# ``brain/<id>/.system_generated/logs/transcript.jsonl`` and
+# ``conversations/<id>.db``), while its ``stream-json`` stdout stops emitting
+# events permanently. The helpers below inspect the current turn's slice on
+# disk so callers can recover completed or terminally-errored turns without
+# cutting off legitimately active turns.
+
+_ACTIVE_STEP_STATUSES = frozenset({"RUNNING", "ACTIVE", "PENDING", "IN_PROGRESS"})
+_USAGE_KEYS = ("input_tokens", "cache_read_tokens", "output_tokens", "thinking_tokens")
+
+
+def _valid_conversation(conversation: str | None) -> bool:
+    if not isinstance(conversation, str) or not conversation:
+        return False
+    return "/" not in conversation and "\\" not in conversation and ".." not in conversation and "\x00" not in conversation
+
+
+def transcript_paths(conversation: str | None) -> tuple[Path, Path] | None:
+    """``(transcript.jsonl, transcript_full.jsonl)`` for ``conversation`` under
+    ``root()``, or None when ``conversation`` is missing or invalid."""
+    if not _valid_conversation(conversation):
+        return None
+    logs = root() / "brain" / conversation / ".system_generated" / "logs"
+    return logs / "transcript.jsonl", logs / "transcript_full.jsonl"
+
+
+def _file_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _db_error_message(payload: bytes | None) -> str | None:
+    if not payload:
+        return None
+    for fnum, wt, val in _pb_fields(payload):
+        if fnum == 24 and wt == 2 and isinstance(val, bytes):
+            for sf, swt, sval in _pb_fields(val):
+                if sf == 3 and swt == 2 and isinstance(sval, bytes):
+                    primary = None
+                    detailed = None
+                    for ssf, sswt, ssval in _pb_fields(sval):
+                        if sswt != 2 or not isinstance(ssval, bytes):
+                            continue
+                        text = ssval.decode("utf-8", "replace").strip()
+                        if not text:
+                            continue
+                        if ssf == 2 and detailed is None:
+                            detailed = text
+                        elif ssf == 1 and primary is None:
+                            primary = text
+                    return detailed or primary
+    return None
+
+
+def _db_step_info(conversation: str | None) -> tuple[int, dict[int, tuple[bool, str | None]]]:
+    """Return ``(max_step_idx, {step_idx: (is_terminal, error_message)})`` from
+    ``conversations/<conversation>.db``, or ``(-1, {})`` when absent/unreadable."""
+    if not _valid_conversation(conversation):
+        return -1, {}
+    db = root() / "conversations" / f"{conversation}.db"
+    if not db.is_file():
+        return -1, {}
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        cols = {row[1] for row in con.execute("PRAGMA table_info(steps)").fetchall()}
+        idx_col = "idx" if "idx" in cols else ("step_index" if "step_index" in cols else "rowid")
+        max_row = con.execute(f"SELECT MAX({idx_col}) FROM steps").fetchone()
+        max_idx = int(max_row[0]) if max_row and isinstance(max_row[0], int) else -1
+        err_rows = con.execute(
+            f"SELECT {idx_col}, step_payload FROM steps WHERE step_type = ?",
+            (ERROR_STEP_TYPE,),
+        ).fetchall()
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return -1, {}
+    finally:
+        if con is not None:
+            con.close()
+    errors: dict[int, tuple[bool, str | None]] = {}
+    for idx_val, payload in err_rows:
+        if isinstance(idx_val, int):
+            errors[idx_val] = (_error_step_is_terminal(payload), _db_error_message(payload))
+    return max_idx, errors
+
+
+def _extract_step_usage(step: dict) -> dict[str, int] | None:
+    out: dict[str, int] = {}
+    for key in _USAGE_KEYS:
+        val = step.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            out[key] = val
+    return out if any(out.values()) else None
+
+
+def _sum_turn_usage(rows: list[tuple[int, dict]]) -> dict[str, int] | None:
+    totals = {k: 0 for k in _USAGE_KEYS}
+    saw_any = False
+    for _, obj in rows:
+        if obj.get("type") != "PLANNER_RESPONSE":
+            continue
+        if str(obj.get("status") or "").upper() != "DONE":
+            continue
+        for key in _USAGE_KEYS:
+            val = obj.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                totals[key] += val
+                saw_any = True
+    return totals if saw_any else None
+
+
+def _read_full_step(full_path: Path, line_no: int, step_index: int | None) -> dict | None:
+    try:
+        raw_lines = [ln for ln in full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                     if ln.strip()]
+    except OSError:
+        return None
+    if 0 <= line_no < len(raw_lines):
+        try:
+            obj = json.loads(raw_lines[line_no])
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict) and (step_index is None or obj.get("step_index") == step_index):
+            return obj
+    if step_index is not None:
+        for ln in reversed(raw_lines):
+            try:
+                obj = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("step_index") == step_index:
+                return obj
+    return None
+
+
+def transcript_baseline(conversation: str | None) -> dict:
+    """Snapshot ``transcript.jsonl`` and ``conversations/<conversation>.db``
+    before starting a turn so earlier turns' steps can never be mistaken for
+    the new turn."""
+    base = {
+        "line_count": 0,
+        "max_step_index": -1,
+        "db_max_idx": -1,
+        "had_terminal_error": False,
+    }
+    paths = transcript_paths(conversation)
+    if paths is None:
+        return base
+    transcript_path, _ = paths
+    try:
+        raw_lines = [ln for ln in transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                     if ln.strip()]
+    except OSError:
+        raw_lines = []
+    base["line_count"] = len(raw_lines)
+    max_step = -1
+    for ln in raw_lines:
+        try:
+            obj = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            sidx = obj.get("step_index")
+            if isinstance(sidx, int) and not isinstance(sidx, bool) and sidx > max_step:
+                max_step = sidx
+    base["max_step_index"] = max_step
+    db_max_idx, _ = _db_step_info(conversation)
+    base["db_max_idx"] = db_max_idx
+    base["had_terminal_error"] = has_terminal_error(conversation)
+    return base
+
+
+def inspect_turn(conversation: str | None, baseline: dict | None = None) -> dict:
+    """Inspect the current turn's slice of Antigravity's on-disk transcript and
+    SQLite DB.
+
+    Returns a dict with ``status`` in ``{"pending", "running", "done", "error"}``,
+    a ``signature`` tuple that changes whenever the underlying files or turn
+    state advance, and (for ``"done"``/``"error"``) the recovered reply/error,
+    ``step_index``, ``model``, ``step_usage``, ``usage``, and ``num_turns``.
+    """
+    empty: dict = {
+        "status": "pending",
+        "signature": None,
+        "step_index": None,
+        "reply": "",
+        "error": None,
+        "model": None,
+        "step_usage": None,
+        "usage": None,
+        "num_turns": 0,
+    }
+    paths = transcript_paths(conversation)
+    if paths is None:
+        return empty
+    transcript_path, full_path = paths
+    db_path = root() / "conversations" / f"{conversation}.db"
+    wal_path = root() / "conversations" / f"{conversation}.db-wal"
+
+    base = baseline or {}
+    base_lines = int(base.get("line_count") or 0)
+    base_step = int(base["max_step_index"]) if isinstance(base.get("max_step_index"), int) else -1
+    base_db_idx = int(base["db_max_idx"]) if isinstance(base.get("db_max_idx"), int) else -1
+    base_had_terminal = bool(base.get("had_terminal_error"))
+
+    t_sig = _file_sig(transcript_path)
+    f_sig = _file_sig(full_path)
+    db_sig = _file_sig(db_path)
+    wal_sig = _file_sig(wal_path)
+
+    raw_lines: list[str] = []
+    if t_sig is not None:
+        try:
+            raw_lines = [ln for ln in transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                         if ln.strip()]
+        except OSError:
+            return {**empty, "status": "running"}
+
+    post_baseline: list[tuple[int, dict]] = []
+    for line_no in range(base_lines, len(raw_lines)):
+        try:
+            obj = json.loads(raw_lines[line_no])
+        except ValueError:
+            # Partial line mid-write; never infer completion from an earlier line.
+            return {**empty, "status": "running"}
+        if not isinstance(obj, dict):
+            return {**empty, "status": "running"}
+        sidx = obj.get("step_index")
+        if base_step >= 0 and isinstance(sidx, int) and not isinstance(sidx, bool) and sidx <= base_step:
+            continue
+        post_baseline.append((line_no, obj))
+
+    # Isolate the current turn starting from the latest USER_INPUT after baseline.
+    last_ui_pos = None
+    for pos, (_, obj) in enumerate(post_baseline):
+        if obj.get("type") == "USER_INPUT":
+            last_ui_pos = pos
+    turn_rows = post_baseline[last_ui_pos:] if last_ui_pos is not None else post_baseline
+
+    db_max_idx, db_errors = _db_step_info(conversation)
+    has_term = has_terminal_error(conversation)
+
+    last_t_step = max(
+        (obj.get("step_index") for _, obj in turn_rows
+         if isinstance(obj.get("step_index"), int) and not isinstance(obj.get("step_index"), bool)),
+        default=-1,
+    )
+    sig = (t_sig, f_sig, db_sig, wal_sig, len(turn_rows), last_t_step, db_max_idx, has_term)
+    result = {**empty, "signature": sig}
+
+    # Never cut off while any step in the current turn is still running/active.
+    for _, obj in turn_rows:
+        if str(obj.get("status") or "").upper() in _ACTIVE_STEP_STATUSES:
+            result["status"] = "running"
+            return result
+
+    num_turns = sum(
+        1 for _, obj in turn_rows
+        if obj.get("type") == "PLANNER_RESPONSE" and str(obj.get("status") or "").upper() == "DONE"
+    )
+    latest_model = None
+    for _, obj in reversed(turn_rows):
+        if obj.get("type") == "PLANNER_RESPONSE" and isinstance(obj.get("model"), str) and obj["model"]:
+            latest_model = obj["model"]
+            break
+    turn_usage = _sum_turn_usage(turn_rows)
+    result["num_turns"] = num_turns
+    result["model"] = latest_model
+    result["usage"] = turn_usage
+
+    if turn_rows:
+        last_line_no, last = turn_rows[-1]
+        last_type = str(last.get("type") or "")
+        last_status = str(last.get("status") or "").upper()
+        last_step_idx = (last.get("step_index")
+                         if isinstance(last.get("step_index"), int) and not isinstance(last.get("step_index"), bool)
+                         else None)
+
+        if last_type == "PLANNER_RESPONSE" and last_status == "DONE":
+            trunc = last.get("truncated_fields")
+            if isinstance(trunc, list) and trunc:
+                full_obj = _read_full_step(full_path, last_line_no, last_step_idx)
+                if full_obj is not None:
+                    last = {**last, **full_obj}
+                elif full_path.exists() and any(f in ("content", "tool_calls") for f in trunc):
+                    # Wait for transcript_full.jsonl to finish flushing this step.
+                    result["status"] = "running"
+                    return result
+            tool_calls = last.get("tool_calls")
+            if isinstance(tool_calls, list) and len(tool_calls) > 0:
+                result["status"] = "running"
+                return result
+            reply = last.get("content") if isinstance(last.get("content"), str) else ""
+            result["status"] = "done"
+            result["step_index"] = last_step_idx
+            result["reply"] = reply
+            if isinstance(last.get("model"), str) and last["model"]:
+                result["model"] = last["model"]
+            result["step_usage"] = _extract_step_usage(last)
+            return result
+
+        if last_type == "ERROR_MESSAGE":
+            trunc = last.get("truncated_fields")
+            if isinstance(trunc, list) and trunc:
+                full_obj = _read_full_step(full_path, last_line_no, last_step_idx)
+                if full_obj is not None:
+                    last = {**last, **full_obj}
+            # If the DB explicitly marks this exact step as a hidden transient
+            # retry (shown=0, hidden=1), let agy's internal retry loop run.
+            if last_step_idx is not None and last_step_idx in db_errors and db_errors[last_step_idx][0] is False:
+                result["status"] = "running"
+                return result
+            err_msg = last.get("content") if isinstance(last.get("content"), str) else ""
+            err_msg = err_msg.strip()
+            if not err_msg and last_step_idx is not None and last_step_idx in db_errors:
+                err_msg = db_errors[last_step_idx][1] or ""
+            result["status"] = "error"
+            result["step_index"] = last_step_idx
+            result["error"] = err_msg or "Antigravity turn terminated with an error"
+            return result
+
+    # Check for a new terminal error recorded in conversations/<id>.db (or via
+    # has_terminal_error) even when transcript.jsonl has no ERROR_MESSAGE row.
+    new_db_terms = [
+        (idx, msg) for idx, (is_term, msg) in db_errors.items()
+        if is_term and idx > base_db_idx and idx >= last_t_step
+    ]
+    if new_db_terms:
+        idx, msg = max(new_db_terms, key=lambda item: item[0])
+        result["status"] = "error"
+        result["step_index"] = idx
+        result["error"] = msg or "Antigravity turn terminated with an error"
+        return result
+
+    if not base_had_terminal and has_term:
+        # When DB rows exist, confirm no later non-error step superseded them.
+        if not db_errors or any(is_term and idx >= last_t_step for idx, (is_term, _) in db_errors.items()):
+            term_msgs = [(idx, msg) for idx, (is_term, msg) in db_errors.items() if is_term and msg]
+            err_msg = max(term_msgs, key=lambda item: item[0])[1] if term_msgs else None
+            result["status"] = "error"
+            result["error"] = err_msg or "Antigravity turn terminated with an error"
+            return result
+
+    result["status"] = "running" if turn_rows else "pending"
+    return result
