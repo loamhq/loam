@@ -833,6 +833,12 @@ def start(pid: str, want: dict, fresh: bool = False, port: int | None = None) ->
     if props.get("LoadState") == "loaded":
         run(["systemctl", "--user", "stop", unit(pid)])
         run(["systemctl", "--user", "reset-failed", unit(pid)])
+    try:
+        import loam_keys  # noqa: PLC0415
+        loam_keys.adopt()
+        loam_keys.sync()
+    except Exception:  # noqa: BLE001
+        pass
     listen_port = port if port is not None else listen_port_for(pid, want)
     done = run(argv(pid, want, listen_port))
     if done.returncode != 0:

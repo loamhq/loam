@@ -420,6 +420,33 @@ fake.calls.clear()
 P._servers_follow("sleeper", restart=True)
 check("an update stops a running on-demand unit so next request wakes fresh",
       "loam-plugin-sleeper.service" not in fake.units and not fake.started(), fake.calls)
+
+# restart writes keys.env before systemd-run starts the unit (issue #46)
+import loam_keys as K  # noqa: E402
+plugin("keyed", "extension",
+       "server: {always_on: true}\nkeys:\n  - provider: openai\n    why: test\n",
+       {"server/main.py": "#\n"})
+P.set_on("keyed", True)
+K.keys_dir().mkdir(parents=True, exist_ok=True)
+(K.keys_dir() / "openai.env").write_text("OPENAI_API_KEY=sk-restart-test\n")
+kf = K.keys_file("keyed")
+kf.unlink(missing_ok=True)
+seen_keys_at_start: list[str | None] = []
+_orig_run = S.run
+def _spy_run(args):
+    if args and args[0] == "systemd-run" and "--unit=loam-plugin-keyed.service" in args:
+        seen_keys_at_start.append(kf.read_text() if kf.exists() else None)
+    return _orig_run(args)
+S.run = _spy_run
+try:
+    P.restart_server("keyed", "engineer")
+finally:
+    S.run = _orig_run
+check("restart_server writes keys.env before systemd-run starts the unit",
+      len(seen_keys_at_start) == 1 and seen_keys_at_start[0] is not None
+      and "OPENAI_API_KEY=sk-restart-test" in seen_keys_at_start[0],
+      seen_keys_at_start)
+P.remove("keyed")
 os.environ.pop("LOAM_PLUGIN_UNITS")
 
 

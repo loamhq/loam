@@ -499,11 +499,24 @@ def keys_file(plugin_id: str) -> Path:
     return _private(plugin_id) / "keys.env"
 
 
+def _broken_ids() -> set[str]:
+    import loam_plugins  # noqa: PLC0415
+    return {r["id"] for r in loam_plugins._rows() if r.get("broken")}
+
+
 def sync(rows: list[dict] | None = None) -> list[str]:
     """Write each declaring plugin's ``keys.env`` from what is in force now,
-    and remove the file of a plugin that declares none. Answers the ids whose
-    file changed. Cheap, idempotent: run after any change and on reconcile."""
-    rows = _rows() if rows is None else rows
+    and remove the file of a plugin that declares none. A plugin still
+    installed whose manifest is broken keeps its existing file until it
+    parses again. Answers the ids whose file changed. Cheap, idempotent:
+    run after any change and on reconcile."""
+    if rows is None:
+        import loam_plugins  # noqa: PLC0415
+        all_rows = loam_plugins._rows()
+        rows = [r for r in all_rows if r.get("effective") and not r.get("broken")]
+        broken = {r["id"] for r in all_rows if r.get("broken")}
+    else:
+        broken = _broken_ids()
     changed = []
     seen = set()
     for row in rows:
@@ -529,11 +542,13 @@ def sync(rows: list[dict] | None = None) -> list[str]:
             pass
         _write_private(path, text)
         changed.append(row["id"])
-    # A plugin removed from both layers leaves no keys behind it.
+    # A plugin removed from both layers leaves no keys behind it; one still
+    # installed with a broken manifest keeps its keys.env until it parses again.
     private = _state() / "private"
     try:
         for folder in private.iterdir():
-            if folder.name not in seen and (folder / "keys.env").exists():
+            if (folder.name not in seen and folder.name not in broken
+                    and (folder / "keys.env").exists()):
                 (folder / "keys.env").unlink()
                 changed.append(folder.name)
     except OSError:

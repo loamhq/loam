@@ -268,6 +268,16 @@ plugin("pics", "")
 k.sync()
 check("keys.env: gone when the plugin stops declaring", not kf.exists())
 plugin("pics", "keys:\n  - provider: openai\n    why: makes the pictures\n")
+k.sync()
+saved_before_break = kf.read_text()
+(SHIPPED / "pics" / "PLUGIN.md").write_text("---\nname: [broken\n---\n")
+k.sync()
+check("keys.env: broken manifest keeps existing keys.env untouched on sync()",
+      kf.exists() and kf.read_text() == saved_before_break)
+k.sync(k._rows())
+check("keys.env: broken manifest keeps existing keys.env untouched on sync(rows)",
+      kf.exists() and kf.read_text() == saved_before_break)
+plugin("pics", "keys:\n  - provider: openai\n    why: makes the pictures\n")
 env = c._env({"id": "pics", "folder": SHIPPED / "pics", "settings": TMP, "data": TMP, "keys": True})
 check("a plugin's process is told where its keys.env is, a path only",
       env.get("LOAM_PLUGIN_KEYS") == str(kf))
