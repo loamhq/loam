@@ -513,6 +513,172 @@ try:
               and log_rows[-1].get("ok") is True
               and "identity_probe_warning" in log_rows[-1],
               True)
+
+        # 8. Small lane models probe on the provider's strong default instead of
+        #    LANE_MODEL, while the real cron run keeps LANE_MODEL + LANE_EFFORT,
+        #    and genuine wrong verdicts from the strong judge still fail without retry.
+        def flag_value(argv: list[str], flag: str) -> str | None:
+            return argv[argv.index(flag) + 1] if flag in argv else None
+
+        import loam_antigravity_wake as aw  # noqa: PLC0415
+        import loam_opencode as opencode  # noqa: PLC0415
+        import loam_opencode_wake as ow  # noqa: PLC0415
+
+        real_oc_default = opencode.default_model
+        try:
+            opencode.default_model = lambda: "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro"
+            check("probe_model returns strong defaults for all four providers",
+                  (
+                      li.probe_model("claude-code"),
+                      li.probe_model(None),
+                      li.probe_model("codex"),
+                      li.probe_model("antigravity"),
+                      li.probe_model("opencode"),
+                  ),
+                  (
+                      li.CLAUDE_PROBE_MODEL,
+                      li.CLAUDE_PROBE_MODEL,
+                      None,
+                      None,
+                      "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro",
+                  ))
+        finally:
+            opencode.default_model = real_oc_default
+
+        # 8a. Claude Code sonnet/low and haiku lanes probe on opus (no --effort),
+        #     run the cron itself on the small lane model + effort.
+        for small_model, small_effort in (("sonnet", "low"), ("haiku", None)):
+            wake.LANE_PROVIDER = "claude-code"
+            wake.LANE_MODEL = small_model
+            wake.LANE_EFFORT = small_effort
+            small_calls: list[list[str]] = []
+
+            def fake_claude_small(argv, **kwargs):
+                if argv and str(argv[0]).endswith("/claude"):
+                    small_calls.append(list(argv))
+                    if "--output-format" in argv:
+                        return _ClaudeDone(json.dumps({"subtype": "success", "result": "ok", "num_turns": 1}))
+                    return _ClaudeDone("YES NO")
+                return real_wake_sub(argv, **kwargs)
+
+            wake.subprocess.run = fake_claude_small
+            li.subprocess.run = fake_claude_small
+            try:
+                rc_small = wake.run(ws, "becky", vault, "2026-12-19T12:20:00Z", cron="understanding")
+            finally:
+                wake.subprocess.run = real_wake_sub
+                li.subprocess.run = real_li_sub
+            log_row = json.loads((wake.LOG_DIR / "wake-becky.jsonl").read_text().splitlines()[-1])
+            check(f"claude {small_model} lane probes on opus without --effort and runs cron on {small_model}",
+                  rc_small == 0
+                  and len(small_calls) == 2
+                  and flag_value(small_calls[0], "--model") == li.CLAUDE_PROBE_MODEL
+                  and "--effort" not in small_calls[0]
+                  and flag_value(small_calls[1], "--model") == small_model
+                  and flag_value(small_calls[1], "--effort") == small_effort
+                  and log_row.get("model") == small_model
+                  and log_row.get("effort") == small_effort
+                  and log_row.get("identity_probe_model") == li.CLAUDE_PROBE_MODEL,
+                  True)
+
+        # 8b. Genuine NO NO / NO YES / YES YES from the opus probe on a sonnet lane
+        #     still fails with exit 5, is never retried, and never runs the cron.
+        for bad_verdict in ("NO NO", "NO YES", "YES YES"):
+            wake.LANE_PROVIDER, wake.LANE_MODEL, wake.LANE_EFFORT = "claude-code", "sonnet", "low"
+            bad_calls: list[list[str]] = []
+
+            def fake_claude_bad(argv, _v=bad_verdict, **kwargs):
+                if argv and str(argv[0]).endswith("/claude"):
+                    bad_calls.append(list(argv))
+                    return _ClaudeDone(_v)
+                return real_wake_sub(argv, **kwargs)
+
+            wake.subprocess.run = fake_claude_bad
+            li.subprocess.run = fake_claude_bad
+            try:
+                rc_refuse = wake.run(ws, "becky", vault, "2026-12-19T12:21:00Z", cron="understanding")
+            finally:
+                wake.subprocess.run = real_wake_sub
+                li.subprocess.run = real_li_sub
+            bad_row = json.loads((wake.LOG_DIR / "wake-becky.jsonl").read_text().splitlines()[-1])
+            check(f"claude sonnet lane still refuses {bad_verdict!r} from opus probe without retry",
+                  rc_refuse == 5
+                  and len(bad_calls) == 1
+                  and flag_value(bad_calls[0], "--model") == li.CLAUDE_PROBE_MODEL
+                  and bad_row.get("ok") is False
+                  and bad_row.get("stage") == "identity"
+                  and bad_row.get("identity_probe_model") == li.CLAUDE_PROBE_MODEL,
+                  True)
+
+        # 8c. Codex small lane probes with model=None (server default), runs cron on small model.
+        wake.LANE_PROVIDER, wake.LANE_MODEL, wake.LANE_EFFORT = "codex", "gpt-5.4-mini", "low"
+        codex_probe_models: list[str | None] = []
+        codex_run_args: list[tuple[str | None, str | None]] = []
+        cw.ask = lambda project, instructions_text, model, prompt, env=None: (
+            codex_probe_models.append(model), "YES NO"
+        )[1]
+        cw.run = lambda project, instructions_text, prompt, *, model, effort, timeout=None, env=None: (
+            codex_run_args.append((model, effort)),
+            cw.Outcome(ok=True, reply="done", thread_id="th-mini", model=model, turns=1),
+        )[1]
+        rc_codex_small = wake.run(ws, "becky", vault, "2026-12-19T12:22:00Z", cron="understanding")
+        check("codex small lane probes on provider default (None) and runs cron on small model",
+              rc_codex_small == 0
+              and codex_probe_models == [None]
+              and codex_run_args == [("gpt-5.4-mini", "low")],
+              True)
+
+        # 8d. Antigravity small/low lane probes with model=None (CLI default), runs cron on small model.
+        wake.LANE_PROVIDER, wake.LANE_MODEL, wake.LANE_EFFORT = "antigravity", "claude-sonnet-5-5-low", None
+        real_aw = (aw.login_refusal, aw.ask, aw.run)
+        agy_probe_models: list[str | None] = []
+        agy_run_args: list[tuple[str | None, str | None]] = []
+        try:
+            aw.login_refusal = lambda: None
+            aw.ask = lambda project, model, prompt, env=None: (
+                agy_probe_models.append(model), "YES NO"
+            )[1]
+            aw.run = lambda project, label, lane_path, lane_text, prompt, *, model, effort, timeout=None, env=None, vault=None: (
+                agy_run_args.append((model, effort)),
+                aw.Outcome(ok=True, reply="done", conversation_id="conv-small", model=model, turns=1),
+            )[1]
+            rc_agy_small = wake.run(ws, "becky", vault, "2026-12-19T12:23:00Z", cron="understanding")
+        finally:
+            aw.login_refusal, aw.ask, aw.run = real_aw
+        check("antigravity small/low lane probes on provider default (None) and runs cron on small model",
+              rc_agy_small == 0
+              and agy_probe_models == [None]
+              and agy_run_args == [("claude-sonnet-5-5-low", None)],
+              True)
+
+        # 8e. OpenCode flash/low lane probes on opencode.default_model(), runs cron on flash model.
+        flash_model = "fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash"
+        strong_oc = "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro"
+        wake.LANE_PROVIDER, wake.LANE_MODEL, wake.LANE_EFFORT = "opencode", flash_model, "low"
+        real_ow = (ow.login_refusal, ow.ask, ow.run, opencode.default_model)
+        oc_probe_models: list[str | None] = []
+        oc_run_args: list[tuple[str | None, str | None]] = []
+        try:
+            ow.login_refusal = lambda: None
+            opencode.default_model = lambda: strong_oc
+            ow.ask = lambda project, model, prompt, env=None: (
+                oc_probe_models.append(model), "YES NO"
+            )[1]
+            ow.run = lambda project, label, lane_path, lane_text, prompt, *, model, effort, timeout=None, env=None: (
+                oc_run_args.append((model, effort)),
+                ow.Outcome(ok=True, reply="done", thread_id="ses-flash", model=model, turns=1),
+            )[1]
+            rc_oc_small = wake.run(ws, "becky", vault, "2026-12-19T12:24:00Z", cron="understanding")
+        finally:
+            ow.login_refusal, ow.ask, ow.run, opencode.default_model = real_ow
+        oc_row = json.loads((wake.LOG_DIR / "wake-becky.jsonl").read_text().splitlines()[-1])
+        check("opencode flash/low lane probes on opencode.default_model() and runs cron on flash model",
+              rc_oc_small == 0
+              and oc_probe_models == [strong_oc]
+              and oc_run_args == [(flash_model, "low")]
+              and oc_row.get("model") == flash_model
+              and oc_row.get("identity_probe_model") == strong_oc,
+              True)
     finally:
         cw.login_refusal, cw.ask, cw.run = real_login, real_ask, real_run
 finally:

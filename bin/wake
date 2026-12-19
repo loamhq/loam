@@ -49,9 +49,11 @@ STATE_DIR = lc.STATE / "wake"
 LOG_DIR = lc.LOGS
 CLAUDE = str(lc.CLAUDE_BIN)
 
-# The persona model, one authority for both the wake and the identity
-# preflight that gates it -- a preflight run on a different model than the
-# wake proves the soul loads for a session that never runs.
+# The default Claude Code model for a wake or cron when the persona's profile
+# names none. The identity preflight asks the provider's strong default
+# (lib/loam_identity.probe_model) rather than LANE_MODEL: instruction
+# composition does not depend on the lane's model, and smaller models (sonnet,
+# haiku, mini/flash, -low) flake on the exact-phrase check.
 WAKE_MODEL = os.environ.get("LOAM_WAKE_MODEL", loam_profile.WAKE_MODEL_DEFAULT)
 
 # The launcher and profile use the same lane selection. The initial values
@@ -718,6 +720,7 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
         IdentityError,
         ProbeMisbehaved,
         preflight_identity,
+        probe_model,
     )
 
     global LANE_MODEL
@@ -729,11 +732,12 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
     probe_text = cw.instructions(project, label, None, None)
     text = cw.instructions(project, label, lane_path, lane_text)
     env = cw.env_for_lane()
+    probe_m = probe_model("codex")
     probe_warning: str | None = None
     try:
         canary, decoy_owner = preflight_identity(
-            project, model=LANE_MODEL,
-            ask=lambda q: cw.ask(project, probe_text, LANE_MODEL, q, env=env))
+            project, model=probe_m,
+            ask=lambda q: cw.ask(project, probe_text, probe_m, q, env=env))
     except AccountRefused as exc:
         return account_refused(agent, vault, started, lane, "identity", str(exc))
     except ProbeMisbehaved as exc:
@@ -844,6 +848,7 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
         **common, "ok": True, "vault_ref": head,
         "num_turns": None, "max_turns": None, "hit_turn_cap": False,
         "identity_canary": canary, "identity_decoy_from": decoy_owner,
+        **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
         **({"identity_probe_warning": probe_warning} if probe_warning else {}),
         "lane_chars": len(lane_text or ""),
     })
@@ -861,6 +866,7 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
         IdentityError,
         ProbeMisbehaved,
         preflight_identity,
+        probe_model,
     )
 
     global LANE_MODEL
@@ -870,11 +876,12 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
         return account_refused(agent, vault, started, lane, "identity", refused_login)
     label = f"cron `{cron}`" if cron else "reflection wake"
     env = aw.env_for_lane()
+    probe_m = probe_model("antigravity")
     probe_warning: str | None = None
     try:
         canary, decoy_owner = preflight_identity(
-            project, model=LANE_MODEL,
-            ask=lambda q: aw.ask(project, LANE_MODEL, q, env=env))
+            project, model=probe_m,
+            ask=lambda q: aw.ask(project, probe_m, q, env=env))
     except AccountRefused as exc:
         return account_refused(agent, vault, started, lane, "identity", str(exc))
     except ProbeMisbehaved as exc:
@@ -1003,6 +1010,7 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
         IdentityError,
         ProbeMisbehaved,
         preflight_identity,
+        probe_model,
     )
 
     global LANE_MODEL
@@ -1012,11 +1020,12 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
         return account_refused(agent, vault, started, lane, "identity", refused_login)
     label = f"cron `{cron}`" if cron else "reflection wake"
     env = ow.env_for_lane()
+    probe_m = probe_model("opencode")
     probe_warning: str | None = None
     try:
         canary, decoy_owner = preflight_identity(
-            project, model=LANE_MODEL,
-            ask=lambda q: ow.ask(project, LANE_MODEL, q, env=env))
+            project, model=probe_m,
+            ask=lambda q: ow.ask(project, probe_m, q, env=env))
     except AccountRefused as exc:
         return account_refused(agent, vault, started, lane, "identity", str(exc))
     except ProbeMisbehaved as exc:
@@ -1029,8 +1038,11 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
         reason = f"{lane} identity preflight refused: {exc}"
         print(reason, file=sys.stderr)
         record_failure(agent, vault, reason)
-        log_line(agent, {"ts": started, "ok": False, "stage": "identity",
-                         "lane": lane, "error": str(exc)})
+        log_line(agent, {
+            "ts": started, "ok": False, "stage": "identity",
+            "lane": lane, "error": str(exc),
+            **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
+        })
         return 5
 
     step("prompt")
@@ -1125,6 +1137,7 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
         **common, "ok": True, "vault_ref": head,
         "num_turns": None, "max_turns": None, "hit_turn_cap": False,
         "identity_canary": canary, "identity_decoy_from": decoy_owner,
+        **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
         **({"identity_probe_warning": probe_warning} if probe_warning else {}),
         "lane_chars": len(lane_text or ""),
     })
@@ -1149,6 +1162,7 @@ def run(project: Path, agent: str, vault: Path, started: str,
         IdentityError,
         ProbeMisbehaved,
         preflight_identity,
+        probe_model,
     )
     from loam_memory import (  # noqa: PLC0415
         LIMIT_CHARS,
@@ -1222,9 +1236,10 @@ def run(project: Path, agent: str, vault: Path, started: str,
                             lane_text, lane_path if cron else None)
 
     step("identity")
+    probe_m = probe_model("claude-code")
     probe_warning: str | None = None
     try:
-        canary, decoy_owner = preflight_identity(project, model=LANE_MODEL)
+        canary, decoy_owner = preflight_identity(project, model=probe_m)
     except AccountRefused as exc:
         return account_refused(agent, vault, started, lane, "identity", str(exc))
     except ProbeMisbehaved as exc:
@@ -1237,8 +1252,11 @@ def run(project: Path, agent: str, vault: Path, started: str,
         reason = f"{lane} identity preflight refused: {exc}"
         print(reason, file=sys.stderr)
         record_failure(agent, vault, reason)
-        log_line(agent, {"ts": started, "ok": False, "stage": "identity",
-                         "lane": lane, "error": str(exc)})
+        log_line(agent, {
+            "ts": started, "ok": False, "stage": "identity",
+            "lane": lane, "error": str(exc),
+            **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
+        })
         return 5
 
     step("prompt")
@@ -1435,6 +1453,7 @@ def run(project: Path, agent: str, vault: Path, started: str,
         "total_cost_usd": cost,
         "identity_canary": canary,
         "identity_decoy_from": decoy_owner,
+        **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
         **({"identity_probe_warning": probe_warning} if probe_warning else {}),
         "lane_chars": len(lane_text or ""),
         "session_id": envelope.get("session_id"),

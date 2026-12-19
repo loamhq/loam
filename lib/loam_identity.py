@@ -34,6 +34,40 @@ from loam_memory import MAP_LAYER, UNDERSTANDING_LAYER
 
 CLAUDE = str(lc.CLAUDE_BIN)
 
+# The capable model Claude Code's identity preflight asks (2026-12-19):
+# instruction composition does not depend on the lane's model, and smaller
+# models (sonnet, haiku) flake on the exact-phrase check (~1/3 false NO NO on
+# a sonnet/low cron) while genuine wrong verdicts are rightly never retried.
+# ``opus`` is Claude Code's strong default and costs less than ``fable``.
+CLAUDE_PROBE_MODEL = "opus"
+
+
+def probe_model(provider: str | None) -> str | None:
+    """The capable model the identity preflight asks on ``provider``.
+
+    The probe checks instruction composition, which is independent of the
+    lane's model and effort. Using the provider's strong default instead of
+    ``LANE_MODEL`` keeps small-model crons (``sonnet``, ``haiku``, mini/flash
+    models, or ``-low`` variants) from flaking on the exact-phrase check,
+    while keeping wrong-soul verdicts from a capable judge fatal:
+
+    - ``claude-code``: ``CLAUDE_PROBE_MODEL`` (``opus``).
+    - ``codex``: ``None`` so the app-server uses its live server default
+      (never a stale cached id and never a cron's smaller model or low effort).
+    - ``antigravity``: ``None`` so ``agy`` uses its CLI default (never a
+      cron's smaller model or ``-low`` variant).
+    - ``opencode``: ``loam_opencode.default_model()`` (strongest default
+      across connected backends, or ``None`` if no catalog is loaded).
+    """
+    if not provider or provider == "claude-code":
+        return CLAUDE_PROBE_MODEL
+    if provider in ("codex", "antigravity"):
+        return None
+    if provider == "opencode":
+        import loam_opencode as opencode  # noqa: PLC0415
+        return opencode.default_model()
+    return None
+
 IMPORT_RE = re.compile(r"^@(\S+)\s*$", re.MULTILINE)
 
 # Where a sibling exists, the decoy is drawn from that agent's soul. An invented
@@ -296,13 +330,17 @@ def assert_soul_in_context(
     persona's shared instructions without any cron body, lib/loam_codex_wake.py);
     by default it is Claude Code with no built-in or MCP tools."""
     prompt = probe_prompt(canary, decoy)
-    argv = [
-        CLAUDE, "-p", prompt, "--model", model,
-        "--settings", json.dumps({"outputStyle": "none"}),
-        "--tools", "",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-    ]
+    argv = (
+        [
+            CLAUDE, "-p", prompt, "--model", model or CLAUDE_PROBE_MODEL,
+            "--settings", json.dumps({"outputStyle": "none"}),
+            "--tools", "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ]
+        if ask is None
+        else None
+    )
 
     # One retry on a misbehaving probe (timeout, tool attempt, or off-format
     # reply). A timeout or non-verdict reply says nothing about whether the
