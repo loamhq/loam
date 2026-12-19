@@ -8,6 +8,7 @@ import { recordFaceSlots } from './face-identity.js'
 import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, providerDisplayName, PROVIDER_CHOICE_NOTE } from './providers.js'
 import { askAgentButton, errorActions } from './error-handoff.js'
 import { formatDate } from './time.js'
+import { runChoiceWords } from './schedules.js'
 
 const enc = encodeURIComponent
 export function soulExcerpt(text = '') {
@@ -388,12 +389,17 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       h('div', { class: 'profile-actions' }, h('button', { class: 'pillbtn primary', type: 'submit', disabled: st.busy, text: st.busy ? 'Saving…' : 'Save' }), h('button', { class: 'pillbtn', type: 'button', disabled: st.busy, text: 'Cancel', onclick: () => { st.edit = null; st.error = ''; host.schedule() } })))
   }
   const edit = (field, value) => { if (st.busy) return; st.edit = { field, value: value || '' }; st.focusField = field; st.error = ''; host.schedule() }
-  function scheduleRows(rows) {
-    return rows.map(row => h('div', { class: 'profile-schedule', key: row.name },
-      h('div', { class: 'profile-schedule-top' }, settingsRow({ title: row.label || row.name, sub: [row.plain || row.schedule, row.next_fire ? `Next ${when(row.next_fire)}` : 'No next run'].filter(Boolean).join(' · '), onclick: () => st.edit?.field === row.name ? (st.edit = null, host.schedule()) : edit(row.name, row.schedule) }),
-        h('button', { class: 'schedule-switch', role: 'switch', 'aria-label': `${row.label || row.name} enabled`, 'aria-checked': String(row.enabled), disabled: st.busy, onclick: () => c.patch({ enabled: !row.enabled }, `/schedules/${enc(st.target.id)}/${enc(row.name)}`) }, h('span'))),
-      st.edit?.field === row.name ? h('div', {}, h('p', { class: 'note', text: row.last_fire ? `Last run ${when(row.last_fire.ts, true)} · ${row.last_fire.outcome || 'Result unknown'}` : 'No run yet' }),
-        editor(row.name, row.schedule, value => c.patch({ schedule: value }, `/schedules/${enc(st.target.id)}/${enc(row.name)}`), { label: 'Schedule (PT)', help: 'Daily, weekdays, weekends, or Mondays and Thursdays at 05:00 PT.' }), row.file ? file('Instructions', row.file) : null) : null))
+  function scheduleRows(rows, provider = null) {
+    return rows.map(row => {
+      const choice = runChoiceWords(row, provider)
+      const meta = [row.plain || row.schedule, row.next_fire ? `Next ${when(row.next_fire)}` : 'No next run'].filter(Boolean).join(' · ')
+      const sub = choice ? [meta, h('span', { class: 'schedule-run-choice', text: choice })] : meta
+      return h('div', { class: 'profile-schedule', key: row.name },
+        h('div', { class: 'profile-schedule-top' }, settingsRow({ title: row.label || row.name, sub, onclick: () => st.edit?.field === row.name ? (st.edit = null, host.schedule()) : edit(row.name, row.schedule) }),
+          h('button', { class: 'schedule-switch', role: 'switch', 'aria-label': `${row.label || row.name} enabled`, 'aria-checked': String(row.enabled), disabled: st.busy, onclick: () => c.patch({ enabled: !row.enabled }, `/schedules/${enc(st.target.id)}/${enc(row.name)}`) }, h('span'))),
+        st.edit?.field === row.name ? h('div', {}, h('p', { class: 'note', text: row.last_fire ? `Last run ${when(row.last_fire.ts, true)} · ${row.last_fire.outcome || 'Result unknown'}` : 'No run yet' }),
+          editor(row.name, row.schedule, value => c.patch({ schedule: value }, `/schedules/${enc(st.target.id)}/${enc(row.name)}`), { label: 'Schedule (PT)', help: 'Daily, weekdays, weekends, or Mondays and Thursdays at 05:00 PT.' }), row.file ? file('Instructions', row.file) : null) : null)
+    })
   }
   function pluginRows(plugin, agent) {
     return group(plugin.name, plugin.fields.map(field => {
@@ -459,7 +465,10 @@ export function mountProfile(host, { controller = host.profiles, activity = host
         st.tab === 'Threads' ? [threads.length ? h('div', { class: 'rows profile-threads' }, threads.slice((st.page - 1) * pageSize, st.page * pageSize).map(t => host.threads.row(t))) : emptyState({ object: 'speech', size: 'small', level: 'h3', title: 'No threads yet', body: `Threads with ${name} show up here.`, props: { class: 'profile-empty' } }),
           pages > 1 ? h('nav', { class: 'profile-pagination', 'aria-label': 'Thread pages' }, h('button', { class: 'pillbtn', disabled: st.page === 1, text: 'Previous', onclick: () => { st.page--; host.schedule() } }), h('span', { text: `${st.page} / ${pages}` }), h('button', { class: 'pillbtn', disabled: st.page === pages, text: 'Next', onclick: () => { st.page++; host.schedule() } })) : null]
         : st.tab === 'Activity' ? activity.view({ embedded: true })
-        : st.tab === 'Schedules' ? [group('Schedules', [data.schedule.length ? scheduleRows(data.schedule) : h('p', { class: 'note profile-empty', text: 'No schedules yet.' }), settingsRow({ title: 'Manage schedules', onclick: () => { host.schedules.load(agent, { seen: true }); st.manageSchedules = true; host.schedule() } })]), st.manageSchedules ? host.schedulePanel(host.schedules, name) : null]
+        : st.tab === 'Schedules' ? (() => {
+          const scheduleProvider = host.state.providers?.find(p => p.id === data.defaults?.effective?.provider) ?? null
+          return [group('Schedules', [data.schedule.length ? scheduleRows(data.schedule, scheduleProvider) : h('p', { class: 'note profile-empty', text: 'No schedules yet.' }), settingsRow({ title: 'Manage schedules', onclick: () => { host.schedules.load(agent, { seen: true }); st.manageSchedules = true; host.schedule() } })]), st.manageSchedules ? host.schedulePanel(host.schedules, name, scheduleProvider) : null]
+        })()
         : st.tab === 'Settings' ? [runs(data, 'agent'), ...data.plugins.filter(p => p.on && p.fields?.length && host.pluginLoader?.st.rows.find(row => row.effective && row.id === p.id)?.on !== false).flatMap(p => {
           const custom = host.registry.entries('agent.profile').filter(entry => entry.owner === p.id)
           return custom.length ? custom.flatMap(entry => host.registry.invoke(entry, 'render', { agent, plugin: p, busy: st.busy, error: st.error,

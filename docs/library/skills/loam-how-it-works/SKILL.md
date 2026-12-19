@@ -51,7 +51,7 @@ once, reading its live models from the connected source(s) and showing thinking
 levels only for models that support them. An explicit choice in
 Settings › Agents or a thread's Providers & models (or Thread details) stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
-Each thread member can also override its **Thinking** level beside Provider and Model whenever the active model supports thinking levels (hidden only when a model offers none, such as non-reasoning OpenCode models); Gemini/Antigravity models whose CLI IDs encode a level suffix (such as `gemini-4-neon-high`) are parsed into a single base model plus a separate **Thinking** level across threads, composer pills, reply details, and Settings › Agents, resolving back to the concrete variant ID when running. Switching to an incompatible provider or model clears or adapts the thinking level automatically. The composer pill shows the effective model and thinking level together when one is set, and each reply records the thinking level it ran with so clicking a reply's timestamp shows it alongside the turn's details.
+Each thread member can also override its **Thinking** level beside Provider and Model whenever the active model supports thinking levels (hidden only when a model offers none, such as non-reasoning OpenCode models); Gemini/Antigravity models whose CLI IDs encode a level suffix (such as `gemini-4-neon-high`) are parsed into a single base model plus a separate **Thinking** level across threads, composer pills, reply details, and Settings › Agents, resolving back to the concrete variant ID when running. An agent can change a thread member's model or thinking level through Settings (`thread.model`, `thread.effort`, or `null` to return to the agent's own) with the same provider checks and a line in the thread naming who changed it; on Antigravity, a level-encoded model ID is never silently moved to another level by an agent's default thinking level. Switching to an incompatible provider or model clears or adapts the thinking level automatically. The composer pill shows the effective model and thinking level together when one is set, and each reply records the thinking level it ran with so clicking a reply's timestamp shows it alongside the turn's details.
 The chat’s model and thinking pickers dim options that cannot be selected and show the reason when it is available. An unavailable saved choice stays visible.
 Changing a member's model or thinking level applies to its next turn. Claude's acknowledgement
 stays in the session journal, and the thread waits for the agent's reply. An
@@ -241,7 +241,13 @@ its time and changes what it says; only the owner turns it off, and
 archiving an agent stops it. Its other schedules are crons. A file is live
 while it says `enabled: true`, and a change to it takes effect within a
 minute: the agent writes its own, giving a `reason:` for each change, and
-the owner can open and edit any of them in the app. A run starts when the
+the owner can open and edit any of them in the app. A schedule — recurring or
+one-off — may also carry optional `model:` and `effort:` overrides (set at
+`schedule.create` or with `schedule.model` and `schedule.effort`, defaulting
+to the agent's own and validated against its provider), so an agent can run
+a scheduled piece of work on a specific model and thinking level without
+changing its own defaults; wherever the owner views schedules, any schedule
+with its own model or thinking level says so plainly. A run starts when the
 box has memory for it; nothing caps how long it runs. Wakes, crons and background
 deliveries run on whichever provider the agent is set to — Claude, ChatGPT,
 Gemini or OpenCode — or the first connected provider when set to automatic.

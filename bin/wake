@@ -475,10 +475,13 @@ def _main() -> int:
         return 0
     vault = Path(config["vault"])
     lane = f"cron:{cron}" if cron else "reflection"
+    record = cron or loam_cron.REFLECTION
     CRASH["vault"] = vault
     global LANE_MODEL, LANE_EFFORT, LANE_NOTE, LANE_PROVIDER
+    sched_model, sched_effort = loam_schedule.record_overrides(project, record)
     choice = loam_profile.lane_choice(
-        config, WAKE_MODEL, pinned=bool(os.environ.get("LOAM_WAKE_MODEL")))
+        config, WAKE_MODEL, pinned=bool(os.environ.get("LOAM_WAKE_MODEL")),
+        model=sched_model, effort=sched_effort)
     LANE_PROVIDER, LANE_MODEL = choice["provider"], choice["model"]
     LANE_EFFORT, LANE_NOTE = choice["effort"], choice["note"]
 
@@ -508,7 +511,6 @@ def _main() -> int:
     # (lib/loam_schedule.py): ran, failed, or skipped -- and a one-off is
     # marked done whichever it was. In a `finally`, so an exception out of
     # run() is still a fire that failed.
-    record = cron or loam_cron.REFLECTION
     fire = {"outcome": "failed", "stage": None}
     if LANE_PROVIDER is None:
         finished = now_iso()
@@ -533,7 +535,8 @@ def _main() -> int:
         return 0
     try:
         with loam_lock.hold(agent, lane, info={"engine": LANE_PROVIDER,
-                                               "model": LANE_MODEL}):
+                                               "model": LANE_MODEL,
+                                               **({"effort": LANE_EFFORT} if LANE_EFFORT else {})}):
             LOCK_WAIT_S = round(time.monotonic() - waiting_since, 1)
             mark_running(agent, started, vault, lane)
             import loam_recent  # noqa: PLC0415
@@ -1502,7 +1505,8 @@ def deliver_attention(project: Path, agent: str, vault: Path) -> str:
     CRASH.update(lane=lane, started=started, at="lock", launched=False)
     try:
         with loam_lock.hold(agent, lane, info={"engine": LANE_PROVIDER,
-                                               "model": LANE_MODEL}):
+                                               "model": LANE_MODEL,
+                                               **({"effort": LANE_EFFORT} if LANE_EFFORT else {})}):
             records = la.pending(agent)
             dead = [r for r in records if r.get("given")]
             if dead:
@@ -1627,7 +1631,8 @@ def deliver_result(project: Path, agent: str, vault: Path, record: dict) -> str:
     waiting_since = time.monotonic()
     try:
         with loam_lock.hold(agent, lane, info={"engine": LANE_PROVIDER,
-                                               "model": LANE_MODEL}):
+                                               "model": LANE_MODEL,
+                                               **({"effort": LANE_EFFORT} if LANE_EFFORT else {})}):
             # Re-read under the lock: another drain (a hand run) may have
             # delivered it, or a dead one marked it given.
             current = next((r for r in loam_waiters.records()

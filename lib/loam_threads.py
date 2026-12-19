@@ -1652,10 +1652,13 @@ def update(thread_id: str, *, title: str | None = None, default=_UNSET,
                     meta["engines"][p] = engine
                 meta["models"][p] = model
             if p not in (efforts or {}) and meta["efforts"].get(p):
+                import loam_antigravity as agy  # noqa: PLC0415
                 import loam_provider_defaults as providers  # noqa: PLC0415
                 eff_engine = member_engine(meta, p)
                 eff_model = meta["models"].get(p) or persona_defaults(p, meta["engines"].get(p))["model"]
-                if not providers.effort_fits(eff_engine, eff_model, meta["efforts"][p]):
+                carries = (eff_engine == "antigravity" and model is not None
+                           and agy.carries_level(model))
+                if carries or not providers.effort_fits(eff_engine, eff_model, meta["efforts"][p]):
                     meta["efforts"].pop(p, None)
         for p, effort in (efforts or {}).items():
             if p not in meta["members"]:

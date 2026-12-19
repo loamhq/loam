@@ -1429,6 +1429,8 @@ a.pillbtn { display: inline-flex; align-items: center; justify-content: center; 
 .schedule-run:disabled, .schedule-run[aria-disabled="true"] { opacity: .5; }
 .schedule-title { font-size: 15px; font-weight: 600; }
 .schedule-cadence, .schedule-meta, .schedule-zone { font-size: 13px; color: var(--paper-ink-3); line-height: 1.5; }
+.schedule-choice { flex-basis: 100%; font-size: 12.5px; color: var(--paper-ink-2); line-height: 1.45; }
+.schedule-run-choice { display: block; margin-top: 2px; color: var(--paper-ink-2); }
 .schedule-zone { font-size: 12px; }
 .schedule-meta { margin: 0; font-size: 12px; }
 .schedule-switch { border: 0; padding: 0; width: 46px; height: 44px; flex: none; background: transparent; border-radius: 999px; position: relative; margin: 0; }

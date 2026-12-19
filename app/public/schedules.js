@@ -5,6 +5,7 @@ import { segmentedControl } from './chat-ui.js'
 import { h } from './ui.js'
 import { emptyState } from './empty-state.js'
 import { errorActions } from './error-handoff.js'
+import { modelLabel, splitTurnModelAndEffort } from './providers.js'
 
 const encode = encodeURIComponent
 const pathOf = (agent, name) => `/schedules/${encode(agent)}${name === undefined ? '' : `/${encode(name)}`}`
@@ -17,6 +18,17 @@ export function dateWords(value) {
   return `${formatDate(value, { day: 'numeric', month: 'short' })}, ${formatTime(value)}`
 }
 export const cadence = (row) => row.words || row.schedule || ''
+export function runChoiceWords(row, provider = null) {
+  const rawModel = typeof row?.model === 'string' && row.model.trim() ? row.model.trim() : null
+  const rawEffort = typeof row?.effort === 'string' && row.effort.trim() ? row.effort.trim() : null
+  if (!rawModel && !rawEffort) return null
+  if (rawModel) {
+    const { effort } = splitTurnModelAndEffort(provider, rawModel, rawEffort)
+    const label = modelLabel(provider, rawModel).name || rawModel
+    return effort ? `Runs on ${label} · ${effort} thinking` : `Runs on ${label}`
+  }
+  return `Runs with ${rawEffort} thinking`
+}
 export const unseen = (row) => row.changed_since_seen === true
 export const runReason = (row) => row.enabled === false ? 'Off · turn it on to run now.' : row.kind === 'one-off' && row.done ? 'This one-off has already run.' : null
 export function stateWords(row) {
@@ -150,7 +162,7 @@ function notice(item) {
   return [item.error ? h('p', { key: 'error', class: 'schedule-error', role: 'alert', text: item.error }) : null,
     item.message ? h('p', { key: 'message', class: 'schedule-message', role: 'status', text: item.message }) : null]
 }
-export function schedulePanel(controller, agentName) {
+export function schedulePanel(controller, agentName, provider = null) {
   const { st } = controller
   const rows = [...st.rows].sort((a, b) => Number(b.kind === 'reflection') - Number(a.kind === 'reflection'))
   return h('section', { class: 'schedules', 'aria-label': `${agentName} schedules`, 'aria-busy': String(st.loading) },
@@ -160,12 +172,14 @@ export function schedulePanel(controller, agentName) {
       errorActions([h('button', { class: 'pillbtn schedule-button content-mark', text: 'Try again', onclick: () => controller.load(st.agent, { seen: true }) })], { message: st.error, surface: 'schedules', page: 'Schedules', inThread: false, variant: 'pill' })) : null,
     h('div', { class: 'schedule-card' }, ...rows.map((row) => {
       const reason = runReason(row)
+      const choice = runChoiceWords(row, provider)
       return h('article', { class: `schedule-item ${row.state || ''}`, key: row.name },
         h('div', { class: 'schedule-top' },
           h('button', { class: 'schedule-open', onclick: () => controller.open(row), title: 'Open in Files' },
             h('span', { class: 'schedule-heading' }, h('span', { class: 'schedule-title', text: row.name }),
               unseen(row) ? h('span', { class: 'schedule-dot', 'aria-label': 'Changed since seen' }) : null,
               cadence(row) ? h('span', { class: 'schedule-cadence', text: cadence(row) }) : null),
+            choice ? h('span', { class: 'schedule-choice', text: choice }) : null,
             h('span', { class: 'schedule-meta', text: [row.next_fire ? `Next ${dateWords(row.next_fire)}` : 'No next run', editWords(row.last_edit)].filter(Boolean).join(' · ') }),
             h('span', { class: 'schedule-state', text: stateWords(row), title: row.state_words, 'aria-label': row.state_words })),
           h('button', { class: 'schedule-run content-mark', text: 'Run now', title: reason || 'Run now', 'aria-label': `Run ${row.name} now`, disabled: !!reason, 'aria-disabled': String(!!row.busy), onclick: () => controller.act(row, 'POST', `${controller.path(row.name)}/run`, {}, 'Run requested.') }),

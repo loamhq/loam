@@ -915,6 +915,8 @@ def _row(agent: str, name: str, text: str | None, log: list[dict],
         "schedule": cron.schedule_text if cron else None,
         "words": _words(cron) if cron else None,
         "note": cron.note if cron else None,
+        "model": cron.model if cron else None,
+        "effort": cron.effort if cron else None,
         "enabled": enabled,
         "done": cron.done if cron else None,
         "body": strip_frontmatter(text).strip(),
@@ -941,7 +943,7 @@ def _row(agent: str, name: str, text: str | None, log: list[dict],
 # The owner's writes. Each is one change() call.
 # ---------------------------------------------------------------------------
 
-FIELDS = ("schedule", "at", "note", "body", "enabled")
+FIELDS = ("schedule", "at", "note", "body", "enabled", "model", "effort")
 
 
 def compose(fields: dict, previous: str | None) -> str:
@@ -971,6 +973,14 @@ def compose(fields: dict, previous: str | None) -> str:
         text = ls.set_header(text, "at", fields["at"].strip())
     if "note" in fields:
         text = ls.set_header(text, "note", (fields["note"] or "").strip() or None)
+    for key in ("model", "effort"):
+        if key in fields:
+            val = fields[key]
+            if val is not None and (not isinstance(val, str) or not val.strip()):
+                raise ls.Refused(
+                    f"`{key}` is a string or null (null uses the agent's own)")
+            text = ls.set_header(
+                text, key, val.strip() if isinstance(val, str) else None)
     if "enabled" in fields:
         if not isinstance(fields["enabled"], bool):
             raise ls.Refused("`enabled` is true or false")

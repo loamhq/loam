@@ -613,9 +613,10 @@ def run(workspace: Path, lane_label: str, lane_path: Path | None,
                 extra_dirs.append(large_resolved)
         extra_dirs.append(extra_dir)
         prompt_text = _prompt_arg(extra_dir, prompt)
-        cmd = agy.argv(prompt_text, resume_id, model, effort, extra_dirs=extra_dirs)
+        resolved_model, resolved_effort = agy.resolve_variant(model, effort)
+        cmd = agy.argv(prompt_text, resume_id, resolved_model, resolved_effort, extra_dirs=extra_dirs)
         return _exec_agy(
-            cmd, workspace, env=run_env, model=model, timeout=timeout,
+            cmd, workspace, env=run_env, model=resolved_model, timeout=timeout,
             on_session=lambda cid: lw.write_session_file(session_file, cid),
             resume_id=resume_id,
         )

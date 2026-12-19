@@ -2630,11 +2630,11 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const effModel = effectiveModel(member)
     const offered = memberEfforts(member)
     const fits = (lvl) => Boolean(lvl) && offered.some((e) => e.id === lvl)
-    if (fits(member.default_effort)) return member.default_effort
     if (prov?.id === 'antigravity' && effModel) {
       const parsed = parseModelEffort(effModel, listedModelName(prov, effModel))
       if (parsed.encoded && parsed.level && (fits(parsed.level) || !offered.length)) return parsed.level
     }
+    if (fits(member.default_effort)) return member.default_effort
     const provDef = defaultsOf(prov).effort
     return fits(provDef) ? provDef : null
   }
@@ -2734,18 +2734,20 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           if (value !== selected) {
             o.configurationSaved = false
             let nextValue = value
+            let keepEffort = false
             if (field === 'model' && value && prov?.id === 'antigravity' && isVariantModel(prov, value)) {
               const currentEff = member.effort
-              const defLevel = memberDefaultEffort({ ...member, model: null })
               const targetLevel = (currentEff && effortFits(prov, value, currentEff))
-                ? (defLevel ?? currentEff)
+                ? currentEff
                 : (currentEff ?? memberDefaultEffort(member) ?? null)
+              keepEffort = Boolean(currentEff && effortFits(prov, value, currentEff))
               nextValue = resolveVariantModel(prov, value, targetLevel)
             }
             const body = { [field]: { [member.persona]: nextValue } }
             if (field === 'model' && member.effort) {
               const nextModel = nextValue ?? member.default_model ?? defaultsOf(prov).model ?? null
-              if (!effortFits(prov, nextModel, member.effort)) body.effort = { [member.persona]: null }
+              if (keepEffort) body.effort = { [member.persona]: member.effort }
+              else if (!effortFits(prov, nextModel, member.effort)) body.effort = { [member.persona]: null }
             }
             const ok = await patch(body)
             o.configurationSaved = ok

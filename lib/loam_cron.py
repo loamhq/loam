@@ -125,8 +125,8 @@ def reflection_instruction(text: str | None) -> str:
     return strip_frontmatter(text or "").strip() or reflection_default().strip()
 
 # Reject unknown header keys so an ignored setting cannot appear to have taken effect.
-HEADER_KEYS = ("lane", "schedule", "at", "note", "enabled", "reason", "done",
-               "approved")
+HEADER_KEYS = ("lane", "schedule", "at", "note", "model", "effort",
+               "enabled", "reason", "done", "approved")
 
 
 def pt_zone(zone: str | None = None):
@@ -181,6 +181,8 @@ class Cron:
     note: str = ""
     done: str = ""                     # a one-off's `done:` once it has fired
     reason: str = ""
+    model: str | None = None           # optional model override for this schedule
+    effort: str | None = None          # optional thinking-level override for this schedule
 
     @property
     def unit(self) -> str:
@@ -381,7 +383,9 @@ def parse_record(agent: str, name: str, text: str,
 
     common = dict(agent=agent, display=agent.capitalize(), name=name,
                   workspace=workspace, path=path, enabled=enabled,
-                  body_chars=len(body), reason=header.get("reason", ""))
+                  body_chars=len(body), reason=header.get("reason", ""),
+                  model=(header.get("model") or "").strip() or None,
+                  effort=(header.get("effort") or "").strip() or None)
     if header.get("at"):
         raw, oncalendar, moment = _keyed(parse_at, header["at"], "at")
         note = header.get("note", "").strip()
@@ -663,14 +667,20 @@ def schedule_page(vault: Path = VAULT, names: list[str] | None = None,
             timer = UNIT_DIR / f"{cron.unit}.timer"
             lane = ("reflection" if cron.kind == "reflection"
                     else f"{'one-off' if cron.at else 'cron'} `{cron_name}`")
+            override_bits = []
+            if cron.model:
+                override_bits.append(f"model `{cron.model}`")
+            if cron.effort:
+                override_bits.append(f"{cron.effort} thinking")
+            override_note = f" ({', '.join(override_bits)})" if override_bits else ""
             if cron.live and timer.is_file():
-                rows.append((display, lane, cron.schedule_text,
+                rows.append((display, lane + override_note, cron.schedule_text,
                              f"`{cron.unit}.timer`", rel))
             else:
                 why = (f"done {cron.done}" if cron.done
                        else "paused" if not cron.enabled
                        else "enabled, timer not yet installed")
-                elsewhere.append(f"- {rel} \u2014 {lane}, {cron.schedule_text}"
+                elsewhere.append(f"- {rel} \u2014 {lane}{override_note}, {cron.schedule_text}"
                                  f": {why}")
 
     # Include the installed reviewer's schedule alongside the persona schedules on the

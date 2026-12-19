@@ -2693,7 +2693,13 @@ class ThreadEngine:
                 )
                 return None
             model = turn.model or (meta.get("models") or {}).get(turn.persona) or choice["model"]
-            raw_effort = (meta.get("efforts") or {}).get(turn.persona) or choice["effort"]
+            thread_effort = (meta.get("efforts") or {}).get(turn.persona)
+            if thread_effort:
+                raw_effort = thread_effort
+            elif engine == "antigravity" and agy.carries_level(model):
+                raw_effort = None
+            else:
+                raw_effort = choice["effort"]
             effort = raw_effort if effort_fits(engine, model, raw_effort) else None
             if engine == "antigravity" and model:
                 model, effort = agy.resolve_variant(model, effort)

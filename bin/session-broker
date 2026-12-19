@@ -987,17 +987,24 @@ def persona_changes(who: str, before: dict, after: dict) -> list[str]:
     for p in after["members"]:
         if p not in before["members"]:
             continue
-        if after["engines"].get(p) != before["engines"].get(p):
+        engine_changed = after["engines"].get(p) != before["engines"].get(p)
+        model_changed = after["models"].get(p) != before["models"].get(p)
+        effort_changed = (after.get("efforts") or {}).get(p) != (before.get("efforts") or {}).get(p)
+        model = after["models"].get(p)
+        effort = (after.get("efforts") or {}).get(p)
+        pinned_default = (
+            engine_changed and before["engines"].get(p) is None
+            and after["engines"].get(p) == threads_rec.default_engine(p)
+            and (model is not None or effort is not None)
+        )
+        if engine_changed and not pinned_default:
             said.append(f"{who} put {show(p)} on {after['engines'].get(p)}")
-        else:
-            if after["models"].get(p) != before["models"].get(p):
-                model = after["models"].get(p)
-                said.append(f"{who} set {show(p)}'s model to {model}" if model
-                            else f"{who} put {show(p)} back on its own model")
-            if (after.get("efforts") or {}).get(p) != (before.get("efforts") or {}).get(p):
-                effort = (after.get("efforts") or {}).get(p)
-                said.append(f"{who} set {show(p)}'s thinking level to {effort}" if effort
-                            else f"{who} put {show(p)} back on its own thinking level")
+        if model_changed and (not engine_changed or pinned_default or model is not None):
+            said.append(f"{who} set {show(p)}'s model to {model}" if model
+                        else f"{who} put {show(p)} back on its own model")
+        if effort_changed and (not engine_changed or pinned_default or effort is not None):
+            said.append(f"{who} set {show(p)}'s thinking level to {effort}" if effort
+                        else f"{who} put {show(p)} back on its own thinking level")
     if bool(after.get("pinned")) != bool(before.get("pinned")):
         said.append(f"{who} {'pinned' if after.get('pinned') else 'unpinned'} "
                     f"this thread")
@@ -2470,74 +2477,21 @@ class Server:
 
     def thread_model(self, persona: str, engine: str, model) -> str | None:
         """Validate the requested turn or member model against that provider's supported choices."""
-        if model is None:
-            return None
-        if not engine:
-            raise BrokerError(409, provider_defaults.SETUP)
-        if engine in ("claude-code", "codex", "opencode"):
-            return choices({"model": model}, engine).get("model")
-        if not isinstance(model, str) or not model.strip():
-            raise BrokerError(400, "`model` is a string or null")
-        listed = [m.get("id") for m in (agy.login_state().get("models") or [])
-                  if isinstance(m, dict)]
-        if model.strip() not in listed:
-            raise BrokerError(
-                400, f"model {model!r} is not one Antigravity lists"
-                     f"{' (' + ', '.join(listed) + ')' if listed else ''}. "
-                     f"GET /v1/providers lists them.")
-        return model.strip()
+        try:
+            return provider_defaults.validate_model(engine, model)
+        except provider_defaults.ChoiceError as exc:
+            raise BrokerError(exc.status, exc.message) from None
 
-    def thread_effort(self, persona: str, engine: str, model: str | None, effort) -> str | None:
+    def thread_effort(self, persona: str, engine: str, model: str | None, effort,
+                      *, explicit_model: str | None = None) -> str | None:
         """Validate the requested member thinking level against that provider + model."""
-        if effort is None:
-            return None
-        if not engine:
-            raise BrokerError(409, provider_defaults.SETUP)
-        if not isinstance(effort, str) or not effort.strip():
-            raise BrokerError(400, "`effort` is a string or null")
-        effort = effort.strip()
         effective_model = model or (threads_rec.persona_defaults(persona, engine)["model"]
                                     if persona else None)
-        if engine == "claude-code":
-            return choices({"effort": effort}, engine).get("effort")
-        if engine == "codex":
-            models = codex.read_models()
-            target = effective_model or next((m.get("id") for m in models if m.get("default")), None)
-            entry = next((m for m in models if m.get("id") == target), None) if target else None
-            if entry is not None:
-                offered = list(entry.get("efforts") or ())
-                if not offered:
-                    raise BrokerError(
-                        400, f"effort {effort!r} is not offered by {entry.get('name') or target}.")
-                if effort not in offered:
-                    raise BrokerError(
-                        400, f"effort {effort!r} is not a level for {entry.get('name') or target}: "
-                             f"{', '.join(offered)}.")
-                return effort
-            return choices({"effort": effort}, engine).get("effort")
-        if engine == "antigravity":
-            models = agy.login_state().get("models") or []
-            offered = agy.efforts_for(effective_model, models)
-            if not offered:
-                raise BrokerError(
-                    400, f"effort {effort!r} is not offered by {effective_model or 'this model'}.")
-            if effort not in offered:
-                raise BrokerError(
-                    400, f"effort {effort!r} is not a level for {effective_model or 'Antigravity'}: "
-                         f"{', '.join(offered)}.")
-            return effort
-        if engine == "opencode":
-            target = effective_model or opencode.default_model()
-            offered = opencode.efforts_for(target)
-            if not offered:
-                raise BrokerError(
-                    400, f"effort {effort!r} is not offered by the selected OpenCode model.")
-            if effort not in offered:
-                raise BrokerError(
-                    400, f"effort {effort!r} is not an OpenCode level: "
-                         f"{', '.join(offered)}.")
-            return effort
-        return choices({"effort": effort}, engine).get("effort")
+        try:
+            return provider_defaults.validate_effort(
+                engine, effective_model, effort, explicit_model=explicit_model)
+        except provider_defaults.ChoiceError as exc:
+            raise BrokerError(exc.status, exc.message) from None
 
     def _card_broker_host(self) -> str:
         return f"{cfg.BIND_ADDR}:{cfg.PORT}"
@@ -4168,7 +4122,8 @@ class Server:
                 for persona, effort in efforts.items():
                     chosen = engines_after.get(persona) or threads_rec.default_engine(persona)
                     efforts[persona] = self.thread_effort(
-                        persona, chosen, models_after.get(persona), effort)
+                        persona, chosen, models_after.get(persona), effort,
+                        explicit_model=(models or {}).get(persona))
                     if effort is not None:
                         engines[persona] = chosen
                         engines_after[persona] = chosen

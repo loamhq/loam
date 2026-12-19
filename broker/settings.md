@@ -76,6 +76,7 @@ own `thread.*` rows cover the same things.
 | `thread.members.remove` | Take a member out | PATCH /api/threads/{id} | persona | no |
 | `thread.engine` | A member's harness in a thread | PATCH /api/threads/{id} | persona | no |
 | `thread.model` | A member's model in a thread | PATCH /api/threads/{id} | persona | no |
+| `thread.effort` | A member's thinking level in a thread | PATCH /api/threads/{id} | persona | no |
 | `thread.pinned` | Pinned | PATCH /api/threads/{id} | persona | no |
 | `thread.archived` | Archived | PATCH /api/threads/{id} | persona | no |
 | `thread.seen` | Marked seen (opening it or Mark as seen in row menu) | GET/PATCH /api/threads/{id} | persona | no |
@@ -89,6 +90,8 @@ own `thread.*` rows cover the same things.
 | `schedule.at` | When a one-off runs | PATCH /api/schedules/{agent}/{name} | persona, own, with a reason | the same |
 | `schedule.note` | A one-off's note | PATCH /api/schedules/{agent}/{name} | persona, own, with a reason | the same |
 | `schedule.body` | The instruction | PATCH /api/schedules/{agent}/{name} | persona, own, with a reason | the same |
+| `schedule.model` | A schedule's model (null for the agent's own) | PATCH /api/schedules/{agent}/{name} | persona, own, with a reason | no |
+| `schedule.effort` | A schedule's thinking level (null for the agent's own) | PATCH /api/schedules/{agent}/{name} | persona, own, with a reason | no |
 | `schedule.create` | Make one | POST /api/schedules/{agent} | persona, own, with a reason | the same |
 | `schedule.delete` | Delete one | DELETE /api/schedules/{agent}/{name} | persona, own, conversation only | the same |
 | `schedule.run` | Run now | POST /api/schedules/{agent}/{name}/run | persona, own, conversation only | no (the platform engineer, on a brief) |

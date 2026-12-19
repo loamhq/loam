@@ -161,6 +161,14 @@ ENTRIES: list[Entry] = [
           values="a model the member's engine lists, or null for the persona's own",
           body=lambda v, m: {"model": {m: v}}, read=THREAD_READ,
           pick=lambda a, m: _member_row(_thread(a), m).get("model")),
+    Entry("thread.effort", "setting", "A member's thinking level in a thread",
+          "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
+          target="thread id", member=True, options="efforts",
+          values="a thinking level the member's provider and model accept "
+                 "(Codex and OpenCode per model; Antigravity maps onto its "
+                 "model's level variants), or null for the persona's own",
+          body=lambda v, m: {"effort": {m: v}}, read=THREAD_READ,
+          pick=lambda a, m: _member_row(_thread(a), m).get("effort")),
     Entry("thread.pinned", "setting", "A thread pinned to the top of the list",
           "PATCH /api/threads/{thread}", route="PATCH /v1/threads/{thread}",
           target="thread id", values="true or false",
@@ -242,10 +250,26 @@ ENTRIES: list[Entry] = [
           values="text; the daily reflection's too, which starts as Loam's default",
           body=lambda v, m: {"body": v}, read=SCHEDULE_READ,
           pick=lambda a, m: a.get("body")),
+    Entry("schedule.model", "setting", "A schedule's model",
+          "PATCH /api/schedules/{agent}/{name}",
+          route="PATCH /v1/schedules/{agent}/{name}", target="agent/name",
+          options="models",
+          values="a model the agent's provider lists, or null for the agent's own; "
+                 "your own schedules only, with a reason",
+          body=lambda v, m: {"model": v}, read=SCHEDULE_READ,
+          pick=lambda a, m: a.get("model")),
+    Entry("schedule.effort", "setting", "A schedule's thinking level",
+          "PATCH /api/schedules/{agent}/{name}",
+          route="PATCH /v1/schedules/{agent}/{name}", target="agent/name",
+          options="efforts",
+          values="a thinking level the agent's provider and model accept, or null "
+                 "for the agent's own; your own schedules only, with a reason",
+          body=lambda v, m: {"effort": v}, read=SCHEDULE_READ,
+          pick=lambda a, m: a.get("effort")),
     Entry("schedule.create", "action", "Make a schedule",
           "POST /api/schedules/{agent}", route="POST /v1/schedules/{agent}",
           target="agent",
-          values='{"name", "schedule" or "at", "body", "note"?, "enabled"?}',
+          values='{"name", "schedule" or "at", "body", "note"?, "enabled"?, "model"?, "effort"?}',
           body=lambda v, m: dict(v) if isinstance(v, dict) else {}),
     Entry("schedule.delete", "action", "Delete a schedule",
           "DELETE /api/schedules/{agent}/{name}",
@@ -819,7 +843,7 @@ def entries() -> list[Entry]:
 PAGE_RELAY: dict[str, list[str] | str] = {
     "/^\\/threads(?:\\/([^/]+)(?:\\/(messages|events|attachments|steps|answer|retry|dismiss-mark))?)?$/": [
         "thread.title", "thread.icon", "thread.default", "thread.members.add",
-        "thread.members.remove", "thread.engine", "thread.model",
+        "thread.members.remove", "thread.engine", "thread.model", "thread.effort",
         "thread.pinned", "thread.archived", "thread.seen",
         "thread.create", "thread.delete"],
     r"/^\/threads\/([a-zA-Z0-9_-]+)\/files\/([a-z0-9-]+)$/": "read or edit a contributed Markdown document",
@@ -856,8 +880,8 @@ PAGE_RELAY: dict[str, list[str] | str] = {
     "rest === '/sessions/live/events'": "a stream",
     "/^\\/schedules\\/([^/]+)(?:\\/([^/]+)(?:\\/(run|seen))?)?$/": [
         "schedule.enabled", "schedule.schedule", "schedule.at", "schedule.note",
-        "schedule.body", "schedule.create", "schedule.delete", "schedule.run",
-        "schedule.seen"],
+        "schedule.body", "schedule.model", "schedule.effort", "schedule.create",
+        "schedule.delete", "schedule.run", "schedule.seen"],
     "rest === '/schedules'": "a read",
     "rest === '/activity'": "a read",
     # "rest === '/activity/seen'" left the relay at loam-ui d132dc3: the page
@@ -1223,7 +1247,12 @@ def change(key: str, value: Any, by: str, target: str = "", member: str = "",
     payload = e.body(value, member)
     payload["by"] = who
     if key.startswith("schedule.") or key == "activity.undo":
-        payload["lane"] = (lane.split(":")[0] if lane else "conversation")
+        if not lane:
+            payload["lane"] = "conversation"
+        elif lane.startswith("cron:"):
+            payload["lane"] = "cron"
+        else:
+            payload["lane"] = "wake"
         if reason:
             payload["reason"] = reason
     answer = call(method, path, payload, timeout=e.timeout)
@@ -1261,7 +1290,7 @@ def _brief(answer: dict) -> dict:
     keep = {}
     for k, v in (answer or {}).items():
         if k in ("members",) and isinstance(v, list):
-            keep[k] = [{x: r.get(x) for x in ("persona", "engine", "model")}
+            keep[k] = [{x: r.get(x) for x in ("persona", "engine", "model", "effort")}
                        for r in v if isinstance(r, dict)]
         elif isinstance(v, str) and len(v) > 400:
             keep[k] = v[:400] + "..."
@@ -1305,6 +1334,9 @@ def options(name: str, member_engine: str | None = None) -> list:
     if name == "models":
         return {r["id"]: [m.get("id") for m in r.get("models") or []]
                 for r in rows if r.get("connected")}
+    if name == "efforts":
+        return {r["id"]: list(r.get("efforts") or [])
+                for r in rows if r.get("connected")}
     return []
 
 
@@ -1313,7 +1345,7 @@ def describe(key: str = "", target: str = "", member: str = "") -> dict:
     if not key:
         return {"ok": True, "settings": table(),
                 "how": "get/set a `setting` with `target` (and `member` for a "
-                       "thread member's engine or model); `do` an action. "
+                       "thread member's engine, model or thinking level); `do` an action. "
                        "reach `persona` is yours; the rest say why not."}
     e = entry(key)
     row = next(r for r in table() if r["key"] == e.key)

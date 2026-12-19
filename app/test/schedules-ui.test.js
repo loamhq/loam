@@ -57,6 +57,24 @@ test('creation remains a form and posts a one-off through the existing route', a
   assert.equal(find(root, 'schedule-editor'), null)
   assert.equal(broker.fake.rows.get('scout/one-more-meeting').note, 'Include the open questions.')
 })
+test('schedules with model or thinking overrides show plain words on both the profile list and Manage schedules', async () => {
+  broker.fake.rows.get('scout/reflection').model = 'opus'
+  broker.fake.rows.get('scout/reflection').effort = 'max'
+  broker.fake.rows.get('scout/drafts').model = null
+  broker.fake.rows.get('scout/drafts').effort = 'xhigh'
+  click(await until(() => allTags(root, 'BUTTON').find((b) => b.getAttribute('aria-label') === 'Back' || text(b) === 'Agents')))
+  click(await until(() => all(root, 'setrow').find((r) => text(find(r, 'setrow-title')) === 'Scout')))
+  click(await until(() => button(root, 'Schedules')))
+  await until(() => all(root, 'schedule-run-choice').length >= 2)
+  const profileChoices = all(root, 'schedule-run-choice').map((n) => text(n))
+  assert.ok(profileChoices.some((s) => /Runs on opus · max thinking/i.test(s)), `profile list shows model + effort: ${profileChoices}`)
+  assert.ok(profileChoices.includes('Runs with xhigh thinking'), `profile list shows effort-only: ${profileChoices}`)
+  click(await until(() => button(root, 'Manage schedules')))
+  await until(() => all(root, 'schedule-choice').length >= 2)
+  const manageChoices = all(root, 'schedule-choice').map((n) => text(n))
+  assert.ok(manageChoices.some((s) => /Runs on opus · max thinking/i.test(s)), `Manage schedules shows model + effort: ${manageChoices}`)
+  assert.ok(manageChoices.includes('Runs with xhigh thinking'), `Manage schedules shows effort-only: ${manageChoices}`)
+})
 test('tapping a row opens the existing writable Files editor at the broker path and marks seen', async () => {
   const row = broker.fake.rows.get('scout/morning-digest')
   const event = { id: 'new-edit', agent: row.agent, record: row.name, kind: 'refused', seen: false }

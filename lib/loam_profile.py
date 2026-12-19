@@ -74,8 +74,13 @@ class ProfileError(Exception):
 # What a lane runs on. Light on purpose: bin/wake and bin/review import it.
 # ---------------------------------------------------------------------------
 
-def lane_choice(config: dict, wake_model: str, pinned: bool = False) -> dict:
-    """The next wake, cron, or background delivery's provider and choices."""
+def lane_choice(config: dict, wake_model: str, pinned: bool = False, *,
+                model: str | None = None, effort: str | None = None) -> dict:
+    """The next wake, cron, or background delivery's provider and choices.
+
+    Optional ``model`` and ``effort`` come from a schedule record's header and
+    override the agent's defaults for that run without changing ``agent.json``.
+    """
     explicit = providers.configured(config)
     provider = (explicit if explicit in LANE_PROVIDERS else None) if explicit else (
         providers.automatic(LANE_PROVIDERS))
@@ -89,6 +94,21 @@ def lane_choice(config: dict, wake_model: str, pinned: bool = False) -> dict:
                           f"Connect {supported}, or {PROVIDER_NAMES[LANE_PROVIDERS[-1]]} to run wakes and scheduled runs.")
     else:
         choice["note"] = None
+        if model and not pinned:
+            choice["model"] = model
+        if effort:
+            choice["effort"] = effort
+        elif model and not pinned:
+            if provider == "antigravity":
+                import loam_antigravity as agy  # noqa: PLC0415
+                if agy.carries_level(choice["model"]):
+                    choice["effort"] = None
+            if choice["effort"] and not providers.effort_fits(provider, choice["model"], choice["effort"]):
+                choice["effort"] = None
+        if provider == "antigravity" and choice["model"]:
+            import loam_antigravity as agy  # noqa: PLC0415
+            choice["model"], choice["effort"] = agy.resolve_variant(
+                choice["model"], choice["effort"])
     return choice
 
 

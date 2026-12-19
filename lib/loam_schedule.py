@@ -295,7 +295,40 @@ def validate(agent: str, name: str, text: str | None, *, actor: str,
             raise Refused(
                 f"{agent} has {len(others)} one-offs pending "
                 f"({', '.join(others)}); the cap is {ONE_OFF_MAX_PENDING}")
+    _validate_run_choice(agent, cron, previous)
     return cron
+
+
+def _validate_run_choice(agent: str, cron: Cron, previous: str | None) -> None:
+    if cron.model is None and cron.effort is None:
+        return
+    before = header_of(previous)
+    prev_model = (before.get("model") or "").strip() or None
+    prev_effort = (before.get("effort") or "").strip() or None
+    model_changed = previous is None or prev_model != cron.model
+    effort_changed = previous is None or prev_effort != cron.effort
+    if not model_changed and not effort_changed:
+        return
+    import loam_profile  # noqa: PLC0415
+    import loam_provider_defaults as providers  # noqa: PLC0415
+    try:
+        config = json.loads(
+            (loam_cron.AI_LABS / agent / "agent.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        config = {}
+    choice = loam_profile.lane_choice(config, loam_profile.WAKE_MODEL_DEFAULT)
+    provider = choice["provider"]
+    if not provider:
+        raise Refused(choice.get("note") or providers.SETUP)
+    try:
+        if cron.model is not None and model_changed:
+            providers.validate_model(provider, cron.model)
+        if cron.effort is not None and (effort_changed or model_changed):
+            providers.validate_effort(
+                provider, cron.model or choice["model"], cron.effort,
+                explicit_model=cron.model)
+    except providers.ChoiceError as exc:
+        raise Refused(exc.message) from None
 
 
 def _enabled(text: str) -> bool:
@@ -433,15 +466,30 @@ def enabled_now(workspace: Path, name: str) -> tuple[bool, str]:
     return True, ""
 
 
-def reflection_text(workspace: Path) -> str | None:
-    """The reflection record a wake of this workspace goes by: the copy last
-    accepted, else the file (a record not yet reconciled), else None."""
+def record_text(workspace: Path, name: str) -> str | None:
+    """The record a scheduled run goes by: the copy last accepted on the live
+    workspace, else the file on disk (a scratch workspace or a record not yet
+    reconciled), else None."""
     workspace = Path(workspace)
-    accepted = read_text(applied_path(workspace.name, REFLECTION))
+    accepted = read_text(applied_path(workspace.name, name))
     if accepted is not None and workspace.resolve() == (
             loam_cron.AI_LABS / workspace.name).resolve():
         return accepted
-    return read_text(loam_cron.cron_path(workspace, REFLECTION))
+    return read_text(loam_cron.cron_path(workspace, name))
+
+
+def record_overrides(workspace: Path, name: str) -> tuple[str | None, str | None]:
+    """Return ``(model, effort)`` overrides from a schedule record, or ``(None, None)``."""
+    head = header_of(record_text(workspace, name))
+    model = (head.get("model") or "").strip() or None
+    effort = (head.get("effort") or "").strip() or None
+    return model, effort
+
+
+def reflection_text(workspace: Path) -> str | None:
+    """The reflection record a wake of this workspace goes by: the copy last
+    accepted, else the file (a record not yet reconciled), else None."""
+    return record_text(workspace, REFLECTION)
 
 
 def wake_time(agent: str) -> str | None:

@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { appAgainst, closing, TOKEN } from './harness.js'
 import { schedulesHost } from './schedules-host.js'
-import { createSchedules, cadence, runReason, unseen, editWords } from '../public/schedules.js'
+import { createSchedules, cadence, runChoiceWords, runReason, unseen, editWords } from '../public/schedules.js'
 import { createFiles, saveState } from '../public/files.js'
 import { schedule, refusal, grammar } from '../tools/schedule-contract-fixtures.js'
 
@@ -214,4 +214,20 @@ test('delete stays available through relay/Activity; query allowlist and disallo
   const count = broker.seen.length
   for (const [method, path] of [['DELETE', '/schedules/scout'], ['PATCH', '/schedules/scout/reflection/run'], ['GET', '/activity/change-scout/undo']]) assert.equal((await fetch(`${app.url}/api${path}`, { method })).status, 404)
   assert.equal(broker.seen.length, count)
+})
+test('runChoiceWords describes schedule model and thinking overrides plainly across all four providers', () => {
+  const claude = { id: 'claude-code', models: [{ id: 'opus', name: 'Claude Opus 5.5' }] }
+  const codex = { id: 'codex', models: [{ id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }] }
+  const agy = { id: 'antigravity', models: [{ id: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' }, { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' }] }
+  const oc = { id: 'opencode', models: [{ id: 'fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro', name: 'Kimi K3.1 Pro', efforts: ['low', 'medium', 'high'] }] }
+
+  assert.equal(runChoiceWords({ model: null, effort: null }, claude), null)
+  assert.equal(runChoiceWords({}, claude), null)
+  assert.equal(runChoiceWords({ model: 'opus', effort: 'max' }, claude), 'Runs on Opus 5.5 · max thinking')
+  assert.equal(runChoiceWords({ model: 'opus', effort: null }, claude), 'Runs on Opus 5.5')
+  assert.equal(runChoiceWords({ model: null, effort: 'max' }, claude), 'Runs with max thinking')
+  assert.equal(runChoiceWords({ model: 'gpt-6.1-sol', effort: 'ultra' }, codex), 'Runs on GPT-6.1-Sol · ultra thinking')
+  assert.equal(runChoiceWords({ model: 'gemini-4-neon-xhigh', effort: null }, agy), 'Runs on Gemini 4 Neon · xhigh thinking')
+  assert.equal(runChoiceWords({ model: 'gemini-pro-orchestrator-neon', effort: null }, agy), 'Runs on Orchestrator (Neon)')
+  assert.equal(runChoiceWords({ model: 'fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro', effort: 'high' }, oc), 'Runs on Kimi K3.1 Pro · high thinking')
 })
