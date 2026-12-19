@@ -148,7 +148,7 @@ export function loadThemeFontsCss(look = 'latte') {
 
 function pruneDisconnected() {
   for (const [id, ctrl] of liveFrames) {
-    if (ctrl.iframe && ctrl.iframe.isConnected === false && ctrl.mountedOnce) {
+    if (!ctrl.keepDetached && ctrl.iframe && ctrl.iframe.isConnected === false && ctrl.mountedOnce) {
       ctrl.cleanup?.()
       liveFrames.delete(id)
     }
@@ -156,7 +156,7 @@ function pruneDisconnected() {
 }
 
 function sendThemeTo(ctrl, fontsCss = undefined) {
-  if (!ctrl.ready || !ctrl.iframe?.contentWindow) return
+  if (!ctrl.ready || ctrl.iframe?.isConnected === false || !ctrl.iframe?.contentWindow) return
   const snap = collectVisualTokens(ctrl.hostEl)
   const msg = {
     loamVisual: true,
@@ -172,7 +172,7 @@ function sendThemeTo(ctrl, fontsCss = undefined) {
   if (fontsCss === undefined && snap.look !== ctrl.lastLook) {
     ctrl.lastLook = snap.look
     loadThemeFontsCss(snap.look).then((css) => {
-      if (liveFrames.get(ctrl.id) === ctrl && ctrl.ready && ctrl.lastLook === snap.look) {
+      if (liveFrames.get(ctrl.id) === ctrl && ctrl.ready && ctrl.lastLook === snap.look && ctrl.iframe?.isConnected !== false) {
         sendThemeTo(ctrl, css)
       }
     })
@@ -186,11 +186,18 @@ export function broadcastVisualTheme() {
     broadcastQueued = false
     pruneDisconnected()
     if (!liveFrames.size) return
+    let hasConnected = false
+    for (const ctrl of liveFrames.values()) {
+      if (ctrl.iframe?.isConnected !== false) {
+        hasConnected = true
+        sendThemeTo(ctrl)
+      }
+    }
+    if (!hasConnected) return
     const { look } = collectVisualTokens()
-    for (const ctrl of liveFrames.values()) sendThemeTo(ctrl)
     loadThemeFontsCss(look).then((css) => {
       for (const ctrl of liveFrames.values()) {
-        if (ctrl.lastLook === look) sendThemeTo(ctrl, css)
+        if (ctrl.lastLook === look && ctrl.iframe?.isConnected !== false) sendThemeTo(ctrl, css)
       }
     })
   }
@@ -209,7 +216,7 @@ function watchStylesheetLink(node) {
 }
 
 function ensureGlobalListeners() {
-  if (listenersInstalled) return
+  if (listenersInstalled || typeof globalThis.window?.addEventListener !== 'function') return
   listenersInstalled = true
   globalThis.window?.addEventListener?.('message', (event) => {
     const data = event.data
@@ -333,7 +340,7 @@ export function visualFallbackNode(lang, html, note = 'Shown inline in threads')
   )
 }
 
-function mountSealedFrame({ html, title, hostEl, onFail, onMetrics = null, large = false }) {
+function mountSealedFrame({ html, title, hostEl, onFail, onMetrics = null, large = false, keepDetached = false }) {
   ensureGlobalListeners()
   const id = nextFrameId()
   const iframe = h('iframe', {
@@ -345,10 +352,26 @@ function mountSealedFrame({ html, title, hostEl, onFail, onMetrics = null, large
     scrolling: 'no',
   })
   let timer = null
+  let destroyed = false
+  function armTimeout() {
+    ctrl.cleanup()
+    if (destroyed) return
+    if (typeof globalThis.setTimeout === 'function' && globalThis.window?.addEventListener) {
+      timer = setTimeout(() => {
+        timer = null
+        if (!destroyed && !ctrl.ready && iframe.isConnected) {
+          liveFrames.delete(id)
+          onFail?.()
+        }
+      }, FRAME_TIMEOUT_MS)
+      timer.unref?.()
+    }
+  }
   const ctrl = {
     id,
     iframe,
     hostEl,
+    keepDetached: Boolean(keepDetached),
     ready: false,
     mountedOnce: false,
     lastLook: null,
@@ -356,6 +379,7 @@ function mountSealedFrame({ html, title, hostEl, onFail, onMetrics = null, large
       if (timer) { clearTimeout(timer); timer = null }
     },
     onReady() {
+      if (destroyed) return
       ctrl.cleanup()
       ctrl.ready = true
       ctrl.mountedOnce = true
@@ -373,12 +397,13 @@ function mountSealedFrame({ html, title, hostEl, onFail, onMetrics = null, large
         }, '*')
       } catch { /* detached */ }
       loadThemeFontsCss(snap.look).then((fontsCss) => {
-        if (liveFrames.get(id) === ctrl && ctrl.ready && ctrl.lastLook === snap.look) {
+        if (!destroyed && liveFrames.get(id) === ctrl && ctrl.ready && ctrl.lastLook === snap.look && ctrl.iframe?.isConnected !== false) {
           sendThemeTo(ctrl, fontsCss)
         }
       })
     },
     onSize(info) {
+      if (destroyed) return
       ctrl.mountedOnce = true
       dress(iframe, { height: `${info.height}px` })
       iframe.classList?.remove?.('loading')
@@ -387,23 +412,24 @@ function mountSealedFrame({ html, title, hostEl, onFail, onMetrics = null, large
   }
   liveFrames.set(id, ctrl)
   iframe.addEventListener?.('error', () => {
+    if (destroyed) return
     ctrl.cleanup()
     liveFrames.delete(id)
     onFail?.()
   })
-  if (typeof globalThis.setTimeout === 'function' && globalThis.window?.addEventListener) {
-    timer = setTimeout(() => {
-      timer = null
-      if (!ctrl.ready && iframe.isConnected) {
-        liveFrames.delete(id)
-        onFail?.()
-      }
-    }, FRAME_TIMEOUT_MS)
-    timer.unref?.()
-  }
+  armTimeout()
   return {
     iframe,
+    prepareReconnect() {
+      if (destroyed) return
+      ctrl.ready = false
+      ctrl.lastLook = null
+      iframe.classList?.add?.('loading')
+      liveFrames.set(id, ctrl)
+      armTimeout()
+    },
     destroy() {
+      destroyed = true
       ctrl.cleanup()
       liveFrames.delete(id)
     },
@@ -547,6 +573,23 @@ export function openVisualView({ html, lang = 'visual', title = '', api = null, 
 export function replyVisuals(message, key = null, { streaming = false, api = null, openRef = null } = {}) {
   const allowSave = message?.preset !== true
 
+  // Prepare cached visual records for reconnect when progressiveProse reuses a
+  // detached prose container without re-running markdown()/drawClosed().
+  if (key !== null) {
+    const prefix = `${key}|`
+    const matched = []
+    for (const [ck, record] of visualViews) {
+      if (ck.startsWith(prefix)) matched.push([ck, record])
+    }
+    for (const [ck, record] of matched) {
+      record.api = api
+      record.openRef = openRef
+      if (record.container.isConnected === false) record.prepareReconnect()
+      visualViews.delete(ck)
+      visualViews.set(ck, record)
+    }
+  }
+
   function drawClosed(block, index) {
     const lang = block.lang ?? 'visual'
     const html = block.text ?? ''
@@ -556,15 +599,19 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
     if (cached) {
       cached.api = api
       cached.openRef = openRef
+      if (cached.container.isConnected === false) cached.prepareReconnect()
+      visualViews.delete(cacheKey)
+      visualViews.set(cacheKey, cached)
       return cached.stub
     }
 
-    const record = { api, openRef, savedPath: null, saving: false, naturalWidth: 0 }
+    const record = { api, openRef, savedPath: null, saving: false, naturalWidth: 0, failed: false, mounted: null }
     const container = h('div', {
       class: 'reply-visual',
       key: `visual:${++visualSerial}`,
       'data-visual-title': title || null,
     })
+    record.container = container
     const slot = h('div', { class: 'reply-visual-slot' })
     const tools = h('div', { class: 'reply-visual-tools', hidden: !allowSave })
     const saveNote = allowSave ? h('span', { class: 'reply-visual-status', role: 'status' }) : null
@@ -629,28 +676,51 @@ export function replyVisuals(message, key = null, { streaming = false, api = nul
     if (saveNote) tools.append(saveNote)
     tools.append(expandBtn)
     if (saveBtn) tools.append(saveBtn)
-    const mounted = mountSealedFrame({
-      html,
-      title: title || 'Visual',
-      hostEl: container,
-      onMetrics: ({ canExpand, naturalWidth }) => {
-        record.naturalWidth = naturalWidth
-        expandBtn.hidden = !canExpand
-        if (!allowSave) tools.hidden = !canExpand
-      },
-      onFail: () => {
-        container.classList?.add?.('failed')
-        slot.replaceChildren(visualFallbackNode(lang, html, 'Visual couldn’t be drawn'))
-      },
-    })
-    slot.append(mounted.iframe)
+    function mountFrame() {
+      record.mounted?.destroy?.()
+      record.failed = false
+      container.classList?.remove?.('failed')
+      record.mounted = mountSealedFrame({
+        html,
+        title: title || 'Visual',
+        hostEl: container,
+        keepDetached: cacheKey !== null,
+        onMetrics: ({ canExpand, naturalWidth }) => {
+          record.naturalWidth = naturalWidth
+          expandBtn.hidden = !canExpand
+          if (!allowSave) tools.hidden = !canExpand
+        },
+        onFail: () => {
+          record.failed = true
+          container.classList?.add?.('failed')
+          slot.replaceChildren(visualFallbackNode(lang, html, 'Visual couldn’t be drawn'))
+        },
+      })
+      slot.replaceChildren(record.mounted.iframe)
+    }
+    record.prepareReconnect = () => {
+      if (record.failed || !record.mounted) {
+        mountFrame()
+        return
+      }
+      record.mounted.prepareReconnect()
+    }
+    record.destroy = () => {
+      record.mounted?.destroy?.()
+      record.mounted = null
+    }
+    mountFrame()
     container.append(slot, tools)
 
     record.stub = kept(container)
     if (cacheKey !== null) {
       visualViews.delete(cacheKey)
       visualViews.set(cacheKey, record)
-      if (visualViews.size > VISUALS_MAX) visualViews.delete(visualViews.keys().next().value)
+      while (visualViews.size > VISUALS_MAX) {
+        const oldestKey = visualViews.keys().next().value
+        visualViews.get(oldestKey)?.destroy?.()
+        visualViews.delete(oldestKey)
+      }
     }
     return record.stub
   }

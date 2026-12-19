@@ -658,3 +658,20 @@ have never met.
   img` so a single narrow unsent image aligns beneath its centered mark. See
   `test/undelivered-image.test.js`, `test/undelivered-image-browser.mjs`, and
   [captures](../docs/evidence/undelivered-image/README.md).
+- **Cached inline visual & card iframe reconnect lifecycle (`public/reply-visuals.js`,
+  `public/reply-cards.js`):** Cached inline visual containers (`visualViews`,
+  LRU-evicted at `VISUALS_MAX = 200`) and card widgets (`cardViews`) stay alive
+  inside `threads.js`'s `visits` `proseCache` across thread/tab switches, so
+  re-attaching a cached container reloads its `<iframe>` from scratch (which
+  posts `{ type: 'ready' }` on a fresh `contentWindow`). Cached visual frames
+  carry `keepDetached: true` so `pruneDisconnected()` only prunes truly uncached
+  (`key === null`) or orphaned frames; `visualViews` eviction calls `destroy()`
+  to remove the evicted frame from `liveFrames`; `broadcastVisualTheme()` and
+  `sendThemeTo()` skip disconnected iframes; and both `replyVisuals()` (for
+  `progressiveProse`-cached revisits that bypass `drawClosed()`) and `drawClosed()`
+  prepare disconnected cached records for reconnect (`ready = false`, `loading`
+  class restored, `liveFrames` registration ensured, timeout re-armed, and
+  remount on prior failure). `replyCards()` likewise invokes `prepareReconnect()`
+  for disconnected widgets in its `progressiveProse` prefix-sync loop. See
+  `test/reply-visuals.test.js`, `test/reply-visuals-browser.mjs`, and
+  [revisit captures](../docs/evidence/inline-visual-revisit/README.md).

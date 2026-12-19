@@ -91,7 +91,7 @@ function postToFrame(ctrl, msg) {
 }
 
 function sendThemeTo(ctrl, fontsCss = undefined) {
-  if (!ctrl.ready || !ctrl.iframe?.contentWindow) return
+  if (!ctrl.ready || ctrl.iframe?.isConnected === false || !ctrl.iframe?.contentWindow) return
   const snap = collectVisualTokens(ctrl.hostEl)
   postToFrame(ctrl, {
     type: 'theme',
@@ -102,7 +102,7 @@ function sendThemeTo(ctrl, fontsCss = undefined) {
   if (fontsCss === undefined && snap.look !== ctrl.lastLook) {
     ctrl.lastLook = snap.look
     loadThemeFontsCss(snap.look).then((css) => {
-      if (liveFrames.get(ctrl.id) === ctrl && ctrl.ready && ctrl.lastLook === snap.look) {
+      if (liveFrames.get(ctrl.id) === ctrl && ctrl.ready && ctrl.lastLook === snap.look && ctrl.iframe?.isConnected !== false) {
         sendThemeTo(ctrl, css)
       }
     })
@@ -918,6 +918,7 @@ export function replyCards(message, key = null, {
       const nextBase = threadId && !message?.preset
         ? `/threads/${encodeURIComponent(threadId)}/cards/${encodeURIComponent(cid)}`
         : null
+      if (widget.root.isConnected === false) widget.prepareReconnect?.()
       widget.sync({ state: nextState, movedOn, api, basePath: nextBase, onStateChange, onOpenGithub })
     }
   }

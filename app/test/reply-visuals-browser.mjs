@@ -5,6 +5,7 @@
 //   4. layout_no_chrome_hover_tooltip_and_save_to_files
 //   5. polish_svg_scale_table_parity_and_meaningful_expand
 //   6. svg_group_attributes_and_styles_survive_base_defaults
+//   7. revisit_thread_after_detached_mutations_and_files_round_trip
 //
 // Run:
 //   LOAM_PLAYWRIGHT=.../playwright-core/index.mjs LOAM_CHROME=/usr/bin/chromium-headless-shell \
@@ -16,6 +17,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp } from '../src/server.js'
+import { row as fileRow, rootsAnswer, listAnswer } from './fixtures/files-contract.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..', '..')
@@ -224,6 +226,17 @@ function makeFixture({ evilOrigin, udpPort }) {
       archived: false,
       created: '2026-11-27T17:02:30Z',
     },
+    {
+      id: 't-other',
+      title: 'Weekend notes',
+      default: 'iris',
+      members: [{ persona: 'iris', engine: 'claude-code', model: null, running: false, busy: false }],
+      last: { author: 'iris', text: 'Pick up beans and calibrate the kettle.', at: '2026-11-27T16:50:00Z' },
+      unread: 0,
+      pinned: false,
+      archived: false,
+      created: '2026-11-27T16:49:00Z',
+    },
   ]
 
   const messagesByThread = {
@@ -245,6 +258,10 @@ function makeFixture({ evilOrigin, udpPort }) {
     't-svg-groups': [
       { id: 'm1', author: 'you', kind: 'message', text: 'Check SVG group attributes.', at: '2026-11-27T17:02:45Z' },
       { id: 'm2', author: 'iris', kind: 'message', text: SVG_GROUPS_REPLY, at: '2026-11-27T17:03:00Z' },
+    ],
+    't-other': [
+      { id: 'm1', author: 'you', kind: 'message', text: 'What is on for Saturday?', at: '2026-11-27T16:49:30Z' },
+      { id: 'm2', author: 'iris', kind: 'message', text: 'Pick up beans and calibrate the kettle.', at: '2026-11-27T16:50:00Z' },
     ],
   }
 
@@ -287,7 +304,25 @@ function makeFixture({ evilOrigin, udpPort }) {
         return { status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'none' }) }
       }
       if (p === '/v1/files/roots') {
-        return { status: 200, contentType: 'application/json', body: JSON.stringify({ roots: [{ id: 'vault', name: 'Your files' }], shortcuts: [] }) }
+        return { status: 200, contentType: 'application/json', body: JSON.stringify(rootsAnswer()) }
+      }
+      if (p === '/v1/files/list') {
+        const listPath = params.get('path') || ''
+        if (!listPath) {
+          return {
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(listAnswer(fileRow('vault', '', { kind: 'folder' }), [fileRow('vault', 'Notes', { kind: 'folder' })])),
+          }
+        }
+        if (listPath === 'Notes') {
+          return {
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(listAnswer(fileRow('vault', 'Notes', { kind: 'folder' }), [fileRow('vault', 'Notes/with-visual.md', { size: 1200 })])),
+          }
+        }
+        return { status: 200, contentType: 'application/json', body: JSON.stringify(listAnswer(fileRow('vault', listPath, { kind: 'folder' }), [])) }
       }
       if (p === '/v1/files/stat' || p === '/v1/files/read' || p === '/v1/files/text') {
         const filePath = params.get('path') || ''
@@ -587,16 +622,24 @@ try {
       })
     }
 
-    const beforeLight = await getVisualColors()
+    const waitVisualColors = async (check) => {
+      const deadline = Date.now() + 5000
+      let snap = await getVisualColors()
+      while (!check(snap) && Date.now() < deadline) {
+        await page.waitForTimeout(50)
+        snap = await getVisualColors()
+      }
+      return snap
+    }
+
+    const beforeLight = await waitVisualColors((c) => c.mode === 'light' && c.crema.toLowerCase() === '#b4733a')
     assert.equal(beforeLight.mode, 'light')
     assert.equal(beforeLight.crema.toLowerCase(), '#b4733a')
 
     // Switch light -> dark live with the visual already on screen (no reload!).
     const srcBefore = await page.locator('.reply-visual-frame').first().getAttribute('src')
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
-    await page.waitForFunction(() => true)
-    await page.waitForTimeout(200)
-    const afterDark = await getVisualColors()
+    const afterDark = await waitVisualColors((c) => c.mode === 'dark' && c.crema.toLowerCase() === '#d89a5b')
     assert.equal(afterDark.mode, 'dark')
     assert.equal(afterDark.crema.toLowerCase(), '#d89a5b')
     assert.notEqual(afterDark.ink, beforeLight.ink)
@@ -611,14 +654,12 @@ try {
 
     // Switch to non-default built-in theme `plain`.
     await page.evaluate(() => { document.documentElement.dataset.look = 'plain'; document.documentElement.dataset.theme = 'light' })
-    await page.waitForTimeout(200)
-    const inPlain = await getVisualColors()
+    const inPlain = await waitVisualColors((c) => c.crema.toLowerCase() === '#5e5e5e')
     assert.equal(inPlain.crema.toLowerCase(), '#5e5e5e')
 
     // Switch to installed plugin theme `foundry` (from /themes.css!).
     await page.evaluate(() => { document.documentElement.dataset.look = 'foundry'; document.documentElement.dataset.theme = 'light' })
-    await page.waitForTimeout(200)
-    const inFoundry = await getVisualColors()
+    const inFoundry = await waitVisualColors((c) => c.crema.toLowerCase() === '#3f5d74')
     assert.equal(inFoundry.crema.toLowerCase(), '#3f5d74')
     assert.equal(inFoundry.pill, '8px')
 
@@ -905,6 +946,180 @@ try {
 
     await context.close()
     console.log('PASS  svg_group_attributes_and_styles_survive_base_defaults')
+  }
+
+  // ------------------------------------------------------------------ Test 7
+  {
+    const verifyPolishVisualsRendered = async (page, expectedMode, label) => {
+      await waitVisualReady(page, '.reply-visual-frame', 0)
+      await waitVisualReady(page, '.reply-visual-frame', 1)
+      await waitVisualReady(page, '.reply-visual-frame', 2)
+      await page.waitForTimeout(150)
+
+      const readRendered = async () => {
+        const frames = page.frames().filter((f) => f.url().includes('/visual-frame.html'))
+        if (frames.length !== 3) return null
+        try {
+          return await Promise.all(frames.map((f) => f.evaluate(() => {
+            const stage = document.getElementById('stage')
+            return {
+              mode: document.documentElement.dataset.theme,
+              text: (stage?.textContent || '').replace(/\s+/g, ' ').trim(),
+              stageH: Math.round(stage?.getBoundingClientRect().height || 0),
+              childCount: stage?.children.length || 0,
+            }
+          })))
+        } catch {
+          return null
+        }
+      }
+
+      const deadline = Date.now() + 8000
+      let rendered = await readRendered()
+      while (Date.now() < deadline) {
+        if (
+          rendered &&
+          rendered.every((r) => r.stageH > 40 && r.childCount > 0 && (!expectedMode || r.mode === expectedMode))
+        ) break
+        await page.waitForTimeout(80)
+        rendered = await readRendered()
+      }
+      assert.ok(rendered && rendered.length === 3, `${label}: all 3 visual iframes mounted`)
+      assert.match(rendered[0].text, /Fellow Ode Gen 2/, `${label}: visual 0 table content rendered (not blank)`)
+      assert.match(rendered[1].text, /Finca El Paraiso/, `${label}: visual 1 wide table content rendered (not blank)`)
+      assert.match(rendered[2].text, /Wide/, `${label}: visual 2 SVG content rendered (not blank)`)
+      for (const [idx, r] of rendered.entries()) {
+        assert.ok(r.stageH > 40 && r.childCount > 0, `${label}: visual ${idx} has visible rendered content: ${JSON.stringify(r)}`)
+        if (expectedMode) {
+          assert.equal(r.mode, expectedMode, `${label}: visual ${idx} reflects ${expectedMode} mode`)
+        }
+      }
+    }
+
+    for (const width of [1440, 390]) {
+      const isPhone = width === 390
+      const context = await browser.newContext({
+        viewport: { width, height: isPhone ? 844 : 900 },
+        colorScheme: 'light',
+        isMobile: isPhone,
+        hasTouch: isPhone,
+      })
+      const page = await context.newPage()
+      page.setDefaultTimeout(12000)
+
+      // 1. Open Thread A (`t-polish`) and verify all inline visuals render visible content.
+      await page.goto(`${appOrigin}/threads/t-polish`)
+      await verifyPolishVisualsRendered(page, 'light', `${width}px initial`)
+
+      if (isPhone) {
+        // QA journey: no tab bar inside an open chat on phone; Back & composer intact.
+        assert.equal(await page.locator('.navpill').isVisible(), false, 'phone chat hides bottom tab bar')
+        assert.equal(await page.locator('#draft').isVisible(), true, 'phone chat keeps composer visible')
+        assert.equal(await page.locator('button[aria-label="Back"], .backbtn').first().isVisible(), true, 'phone chat keeps Back button visible')
+      }
+
+      const openThreadByTitle = async (title) => {
+        if (isPhone) {
+          const back = page.locator('button[aria-label="Back"], .backbtn').first()
+          if (await back.isVisible()) await back.click()
+        }
+        await page.locator('.tt-row', { hasText: title }).first().click()
+      }
+
+      // 2. Round-trip 1: Thread A -> Thread B -> root attribute mutation + theme toggle + resize -> Thread A.
+      await openThreadByTitle('Weekend notes')
+      await page.waitForFunction(() => document.querySelector('.tt-stream')?.textContent?.includes('calibrate the kettle'))
+
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'dark'
+        document.documentElement.dataset.revisitProbe = 'trip-1'
+        window.dispatchEvent(new Event('resize'))
+      })
+      await page.waitForTimeout(250)
+
+      await openThreadByTitle('Visual polish checks')
+      await verifyPolishVisualsRendered(page, 'dark', `${width}px after round-trip 1`)
+
+      if (isPhone) {
+        assert.equal(await page.locator('.navpill').isVisible(), false, 'phone chat still hides bottom tab bar after return')
+        assert.equal(await page.locator('#draft').isVisible(), true, 'phone chat composer intact after return')
+      }
+
+      // 3. Round-trip 2: Thread A -> Thread B -> switch theme back to light + resize -> Thread A.
+      await openThreadByTitle('Weekend notes')
+      await page.waitForFunction(() => document.querySelector('.tt-stream')?.textContent?.includes('calibrate the kettle'))
+
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'light'
+        document.documentElement.dataset.revisitProbe = 'trip-2'
+        window.dispatchEvent(new Event('resize'))
+      })
+      await page.waitForTimeout(250)
+
+      await openThreadByTitle('Visual polish checks')
+      await verifyPolishVisualsRendered(page, 'light', `${width}px after round-trip 2`)
+
+      // 4. QA journey: Thread A -> Files -> open file -> back to Thread A.
+      if (isPhone) {
+        await page.locator('button[aria-label="Back"], .backbtn').first().click()
+        await page.locator('.navpill button, .nav button', { hasText: 'Files' }).first().click()
+        await page.getByRole('button', { name: /Your files/ }).first().click()
+        await page.locator('.fs-entry', { hasText: 'Notes' }).first().click()
+        await page.locator('.fs-entry', { hasText: 'with-visual.md' }).first().click()
+        await page.waitForSelector('.md-visual-fallback')
+        await page.evaluate(() => {
+          document.documentElement.dataset.revisitProbe = 'files-phone'
+          window.dispatchEvent(new Event('resize'))
+        })
+        await page.waitForTimeout(200)
+        // Return up from the file to Files root so the phone tab bar reappears, then Chats -> Thread A.
+        for (let step = 0; step < 5; step += 1) {
+          if (await page.locator('.navpill button, .nav button', { hasText: 'Chats' }).first().isVisible()) break
+          await page.locator('button[aria-label="Back"], .backbtn').first().click()
+          await page.waitForTimeout(100)
+        }
+        await page.locator('.navpill button, .nav button', { hasText: 'Chats' }).first().click()
+        await page.locator('.tt-row', { hasText: 'Visual polish checks' }).first().click()
+      } else {
+        // Desktop panels: browse Files in list column, open a file (replaces main pane with file viewer), then return to Thread A.
+        await page.locator('.rail button', { hasText: 'Files' }).first().click()
+        await page.getByRole('button', { name: /Your files/ }).first().click()
+        await page.locator('.fs-entry', { hasText: 'Notes' }).first().click()
+        await page.locator('.fs-entry', { hasText: 'with-visual.md' }).first().click()
+        await page.waitForSelector('.md-visual-fallback')
+        await page.evaluate(() => {
+          document.documentElement.dataset.revisitProbe = 'files-desktop'
+          window.dispatchEvent(new Event('resize'))
+        })
+        await page.waitForTimeout(200)
+        await page.locator('.rail button', { hasText: 'Chats' }).first().click()
+        await page.locator('.tt-row', { hasText: 'Visual polish checks' }).first().click()
+      }
+      await verifyPolishVisualsRendered(page, 'light', `${width}px after Files round-trip`)
+
+      // 5. Verify Expand and Save to Files both still work after returning to Thread A.
+      const wideVisual = page.locator('.reply-visual').nth(1)
+      if (!isPhone) await wideVisual.hover()
+      const expandBtn = wideVisual.locator('.reply-visual-action', { hasText: 'Expand' })
+      assert.equal(await expandBtn.isVisible(), true, `Expand visible after returning to Thread A at ${width}px`)
+      await expandBtn.click()
+      await page.waitForSelector('dialog.visual-view[open]')
+      await waitVisualReady(page, '.visual-view .reply-visual-frame', 0)
+      const dlgFrame = page.frames().filter((f) => f.url().includes('/visual-frame.html')).at(-1)
+      assert.match(await dlgFrame.evaluate(() => document.getElementById('stage')?.textContent || ''), /Finca El Paraiso/)
+      await page.keyboard.press('Escape')
+      assert.equal(await page.locator('dialog.visual-view').count(), 0)
+
+      const savedBefore = fixture.savedFiles.length
+      if (!isPhone) await wideVisual.hover()
+      await wideVisual.locator('.reply-visual-action', { hasText: 'Save to Files' }).click()
+      await wideVisual.locator('.reply-visual-action', { hasText: 'Open in Files' }).waitFor()
+      assert.equal(fixture.savedFiles.length, savedBefore + 1, `Save to Files works after returning to Thread A at ${width}px`)
+      assert.match(fixture.savedFiles.at(-1).text, /Finca El Paraiso/)
+
+      await context.close()
+    }
+    console.log('PASS  revisit_thread_after_detached_mutations_and_files_round_trip')
   }
 } finally {
   await browser.close()

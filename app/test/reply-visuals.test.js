@@ -13,7 +13,7 @@ import { createApp } from '../src/server.js'
 installDom()
 globalThis.Node ??= Object.getPrototypeOf(document.createElement('div').constructor)
 const { markdown, strip } = await import('../public/markdown.js')
-const { replyVisuals, saveVisualToFiles } = await import('../public/reply-visuals.js')
+const { replyVisuals, saveVisualToFiles, broadcastVisualTheme } = await import('../public/reply-visuals.js')
 const { quoteLine } = await import('../public/thread-replies.js')
 import {
   isVisualLang,
@@ -305,4 +305,271 @@ test('preset message visuals omit Save to Files and hide the empty toolbar, whil
   assert.ok(replyTools)
   assert.equal(replyTools.hasAttribute('hidden'), false, 'ordinary reply keeps tools visible/hoverable')
   assert.equal(replyButtons.some((b) => /Save to Files/.test(b.textContent)), true, 'ordinary reply keeps Save to Files')
+})
+
+// Shared lightweight window/documentElement bridge for frame-lifecycle tests.
+let lifecycleHarness = null
+function ensureLifecycleHarness() {
+  if (lifecycleHarness) return lifecycleHarness
+  const listeners = new Map()
+  const observers = []
+  const docRoot = document.createElement('html')
+  docRoot.__document = true
+  docRoot.dataset = { theme: 'light', look: 'latte' }
+  document.documentElement = docRoot
+
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(fn)
+    },
+    dispatch(type, event = {}) {
+      for (const fn of listeners.get(type) ?? []) fn({ type, ...event })
+    },
+  }
+  globalThis.window = fakeWindow
+  globalThis.MutationObserver = class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.target = null }
+    observe(target) { this.target = target; observers.push(this) }
+    disconnect() {}
+  }
+  globalThis.getComputedStyle = () => {
+    const dark = docRoot.dataset.theme === 'dark'
+    const map = {
+      '--paper-ink': dark ? '#eeeeee' : '#111111',
+      '--reading-ground': dark ? '#181715' : '#f6f3ee',
+    }
+    return {
+      length: 0,
+      getPropertyValue: (name) => map[name] ?? '',
+    }
+  }
+
+  function attachMutableClassList(el) {
+    const read = () => new Set((el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean))
+    const write = (set) => el.setAttribute('class', [...set].join(' '))
+    Object.defineProperty(el, 'classList', {
+      configurable: true,
+      get() {
+        return {
+          contains: (name) => read().has(name),
+          add: (...names) => { const s = read(); for (const n of names) s.add(n); write(s) },
+          remove: (...names) => { const s = read(); for (const n of names) s.delete(n); write(s) },
+        }
+      },
+    })
+    return el
+  }
+
+  function frameIdOf(iframe) {
+    const src = iframe.getAttribute('src') || ''
+    const m = /#v=([^&]+)/.exec(src)
+    return m ? decodeURIComponent(m[1]) : ''
+  }
+
+  function attachFakeWindow(iframe) {
+    const posted = []
+    const cw = { postMessage(msg) { posted.push(msg) } }
+    iframe.contentWindow = cw
+    return { cw, posted }
+  }
+
+  async function flushBroadcast() {
+    await Promise.resolve()
+    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 0))
+  }
+
+  lifecycleHarness = {
+    docRoot,
+    window: fakeWindow,
+    mutateRootAttr(key, value) {
+      docRoot.dataset[key] = value
+      for (const obs of observers) if (obs.target === docRoot) obs.cb([{ type: 'attributes', target: docRoot }])
+    },
+    attachMutableClassList,
+    frameIdOf,
+    attachFakeWindow,
+    flushBroadcast,
+  }
+  return lifecycleHarness
+}
+
+test('cached visual survives detach + broadcastVisualTheme (attr/theme & resize), re-renders on re-attach, and recovers from failure', async () => {
+  const h = ensureLifecycleHarness()
+  h.docRoot.dataset.theme = 'light'
+  h.docRoot.dataset.look = 'latte'
+
+  // 1. Mount cached visual and attach to connected root.
+  const rv1 = replyVisuals({ id: 'm1' }, 't-revisit:m1', { streaming: false })
+  const nodes1 = markdown(SAMPLE_TABLE, { visuals: rv1.visuals })
+  const container = real(nodes1[0])
+  h.attachMutableClassList(container)
+  const iframe = deep(container).find((n) => n.tag === 'iframe')
+  h.attachMutableClassList(iframe)
+  const id = h.frameIdOf(iframe)
+  assert.ok(id)
+
+  h.docRoot.appendChild(container)
+  assert.equal(container.isConnected, true)
+  const win1 = h.attachFakeWindow(iframe)
+
+  // Initial ready -> parent replies with render (light), size removes loading.
+  h.window.dispatch('message', { source: win1.cw, data: { loamVisual: true, id, type: 'ready' } })
+  const render1 = win1.posted.find((m) => m.type === 'render')
+  assert.ok(render1, 'parent replies with render on initial ready')
+  assert.equal(render1.mode, 'light')
+  assert.equal(render1.tokens['--paper-ink'], '#111111')
+
+  h.window.dispatch('message', { source: win1.cw, data: { loamVisual: true, id, type: 'size', height: 180, canExpand: false, naturalWidth: 0 } })
+  assert.equal(iframe.style.height, '180px')
+  assert.equal(iframe.classList.contains('loading'), false)
+
+  // 2. Detach container (leaving Thread A), mutate theme/attributes + resize + broadcastVisualTheme.
+  h.docRoot.removeChild(container)
+  assert.equal(container.isConnected, false)
+  const countBeforeDetach = win1.posted.length
+
+  h.mutateRootAttr('theme', 'dark')
+  h.window.dispatch('resize')
+  broadcastVisualTheme()
+  await h.flushBroadcast()
+  assert.equal(win1.posted.length, countBeforeDetach, 'broadcastVisualTheme must not post theme updates to disconnected iframes')
+
+  // 3. Re-enter via drawClosed() cache hit while disconnected -> prepares reconnect (re-adds loading).
+  const rv2 = replyVisuals({ id: 'm1' }, 't-revisit:m1', { streaming: false })
+  const nodes2 = markdown(SAMPLE_TABLE, { visuals: rv2.visuals })
+  assert.equal(real(nodes2[0]), container, 'cached container is reused')
+  assert.equal(iframe.classList.contains('loading'), true, 'loading class restored before re-attach')
+
+  // 4. Re-attach container; browser reloads iframe (fresh contentWindow) and posts ready.
+  h.docRoot.appendChild(container)
+  const win2 = h.attachFakeWindow(iframe)
+  h.window.dispatch('message', { source: win2.cw, data: { loamVisual: true, id, type: 'ready' } })
+  const render2 = win2.posted.find((m) => m.type === 'render')
+  assert.ok(render2, 'parent replies with render when reloaded cached iframe posts ready')
+  assert.equal(render2.mode, 'dark', 're-rendered visual picks up updated dark mode')
+  assert.equal(render2.tokens['--paper-ink'], '#eeeeee')
+
+  h.window.dispatch('message', { source: win2.cw, data: { loamVisual: true, id, type: 'size', height: 224, canExpand: true, naturalWidth: 640 } })
+  assert.equal(iframe.style.height, '224px')
+  assert.equal(iframe.classList.contains('loading'), false, 'loading class removed once reloaded iframe reports size')
+
+  // 5. Second round-trip simulating progressiveProse cache hit (replyVisuals() runs WITHOUT drawClosed()).
+  h.docRoot.removeChild(container)
+  h.mutateRootAttr('theme', 'light')
+  h.window.dispatch('resize')
+  await h.flushBroadcast()
+
+  replyVisuals({ id: 'm1' }, 't-revisit:m1', { streaming: false })
+  assert.equal(iframe.classList.contains('loading'), true, 'progressiveProse revisit prepares disconnected cached visual for reconnect')
+  h.docRoot.appendChild(container)
+  const win3 = h.attachFakeWindow(iframe)
+  h.window.dispatch('message', { source: win3.cw, data: { loamVisual: true, id, type: 'ready' } })
+  const render3 = win3.posted.find((m) => m.type === 'render')
+  assert.ok(render3, 're-renders after progressiveProse revisit without drawClosed')
+  assert.equal(render3.mode, 'light')
+  h.window.dispatch('message', { source: win3.cw, data: { loamVisual: true, id, type: 'size', height: 190, canExpand: false, naturalWidth: 0 } })
+  assert.equal(iframe.classList.contains('loading'), false)
+
+  h.docRoot.removeChild(container)
+
+  // 6. Previously failed cached visual remounts cleanly when returning to the thread.
+  const failRv = replyVisuals({ id: 'm-fail' }, 't-fail:m1', { streaming: false })
+  const failContainer = real(markdown(SAMPLE_TABLE, { visuals: failRv.visuals })[0])
+  h.attachMutableClassList(failContainer)
+  const firstFailFrame = deep(failContainer).find((n) => n.tag === 'iframe')
+  h.docRoot.appendChild(failContainer)
+  firstFailFrame.fire('error')
+  assert.equal(failContainer.classList.contains('failed'), true)
+  assert.equal(deep(failContainer).filter((n) => n.tag === 'iframe').length, 0, 'failed visual swaps to fallback')
+
+  h.docRoot.removeChild(failContainer)
+  const retryRv = replyVisuals({ id: 'm-fail' }, 't-fail:m1', { streaming: false })
+  markdown(SAMPLE_TABLE, { visuals: retryRv.visuals })
+  assert.equal(failContainer.classList.contains('failed'), false, 'failed class cleared on reconnect')
+  const remountedFrame = deep(failContainer).find((n) => n.tag === 'iframe')
+  assert.ok(remountedFrame && remountedFrame !== firstFailFrame, 'remounts a fresh iframe after previous failure')
+  h.attachMutableClassList(remountedFrame)
+  h.docRoot.appendChild(failContainer)
+  const win4 = h.attachFakeWindow(remountedFrame)
+  const newId = h.frameIdOf(remountedFrame)
+  h.window.dispatch('message', { source: win4.cw, data: { loamVisual: true, id: newId, type: 'ready' } })
+  assert.ok(win4.posted.some((m) => m.type === 'render'), 'remounted visual receives render')
+  h.window.dispatch('message', { source: win4.cw, data: { loamVisual: true, id: newId, type: 'size', height: 150, canExpand: false, naturalWidth: 0 } })
+  assert.equal(remountedFrame.classList.contains('loading'), false)
+  h.docRoot.removeChild(failContainer)
+})
+
+test('visualViews eviction destroys the evicted frame from liveFrames without leaking', async () => {
+  const h = ensureLifecycleHarness()
+  h.docRoot.dataset.theme = 'light'
+
+  const rv0 = replyVisuals({ id: 'ev0' }, 'evict:0', { streaming: false })
+  const container0 = real(markdown('```visual Evict 0\n<p>v0</p>\n```', { visuals: rv0.visuals })[0])
+  const iframe0 = deep(container0).find((n) => n.tag === 'iframe')
+  const id0 = h.frameIdOf(iframe0)
+  h.docRoot.appendChild(container0)
+  const win0 = h.attachFakeWindow(iframe0)
+  h.window.dispatch('message', { source: win0.cw, data: { loamVisual: true, id: id0, type: 'ready' } })
+  assert.equal(win0.posted.filter((m) => m.type === 'render').length, 1)
+
+  // Fill beyond VISUALS_MAX (200) so evict:0 is evicted and destroyed.
+  let lastContainer = null
+  let lastFrame = null
+  for (let i = 1; i <= 205; i += 1) {
+    const rvi = replyVisuals({ id: `ev${i}` }, `evict:${i}`, { streaming: false })
+    const node = real(markdown(`\`\`\`visual Evict ${i}\n<p>v${i}</p>\n\`\`\``, { visuals: rvi.visuals })[0])
+    if (i === 205) {
+      lastContainer = node
+      lastFrame = deep(node).find((n) => n.tag === 'iframe')
+    }
+  }
+
+  // Evicted frame must no longer be in liveFrames: ready and theme broadcasts are ignored.
+  const beforeEvictedPosts = win0.posted.length
+  h.window.dispatch('message', { source: win0.cw, data: { loamVisual: true, id: id0, type: 'ready' } })
+  assert.equal(win0.posted.length, beforeEvictedPosts, 'evicted frame is removed from liveFrames')
+
+  // Most recent frame is still alive and receives theme broadcasts when connected.
+  h.docRoot.appendChild(lastContainer)
+  const winLast = h.attachFakeWindow(lastFrame)
+  const idLast = h.frameIdOf(lastFrame)
+  h.window.dispatch('message', { source: winLast.cw, data: { loamVisual: true, id: idLast, type: 'ready' } })
+  assert.equal(winLast.posted.filter((m) => m.type === 'render').length, 1)
+
+  h.mutateRootAttr('theme', 'dark')
+  broadcastVisualTheme()
+  await h.flushBroadcast()
+  assert.equal(win0.posted.length, beforeEvictedPosts, 'evicted frame receives no theme broadcasts')
+  assert.ok(winLast.posted.some((m) => m.type === 'theme' && m.mode === 'dark'), 'live retained frame still receives theme broadcasts')
+
+  h.docRoot.removeChild(container0)
+  h.docRoot.removeChild(lastContainer)
+})
+
+test('uncached (key === null) disconnected frames are still pruned on broadcastVisualTheme', async () => {
+  const h = ensureLifecycleHarness()
+  h.docRoot.dataset.theme = 'light'
+
+  const rv = replyVisuals({ id: 'uncached' }, null, { streaming: false })
+  const container = real(markdown(SAMPLE_TABLE, { visuals: rv.visuals })[0])
+  const iframe = deep(container).find((n) => n.tag === 'iframe')
+  const id = h.frameIdOf(iframe)
+
+  h.docRoot.appendChild(container)
+  const win1 = h.attachFakeWindow(iframe)
+  h.window.dispatch('message', { source: win1.cw, data: { loamVisual: true, id, type: 'ready' } })
+  assert.equal(win1.posted.filter((m) => m.type === 'render').length, 1)
+
+  // Detach and trigger broadcastVisualTheme -> uncached mounted frame gets pruned.
+  h.docRoot.removeChild(container)
+  broadcastVisualTheme()
+  await h.flushBroadcast()
+
+  h.docRoot.appendChild(container)
+  const win2 = h.attachFakeWindow(iframe)
+  h.window.dispatch('message', { source: win2.cw, data: { loamVisual: true, id, type: 'ready' } })
+  assert.equal(win2.posted.length, 0, 'uncached disconnected frame was pruned from liveFrames')
+  h.docRoot.removeChild(container)
 })
