@@ -29,6 +29,7 @@ from pathlib import Path
 import loam_adopt as adoption
 import loam_antigravity as agy
 import loam_broker as cfg
+import loam_claude_stop as claude_stop
 import loam_clock
 import loam_codex as codex
 import loam_loading
@@ -322,6 +323,7 @@ class Session:
 
     # Class defaults so tests constructing instances via __new__ still see them.
     _stop_requested = False
+    _exit_emitted = False
     _stop_reason: str | None = None
     _stopping_event: asyncio.Event | None = None
 
@@ -820,6 +822,7 @@ class Session:
         # file is no longer what this session is; it is what it was.
         self._restored_status = None
         self._stop_requested = False
+        self._exit_emitted = False
         self._stop_reason = None
         self._stopping_event = None
         self._turn_active = False
@@ -1652,6 +1655,12 @@ class Session:
         assert self.proc is not None
         pid = getattr(self.proc, "pid", None)
         self.exit_code = await self.proc.wait()
+        await self._finalize_exit(pid)
+
+    async def _finalize_exit(self, pid: int | None = None) -> None:
+        if self._exit_emitted:
+            return
+        self._exit_emitted = True
         self.state = "exited"
         if not self._stop_requested and self.on_unexpected_exit is not None:
             try:
@@ -1701,13 +1710,33 @@ class Session:
         self._stop_reason = reason
         self._stopping_event = asyncio.Event()
         try:
-            if self.proc is not None and self.proc.returncode is None:
-                self.proc.terminate()
+            proc = self.proc
+            deferred = False
+            if proc is not None and proc.returncode is None:
+                started = time.monotonic()
+                proc.terminate()
+                wait_s = (0.2 if reason is None and claude_stop.refresh_lock_fresh()
+                          else claude_stop.GRACE_S)
                 try:
-                    async with asyncio.timeout(10):   # not wait_for: gh-86296
-                        await self.proc.wait()
+                    async with asyncio.timeout(wait_s):   # not wait_for: gh-86296
+                        await proc.wait()
                 except TimeoutError:
-                    self.proc.kill()
+                    if (claude_stop.refresh_lock_fresh()
+                            or time.monotonic() - started < claude_stop.GRACE_S):
+                        deferred = True
+                        claude_stop.defer_finish(proc, started)
+                    else:
+                        proc.kill()
+                        try:
+                            async with asyncio.timeout(5):
+                                await proc.wait()
+                        except TimeoutError:
+                            pass
+            if deferred:
+                if self.stdout_task is not None and not self.stdout_task.done():
+                    self.stdout_task.cancel()
+                await self._finalize_exit(getattr(proc, "pid", None))
+                return
             # Shutdown may finish before the pump reads EOF. Journal request closures here as
             # well.
             await self.close_pending("ended")
@@ -2102,6 +2131,7 @@ class CodexSession(Session):
         self.resumed = resume
         self._restored_status = None
         self._stop_requested = False
+        self._exit_emitted = False
         self._stop_reason = None
         self._stopping_event = None
         self._turn_active = False
@@ -3168,6 +3198,7 @@ class AntigravitySession(Session):
         self.resumed = resume
         self._restored_status = None
         self._stop_requested = False
+        self._exit_emitted = False
         self._stop_reason = None
         self._stopping_event = None
         self._turn_active = False
@@ -3988,6 +4019,7 @@ class OpenCodeSession(Session):
         self.resumed = resume
         self._restored_status = None
         self._stop_requested = False
+        self._exit_emitted = False
         self._stop_reason = None
         self._stopping_event = None
         self._turn_active = False

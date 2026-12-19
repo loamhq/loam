@@ -26,6 +26,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import loam_claude_stop as claude_stop
 import loam_config as lc
 
 from loam_account import AccountRefused, refusal
@@ -315,9 +316,9 @@ def assert_soul_in_context(
             if ask is not None:
                 judge(ask(prompt))
             else:
-                result = subprocess.run(
+                result = claude_stop.run_claude(
                     argv, cwd=str(project), capture_output=True, text=True,
-                    check=False, timeout=300,
+                    timeout=300,
                 )
                 judge(result.stdout or "", result.stderr or "")
             return

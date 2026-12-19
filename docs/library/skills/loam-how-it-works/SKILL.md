@@ -71,7 +71,7 @@ Persona runs on OpenCode use a custom neutral persona agent prompt in
 `.opencode/opencode.json` (replacing OpenCode's built-in coding prompt),
 support mid-turn steering when the owner sends a follow-up while a turn is
 running, and migrate existing sessions automatically on upgrade; engineer jobs
-keep OpenCode's coding prompt.
+keep OpenCode's coding prompt. Whenever Loam stops a Claude Code process running on the box's sign-in (chat stops, idle unloads, usage reads, private summaries, wakes, reviews, job timeouts/cancels, or login/logout), it asks the CLI to exit with `SIGTERM` first and delays any `SIGKILL` while Claude's OAuth refresh lock is fresh (up to 60 seconds), so an in-flight token rotation can finish saving without signing the box out.
 
 **Threads.** The owner talks with agents in threads. Loam writes each
 thread's record into the vault as it happens (never edit one). A message

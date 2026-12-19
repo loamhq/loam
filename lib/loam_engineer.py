@@ -379,9 +379,11 @@ def find_job_processes(
 def _terminate_pids(targets: list[dict], *, grace: float = 3.0) -> list[dict]:
     import signal  # noqa: PLC0415
     import time  # noqa: PLC0415
+    import loam_claude_stop as claude_stop  # noqa: PLC0415
 
     if not targets:
         return []
+    started = time.monotonic()
     alive: dict[int, dict] = {}
     for item in targets:
         pid = item["pid"]
@@ -392,21 +394,47 @@ def _terminate_pids(targets: list[dict], *, grace: float = 3.0) -> list[dict]:
             continue
         except PermissionError:
             continue
-    deadline = time.monotonic() + max(0.0, grace)
-    while alive and time.monotonic() < deadline:
-        for pid in list(alive):
+
+    def _prune(pids: dict[int, dict]) -> None:
+        for pid in list(pids):
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
-                alive.pop(pid, None)
+                pids.pop(pid, None)
+
+    deadline = started + max(0.0, grace)
+    while alive and time.monotonic() < deadline:
+        _prune(alive)
         if alive:
             time.sleep(0.05)
+    claude_alive = {pid: item for pid, item in alive.items()
+                    if claude_stop.is_claude_cmd(item.get("cmd", ""))}
     for pid, item in list(alive.items()):
+        if pid in claude_alive:
+            continue
         try:
             os.kill(pid, signal.SIGKILL)
             item["killed"] = True
         except (ProcessLookupError, PermissionError):
             pass
+    if claude_alive:
+        grace_end = started + max(grace, claude_stop.GRACE_S)
+        while claude_alive and time.monotonic() < grace_end:
+            _prune(claude_alive)
+            if claude_alive:
+                time.sleep(min(claude_stop.POLL_S, max(0.0, grace_end - time.monotonic())))
+        cap = started + max(grace, claude_stop.MAX_WAIT_S)
+        while (claude_alive and time.monotonic() < cap
+               and claude_stop.refresh_lock_fresh()):
+            _prune(claude_alive)
+            if claude_alive:
+                time.sleep(min(claude_stop.POLL_S, max(0.0, cap - time.monotonic())))
+        for pid, item in list(claude_alive.items()):
+            try:
+                os.kill(pid, signal.SIGKILL)
+                item["killed"] = True
+            except (ProcessLookupError, PermissionError):
+                pass
     reaped = []
     for item in targets:
         pid = item["pid"]
