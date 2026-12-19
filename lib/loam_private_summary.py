@@ -7,6 +7,7 @@ import tempfile
 
 import loam_antigravity as agy
 import loam_broker as cfg
+import loam_claude_stop as claude_stop
 import loam_codex as codex
 import loam_opencode as opencode
 from loam_provider_session import first_to_go
@@ -100,8 +101,11 @@ async def ask(session, prompt, *, timeout: float = TIMEOUT_S):
             # spawn, reap this exact child and its process group.
             proc = await launch
             if proc.returncode is None:
-                codex.kill_group(proc.pid)
-                await proc.wait()
+                if session.provider == "claude-code":
+                    await claude_stop.stop_async(proc, pgid=proc.pid, env=env)
+                else:
+                    codex.kill_group(proc.pid)
+                    await proc.wait()
         if proc.returncode:
             raise ValueError(f"private {session.provider} turn exited {proc.returncode}")
         if session.provider == "codex":

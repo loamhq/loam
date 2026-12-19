@@ -103,10 +103,11 @@ stream inside `lib/loam_provider_session.py` (`Session` for Claude Code,
 
 - `lib/loam_provider_session.py`, `lib/loam_provider_defaults.py`,
   `lib/loam_provider_memory.py`, `lib/loam_provider_usage.py`,
-  `lib/loam_permissions.py`, `lib/loam_usage.py`, `lib/loam_clock.py` —
+  `lib/loam_claude_stop.py`, `lib/loam_permissions.py`, `lib/loam_usage.py`,
+  `lib/loam_clock.py` —
   interactive session adapters and event journals, provider readiness/routing,
-  native memory suppression, usage/quota refresh, permission modes and
-  install-local clock envelopes.
+  native memory suppression, usage/quota refresh, OAuth-refresh-safe Claude
+  CLI shutdown, permission modes and install-local clock envelopes.
 - `lib/loam_codex.py`, `lib/loam_codex_wake.py`, `lib/loam_codex_job.py` —
   Codex app-server protocol, wake/cron runner and engineer job runner.
 - `lib/loam_antigravity.py`, `lib/loam_antigravity_wake.py`,

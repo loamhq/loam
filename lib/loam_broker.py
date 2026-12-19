@@ -18,6 +18,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import loam_claude_stop as claude_stop
 import loam_config as lc
 import loam_limits as limits
 
@@ -1008,9 +1009,9 @@ def claude_code_sign_out() -> dict:
     env = {k: v for k, v in os.environ.items()
            if k not in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")}
     try:
-        done = subprocess.run([CLAUDE, "auth", "logout"], env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=LOGOUT_TIMEOUT_S)
+        done = claude_stop.run_claude([CLAUDE, "auth", "logout"], env=env,
+                                      stdin=subprocess.DEVNULL, capture_output=True,
+                                      text=True, timeout=LOGOUT_TIMEOUT_S)
         if done.returncode != 0:
             message = login_message(done.stdout + "\n" + done.stderr) or (
                 f"claude auth logout exited {done.returncode}")
@@ -1196,11 +1197,17 @@ def claude_control_call(request: dict,
                     and isinstance(body, dict) else None
         return None
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        proc.wait()
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        claude_stop.stop_process(proc, pgid=proc.pid, env=env)
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
 
 
 def read_claude_usage() -> dict | None:

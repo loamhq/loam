@@ -33,6 +33,7 @@ import loam_contributions as contributions  # noqa: E402
 
 import loam_autodeploy  # noqa: E402
 import loam_broker  # noqa: E402
+import loam_claude_stop as claude_stop  # noqa: E402
 import loam_agy_files as agy_files  # noqa: E402
 import loam_agy_job as agy_job  # noqa: E402
 import loam_codex_job as codex_job  # noqa: E402
@@ -1060,9 +1061,9 @@ def run_session(argv: list[str], cwd: str, timeout: int | None,
     """Run the CLI and return its exit code, envelope and timeout flag. Preserve partial
     output on timeout so a failed run can be diagnosed."""
     try:
-        result = subprocess.run(
-            argv, cwd=cwd, capture_output=True, text=True, check=False,
-            timeout=timeout, stdin=subprocess.DEVNULL,
+        result = claude_stop.run_claude(
+            argv, cwd=cwd, capture_output=True, text=True,
+            timeout=timeout, stdin=subprocess.DEVNULL, tree=True,
         )
     except subprocess.TimeoutExpired as exc:
         p["stderr"].write_text(as_text(exc.stderr), encoding="utf-8")
@@ -2268,13 +2269,21 @@ def stop_session(p: dict[str, Path]) -> int:
     pid = inner_pid(p)
     if pid is None or read_landing(p) is not None:
         return 0
+    started = time.monotonic()
     sent = signal_all(descendants(pid), signal.SIGTERM)
-    deadline = time.monotonic() + CANCEL_KILL_SECONDS
+    deadline = started + CANCEL_KILL_SECONDS
     while time.monotonic() < deadline:
         left = [c for c in descendants(pid) if Path(f"/proc/{c}").exists()]
         if not left or p["result"].is_file() or read_landing(p) is not None:
             return sent
         time.sleep(0.5)
+    if job_runtime(p) == "claude":
+        cap = started + max(CANCEL_KILL_SECONDS, claude_stop.MAX_WAIT_S)
+        while time.monotonic() < cap and claude_stop.refresh_lock_fresh():
+            left = [c for c in descendants(pid) if Path(f"/proc/{c}").exists()]
+            if not left or p["result"].is_file() or read_landing(p) is not None:
+                return sent
+            time.sleep(claude_stop.POLL_S)
     if read_landing(p) is None and not p["result"].is_file():
         signal_all(descendants(pid), signal.SIGKILL)
     return sent

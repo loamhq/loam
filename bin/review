@@ -90,6 +90,7 @@ import loam_failures as failures  # noqa: E402
 import loam_agy_files as agy_files  # noqa: E402
 import loam_agy_job as agy_job  # noqa: E402
 import loam_antigravity as agy  # noqa: E402
+import loam_claude_stop as claude_stop  # noqa: E402
 import loam_codex as codex  # noqa: E402
 import loam_codex_job as codex_job  # noqa: E402
 import loam_lock  # noqa: E402
@@ -896,9 +897,9 @@ def run(pinned: str | None) -> int:
                     had_tools = bool(opencode_run.had_tool_activity or opencode_run.tool_calls > 0)
                     attempt_capped = opencode_run.capped
                 else:
-                    result = subprocess.run(
+                    result = claude_stop.run_claude(
                         claude_argv(prompt), cwd=str(REVIEWER), capture_output=True, text=True,
-                        check=False, timeout=WALL_SECONDS, stdin=subprocess.DEVNULL,
+                        timeout=WALL_SECONDS, stdin=subprocess.DEVNULL,
                     )
                     returncode = result.returncode
                     (run_dir / "session-stderr.log").write_text(result.stderr or "", encoding="utf-8")

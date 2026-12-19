@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import loam_config as lc  # noqa: E402
 import loam_broker as cfg
+import loam_claude_stop as claude_stop  # noqa: E402
 import loam_provider_defaults as provider_defaults  # noqa: E402
 # Import sessions created outside the broker from the provider's local records.
 import loam_adopt as adoption  # noqa: E402
@@ -537,15 +538,7 @@ class LoginFlow:
         self._stop_reading()
         if proc is None or proc.returncode is not None:
             return
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            return
-        try:
-            async with asyncio.timeout(5):
-                await proc.wait()
-        except TimeoutError:
-            pass
+        await claude_stop.stop_async(proc, pgid=proc.pid)
 
 
 class CodexLoginFlow:
