@@ -1,0 +1,438 @@
+[
+  {
+    "width": 390,
+    "theme": "light",
+    "bothMetrics": [
+      {
+        "persona": "sprout",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 318.03,
+          "right": 377.41,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 351.73
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 351.73
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 351.73
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(233, 228, 220)",
+        "color": "rgb(75, 71, 65)",
+        "viewportWidth": 390,
+        "overflow": 0
+      },
+      {
+        "persona": "quill",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 318.03,
+          "right": 377.41,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 447.11
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 447.11
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 447.11
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(233, 228, 220)",
+        "color": "rgb(75, 71, 65)",
+        "viewportWidth": 390,
+        "overflow": 0
+      }
+    ],
+    "stoppedIconMetrics": {
+      "wrapCenterY": 404.45,
+      "squareCenterY": 404.44,
+      "labelCenterY": 404.45,
+      "deltaY": -0.01,
+      "color": "rgb(100, 95, 89)"
+    },
+    "longMetrics": {
+      "persona": "barnabas",
+      "btn": {
+        "width": 59.38,
+        "height": 39.59,
+        "cssWidth": 66,
+        "cssHeight": 44
+      },
+      "pill": {
+        "left": 318.03,
+        "right": 377.41,
+        "width": 59.38,
+        "height": 25.19,
+        "centerY": 584.64
+      },
+      "svg": {
+        "width": 9,
+        "height": 9,
+        "centerY": 584.64
+      },
+      "square": {
+        "width": 6,
+        "height": 6,
+        "centerY": 584.64
+      },
+      "deltaY": 0,
+      "labelHeight": 11.25,
+      "bg": "rgb(233, 228, 220)",
+      "color": "rgb(75, 71, 65)",
+      "viewportWidth": 390,
+      "overflow": 0
+    }
+  },
+  {
+    "width": 390,
+    "theme": "dark",
+    "bothMetrics": [
+      {
+        "persona": "sprout",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 318.03,
+          "right": 377.41,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 351.73
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 351.73
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 351.73
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(42, 40, 37)",
+        "color": "rgb(190, 183, 173)",
+        "viewportWidth": 390,
+        "overflow": 0
+      },
+      {
+        "persona": "quill",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 318.03,
+          "right": 377.41,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 447.11
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 447.11
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 447.11
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(42, 40, 37)",
+        "color": "rgb(190, 183, 173)",
+        "viewportWidth": 390,
+        "overflow": 0
+      }
+    ],
+    "stoppedIconMetrics": {
+      "wrapCenterY": 404.45,
+      "squareCenterY": 404.44,
+      "labelCenterY": 404.45,
+      "deltaY": -0.01,
+      "color": "rgb(160, 153, 143)"
+    },
+    "longMetrics": {
+      "persona": "barnabas",
+      "btn": {
+        "width": 59.38,
+        "height": 39.59,
+        "cssWidth": 66,
+        "cssHeight": 44
+      },
+      "pill": {
+        "left": 318.03,
+        "right": 377.41,
+        "width": 59.38,
+        "height": 25.19,
+        "centerY": 584.64
+      },
+      "svg": {
+        "width": 9,
+        "height": 9,
+        "centerY": 584.64
+      },
+      "square": {
+        "width": 6,
+        "height": 6,
+        "centerY": 584.64
+      },
+      "deltaY": 0,
+      "labelHeight": 11.25,
+      "bg": "rgb(42, 40, 37)",
+      "color": "rgb(190, 183, 173)",
+      "viewportWidth": 390,
+      "overflow": 0
+    }
+  },
+  {
+    "width": 1440,
+    "theme": "light",
+    "bothMetrics": [
+      {
+        "persona": "sprout",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 1200.63,
+          "right": 1260,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 322.28
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 322.28
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 322.28
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(233, 228, 220)",
+        "color": "rgb(75, 71, 65)",
+        "viewportWidth": 1440,
+        "overflow": 0
+      },
+      {
+        "persona": "quill",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 1200.63,
+          "right": 1260,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 417.66
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 417.66
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 417.66
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(233, 228, 220)",
+        "color": "rgb(75, 71, 65)",
+        "viewportWidth": 1440,
+        "overflow": 0
+      }
+    ],
+    "stoppedIconMetrics": {
+      "wrapCenterY": 374.99,
+      "squareCenterY": 374.98,
+      "labelCenterY": 374.99,
+      "deltaY": -0.01,
+      "color": "rgb(100, 95, 89)"
+    },
+    "longMetrics": {
+      "persona": "barnabas",
+      "btn": {
+        "width": 59.38,
+        "height": 39.59,
+        "cssWidth": 66,
+        "cssHeight": 44
+      },
+      "pill": {
+        "left": 1200.63,
+        "right": 1260,
+        "width": 59.38,
+        "height": 25.19,
+        "centerY": 555.19
+      },
+      "svg": {
+        "width": 9,
+        "height": 9,
+        "centerY": 555.19
+      },
+      "square": {
+        "width": 6,
+        "height": 6,
+        "centerY": 555.19
+      },
+      "deltaY": 0,
+      "labelHeight": 11.25,
+      "bg": "rgb(233, 228, 220)",
+      "color": "rgb(75, 71, 65)",
+      "viewportWidth": 1440,
+      "overflow": 0
+    }
+  },
+  {
+    "width": 1440,
+    "theme": "dark",
+    "bothMetrics": [
+      {
+        "persona": "sprout",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 1200.63,
+          "right": 1260,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 322.28
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 322.28
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 322.28
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(42, 40, 37)",
+        "color": "rgb(190, 183, 173)",
+        "viewportWidth": 1440,
+        "overflow": 0
+      },
+      {
+        "persona": "quill",
+        "btn": {
+          "width": 59.38,
+          "height": 39.59,
+          "cssWidth": 66,
+          "cssHeight": 44
+        },
+        "pill": {
+          "left": 1200.63,
+          "right": 1260,
+          "width": 59.38,
+          "height": 25.19,
+          "centerY": 417.66
+        },
+        "svg": {
+          "width": 9,
+          "height": 9,
+          "centerY": 417.66
+        },
+        "square": {
+          "width": 6,
+          "height": 6,
+          "centerY": 417.66
+        },
+        "deltaY": 0,
+        "labelHeight": 11.25,
+        "bg": "rgb(42, 40, 37)",
+        "color": "rgb(190, 183, 173)",
+        "viewportWidth": 1440,
+        "overflow": 0
+      }
+    ],
+    "stoppedIconMetrics": {
+      "wrapCenterY": 374.99,
+      "squareCenterY": 374.98,
+      "labelCenterY": 374.99,
+      "deltaY": -0.01,
+      "color": "rgb(160, 153, 143)"
+    },
+    "longMetrics": {
+      "persona": "barnabas",
+      "btn": {
+        "width": 59.38,
+        "height": 39.59,
+        "cssWidth": 66,
+        "cssHeight": 44
+      },
+      "pill": {
+        "left": 1200.63,
+        "right": 1260,
+        "width": 59.38,
+        "height": 25.19,
+        "centerY": 555.19
+      },
+      "svg": {
+        "width": 9,
+        "height": 9,
+        "centerY": 555.19
+      },
+      "square": {
+        "width": 6,
+        "height": 6,
+        "centerY": 555.19
+      },
+      "deltaY": 0,
+      "labelHeight": 11.25,
+      "bg": "rgb(42, 40, 37)",
+      "color": "rgb(190, 183, 173)",
+      "viewportWidth": 1440,
+      "overflow": 0
+    }
+  }
+]

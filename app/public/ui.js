@@ -637,6 +637,7 @@ export const icon = {
       ['rect', { x: 6.5, y: 5.5, width: 3.5, height: 13, rx: 1 }],
       ['rect', { x: 14, y: 5.5, width: 3.5, height: 13, rx: 1 }],
     ], { stroke: 1, fill: 'currentColor' }),
+  stop: (s = 10) => svg(s, [['rect', { x: 4, y: 4, width: 16, height: 16, rx: 3 }]], { stroke: 0, fill: 'currentColor' }),
 }
 
 // The listening chip's animated bars.

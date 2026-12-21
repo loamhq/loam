@@ -675,3 +675,23 @@ have never met.
   for disconnected widgets in its `progressiveProse` prefix-sync loop. See
   `test/reply-visuals.test.js`, `test/reply-visuals-browser.mjs`, and
   [revisit captures](../docs/evidence/inline-visual-revisit/README.md).
+- **Inline per-agent Stop on the live Thinking line (`public/threads.js`,
+  `public/running.js`, `public/chat-ui.js`, `public/thread-experience.js`,
+  `public/ui.js`, `public/threads.css`):** While an agent is actively generating
+  in a thread, its live line renders a quiet soft-chip **Stop** pill
+  (`.tt-stop-btn` with 44 px CSS hit target and `.tt-stop-pill` using
+  `icon.stop(10)` + `Stop`) as a sibling of `.awaiting[role="status"]` inside
+  `.tt-awaiting-line` (keeping `role="status"` free of interactive controls and
+  preserving `.awaiting` text checks), or beside a pre-prose live `stepFold` in
+  `.tt-live-step-line` when `showWaiting` is false so `.fold > .fold-head` and
+  the zero-duplicate-`.awaiting-words` invariant hold. Tapping Stop calls
+  `running.stopMember(threadId, persona)`, which reuses `running.end(row, true,
+  { quiet: true })` (`DELETE /api/sessions/:id`) with no confirmation, enters a
+  disabled `Stopping…` pending state (`o.stopping` + `running.st.pending`) to
+  prevent double-taps, and targets only that `(thread, agent)` session.
+  `stoppedTurnInfo()` recognizes the broker's durable `<Owner> ended <Agent>'s
+  turn` system line (plus a session-local fallback cleared on `ended_line` or
+  next `turn.started`) so partial text stays in the agent's author run directly
+  followed by a muted `■ Stopped` mark (`.tt-stopped`) that survives reload.
+  See `test/thread-stop.test.js`, `test/thread-stop-browser.mjs`, and
+  [captures](../docs/evidence/thread-stop/README.md).
