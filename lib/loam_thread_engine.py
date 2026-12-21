@@ -3254,7 +3254,8 @@ class ThreadEngine:
                         self.members_changed(turn.thread_id)
                 elif kind == "result" and top and not heard \
                         and event.get("num_turns") == 0 \
-                        and not event.get("is_error"):
+                        and not event.get("is_error") \
+                        and event.get("subtype") in (None, "success"):
                     # An empty result: nothing was asked of the model in it.
                     # The real turn is still to come; keep watching a while.
                     empty_until = time.monotonic() + EMPTY_RESULT_GRACE_S

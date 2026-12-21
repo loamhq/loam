@@ -1396,10 +1396,19 @@ class Session:
             # Record the provider's latest context reading on the turn and on its closing event.
             if obj.get("provider") == "codex" and obj.get("usage"):
                 self._turn_usage = obj["usage"]
-            elif obj.get("provider") == "opencode" and self._turn_usage is None and obj.get("usage"):
-                self._turn_usage = obj["usage"]
+            elif obj.get("provider") == "opencode":
+                # OpenCode's result `usage` sums every step in the turn for spend
+                # accounting; context.used must come from a single request (the
+                # latest root step's `context_usage`, or a top-level assistant
+                # message), or stay absent — never the summed turn usage.
+                step_usage = obj.get("context_usage")
+                if isinstance(step_usage, dict):
+                    self._turn_usage = step_usage
+            window_model = self._turn_model
+            if not window_model and obj.get("provider") == "opencode":
+                window_model = obj.get("model") or self._init_model
             context = {"used": context_used(self._turn_usage),
-                       "window": context_window(obj, self._turn_model)}
+                       "window": context_window(obj, window_model)}
             if self._turn_usage is None and self._compacted_to is not None:
                 # Compaction has no assistant usage reading. Use its boundary so the record
                 # reflects the smaller context.
@@ -3871,6 +3880,8 @@ class OpenCodeSession(Session):
 
     STARTUP_TIMEOUT_S = 30.0
     REQUEST_TIMEOUT_S = 90.0
+    LIVENESS_POLL_S = 15.0
+    INACTIVE_CONFIRM_POLLS = 2
     STEERS = True
 
     def __init__(self, *args, **kwargs) -> None:
@@ -3882,7 +3893,27 @@ class OpenCodeSession(Session):
         self._sse_queue: asyncio.Queue | None = None
         self._sse_stop: threading.Event | None = None
         self._sse_conn: http.client.HTTPConnection | None = None
+        self._sse_sock: socket.socket | None = None
         self._sse_ready: asyncio.Event | None = None
+        self._turn_wake: asyncio.Event | None = None
+        self._turn_dispatched: bool = False
+        self._context_windows: dict[str, int] = {}
+
+    def _close_sse(self) -> None:
+        if self._sse_stop is not None:
+            self._sse_stop.set()
+        sock = self._sse_sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        conn = self._sse_conn
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def _cost_delta(self, total: float | None) -> float | None:
         """OpenCode reports per-turn cost rather than a cumulative process total."""
@@ -3957,6 +3988,7 @@ class OpenCodeSession(Session):
                 loop.call_soon_threadsafe(ready.set)
                 return
             if conn.sock is not None:
+                self._sse_sock = conn.sock
                 conn.sock.settimeout(None)
             loop.call_soon_threadsafe(ready.set)
             data_lines: list[str] = []
@@ -3980,6 +4012,7 @@ class OpenCodeSession(Session):
         except OSError:
             pass
         finally:
+            self._sse_sock = None
             loop.call_soon_threadsafe(ready.set)
             if conn is not None:
                 try:
@@ -3988,19 +4021,172 @@ class OpenCodeSession(Session):
                     pass
             loop.call_soon_threadsafe(q.put_nowait, None)
 
+    async def _check_turn_inactive(self) -> bool:
+        """Ask the running ``opencode serve`` whether ``self.thread_id`` is no
+        longer active and has no queued inbox items. Returns False on any error
+        or while OpenCode still reports the session running."""
+        if not self.thread_id:
+            return False
+        try:
+            st, raw = await self._http("GET", "/api/session/active", timeout=5.0)
+        except OSError:
+            return False
+        if st != 200:
+            return False
+        active = opencode.unwrap_data(raw)
+        if not isinstance(active, dict) or self.thread_id in active:
+            return False
+        try:
+            st_in, in_raw = await self._http(
+                "GET", f"/api/session/{self.thread_id}/inbox", timeout=5.0)
+        except OSError:
+            return False
+        if st_in == 200:
+            inbox = opencode.unwrap_data(in_raw)
+            if isinstance(inbox, list) and inbox:
+                return False
+        return True
+
+    async def _finish_stalled_turn(self) -> None:
+        """Close an active turn whose execution ended on ``opencode serve``
+        without delivering a terminal SSE event, so the thread never hangs in
+        silence."""
+        outcome = None
+        if self.thread_id:
+            try:
+                st, raw = await self._http(
+                    "GET", f"/api/session/{self.thread_id}", timeout=5.0)
+                if st == 200:
+                    info = opencode.unwrap_data(raw)
+                    if isinstance(info, dict):
+                        outcome = info.get("outcome")
+            except OSError:
+                pass
+        if (not self._turn_active or not self._turn_dispatched
+                or self._oc.done or self._stop_requested):
+            return
+        self._turn_dispatched = False
+        if self._oc._error:
+            events = self._oc.finish(error=self._oc._error)
+        elif outcome == "interrupted":
+            events = self._oc.finish(interrupted=True)
+        elif outcome == "failed":
+            events = self._oc.finish(error="OpenCode turn failed")
+        elif outcome == "succeeded" and (self._oc._part_open or self._oc._last_text):
+            events = self._oc.finish()
+        else:
+            events = self._oc.finish(error="OpenCode turn ended without finishing")
+        await self._emit_translator_events(events)
+
+    async def _emit_translator_events(self, events: list[dict]) -> None:
+        for event in events:
+            model = self._oc.model or ""
+            await Session._handle(self, event)
+            if event.get("type") == "result":
+                self._turn_dispatched = False
+                if model.startswith("fireworks-ai/") and event.get("usage"):
+                    try:
+                        await asyncio.to_thread(
+                            opencode.record_spend, model,
+                            event.get("total_cost_usd"), event.get("usage"),
+                            session_id=self.id)
+                    except OSError:
+                        pass
+
     async def _pump_sse(self) -> None:
         assert self._sse_queue is not None
+        if self._turn_wake is None:
+            self._turn_wake = asyncio.Event()
+        get_task: asyncio.Task | None = None
+        wake_task: asyncio.Task | None = None
+        inactive_polls = 0
         try:
             while True:
-                obj = await self._sse_queue.get()
-                if obj is None:
+                if get_task is None:
+                    get_task = asyncio.create_task(self._sse_queue.get())
+                watching = (
+                    self._turn_active
+                    and self._turn_dispatched
+                    and not self._oc.done
+                    and not self._stop_requested
+                )
+                if watching:
+                    if wake_task is not None and not wake_task.done():
+                        wake_task.cancel()
+                        try:
+                            await wake_task
+                        except asyncio.CancelledError:
+                            pass
+                        wake_task = None
+                    poll_s = max(0.01, float(self.LIVENESS_POLL_S))
+                    done_set, _ = await asyncio.wait(
+                        {get_task}, timeout=poll_s,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                else:
+                    inactive_polls = 0
+                    if wake_task is None:
+                        wake_task = asyncio.create_task(self._turn_wake.wait())
+                    done_set, _ = await asyncio.wait(
+                        {get_task, wake_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if wake_task in done_set:
+                        wake_task = None
+                        self._turn_wake.clear()
+                        inactive_polls = 0
+                        if get_task not in done_set:
+                            continue
+
+                if get_task in done_set:
+                    obj = get_task.result()
+                    get_task = None
+                    if obj is None:
+                        break
+                    kind = obj.get("type")
+                    data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+                    sid = data.get("sessionID")
+                    if (sid == self.thread_id or self._oc._belongs_to_tree(sid)
+                            or kind in ("permission.asked", "permission.replied",
+                                        "form.created", "form.replied",
+                                        "form.cancelled", "experimental.job.updated")):
+                        inactive_polls = 0
+                    try:
+                        await self._handle_sse(obj)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[{self.agent}/{self.id[:8]}] opencode event error: {exc!r}",
+                              file=sys.stderr, flush=True)
+                    continue
+
+                # Quiet interval elapsed while a turn is dispatched: verify the
+                # process is still alive and OpenCode has not silently stopped
+                # executing without delivering its terminal SSE event.
+                if self.proc is not None and self.proc.returncode is not None:
+                    self._close_sse()
                     break
-                try:
-                    await self._handle_sse(obj)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"[{self.agent}/{self.id[:8]}] opencode event error: {exc!r}",
-                          file=sys.stderr, flush=True)
+                if self.pending or self._oc.has_background_jobs:
+                    inactive_polls = 0
+                    continue
+                if await self._check_turn_inactive():
+                    inactive_polls += 1
+                    if inactive_polls >= max(1, int(self.INACTIVE_CONFIRM_POLLS)):
+                        if (self._turn_active and self._turn_dispatched
+                                and not self._oc.done and not self._stop_requested
+                                and not self.pending
+                                and not self._oc.has_background_jobs
+                                and self._sse_queue.empty()):
+                            await self._finish_stalled_turn()
+                            inactive_polls = 0
+                else:
+                    inactive_polls = 0
         finally:
+            for task in (get_task, wake_task):
+                if task is not None and not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
             await self._reap()
 
     async def start(self, resume: bool = False) -> None:
@@ -4023,6 +4209,9 @@ class OpenCodeSession(Session):
         self._stop_reason = None
         self._stopping_event = None
         self._turn_active = False
+        self._turn_dispatched = False
+        self._turn_wake = asyncio.Event()
+        self._context_windows = {}
         self._clear_background()
         self.last_activity = time.time()
         self._process_cost = None
@@ -4080,6 +4269,14 @@ class OpenCodeSession(Session):
                 timeout=15.0,
             )
 
+            try:
+                st_m, raw_m = await self._http("GET", "/api/model", timeout=5.0)
+                if st_m == 200:
+                    self._context_windows = opencode.context_windows_from_api(
+                        opencode.unwrap_data(raw_m))
+            except OSError:
+                pass
+
             loop = asyncio.get_running_loop()
             self._sse_queue = asyncio.Queue()
             self._sse_stop = threading.Event()
@@ -4129,19 +4326,14 @@ class OpenCodeSession(Session):
                 raise BrokerError(502, "opencode did not return a session ID")
         except Exception:
             self._stop_requested = True
-            if self._sse_stop is not None:
-                self._sse_stop.set()
-            if self._sse_conn is not None:
-                try:
-                    self._sse_conn.close()
-                except OSError:
-                    pass
+            self._close_sse()
             if self.proc.returncode is None:
                 codex.kill_group(self.proc.pid)
             self.state = "exited"
             raise
 
-        self._oc = opencode.Translator(self.id, self.thread_id)
+        self._oc = opencode.Translator(
+            self.id, self.thread_id, context_windows=self._context_windows)
         self._oc.model = self.model or opencode.default_model()
         self.state = "running"
         self.stdout_task = asyncio.create_task(self._pump_sse())
@@ -4390,22 +4582,15 @@ class OpenCodeSession(Session):
                     await self._http("POST", f"/api/session/{self.thread_id}/interrupt", timeout=5.0)
                 except OSError:
                     pass
-                for event in self._oc.finish(error=terminal):
-                    await Session._handle(self, event)
+                await self._emit_translator_events(self._oc.finish(error=terminal))
                 return
 
-        for event in self._oc.feed(obj):
-            model = self._oc.model or ""
-            await Session._handle(self, event)
-            if event.get("type") == "result":
-                if model.startswith("fireworks-ai/") and event.get("usage"):
-                    try:
-                        await asyncio.to_thread(
-                            opencode.record_spend, model,
-                            event.get("total_cost_usd"), event.get("usage"),
-                            session_id=self.id)
-                    except OSError:
-                        pass
+        if kind == "session.execution.started" and data.get("sessionID") == self.thread_id:
+            self._turn_dispatched = True
+            if self._turn_wake is not None:
+                self._turn_wake.set()
+
+        await self._emit_translator_events(self._oc.feed(obj))
 
     async def answer_permission(self, request_id: str, behavior: str,
                                 message: str | None = None,
@@ -4460,6 +4645,7 @@ class OpenCodeSession(Session):
             raise BrokerError(409, f"session {self.id} has a turn in flight",
                               {"in_flight": True})
         self._turn_active = True
+        self._turn_dispatched = False
         attachments = attachments or []
         event = {"type": "broker.user_message", "session_id": self.id,
                  "text": text}
@@ -4511,10 +4697,15 @@ class OpenCodeSession(Session):
                     body={"model": mref})
             await self._request(
                 "POST", f"/api/session/{self.thread_id}/prompt", body=body)
+            self._turn_dispatched = True
+            if self._turn_wake is not None:
+                self._turn_wake.set()
         except BrokerError as exc:
+            self._turn_dispatched = False
             for ev in self._oc.finish(error=exc.message):
                 await Session._handle(self, ev)
         except BaseException:
+            self._turn_dispatched = False
             self._turn_active = False
             raise
         return event["seq"]
@@ -4552,13 +4743,10 @@ class OpenCodeSession(Session):
                             await asyncio.sleep(0.1)
                     except OSError:
                         pass
-            if self._sse_stop is not None:
-                self._sse_stop.set()
-            if self._sse_conn is not None:
-                try:
-                    self._sse_conn.close()
-                except OSError:
-                    pass
+            self._turn_dispatched = False
+            self._close_sse()
+            if self._turn_wake is not None:
+                self._turn_wake.set()
             if self.proc is not None and self.proc.returncode is None:
                 codex.kill_group(self.proc.pid, signal.SIGTERM)
                 try:
@@ -4580,16 +4768,22 @@ class OpenCodeSession(Session):
             self._stopping_event.set()
 
     async def _reap(self) -> None:
+        self._turn_dispatched = False
         if self._turn_active and not self._oc.done:
             for ev in self._oc.finish(
                 interrupted=self._stop_requested,
                 error=None if self._stop_requested else "opencode exited before its result",
             ):
                 await Session._handle(self, ev)
-        if self._sse_stop is not None:
-            self._sse_stop.set()
+        self._close_sse()
         if self.proc is not None and self.proc.returncode is None:
             codex.kill_group(self.proc.pid, signal.SIGTERM)
+            try:
+                async with asyncio.timeout(5):
+                    await self.proc.wait()
+            except TimeoutError:
+                if self.proc.returncode is None:
+                    codex.kill_group(self.proc.pid)
         await super()._reap()
 
     async def _title(self) -> None:

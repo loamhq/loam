@@ -2152,12 +2152,47 @@ def _add_usage(total: dict, step: dict | None) -> None:
         total[key] = total.get(key, 0) + int(step.get(key) or 0)
 
 
-def _model_context_window(model_id: str | None) -> int | None:
+def context_windows_from_api(rows) -> dict[str, int]:
+    """Extract ``{"<providerID>/<modelID>": context_window}`` from OpenCode
+    ``GET /api/model`` rows for every model declaring a positive ``limit.context``."""
+    out: dict[str, int] = {}
+    if not isinstance(rows, list):
+        return out
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        prov = row.get("providerID")
+        mid = row.get("id") or row.get("modelID")
+        if not (isinstance(prov, str) and prov.strip() and isinstance(mid, str) and mid.strip()):
+            continue
+        limit = row.get("limit") if isinstance(row.get("limit"), dict) else {}
+        ctx = limit.get("context")
+        if isinstance(ctx, (int, float)) and not isinstance(ctx, bool) and int(ctx) > 0:
+            out[f"{prov.strip()}/{mid.strip()}"] = int(ctx)
+    return out
+
+
+def _model_context_window(model_id: str | None,
+                          extra: dict[str, int] | None = None) -> int | None:
     if not model_id:
         return None
     for m in read_models():
-        if m.get("id") == model_id and isinstance(m.get("context_window"), int):
-            return m["context_window"]
+        ctx = m.get("context_window")
+        if (m.get("id") == model_id
+                and isinstance(ctx, (int, float)) and not isinstance(ctx, bool) and int(ctx) > 0):
+            return int(ctx)
+    if isinstance(extra, dict):
+        ctx = extra.get(model_id)
+        if isinstance(ctx, (int, float)) and not isinstance(ctx, bool) and int(ctx) > 0:
+            return int(ctx)
+    if "/" in model_id:
+        prov, raw_id = model_id.split("/", 1)
+        cat = (_opencode_models_cache().get(prov) or {}).get("models") or {}
+        info = cat.get(raw_id) if isinstance(cat, dict) else None
+        limit = info.get("limit") if isinstance(info, dict) and isinstance(info.get("limit"), dict) else None
+        ctx = limit.get("context") if limit else None
+        if isinstance(ctx, (int, float)) and not isinstance(ctx, bool) and int(ctx) > 0:
+            return int(ctx)
     return None
 
 
@@ -2187,10 +2222,12 @@ class Translator:
     root session) opens a fresh turn cleanly.
     """
 
-    def __init__(self, session_id: str, root_session_id: str | None = None) -> None:
+    def __init__(self, session_id: str, root_session_id: str | None = None,
+                 context_windows: dict[str, int] | None = None) -> None:
         self.session_id = session_id
         self.root_session_id = root_session_id
         self.model: str | None = None
+        self._context_windows: dict[str, int] = dict(context_windows or {})
         self.done = False
         self.turn_started = False
         self._had_turn = False
@@ -2659,9 +2696,10 @@ class Translator:
             est = _estimate_cost_usd(self.model, usage)
             if est is not None and est > 0:
                 cost = est
-        ctx_win = _model_context_window(self.model)
+        ctx_win = _model_context_window(self.model, extra=self._context_windows)
         model_usage = ({self.model: {"contextWindow": ctx_win}}
                        if self.model and ctx_win else {})
+        context_usage = dict(self._last_step_usage) if isinstance(self._last_step_usage, dict) else None
         out.append(self._base(
             "result",
             subtype=subtype,
@@ -2670,6 +2708,8 @@ class Translator:
             num_turns=self._num_steps or 1,
             total_cost_usd=cost,
             usage=usage,
+            **({"context_usage": context_usage} if context_usage else {}),
+            **({"model": self.model} if self.model else {}),
             modelUsage=model_usage,
             result=self._last_text if ok else (self._error or "Interrupted"),
             provider="opencode",
