@@ -8,7 +8,7 @@ import { menuSurface } from './menu-surface.js'
 import { threadSelection } from './thread-selection.js'
 import { threadIcons, threadGlyph, threadLocked, threadCanUnpin, threadPersona, threadSubtitle, threadActivity, threadIconState, listeningPulse, listeningRecipients, paintMention, LISTENING_INSET, listeningInset } from './thread-identity.js'
 import { splitMentionText } from './mentions.js'
-import { threadWaiting, replyChip, replyTimestamp, composerModel, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, providerLimitNotice, formatSystemLine } from './thread-experience.js'
+import { threadWaiting, replyChip, replyTimestamp, composerModel, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, stoppedTurnInfo, providerLimitNotice, formatSystemLine } from './thread-experience.js'
 import { createReplySteps, memberTakingTurn } from './thread-steps.js'
 import { authorMarkers } from './thread-authors.js'
 import { canReply, quoteLine, replyQuotes, replyGesture } from './thread-replies.js'
@@ -517,6 +517,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       savedAnchor: savedVisit?.atEnd === false ? savedVisit.anchor : null, landing: !savedVisit,
       atEnd: savedVisit ? savedVisit.atEnd : !(summary?.unread > 0), refreshing: true,
       typing: new Set(), permissions: new Map(), after: null, steps: new Map(), has_more: savedVisit?.has_more ?? false,
+      stopping: new Set(), stopPendingAck: new Set(), localStopped: new Map(),
     }
     const o = st.open
     if (message) Object.assign(o, { replyJump: message, replyJumpFocus: focusMessage, jumpKind: 'quote', savedAnchor: null, landing: false, atEnd: false })
@@ -751,6 +752,23 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     }
     if (e.type !== 'thread.changed') applyThreadEvent(o, e)
     else if (!st.listLive && e.summary?.id === o.thread.id) updateRow(e.summary)
+    if (e.type === 'turn.started' && e.persona) {
+      o.stopping?.delete(e.persona)
+      o.stopPendingAck?.delete(e.persona)
+      o.localStopped?.delete(e.persona)
+    }
+    if (e.type === 'turn.finished' && e.persona) o.stopping?.delete(e.persona)
+    if (['thread.snapshot', 'members'].includes(e.type) && o.stopping?.size) {
+      for (const persona of [...o.stopping]) if (!memberGenerating(o, persona)) o.stopping.delete(persona)
+    }
+    if (e.type === 'message.done' && e.message) {
+      const stopped = stoppedTurnInfo(e.message, { agents: catalog(), members: o.thread.members })
+      if (stopped?.persona) {
+        o.stopPendingAck?.delete(stopped.persona)
+        o.localStopped?.delete(stopped.persona)
+        if (!memberGenerating(o, stopped.persona)) o.stopping?.delete(stopped.persona)
+      }
+    }
     registry.emit('thread.event', { thread: o.thread, event: e })
     if (e.type === 'card.updated') registry.emit('card.updated', e)
     if (e.type === 'message.done' || e.type === 'broker.user_message') registry.emit('message.arrived', { thread: o.thread, event: e })
@@ -830,6 +848,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const ticket = generation
     const o = st.open = { thread: { id: 'new-thread', title: 'New thread', default: persona, members: persona ? [{ persona, engine: null }] : [] },
       messages: [], loading: false, creating: true, typing: new Set(), permissions: new Map(), steps: new Map(),
+      stopping: new Set(), stopPendingAck: new Set(), localStopped: new Map(),
       replyTo: options.source ?? null,
       promptTitle: options.promptTitle ?? null, promptBody: options.promptBody ?? null, promptPlaceholder: options.placeholder ?? null }
     // Pre-fill the composer and leave sending to the person.
@@ -1811,6 +1830,92 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           : emptyState({ object: st.query ? 'search' : st.archived ? 'archive' : 'speech', title: st.query ? 'No threads match' : st.archived ? 'No archived threads' : 'Room for a new thought', body: st.query ? 'Try another word.' : st.archived ? 'Threads you archive will appear here.' : 'Pick an agent above or start a thread.' })) : null,
         st.archived && visible.length < rows.length ? button('Load more archived threads', moreArchived, { class: 'quietlink tt-archive-more' }) : null))
   }
+  function canStopMember(id) {
+    const o = st.open
+    if (!o || !id || st.fixture || !running?.stopMember) return false
+    if (o.retrying === id && !memberGenerating(o, id)) return false
+    if (running.forMember?.(o.thread.id, id)) return true
+    if (running.st?.mode === 'legacy') return false
+    if (o.waiting?.has(id)) return false
+    return Boolean(memberGenerating(o, id) || o.activeTurns?.has(id) || o.typing?.has(id))
+  }
+  function isStoppingMember(id) {
+    const o = st.open
+    if (!o || !id) return false
+    return Boolean(o.stopping?.has(id) || running?.isPendingMember?.(o.thread.id, id))
+  }
+  async function stopMemberTurn(id) {
+    const o = st.open
+    if (!o || !id || !running?.stopMember) return
+    o.stopping ??= new Set()
+    o.stopPendingAck ??= new Set()
+    o.localStopped ??= new Map()
+    if (o.stopping.has(id) || running.isPendingMember?.(o.thread.id, id)) return
+    o.stopping.add(id)
+    o.stopPendingAck.add(id)
+    o.error = ''
+    redraw()
+    try {
+      let result = await running.stopMember(o.thread.id, id)
+      // If Stop was tapped right after turn.started before /sessions/live
+      // published the newly started process, retry briefly while the turn is live.
+      for (let attempt = 0; attempt < 6 && result?.missing && st.open === o && memberGenerating(o, id); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        if (st.open !== o || !memberGenerating(o, id)) break
+        result = await running.stopMember(o.thread.id, id)
+      }
+      if (st.open !== o) return
+      if (result?.ok && result.ended) {
+        if (o.stopPendingAck.has(id)) {
+          const lastMsg = o.messages.findLast((m) => !m.streaming && m.id !== 'pending-send')
+          o.localStopped.set(id, {
+            id: `local-stopped:${id}:${Date.now()}`,
+            kind: 'system',
+            author: 'system',
+            persona: id,
+            stopped: true,
+            afterId: lastMsg?.id ?? null,
+            at: new Date().toISOString(),
+            text: 'Stopped',
+          })
+        }
+        if (!memberGenerating(o, id)) o.stopping.delete(id)
+      } else {
+        o.stopPendingAck.delete(id)
+        o.stopping.delete(id)
+        if (result?.error) o.error = result.error
+        else if (result?.missing && memberGenerating(o, id)) o.error = `Couldn’t find ${name(id)}’s running session to stop.`
+      }
+    } catch (e) {
+      if (st.open === o) {
+        o.stopPendingAck.delete(id)
+        o.stopping.delete(id)
+        o.error = failureSentence(e.message)
+      }
+    } finally {
+      if (st.open === o && !memberGenerating(o, id)) o.stopping.delete(id)
+      redraw()
+    }
+  }
+  function stopButton(id) {
+    if (!canStopMember(id)) return null
+    const pending = isStoppingMember(id)
+    const glyph = icon.stop(10)
+    glyph.setAttribute('aria-hidden', 'true')
+    glyph.setAttribute('class', 'tt-stop-icon')
+    return h('button', {
+      key: `stop:${id}`,
+      type: 'button',
+      class: `tt-stop-btn${pending ? ' pending' : ''}`,
+      disabled: pending,
+      'aria-label': pending ? `Stopping ${name(id)}` : `Stop ${name(id)}`,
+      'data-stop-persona': id,
+      onclick: (e) => { e?.stopPropagation?.(); stopMemberTurn(id) },
+    },
+      h('span', { class: 'tt-stop-pill' },
+        glyph,
+        h('span', { class: 'tt-stop-label', text: pending ? 'Stopping…' : 'Stop' })))
+  }
   function waitingLine(id, props = {}) {
     const now = Date.now()
     if (!awaitingSince.has(id)) awaitingSince.set(id, now)
@@ -1820,7 +1925,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       clearTimeout(awaitTimer); awaitDue = now + wait.nextMs
       awaitTimer = setTimeout(() => { awaitTimer = null; redraw() }, Math.max(16, wait.nextMs))
     }
-    return thinkingLine({ key: `awaiting:${id}`, ...wait, props })
+    return thinkingLine({ key: `awaiting:${id}`, ...wait, action: stopButton(id), props })
   }
   function clearTaskTimers(o) {
     if (!o) return
@@ -2194,6 +2299,21 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       ? (handoff.agent ? `You asked ${name(handoff.agent)} about an error` : (m.text || 'You asked your agent about an error'))
       : ''
     const isReceipt = mine && !handoff && Boolean(m.card_receipt) && !files
+    const reconnecting = m.streaming && !mine && (st.open.reconnecting?.has(m.author) || (st.open.turns ?? []).some((t) => t.persona === m.author && t.retrying))
+    const generating = m.streaming && (memberGenerating(st.open, m.author) || reconnecting)
+    const hasSteps = !mine && segments.some((part) => part.did?.length || part.steps?.length)
+    const replacingMark = m.streaming && !mine && !replyHasContent(m)
+      ? (st.open.marks ?? []).find((mk) => mk.persona === m.author && mk.partial && mk.replacing)
+      : null
+    const heldPartial = replacingMark ? failedPartialNodes(replacingMark.partial, m) : null
+    const showBody = !(generating && !replyHasContent(m) && !hasSteps)
+    const showWaiting = generating && (
+      !showBody
+      || reconnecting
+      || Boolean(m.text)
+      || replyHasContent(m)
+      || (hasSteps && (st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting || !st.open.steps?.get(m.author)))
+    )
     const body = handoff
       ? h('div', { class: 'line right' }, h('div', { class: 'mine tt-handoff-wrap' },
           h('div', { class: 'tt-error-handoff', 'data-error-handoff-card': '' },
@@ -2240,7 +2360,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         const step = m.streaming && (!m.text || part.concurrent) && index === segments.length - 1 ? st.open.steps?.get(m.author) : null
         const live = step && !step.waiting && st.open.thread.members.find((member) => member.persona === m.author)?.working !== false
         const toolCount = part.did.filter((s) => saidStepText(s) === null).length || part.did.length
-        return stepFold({ key: `steps:${index}`, open: Boolean(isOpen), facts: { count: toolCount, running: Boolean(live), failed: 0 }, live: live ? step.label : null, props: { class: 'line left' },
+        return stepFold({ key: `steps:${index}`, open: Boolean(isOpen), facts: { count: toolCount, running: Boolean(live), failed: 0 }, live: live ? step.label : null, trailing: live && !showWaiting ? stopButton(m.author) : null, props: { class: 'line left' },
           toggle: () => { st.open.didOpen ??= new Set(); if (st.open.didOpen.has(id)) st.open.didOpen.delete(id); else { st.open.didOpen.add(id); if (!m.streaming) st.open.replySteps?.ensure(m.id) }; redraw() },
           body: part.did.map((s) => {
             const spoken = saidStepText(s)
@@ -2250,21 +2370,6 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       })
     const full = !m.preset && !mine && !m.streaming && !Array.isArray(m.steps) && Boolean(m.engine || m.did?.length || m.segments?.some((p) => p.did?.length))
     const load = st.open.replySteps?.entries.get(m.id)
-    const reconnecting = m.streaming && !mine && (st.open.reconnecting?.has(m.author) || (st.open.turns ?? []).some((t) => t.persona === m.author && t.retrying))
-    const generating = m.streaming && (memberGenerating(st.open, m.author) || reconnecting)
-    const hasSteps = !mine && segments.some((part) => part.did?.length || part.steps?.length)
-    const replacingMark = m.streaming && !mine && !replyHasContent(m)
-      ? (st.open.marks ?? []).find((mk) => mk.persona === m.author && mk.partial && mk.replacing)
-      : null
-    const heldPartial = replacingMark ? failedPartialNodes(replacingMark.partial, m) : null
-    const showBody = !(generating && !replyHasContent(m) && !hasSteps)
-    const showWaiting = generating && (
-      !showBody
-      || reconnecting
-      || (replyHasContent(m)
-        ? (!m.text || st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting)
-        : (hasSteps && (st.open.waiting?.has(m.author) || st.open.steps?.get(m.author)?.waiting || !st.open.steps?.get(m.author))))
-    )
     return h('article', { class: `tt-message${mine ? ' mine' : ''}${st.open.highlightedReply === m.id ? ' tt-reply-highlight' : ''}${canReply(m) ? ' tt-replyable' : ''}`, tabindex: '-1', key: m.viewKey ?? m.id, 'data-message-id': m.id, 'data-full-steps': full ? '' : null, 'data-live-member': generating ? m.author : null,
       onpointerdown: (e) => gesture.down(e, m), onpointermove: (e) => gesture.move(e), onpointerup: () => gesture.up(), onpointercancel: () => gesture.reset(), onclick: (e) => gesture.click(e) },
       canReply(m) ? h('span', { class: 'tt-swipe-reply', 'aria-hidden': 'true', text: '↩' }) : null,
@@ -2471,6 +2576,42 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           button('Keep as a note', () => { o.note = null; redraw() }, { class: 'quietlink' }))] :
         button('Ask an agent to answer', () => { o.note.expanded = true; redraw() }, { class: 'quietlink' }))
   }
+  function stoppedTurnArticle(m, info) {
+    const glyph = icon.stop(10)
+    glyph.setAttribute('aria-hidden', 'true')
+    glyph.setAttribute('class', 'tt-stopped-icon')
+    const stamp = replyTimestamp(m.at)
+    const title = [info.text && info.text !== 'Stopped' ? info.text : null, stamp?.title].filter(Boolean).join(' · ') || null
+    return h('article', {
+      class: 'tt-message tt-message-stopped',
+      tabindex: '-1',
+      key: m.viewKey ?? m.id,
+      'data-message-id': m.id,
+      'data-stopped-persona': info.persona ?? null,
+    },
+      h('div', { class: 'line left', key: `stopped:${m.id}` },
+        h('div', { class: 'tt-stopped', role: 'status', title },
+          glyph,
+          h('span', { class: 'tt-stopped-label', text: 'Stopped' }))))
+  }
+  function withLocalStopped(messages, o) {
+    if (!o.localStopped?.size) return messages
+    const out = [...messages]
+    for (const entry of o.localStopped.values()) {
+      if (memberGenerating(o, entry.persona)) continue
+      let at = -1
+      if (entry.afterId) {
+        const anchor = out.findIndex((m) => m.id === entry.afterId)
+        if (anchor >= 0) at = anchor + 1
+      }
+      if (at < 0) {
+        at = out.length
+        while (at > 0 && out[at - 1].streaming) at--
+      }
+      out.splice(at, 0, entry)
+    }
+    return out
+  }
   function messageRuns(messages, { beforeAll = [], afterById = new Map() } = {}) {
     const out = []
     let run = null
@@ -2487,7 +2628,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
               labels.provider ? h('span', { class: 'tt-author-provider' }, providerMark(engine, 12, providerGlyph(engine))) : null,
               labels.model ? h('span', { class: 'tt-author-model', text: labels.model }) : null) : null,
             bulletin ? h('span', { class: 'tag', text: 'woke' }) : null)))
-        run = { identity, node }; out.push(node)
+        run = { identity, author, node }; out.push(node)
       }
       run.node.appendChild(article)
     }
@@ -2499,6 +2640,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           h('span', { class: 'tt-seen-count', text: `${st.open.openingUnread} new from the agents` })))
       }
       const failed = failedTurnInfo(m, { agentName: name, engineOf, providers: providerCatalog() })
+      const stopped = !failed ? stoppedTurnInfo(m, { agents: catalog(), members: st.open.thread.members }) : null
       if (failed) {
         const persona = failed.persona || m.persona || (m.kind !== 'system' ? m.author : null)
         // While a retry is running with a live draft, the draft itself carries
@@ -2512,6 +2654,22 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         } else {
           run = null
           out.push(failureCapsule(m, failed))
+        }
+      } else if (stopped) {
+        if (stopped.persona) {
+          const article = stoppedTurnArticle(m, stopped)
+          if (run && run.author === stopped.persona) {
+            run.node.appendChild(article)
+          } else {
+            const member = st.open.thread.members.find((a) => a.persona === stopped.persona)
+            const engine = member?.engine ?? null
+            const model = member?.model ?? member?.default_model ?? null
+            appendToAuthorRun(stopped.persona, engine, model, false, m.viewKey, m.id, article)
+          }
+          run = null
+        } else {
+          run = null
+          out.push(stoppedTurnArticle(m, stopped))
         }
       } else {
         const agent = m.kind !== 'system' && (st.open.thread.members.some((a) => a.persona === m.author) || catalog().some((a) => a.id === m.author))
@@ -2972,7 +3130,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       id: `pending-${item.body.submission_id}`, author: owner().id, kind: 'message',
       text: item.body.text, reply_to: item.body.reply_to, reply_source: item.body.reply_thread ? item.reply : null, attachments: item.attachments, queued: item,
     }))
-    const messages = pending.length ? withPending(o.messages, pending) : withPending(o.messages, o.pending)
+    const baseMessages = pending.length ? withPending(o.messages, pending) : withPending(o.messages, o.pending)
+    const messages = withLocalStopped(baseMessages, o)
     const displayMessages = groupJoinNotices(withMarks(messages, o.marks), catalog())
     syncFailureAnnouncement(o, displayMessages)
     const isMessageVisible = (m) => {

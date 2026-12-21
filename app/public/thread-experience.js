@@ -470,6 +470,30 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   }
 }
 
+// Durable owner-ended turn lines written by ThreadEngine.ended_line
+// ("<Owner> ended <Agent>'s turn") and session-local fallback stop marks.
+const OWNER_ENDED_TURN_RE = /^(.+?)\s+ended\s+(.+?)['’]s\s+turn\.?$/u
+
+export function stoppedTurnInfo(message, { agents = [], members = [] } = {}) {
+  if (!message || message.streaming || message.kind !== 'system') return null
+  if (message.stopped === true) {
+    const persona = typeof message.persona === 'string' && message.persona ? message.persona : null
+    const found = persona ? agents.find((a) => a.id === persona) : null
+    return { persona, agent: found?.name ?? message.agent ?? persona, by: message.by ?? null, text: message.text || 'Stopped' }
+  }
+  const text = String(message.text ?? '').trim()
+  const match = OWNER_ENDED_TURN_RE.exec(text)
+  if (!match) return null
+  const by = match[1].trim()
+  const label = match[2].trim()
+  const lower = label.toLowerCase()
+  const explicit = typeof message.persona === 'string' && message.persona ? message.persona : null
+  const fromAgents = explicit ? null : agents.find((a) => a.name?.toLowerCase() === lower || a.id?.toLowerCase() === lower)
+  const fromMembers = explicit || fromAgents ? null : members.find((m) => m.persona?.toLowerCase() === lower)
+  const persona = explicit ?? fromAgents?.id ?? fromMembers?.persona ?? null
+  return { persona, agent: fromAgents?.name ?? label, by, text }
+}
+
 // Loam's lines include draft, thread and message IDs for the agents reading
 // them. In chat, a draft revision is shown once there is more than one.
 export function formatSystemLine(text) {

@@ -127,17 +127,22 @@ export function chatDock(composer, hint = null, props = {}) {
 }
 export function agentProse(nodes, props = {}) { return h('div', { class: 'say agent md', ...props }, ...nodes) }
 export function userBubble(props = {}, ...nodes) { return h('div', { ...props, class: [...new Set(['say', 'user', 'md', ...(props.class ?? '').split(/\s+/)])].filter(Boolean).join(' ') }, ...nodes) }
-export function stepFold({ key, open, facts, live, toggle, body, props = {} }) {
-  return h('div', { class: 'line left', key, ...props }, h('div', { class: 'fold' },
+export function stepFold({ key, open, facts, live, toggle, body, trailing = null, props = {} }) {
+  const lineClass = trailing ? `${props.class ?? 'line left'} tt-live-step-line`.trim() : (props.class ?? 'line left')
+  return h('div', { ...props, class: lineClass, key }, h('div', { class: 'fold' },
     h('button', { class: 'fold-head', type: 'button', 'aria-expanded': String(open), onclick: toggle },
       facts.running ? h('span', { class: 'spinner' }) : icon.check(12),
       h('b', { class: live ? 'live' : null, text: live ?? `${facts.count} ${facts.count === 1 ? 'step' : 'steps'}` }),
       facts.failed > 0 ? h('span', { class: 'failed', text: `· ${facts.failed} failed` }) : null,
       h('span', { class: 'chev' }, icon.chevronDown(12))),
-    open ? h('div', { class: 'fold-body' }, ...(typeof body === 'function' ? body() : body)) : null))
+    open ? h('div', { class: 'fold-body' }, ...(typeof body === 'function' ? body() : body)) : null),
+    trailing)
 }
-export function thinkingLine({ text, key, out = false, props = {} }) {
-  return h('div', { class: 'line left', key, ...props }, h('div', { class: 'awaiting', role: 'status' }, h('span', { class: 'awaiting-dot' }), h('span', { class: `awaiting-words fade${out ? ' out' : ''}`, text })))
+export function thinkingLine({ text, key, out = false, action = null, props = {} }) {
+  const lineClass = action ? `${props.class ?? 'line left'} tt-awaiting-line`.trim() : (props.class ?? 'line left')
+  return h('div', { ...props, class: lineClass, key },
+    h('div', { class: 'awaiting', role: 'status' }, h('span', { class: 'awaiting-dot' }), h('span', { class: `awaiting-words fade${out ? ' out' : ''}`, text })),
+    action)
 }
 export function panelHeader({ title, back = null, actions = [], props = {} }) {
   return h('div', { class: 'chat-head plain', ...props }, back, title ? h('div', { class: 'sheet-head' }, h('h2', { class: 'display sheet-title', tabindex: '-1', text: title })) : null, h('div', { class: 'headspace' }), ...actions)

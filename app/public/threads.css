@@ -537,6 +537,23 @@
 @media (prefers-reduced-motion:reduce) {
   .tt-end, .tt-end-why, .tt-end-chev, .tt-end-act, .tt-end-more, .tt-end-ask { animation:none; transition:none; }
 }
+/* Inline per-agent Stop pill on the live line, and settled Stopped mark. */
+.tt-awaiting-line { width:100%; min-width:0; align-items:center; justify-content:space-between; gap:10px; }
+.tt-awaiting-line > .awaiting { flex:1 1 auto; min-width:0; }
+.tt-live-step-line { width:100%; min-width:0; align-items:flex-start; justify-content:space-between; gap:10px; }
+.tt-live-step-line > .fold { flex:1 1 auto; min-width:0; }
+.tt-stop-btn { flex:none; display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; margin:-8px 0; padding:0; border:0; border-radius:999px; background:transparent; color:var(--paper-ink-2); font-family:var(--font-body); font-size:12.5px; font-style:normal; font-weight:500; line-height:1; cursor:pointer; touch-action:manipulation; -webkit-user-select:none; user-select:none; }
+.tt-live-step-line > .tt-stop-btn { margin:0; }
+.tt-stop-btn:disabled { cursor:default; }
+.tt-stop-pill { display:inline-flex; align-items:center; justify-content:center; gap:6px; height:28px; padding:0 11px 0 9px; border-radius:999px; border:1px solid var(--paper-rule); background:var(--paper-card); color:inherit; white-space:nowrap; transition:background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard); }
+.tt-stop-icon { display:block; flex:none; }
+.tt-stop-label { line-height:1; }
+@media (hover:hover) { .tt-stop-btn:not(:disabled):hover .tt-stop-pill { background:var(--paper-hover); border-color:var(--paper-rule-strong); color:var(--paper-ink); } }
+.tt-stop-btn:not(:disabled):active .tt-stop-pill { background:var(--paper-pressed); border-color:var(--paper-rule-strong); color:var(--paper-ink); }
+.tt-stop-btn.pending .tt-stop-pill, .tt-stop-btn:disabled .tt-stop-pill { opacity:0.6; color:var(--paper-ink-3); }
+.tt-stopped { display:inline-flex; align-items:center; gap:7px; padding:4px 2px; font-family:var(--font-body); font-size:13px; font-style:normal; font-weight:400; line-height:1.3; color:var(--paper-ink-3); }
+.tt-stopped-icon { display:block; flex:none; }
+@media (prefers-reduced-motion:reduce) { .tt-stop-pill { transition:none; } }
 .tt-branch-link { color:inherit; text-decoration:underline; text-decoration-color:var(--signal-crema); text-underline-offset:3px; }
 .tt-branch-link:focus-visible { color:var(--paper-ink); text-decoration-color:var(--signal-crema); }
 @media (hover:hover) { .tt-branch-link:hover { color:var(--paper-ink); text-decoration-color:var(--signal-crema); } }
