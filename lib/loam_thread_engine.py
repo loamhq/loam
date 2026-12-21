@@ -652,6 +652,7 @@ class Reply:
         self.segments: list[str] = []
         self.events: list[dict] = []
         self._block_draft = ""
+        self._last_delta_seq: int | None = None
         self.draft = ""
         # The reply's ``↩ m12`` as its stream decided it (2026-11-17,
         # ``ThreadEngine.shown_draft``): None until the opening words are
@@ -711,24 +712,63 @@ class Reply:
             if isinstance(ctx, dict) and isinstance(ctx.get("used"), int):
                 self.context = {"used": ctx["used"], "window": ctx.get("window")}
 
-    def add_delta(self, chunk: str) -> None:
+    def add_delta(self, chunk: str, seq: int | None = None) -> None:
         """Append a live text delta to the open text block, separating
         consecutive top-level text blocks with a blank line when no tool step
         intervened."""
         if not chunk:
             return
         self._block_draft += chunk
+        if isinstance(seq, int):
+            self._last_delta_seq = seq
         prefix = self.text()
         self.draft = f"{prefix}\n\n{self._block_draft}" if prefix else self._block_draft
 
     def said(self, text: str) -> None:
         self.segments.append(text)
         self._block_draft = ""
+        self._last_delta_seq = None
         if text.strip():
             self.ordered.append({"text": text.strip()})
         full = self.text()
         if full and self.draft.strip() != full:
             self.draft = full
+
+    def commit_draft(self, text: str | None = None) -> bool:
+        """Finalize an unclosed streamed text block into spoken text and
+        ``events`` so an owner-ended turn keeps what was streamed both in the
+        Markdown record and in the full steps log."""
+        draft = self._block_draft if text is None else text
+        if not draft or not draft.strip():
+            self._block_draft = ""
+            self._last_delta_seq = None
+            return False
+        seq = self._last_delta_seq
+        self.said(draft)
+        msg: dict = {
+            "role": "assistant",
+            "content": [{"type": "text", "text": draft}],
+        }
+        if self.model:
+            msg["model"] = self.model
+        ev: dict = {
+            "type": "assistant",
+            "parent_tool_use_id": None,
+            "message": msg,
+        }
+        if isinstance(seq, int):
+            ev["seq"] = seq
+        # Place finalized prose before trailing terminal events (broker.exit or
+        # top-level result) so steps.build() sees true chronological order.
+        at = len(self.events)
+        while at > 0 and isinstance(self.events[at - 1], dict) and (
+            self.events[at - 1].get("type") == "broker.exit"
+            or (self.events[at - 1].get("type") == "result"
+                and self.events[at - 1].get("parent_tool_use_id") is None)
+        ):
+            at -= 1
+        self.events.insert(at, ev)
+        return True
 
     def step(self, label: str, top: bool = True, ends: bool | None = None) -> str:
         """A step. Only a top-level one ends what was said before it: a
@@ -758,6 +798,7 @@ class Reply:
         else:
             self.ordered.append({"did": [{"label": label}]})
         self._block_draft = ""
+        self._last_delta_seq = None
         self.draft = ""
         self.shown = ""
         self.mark_run = False
@@ -899,6 +940,33 @@ def _sync_live_turn(active: dict | None, turn: "Turn", reply: Reply) -> None:
         active["reply_to"] = reply.mark
     else:
         active.pop("reply_to", None)
+
+
+def _ended_draft_text(turn: "Turn", reply: Reply) -> str:
+    """Return the unclosed streamed draft text that reached the owner on an
+    owner-ended turn, or ``""`` when nothing visible from the open block was
+    shown (e.g. a withheld partial ``<thread-title>``, reply marker, or
+    quiet-turn ``NO_REPLY`` prefix)."""
+    raw = reply._block_draft
+    if not raw or not raw.strip():
+        return ""
+    if not reply.shown.strip():
+        return ""
+    if quiet_turn(turn):
+        stripped = raw.lstrip()
+        if (not stripped
+                or SILENT_REPLY_TOKEN.startswith(stripped)
+                or stripped.rstrip() == SILENT_REPLY_TOKEN):
+            return ""
+    if turn.auto_title:
+        cleaned, _ = threads.take_thread_title(raw)
+        cut = threads._trailing_title_hold(cleaned)
+        if cut < len(cleaned):
+            raw = raw[:len(raw) - (len(cleaned) - cut)]
+        visible_after, _ = threads.take_thread_title(raw)
+        if not visible_after.strip():
+            return ""
+    return raw
 
 
 def _partial_snapshot(turn: "Turn", reply: Reply) -> dict | None:
@@ -3199,7 +3267,7 @@ class ThreadEngine:
                             if turn.reclaims > 0 and not turn.reclaim_recorded and chunk.strip():
                                 self._record_turn_retried(
                                     turn, "replied", session=session, provider=engine)
-                            reply.add_delta(chunk)
+                            reply.add_delta(chunk, seq=event.get("seq"))
                             emit_draft()
                 elif kind == "assistant":
                     heard = True
@@ -3305,6 +3373,7 @@ class ThreadEngine:
                         reply.segments.clear()
                         reply.ordered.clear()
                         reply._block_draft = ""
+                        reply._last_delta_seq = None
                         reply.draft = ""
                         reply.shown = ""
                         ended = "result"
@@ -3515,6 +3584,9 @@ class ThreadEngine:
             if turn.held_partial is not None:
                 turn.held_partial = None
                 self.clear_mark(turn.thread_id, turn.persona)
+            draft = _ended_draft_text(turn, reply)
+            if draft:
+                reply.commit_draft(draft)
             if _spoken_for_turn(turn, reply):
                 self.post_reply(turn, session, reply, engine, model, "ended",
                                 mentions=False, effort=effort)
