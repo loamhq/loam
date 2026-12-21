@@ -7,6 +7,7 @@ import { formatDateTime, formatCalendarDate } from './time.js'
 import { menuSurface } from './menu-surface.js'
 import { threadSelection } from './thread-selection.js'
 import { threadIcons, threadGlyph, threadLocked, threadCanUnpin, threadPersona, threadSubtitle, threadActivity, threadIconState, listeningPulse, listeningRecipients, paintMention, LISTENING_INSET, listeningInset } from './thread-identity.js'
+import { splitMentionText } from './mentions.js'
 import { threadWaiting, replyChip, replyTimestamp, composerModel, mentionChoices as choicesForMention, backgroundCount, threadBackground, memberGenerating, replyHasContent, showReply, taskTitle, taskElapsed, jobStatus, jobActivity, jobElapsed, failedTurnInfo, providerLimitNotice, formatSystemLine } from './thread-experience.js'
 import { createReplySteps, memberTakingTurn } from './thread-steps.js'
 import { authorMarkers } from './thread-authors.js'
@@ -2589,14 +2590,14 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function mentionMarkdown(text, pictures = null, visuals = null, cards = null) {
     const nodes = renderText(text ?? '', { images: pictures?.images, visuals: visuals?.visuals, cards })
     const visit = (node) => {
-      if (['CODE', 'PRE', 'A', 'FIGURE', 'IFRAME', 'DETAILS'].includes(node.nodeName) || node.classList?.contains?.('reply-visual') || node.classList?.contains?.('thread-card-wrap')) return
+      if (['CODE', 'PRE', 'BLOCKQUOTE', 'A', 'FIGURE', 'IFRAME', 'DETAILS'].includes(node.nodeName) || node.classList?.contains?.('callout') || node.classList?.contains?.('reply-visual') || node.classList?.contains?.('thread-card-wrap')) return
       for (const child of [...(node.childNodes ?? [])]) {
         if (child.nodeType !== 3) { visit(child); continue }
-        const parts = String(child.nodeValue).split(/((?<![\w@])@[\p{L}\p{N}_-]+)/u)
-        if (parts.length < 2) continue
+        const parts = splitMentionText(child.nodeValue)
+        if (!parts) continue
         for (const part of parts) {
-          const token = /^@[\p{L}\p{N}_-]+$/u.test(part) ? h('span', { class: 'mention', text: part }) : document.createTextNode(part)
-          if (token.nodeType === 1) decorateMention(token, part)
+          const token = part.mention ? h('span', { class: 'mention', text: part.text }) : document.createTextNode(part.text)
+          if (part.mention) decorateMention(token, part.text)
           node.insertBefore(token, child)
         }
         node.removeChild(child)

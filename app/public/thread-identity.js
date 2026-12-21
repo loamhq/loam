@@ -1,4 +1,5 @@
 import { icon, blob, avatarLook } from './ui.js'
+import { mentionTokens } from './mentions.js'
 
 // Persist the glyph's name through the existing string-valued icon field.
 // Unrecognised values remain literal text, including previously chosen emoji.
@@ -75,7 +76,7 @@ export function listeningPulse(state, now, reduced, strength = 1) {
 
 export function mentionedAgents(text, agents) {
   const ids = new Map(agents.map((a) => [a.id.toLowerCase(), a.id]))
-  const tags = [...String(text).matchAll(/(?<![\w@])@([\p{L}\p{N}_-]+)/gu)].map((m) => m[1].toLowerCase())
+  const tags = mentionTokens(text).map((id) => id.toLowerCase())
   return { ids: [...new Set(tags.map((id) => ids.get(id)).filter(Boolean))], all: tags.includes('all') || tags.includes('everyone') }
 }
 

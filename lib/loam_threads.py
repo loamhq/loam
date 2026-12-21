@@ -64,6 +64,15 @@ KINDS = ("message", "system", "bulletin")
 
 META_RE = re.compile(r"^<!-- loam (\{.*\}) -->\s*$")
 MENTION_RE = re.compile(r"(?<![\w@])@([A-Za-z][\w-]*)")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+_QUOTE_LINE_RE = re.compile(r"^ {0,3}>")
+_MENTION_QUOTES = {
+    '"': ('"', "\u201d"),
+    "'": ("'", "\u2019"),
+    "\u201c": ("\u201d", '"'),
+    "\u2018": ("\u2019", "'"),
+}
 UNSAFE_TITLE = re.compile(r'[\\/:*?"<>|#^\[\]\n\r\t]')
 
 
@@ -99,10 +108,130 @@ def display(persona: str) -> str:
     return display_name(canonical, card(canonical, AI_LABS))
 
 
+def _fence_open(line: str) -> tuple[str, int] | None:
+    m = _FENCE_OPEN_RE.match(line)
+    if not m:
+        return None
+    marker, info = m.group(1), m.group(2)
+    if marker[0] == "`" and "`" in info:
+        return None
+    return (marker[0], len(marker))
+
+
+def _fence_close(line: str, fence: tuple[str, int]) -> bool:
+    m = _FENCE_CLOSE_RE.match(line)
+    return bool(m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1])
+
+
+def _strip_inline_code(segment: str) -> str:
+    out: list[str] = []
+    i, n = 0, len(segment)
+    while i < n:
+        ch = segment[i]
+        if ch == "\\" and i + 1 < n and segment[i + 1] in ("\\", "`"):
+            out.append(segment[i:i + 2])
+            i += 2
+            continue
+        if ch == "`":
+            run = 1
+            while i + run < n and segment[i + run] == "`":
+                run += 1
+            close = -1
+            j = i + run
+            while j < n:
+                if segment[j] == "`":
+                    k = j
+                    while k < n and segment[k] == "`":
+                        k += 1
+                    if k - j >= run:
+                        close = j
+                        break
+                    j = k
+                else:
+                    j += 1
+            if close >= 0:
+                out.append(" ")
+                i = close + run
+                continue
+            out.append(segment[i:i + run])
+            i += run
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _mention_prose(text: str) -> str:
+    """Return prose outside fenced blocks, Markdown blockquotes, and inline code."""
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    kept: list[str] = []
+    i, n = 0, len(lines)
+    while i < n:
+        line = lines[i]
+        if _QUOTE_LINE_RE.match(line):
+            kept.append("")
+            i += 1
+            while i < n and lines[i].strip() != "":
+                if not _QUOTE_LINE_RE.match(lines[i]) and _fence_open(lines[i]):
+                    break
+                i += 1
+            continue
+        fence = _fence_open(line)
+        if fence:
+            kept.append("")
+            i += 1
+            while i < n and not _fence_close(lines[i], fence):
+                i += 1
+            if i < n:
+                i += 1
+            continue
+        kept.append(line)
+        i += 1
+    paragraphs: list[str] = []
+    current: list[str] = []
+    for line in kept:
+        if line.strip() == "":
+            if current:
+                paragraphs.append(_strip_inline_code("\n".join(current)))
+                current = []
+        else:
+            current.append(line)
+    if current:
+        paragraphs.append(_strip_inline_code("\n".join(current)))
+    return "\n\n".join(paragraphs)
+
+
+def _is_quoted_mention(text: str, start: int, end: int) -> bool:
+    """Whether ``text[start:end]`` is wrapped directly in quotation marks
+    (``"@Name"``, ``'@Name'``, ``“@Name”``, ``‘@Name’``, with optional single
+    trailing punctuation before the closing quote)."""
+    if start <= 0 or end >= len(text):
+        return False
+    closers = _MENTION_QUOTES.get(text[start - 1])
+    if not closers:
+        return False
+    if text[end] in closers:
+        return True
+    return end + 1 < len(text) and text[end] in ".,!?;:" and text[end + 1] in closers
+
+
+def _mention_tokens(text: str) -> list[str]:
+    """Raw ``@Name`` tokens in prose outside fenced blocks, inline code,
+    Markdown blockquotes, and direct quotation marks."""
+    prose = _mention_prose(text or "")
+    return [
+        match.group(1)
+        for match in MENTION_RE.finditer(prose)
+        if not _is_quoted_mention(prose, match.start(), match.end())
+    ]
+
+
 def mentions(text: str, people: list[str] | None = None) -> list[str]:
     """The personas an ``@Name`` names, in order, each once. A name is
     matched to a persona's id, display name or former id, case-insensitively;
-    an ``@`` that names nobody is ordinary text."""
+    an ``@`` that names nobody is ordinary text. Mentions inside fenced
+    blocks, inline code, Markdown blockquotes, or wrapped directly in
+    quotation marks are ignored."""
     import loam_agents  # noqa: PLC0415
     people = roster() if people is None else people
     names = {}
@@ -112,8 +241,8 @@ def mentions(text: str, people: list[str] | None = None) -> list[str]:
         for old in loam_agents.former_ids_of(loam_agents.card(p, AI_LABS)):
             names.setdefault(old, p)
     out: list[str] = []
-    for match in MENTION_RE.finditer(text or ""):
-        who = names.get(match.group(1).lower())
+    for token in _mention_tokens(text or ""):
+        who = names.get(token.lower())
         if who and who not in out:
             out.append(who)
     return out
@@ -125,9 +254,9 @@ ALL_WORDS = ("all", "everyone")
 
 
 def mentions_all(text: str) -> bool:
-    """Whether the text says ``@all`` or ``@everyone``, case-insensitively."""
-    return any(m.group(1).lower() in ALL_WORDS
-               for m in MENTION_RE.finditer(text or ""))
+    """Whether the text says ``@all`` or ``@everyone``, case-insensitively,
+    outside fenced blocks, inline code, blockquotes, and quotation marks."""
+    return any(token.lower() in ALL_WORDS for token in _mention_tokens(text or ""))
 
 
 def clean_title(title: str) -> str:

@@ -1,6 +1,7 @@
 import { owner, isOwner } from './owner.js'
 import { createTranscript, apply } from './transcript.js'
 import { fullStepSegments } from './thread-steps.js'
+import { mentionTokens } from './mentions.js'
 // Validate at the seam before enabling edits against a whole-file reading.
 export function readThreadSummary(row) {
   if (typeof row?.id !== 'string' || !Array.isArray(row.members)) throw new Error('The runtime did not identify the thread in a format this page can read.')
@@ -633,7 +634,7 @@ export function groupJoinNotices(messages, agents) {
     if (message.kind !== 'system' && isOwner(message.author)) source = message
     const match = message.kind === 'system' && String(message.text ?? (message.member_joined ? `${message.actor ?? 'You'} brought in ${message.member_joined}` : '')).replace(/\[\[([^\]]+)\]\]/g, '$1').match(/^(.+?) brought in (.+?)\.?$/u)
     const joined = match && agents.find((a) => a.id.toLowerCase() === match[2].toLowerCase() || a.name.toLowerCase() === match[2].toLowerCase())
-    const tags = new Set((source?.text?.match(/(?<![\w@])@[\p{L}\p{N}_-]+/gu) ?? []).map((tag) => tag.slice(1).toLowerCase()))
+    const tags = new Set(mentionTokens(source?.text).map((tag) => tag.toLowerCase()))
     if (!joined || !source || !tags.has(joined.id.toLowerCase())) { out.push(message); continue }
     const key = `${source.id}:${match[1]}`
     let group = groups.get(key)
@@ -644,7 +645,7 @@ export function groupJoinNotices(messages, agents) {
 }
 
 export function messageRecipients(thread, text, agents) {
-  const tags = new Set((text.match(/(?<![\w@])@[\p{L}\p{N}_-]+/gu) ?? []).map((tag) => tag.slice(1).toLowerCase()))
+  const tags = new Set(mentionTokens(text).map((tag) => tag.toLowerCase()))
   if (!tags.size) return thread.members.filter((m) => m.persona === thread.default)
   const named = agents.filter((a) => tags.has(a.id.toLowerCase())).map((a) => thread.members.find((m) => m.persona === a.id)
     ?? { persona: a.id, engine: null, model: null })

@@ -76,7 +76,9 @@ keep OpenCode's coding prompt. Whenever Loam stops a Claude Code process running
 **Threads.** The owner talks with agents in threads. Loam writes each
 thread's record into the vault as it happens (never edit one). A message
 that tags nobody goes to the thread's default agent; `@Name` gives that
-agent a turn. Starting from an agent gives the thread that agent. The plain
+agent a turn (`@Name` inside fenced blocks, inline code, Markdown
+blockquotes, or wrapped directly in quotation marks — `"@Name"`, `'@Name'`,
+`“@Name”` — is plain text and does not bring in or wake anyone). Starting from an agent gives the thread that agent. The plain
 **New thread** starts without one. Your first individual tag sets the default,
 with **Undo** beside the message. An unaddressed message stays as a note.
 Pick an agent beneath it to have that agent answer the saved message and
