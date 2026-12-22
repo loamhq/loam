@@ -92,6 +92,22 @@ mfy = row("made-for-you")
 check("made-for-you ships built-in, on by default, clean with zero warnings",
       mfy["layer"] == "shipped" and mfy["on"] is True
       and not mfy["broken"] and mfy["warnings"] == [], mfy)
+YEARLY_SENTENCE = (
+    "Once a year the maker also makes the owner their year, and every agent "
+    "brings its part: the skill `their-year`."
+)
+YEARLY_PAGE_LINE = "Once a year, as it ends, it also makes you something about your year."
+mfy_prompts = (mfy.get("contributes") or {}).get("agent.prompt") or []
+check("made-for-you agent.prompt stays within PROMPT_MAX and ends first paragraph with their-year sentence",
+      len(mfy_prompts) == 2
+      and all(len(p.get("text", "")) <= c.PROMPT_MAX for p in mfy_prompts)
+      and sum(len(p.get("text", "")) for p in mfy_prompts) <= c.PROMPT_MAX
+      and mfy_prompts[0]["text"].endswith(YEARLY_SENTENCE)
+      and mfy_prompts[1]["text"] == "The Made for You maker on this Loam is **{setting.maker.label}**.",
+      mfy_prompts)
+mfy_guide = (AGENTS / "plugins" / "made-for-you" / "PLUGIN.md").read_text(encoding="utf-8")
+check("made-for-you owner page includes the yearly line in its list",
+      f"- {YEARLY_PAGE_LINE}" in mfy_guide)
 check("description stays within DESCRIPTION_MAX and mentions pace + usage",
       isinstance(mfy.get("description"), str)
       and len(mfy["description"]) <= lp.DESCRIPTION_MAX
@@ -234,10 +250,12 @@ opencode_text = oc.instructions(iris_ws)
 
 for pname, txt in (("Claude Code", claude_text), ("Codex", codex_text),
                    ("Antigravity", agy_text), ("OpenCode", opencode_text)):
-    check(f"{pname} assembled instructions carry paragraph once & maker once (on)",
+    check(f"{pname} assembled instructions carry paragraph (with their-year) & maker once (on)",
           txt.count("keep `app-ideas.md` in your workspace") == 1
+          and txt.count(YEARLY_SENTENCE) == 1
           and txt.count("The Made for You maker on this Loam is **Mira**.") == 1,
           (txt.count("keep `app-ideas.md` in your workspace"),
+           txt.count(YEARLY_SENTENCE),
            txt.count("The Made for You maker on this Loam is **Mira**.")))
 
 lp.set_on("made-for-you", False)
@@ -248,8 +266,8 @@ agy_off = "\n".join(text for _rel, text in agy.render_rule_files(iris_ws))
 opencode_off = oc.instructions(iris_ws)
 for pname, txt in (("Claude Code", claude_off), ("Codex", codex_off),
                    ("Antigravity", agy_off), ("OpenCode", opencode_off)):
-    check(f"{pname} assembled instructions drop paragraph & maker when off",
-          "app-ideas.md" not in txt and "Made for You maker" not in txt)
+    check(f"{pname} assembled instructions drop paragraph, their-year sentence & maker when off",
+          "app-ideas.md" not in txt and "Made for You maker" not in txt and "their-year" not in txt)
 
 lp.set_on("made-for-you", True)
 
@@ -351,10 +369,15 @@ own_skill.parent.mkdir(parents=True, exist_ok=True)
 own_skill.write_text("---\nname: made-for-you\n---\nOwner copy.\n", encoding="utf-8")
 sk.install_library(vault=VAULT)
 loam_skill = sk.loam_dir(VAULT) / "skills" / "made-for-you" / "SKILL.md"
-check("library install places made-for-you on Loam's shelf and leaves owner's shared skill intact",
+their_year_skill = sk.loam_dir(VAULT) / "skills" / "their-year" / "SKILL.md"
+their_year_script = sk.loam_dir(VAULT) / "skills" / "their-year" / "record.py"
+check("library install places made-for-you and their-year on Loam's shelf and leaves owner's shared skill intact",
       loam_skill.is_file()
       and sk.skill_name(loam_skill.parent) == "made-for-you"
       and "At most one new app a month" in loam_skill.read_text(encoding="utf-8")
+      and their_year_skill.is_file()
+      and their_year_script.is_file()
+      and sk.skill_name(their_year_skill.parent) == "their-year"
       and own_skill.read_text(encoding="utf-8") == "---\nname: made-for-you\n---\nOwner copy.\n")
 
 passed = sum(results)

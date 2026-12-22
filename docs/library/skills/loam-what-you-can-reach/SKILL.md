@@ -78,10 +78,15 @@ of Loam's problems is `system.persona`; automatic Loam core updates is
 `system.auto_update`, on by default and toggled in Settings › About Loam). `describe` lists
 every setting with its route; then `get`, `set`, and `do` for actions. You can
 set a thread member's model or thinking level (`thread.model`, `thread.effort`)
-and give your own scheduled runs a model or thinking level (`schedule.create`
-with `model`/`effort`, or `schedule.model` / `schedule.effort`, with a reason)
-even from a wake, while an agent's own defaults (`agent.model`, `agent.effort`)
-stay conversation-only.
+and give your own scheduled runs a model or thinking level even from a wake,
+while an agent's own defaults (`agent.model`, `agent.effort`) stay
+conversation-only: `describe schedule.model` and `describe schedule.effort` list
+each connected provider's valid models and thinking levels; schedule a one-off
+(or recurring) run with `do schedule.create` (`target` your agent id, `by`, a
+`reason`, and JSON `value` carrying `name`, `at` as `"YYYY-MM-DD HH:MM <zone>"`
+or `schedule`, `body`, plus optional `note`, `model` and `effort`), or change an
+existing one with `set schedule.model` / `set schedule.effort` (`target`
+`<agent>/<name>`, `null` to return to your default, with a `reason`).
 Sign-ins and config are the owner's hands (Settings › Account holds who is signed in, this Loam's domain, what it runs on, Signing in — password, passkeys and sign out in the owner's browser — and From the makers; when an enabled plugin adds controls to Account, you may use its tools or settings for the owner on their yes). Shared API keys live in Settings ›
 Connections, under API keys (`openai`, `google`, `fireworks`, plus any provider a
 plugin declares). The shared **Fireworks AI** key powers OpenCode's Fireworks models

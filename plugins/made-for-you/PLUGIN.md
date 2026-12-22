@@ -32,6 +32,8 @@ contributes:
         time, start it from what you already know of them. Its shape is
         yours, and an empty day adds nothing. The maker reads every agent's
         list. If you are the maker, the shared skill `made-for-you` is how.
+        Once a year the maker also makes the owner their year, and every agent
+        brings its part: the skill `their-year`.
     - lanes: [persona]
       text: >-
         The Made for You maker on this Loam is **{setting.maker.label}**.
@@ -46,6 +48,7 @@ tell the agent and it's gone.
   agent.
 - Every agent keeps its own short list of ideas; the maker reads them all.
 - At most one new app a month; making one uses some of your agents' usage.
+- Once a year, as it ends, it also makes you something about your year.
 - Turn this off to stop. Apps already made stay until you remove them.
 
 ---
@@ -58,7 +61,8 @@ server, no page code, and makes no network calls.
 
 - **Lists:** each agent keeps `app-ideas.md` in its own workspace at its daily
   reflection.
-- **Maker method:** the shipped skill `made-for-you` (`System/Loam/skills/made-for-you/`).
+- **Maker method:** the shipped skills `made-for-you` (`System/Loam/skills/made-for-you/`)
+  and `their-year` (`System/Loam/skills/their-year/`).
 - **Setting:** `plugin.made-for-you.maker` (`source: agents`), defaulting to
   the install's starter agent (or the default agent if the starter is absent).
 - **Off:** turning the plugin off removes both prompt lines from every agent's
