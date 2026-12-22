@@ -36,7 +36,7 @@ from pathlib import Path
 # -- configuration -------------------------------------------------------------
 
 DEFAULTS = {"folder": "Images", "backend": "auto",
-            "openai_model": "gpt-image-2", "gemini_model": "gemini-3-pro-image-preview"}
+            "openai_model": "gpt-image-2", "gemini_model": "gemini-nano-banana-3"}
 
 OPENAI_BASE = (os.environ.get("LOAM_OPENAI_URL") or os.environ.get("OPENAI_API_BASE")
                or "https://api.openai.com/v1").rstrip("/")

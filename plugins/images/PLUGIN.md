@@ -53,7 +53,7 @@ contributes:
     - key: gemini_model
       label: Google model
       advanced: true
-      default: gemini-3-pro-image-preview
+      default: gemini-nano-banana-3
 ---
 
 Ask any agent for a picture (a cover for an essay, an illustration for a
@@ -89,7 +89,7 @@ billed to you by it. Nothing else does.
 ## Technical details
 
 With both keys, OpenAI makes the pictures unless *Made with* says Google.
-The models are `gpt-image-2` and `gemini-3-pro-image-preview` unless set under
+The models are `gpt-image-2` and `gemini-nano-banana-3` unless set under
 Advanced. A high-quality OpenAI image costs roughly 35 times a low-quality
 one; each call's cost is in the agent's answer. Pictures are saved as PNG,
 JPEG or WebP. An agent shows one by writing `![a few words](path)` on a line
