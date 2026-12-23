@@ -57,8 +57,16 @@ def make_project(name: str, test_command: str = "true") -> tuple[eng.Project, Pa
                  ["config", "user.email", "t@t"], ["add", "-A"],
                  ["commit", "-qm", "start"]):
         subprocess.run(["git", "-C", str(repo), *argv], check=True)
+    # Pin runtime so probe runs never depend on host provider logins or routing.
     return (eng.Project(name, repo, root / "jobs", platform=False,
-                        record={"test_command": test_command}), repo)
+                        record={"test_command": test_command, "runtime": "claude"}), repo)
+
+
+def _cmdline(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+    except OSError:
+        return ""
 
 
 def write_brief(job_id: str, title: str) -> Path:
@@ -98,10 +106,55 @@ def fake_run(argv, *a, **k):
     return real_run(argv, *a, **k)
 
 
+def run_landing_cancel(proj: eng.Project, job_id: str, land_fn, *,
+                       cancel_wait: float = 30) -> tuple[int | None, BaseException | None, dict]:
+    """Run ``job.run_inner`` with a landing hook that cancels during landing.
+
+    Records the canceller thread before calling ``land_fn`` and joins it in
+    ``finally`` so a landing exception or early return before landing surfaces
+    its own result/error instead of masking it with ``KeyError: 'thread'``.
+    """
+    said_during: dict = {}
+    jdir = root / "jobs" / job_id
+
+    def cancelling_land_job(p, jid, rec, *a, **k):
+        commit_in_tree(jdir, "landed.txt", "would land")
+        canceller = threading.Thread(
+            target=lambda: said_during.update(
+                zip(("code", "said"), job.cancel(jid, OWNER, wait=cancel_wait))),
+            daemon=True)
+        said_during["thread"] = canceller
+        canceller.start()
+        wait_until(lambda: (jdir / "cancelled").is_file())
+        said_during["descendants_killed"] = False
+        return land_fn(p, jid, rec, *a, **k)
+
+    prev_land = job.land_job
+    job.land_job = cancelling_land_job
+    code: int | None = None
+    exc: BaseException | None = None
+    try:
+        code = job.run_inner(proj, job_id)
+    except Exception as err:  # noqa: BLE001
+        exc = err
+    finally:
+        job.land_job = prev_land
+        thread = said_during.get("thread")
+        if thread is not None:
+            thread.join(timeout=max(5.0, cancel_wait))
+    return code, exc, said_during
+
+
+meminfo_file = root / "meminfo"
+meminfo_file.write_text("MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n")
+
 saved = (job.STATE_DIR, eng.VAULT, eng.log_line, eng.job_dir, eng.projects,
-         eng.locate_job, job.loam_lock.LOCK_DIR, job.wt.WORKTREES,
-         job.resume_queued, job.unit_state, job.land_job, job.subprocess.run,
-         os.environ.get(job.PROBE_SECONDS_VAR))
+         eng.locate_job, eng.SCRATCH_ROOT, job.loam_lock.LOCK_DIR,
+         job.loam_lock.MEMINFO, job.wt.WORKTREES, job.resume_queued,
+         job.unit_state, job.land_job, job.subprocess.run,
+         os.environ.get(job.PROBE_SECONDS_VAR),
+         os.environ.get("LOAM_HOST_SETTINGS"),
+         os.environ.get("TMPDIR"))
 try:
     job.STATE_DIR = root / "state"
     eng.VAULT = root / "vault"
@@ -110,11 +163,14 @@ try:
     eng.projects = lambda: dict(projects)
     eng.locate_job = lambda jid: next(iter(projects.values())) if (
         root / "jobs" / jid).is_dir() else None
+    eng.SCRATCH_ROOT = root / "scratch"
     job.loam_lock.LOCK_DIR = root / "locks"
+    job.loam_lock.MEMINFO = str(meminfo_file)
     job.wt.WORKTREES = root / "worktrees"
     job.resume_queued = lambda: []
     job.unit_state = lambda unit: units.get(unit, "inactive")
     job.subprocess.run = fake_run
+    os.environ["LOAM_HOST_SETTINGS"] = str(root / "settings.json")
 
     # -- queued ------------------------------------------------------------
     project, repo = make_project("cancelq")
@@ -146,8 +202,7 @@ try:
     started = time.monotonic()
     inner.start()
     alive = wait_until(lambda: (rdir / "owner.json").is_file() and any(
-        "sleep" in Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
-        for pid in job.descendants(os.getpid()) if Path(f"/proc/{pid}").exists()))
+        "sleep" in _cmdline(pid) for pid in job.descendants(os.getpid())))
     check("running: the probe's session (a sleep child) is up", alive, True)
     commit_in_tree(rdir, "half.txt", "half of the work")
     stops.clear()
@@ -190,37 +245,59 @@ try:
     ldir = write_brief(lid, "Landing cancel")
     units[job.unit_name(lid)] = "active"
     real_land_job = job.land_job
-    said_during: dict = {}
-
-    def cancelling_land_job(proj, job_id, rec, *a, **k):
-        commit_in_tree(root / "jobs" / job_id, "landed.txt", "would land")
-        canceller = threading.Thread(target=lambda: said_during.update(
-            zip(("code", "said"), job.cancel(job_id, OWNER, wait=30))),
-            daemon=True)
-        canceller.start()
-        wait_until(lambda: (root / "jobs" / job_id / "cancelled").is_file())
-        said_during["descendants_killed"] = False
-        result = real_land_job(proj, job_id, rec, *a, **k)
-        said_during["thread"] = canceller
-        return result
-
-    job.land_job = cancelling_land_job
     main_before = git(repo, "rev-parse", "main")
-    job.run_inner(project, lid)
-    said_during["thread"].join(timeout=30)
-    result = json.loads((ldir / "result.json").read_text())
+    land_code, land_exc, said_during = run_landing_cancel(project, lid, real_land_job)
+    result = (json.loads((ldir / "result.json").read_text())
+              if (ldir / "result.json").is_file() else {})
+    check("landing: run_inner reached landing without raising",
+          (land_exc, "thread" in said_during,
+           said_during["thread"].is_alive() if "thread" in said_during else None),
+          (None, True, False))
+    if land_exc is not None or "thread" not in said_during:
+        print(f"  landing detail: code={land_code!r} exc={land_exc!r} result={result!r}")
     check("landing: main did not move", git(repo, "rev-parse", "main"), main_before)
     check("landing: the landing stopped on the cancel, before anything moved",
-          (result["stage"], result["landing_state"], result["landing_reason"],
-           "during its landing" in result["outcome"]),
+          (result.get("stage"), result.get("landing_state"), result.get("landing_reason"),
+           "during its landing" in (result.get("outcome") or "")),
           ("cancelled", "not_landed", "cancelled", True))
     check("landing: the cancel killed nothing and said the landing stopped",
           (said_during.get("code"), "its landing stopped before merging"
            in said_during.get("said", "")), (0, True))
     check("landing: the receipt offers no continuation",
-          "continue_job:" in result["receipt_text"].split("## The launcher's record")[-1],
+          "continue_job:" in (result.get("receipt_text") or "").split("## The launcher's record")[-1],
           False)
     units.pop(job.unit_name(lid))
+
+    # -- landing failure surfaces its own error/result (Issue 48) ----------
+    eid = f"20261110-190230-{pid_hex}3a"
+    edir = write_brief(eid, "Landing failure surfaces")
+    units[job.unit_name(eid)] = "active"
+
+    def failing_land_job(*a, **k):
+        raise RuntimeError("simulated landing boom")
+
+    _, fail_exc, fail_during = run_landing_cancel(
+        project, eid, failing_land_job, cancel_wait=0.5)
+    check("landing error: canceller thread recorded and joined before raising",
+          ("thread" in fail_during,
+           fail_during["thread"].is_alive() if "thread" in fail_during else None),
+          (True, False))
+    check("landing error: original landing exception surfaces (no KeyError)",
+          (type(fail_exc).__name__, str(fail_exc)),
+          ("RuntimeError", "simulated landing boom"))
+    units.pop(job.unit_name(eid))
+
+    # Early exit before landing (e.g. cancelled before run_inner starts) also
+    # avoids KeyError: 'thread' and surfaces the job's own result.json.
+    pid_early = f"20261110-190240-{pid_hex}3b"
+    pdir = write_brief(pid_early, "Pre-cancelled landing")
+    (pdir / "cancelled").write_text(json.dumps({"at": "2026-11-10T19:02:40Z", "by": OWNER}))
+    early_code, early_exc, early_during = run_landing_cancel(
+        project, pid_early, real_land_job, cancel_wait=0.5)
+    early_result = json.loads((pdir / "result.json").read_text())
+    check("landing early exit: no KeyError and result.json surfaces",
+          (early_code, early_exc, "thread" in early_during, early_result.get("stage")),
+          (0, None, False, "cancelled"))
 
     # -- landing: a cancel after the landing's first check -----------------
     # The branch's tests write the marker, as a cancel that came while they
@@ -265,13 +342,17 @@ try:
     job.loam_lock._release(held)  # noqa: SLF001
 finally:
     (job.STATE_DIR, eng.VAULT, eng.log_line, eng.job_dir, eng.projects,
-     eng.locate_job, job.loam_lock.LOCK_DIR, job.wt.WORKTREES,
-     job.resume_queued, job.unit_state, job.land_job, job.subprocess.run,
-     probe) = saved
-    if probe is None:
-        os.environ.pop(job.PROBE_SECONDS_VAR, None)
-    else:
-        os.environ[job.PROBE_SECONDS_VAR] = probe
+     eng.locate_job, eng.SCRATCH_ROOT, job.loam_lock.LOCK_DIR,
+     job.loam_lock.MEMINFO, job.wt.WORKTREES, job.resume_queued,
+     job.unit_state, job.land_job, job.subprocess.run,
+     probe, prev_host_settings, prev_tmpdir) = saved
+    for key, prev in ((job.PROBE_SECONDS_VAR, probe),
+                      ("LOAM_HOST_SETTINGS", prev_host_settings),
+                      ("TMPDIR", prev_tmpdir)):
+        if prev is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = prev
     shutil.rmtree(root, ignore_errors=True)
 
 print(f"\nFAILURES: {fails}")
