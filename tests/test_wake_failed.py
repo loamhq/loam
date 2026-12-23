@@ -142,6 +142,93 @@ try:
         r = subprocess.run([sys.executable, str(probe)], capture_output=True, text=True)
         check("an unhandled exception still clears the marker", not STATE.exists(),
               r.stderr.strip()[:140])
+    cleanup()
+
+    # --- 4. non-reflection lanes never write a reflection fire (Issue 49) ---
+    sched_events = Path(os.environ["LOAM_SCHEDULE_STATE"]) / "events.jsonl"
+
+    def read_events():
+        return ([json.loads(l) for l in sched_events.read_text().splitlines() if l.strip()]
+                if sched_events.exists() else [])
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj, vault = make_project(tmp)
+
+        # 4a. Attention delivery killed mid-run stays on lane/record "attention",
+        # never written as a failed Reflection.
+        sched_events.unlink(missing_ok=True)
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps({
+            "ts": "2026-12-23T10:00:00Z", "pid": 999999,
+            "vault": str(vault), "lane": "attention"}))
+        r = subprocess.run([str(AGENTS / "bin" / "wake-failed"), f"loam-wake-{AGENT}"],
+                           capture_output=True, text=True)
+        log = read_log()
+        evs = read_events()
+        check("attention death exits 0 and logs on lane attention",
+              r.returncode == 0 and len(log) == 1 and log[0].get("lane") == "attention",
+              f"rc={r.returncode} log={log}")
+        check("attention death records fire on attention, never reflection",
+              len(evs) == 1 and evs[0].get("kind") == "fire"
+              and evs[0].get("record") == "attention"
+              and evs[0].get("lane") == "attention"
+              and evs[0].get("outcome") == "killed",
+              str(evs))
+        check("attention death reaches the failure log under attention",
+              any("attention died mid-run" in b for b in note_bullets(vault)),
+              str(note_bullets(vault)))
+        cleanup()
+
+        # 4b. Other non-schedule lanes (job:..., conversation, review, result:...)
+        # keep their failure in wake-<agent>.jsonl and the failure log, and write
+        # no schedule fire event at all.
+        for lane in ("job:20261223-000001-deadbeef", "conversation", "review",
+                     "result:20261223-000001-deadbeef"):
+            sched_events.unlink(missing_ok=True)
+            STATE.write_text(json.dumps({
+                "ts": "2026-12-23T10:05:00Z", "pid": 999999,
+                "vault": str(vault), "lane": lane}))
+            r = subprocess.run([str(AGENTS / "bin" / "wake-failed"), f"loam-wake-{AGENT}"],
+                               capture_output=True, text=True)
+            log = read_log()
+            evs = read_events()
+            check(f"{lane} death keeps failure on its own lane without writing schedule fire",
+                  r.returncode == 0 and len(log) == 1 and log[0].get("lane") == lane
+                  and evs == [],
+                  f"rc={r.returncode} log={log} evs={evs}")
+            cleanup()
+
+        # 4c. Reflection and cron:<name> lanes still write their own schedule fires.
+        sched_events.unlink(missing_ok=True)
+        STATE.write_text(json.dumps({
+            "ts": "2026-12-23T10:10:00Z", "pid": 999999,
+            "vault": str(vault), "lane": "reflection"}))
+        r = subprocess.run([str(AGENTS / "bin" / "wake-failed"), f"loam-wake-{AGENT}"],
+                           capture_output=True, text=True)
+        evs = read_events()
+        check("reflection death still writes a reflection fire",
+              r.returncode == 0 and len(evs) == 1
+              and evs[0].get("record") == "reflection"
+              and evs[0].get("lane") == "reflection"
+              and evs[0].get("outcome") == "killed",
+              str(evs))
+        cleanup()
+
+        sched_events.unlink(missing_ok=True)
+        STATE.write_text(json.dumps({
+            "ts": "2026-12-23T10:15:00Z", "pid": 999999,
+            "vault": str(vault), "lane": "cron:digest"}))
+        r = subprocess.run([str(AGENTS / "bin" / "wake-failed"), f"loam-wake-{AGENT}"],
+                           capture_output=True, text=True)
+        evs = read_events()
+        check("cron death still writes its cron fire",
+              r.returncode == 0 and len(evs) == 1
+              and evs[0].get("record") == "digest"
+              and evs[0].get("lane") == "cron:digest"
+              and evs[0].get("outcome") == "killed",
+              str(evs))
+        cleanup()
 finally:
     cleanup()
 

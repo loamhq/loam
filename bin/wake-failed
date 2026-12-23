@@ -148,7 +148,7 @@ def main() -> int:
     # was written by the run that died, and the unit name is what systemd
     # happened to hand this handler. They agree in every ordinary case, and
     # when they do not, the dead run's own account is the one to keep.
-    lane = run_state.get("lane", lane)
+    lane = run_state.get("lane") or lane
 
     result = unit_property(unit, "Result") or "unknown"
     code = unit_property(unit, "ExecMainCode")
@@ -190,15 +190,37 @@ def main() -> int:
         wake.log_line(agent, payload)
         # The schedule log's fire line, which bin/wake's `finally` never got
         # to write (2026-10-14): Activity shows the run as killed, not absent.
+        # Only scheduled lanes (reflection and cron:<name>) call record_fire,
+        # which also marks one-off cron records done. Attention runs write a
+        # fire line on record="attention" via loam_schedule.log (matching
+        # bin/wake's deliver_attention) so Activity shows the death on its own
+        # lane without touching the reflection record. Other non-schedule lanes
+        # (job:..., result:..., conversation, review) keep their failure on
+        # wake-<agent>.jsonl and the failure log alone.
         import loam_schedule  # noqa: PLC0415
         import loam_cron  # noqa: PLC0415
-        record = (lane[len("cron:"):] if lane.startswith("cron:")
-                  else loam_cron.REFLECTION)
-        loam_schedule.record_fire(
-            agent, record, "killed", lane=lane, started=started,
-            finished=finished,
-            stage=f"systemd result={result} code={code} status={status}",
-            reported_by="wake-failed")
+        stage = f"systemd result={result} code={code} status={status}"
+        if lane == loam_cron.REFLECTION:
+            loam_schedule.record_fire(
+                agent, loam_cron.REFLECTION, "killed", lane=lane,
+                started=started, finished=finished, stage=stage,
+                reported_by="wake-failed")
+        elif lane.startswith("cron:") and lane[len("cron:"):]:
+            loam_schedule.record_fire(
+                agent, lane[len("cron:"):], "killed", lane=lane,
+                started=started, finished=finished, stage=stage,
+                reported_by="wake-failed")
+        elif lane == "attention":
+            try:
+                loam_schedule.log({
+                    "kind": "fire", "agent": agent, "record": "attention",
+                    "outcome": "killed", "lane": lane, "started": started,
+                    "finished": finished, "stage": stage,
+                    "reported_by": "wake-failed",
+                })
+            except Exception as exc:  # noqa: BLE001
+                print(f"loam_schedule: could not record the fire of "
+                      f"{agent}/attention: {exc}", file=sys.stderr)
 
     if result == "oom-kill":
         import loam_limits  # noqa: PLC0415
