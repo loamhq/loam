@@ -158,21 +158,46 @@ def _config(agent: str) -> dict:
     return json.loads((lc.WORKSPACES / agent / "agent.json").read_text(encoding="utf-8"))
 
 
-def _tail_rows(path: Path, size: int = 512 * 1024) -> list[dict]:
+REFLECTION_MIN_TAIL = 512 * 1024
+SCAN_CHUNK_BYTES = 64 * 1024
+SCAN_SLACK_S = 3600
+MAX_SCAN_BYTES = 64 * 1024 * 1024
+
+
+def _iter_rows_reverse(path: Path, chunk_size: int = SCAN_CHUNK_BYTES,
+                       max_bytes: int = MAX_SCAN_BYTES):
+    """Yield ``(row, bytes_read)`` from ``path`` newest-first in bounded chunks.
+
+    Reads backwards from EOF so callers stop as soon as they have their answer
+    or pass their time window, regardless of how much unrelated wake traffic
+    sits after the row they need.
+    """
     with path.open("rb") as handle:
-        handle.seek(0, os.SEEK_END)
-        end = handle.tell()
-        handle.seek(max(0, end - size))
-        data = handle.read().decode("utf-8", "replace")
-    rows = []
-    for line in data.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
+        end = handle.seek(0, os.SEEK_END)
+        pos = end
+        carry = b""
+        while pos > 0 and (end - pos) < max_bytes:
+            step = min(chunk_size, pos, max_bytes - (end - pos))
+            pos -= step
+            handle.seek(pos)
+            buf = handle.read(step) + carry
+            parts = buf.split(b"\n")
+            if pos > 0:
+                carry = parts[0]
+                lines = parts[1:]
+            else:
+                carry = b""
+                lines = parts
+            bytes_read = end - pos
+            for raw in reversed(lines):
+                if not raw.strip():
+                    continue
+                try:
+                    row = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    yield row, bytes_read
 
 
 def reflections(at: float, names: list[str] | None = None) -> list[dict]:
@@ -180,6 +205,7 @@ def reflections(at: float, names: list[str] | None = None) -> list[dict]:
     import loam_claim_start
     since = parse_iso(loam_claim_start.claimed_at()) or 0
     window = REFLECTION_HOURS * 3600
+    stop_before = at - window - SCAN_SLACK_S
     for agent in (agents() if names is None else names):
         record = lc.WORKSPACES / agent / "crons" / "reflection.md"
         ledger = lc.LOGS / f"wake-{agent}.jsonl"
@@ -193,13 +219,28 @@ def reflections(at: float, names: list[str] | None = None) -> list[dict]:
                             f"{agent}'s daily reflection is turned off by the owner",
                             f"`{record}`"))
             continue
+        last_ok = 0.0
+        last = None
+        old_streak = 0
         try:
-            rows = [r for r in _tail_rows(ledger) if r.get("lane") == "reflection"
-                    and (parse_iso(r.get("ts")) or 0) >= since]
+            for row, bytes_read in _iter_rows_reverse(ledger):
+                row_end = parse_iso(row.get("finished") or row.get("ts"))
+                if (row.get("lane") == "reflection"
+                        and (parse_iso(row.get("ts")) or 0) >= since):
+                    if last is None:
+                        last = row
+                    if row.get("ok") and row_end and row_end > last_ok:
+                        last_ok = row_end
+                        if at - last_ok < window:
+                            break
+                if row_end is not None and row_end < stop_before:
+                    old_streak += 1
+                    if old_streak >= 3 and (bytes_read >= REFLECTION_MIN_TAIL or last_ok > 0):
+                        break
+                elif row_end is not None:
+                    old_streak = 0
         except FileNotFoundError:
-            rows = []
-        ended = [parse_iso(r.get("finished") or r.get("ts")) or 0 for r in rows if r.get("ok")]
-        last_ok = max(ended, default=0)
+            pass
         if at - last_ok < window:
             out.append(fact(f"reflection:{agent}", True,
                             f"{agent}'s daily reflection completed at {iso(last_ok)}",
@@ -217,7 +258,6 @@ def reflections(at: float, names: list[str] | None = None) -> list[dict]:
                             f"{agent}'s reflection record is under {REFLECTION_HOURS} "
                             f"hours old; no reflection is owed yet", f"`{record}`"))
             continue
-        last = rows[-1] if rows else None
         tail = ""
         if last and not last.get("ok"):
             why = last.get("stage") or last.get("error") or last.get("detail") or "no reason recorded"
@@ -573,25 +613,50 @@ def write_state(data: dict, path: Path | None = None) -> None:
 def refused_providers(at: float, names: list[str], providers: set[str]) -> set[str]:
     """Require two recent refusals with no later success between or after them.
 
-    The bounded wake ledger tails already have the provider and outcome.
+    Reads each wake ledger backwards until every provider is settled for that
+    agent or the refusal window expires, so heavy traffic on other lanes or
+    providers cannot push recent refusals or a clearing success out of view.
     A skipped lane or a local failure says nothing about the account.
     """
     if not providers:
         return set()
     outcomes: dict[str, list[tuple[float, bool]]] = {p: [] for p in providers}
+    window_start = at - REFUSAL_HOURS * 3600
+    stop_before = window_start - SCAN_SLACK_S
     for agent in names:
+        seen: dict[str, list[tuple[float, bool]]] = {p: [] for p in providers}
+        settled: set[str] = set()
+        old_streak = 0
         try:
-            rows = _tail_rows(lc.LOGS / f"wake-{agent}.jsonl", size=32 * 1024)
+            for row, _ in _iter_rows_reverse(lc.LOGS / f"wake-{agent}.jsonl"):
+                when = parse_iso(row.get("finished") or row.get("ts"))
+                if when is not None:
+                    for p in list(providers - settled):
+                        ev = seen[p]
+                        if len(ev) >= 2 and when < min(t for t, _ in ev):
+                            settled.add(p)
+                    if settled == providers:
+                        break
+                    if when < stop_before:
+                        old_streak += 1
+                        if old_streak >= 3:
+                            break
+                    else:
+                        old_streak = 0
+                provider = row.get("provider", "claude-code")
+                refused = row.get("stage") == "account_refused"
+                if (provider not in seen or provider in settled
+                        or (not refused and row.get("ok") is not True)):
+                    continue
+                if when is not None and window_start <= when <= at:
+                    seen[provider].append((when, refused))
+                    outcomes[provider].append((when, refused))
+                    if not refused:
+                        settled.add(provider)
+                        if settled == providers:
+                            break
         except OSError:
             continue
-        for row in rows:
-            provider = row.get("provider", "claude-code")
-            refused = row.get("stage") == "account_refused"
-            if provider not in outcomes or (not refused and row.get("ok") is not True):
-                continue
-            when = parse_iso(row.get("finished") or row.get("ts"))
-            if when is not None and at - REFUSAL_HOURS * 3600 <= when <= at:
-                outcomes[provider].append((when, refused))
     # A success wins a same-second tie: the order is not known that precisely.
     return {p for p, rows in outcomes.items()
             if [refused for _, refused in sorted(rows, key=lambda row: (-row[0], row[1]))[:2]]

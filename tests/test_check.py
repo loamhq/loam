@@ -401,6 +401,97 @@ la.failed(back, at=AT)
 again = la.pending()[0]
 check("...the wait doubles", again["retry_at"] == AT + 2 * la.RETRY_MIN * 60, again)
 
+# -- 8. heavy wake traffic past the old tail caps (Issue 50) -----------------
+
+healthy()
+# 8a. Recent ok reflection followed by >512 KiB of non-reflection rows.
+pad = "x" * 1024
+noise_rows = [
+    {"ts": ck.iso(AT - 4 * 3600 + i), "finished": ck.iso(AT - 4 * 3600 + i + 1),
+     "ok": True, "lane": "cron:frequent", "detail": pad}
+    for i in range(600)
+]
+ledger("ada", [
+    {"ts": ck.iso(AT - 5 * 3600), "finished": ck.iso(AT - 5 * 3600 + 60),
+     "ok": True, "lane": "reflection"},
+    *noise_rows,
+])
+ada_ledger = lc.LOGS / "wake-ada.jsonl"
+check("8. heavy traffic fixture exceeds 512 KiB", ada_ledger.stat().st_size > 512 * 1024,
+      ada_ledger.stat().st_size)
+said = ck.reflections(AT, ["ada"])
+check("...recent ok reflection behind >512 KiB of other lanes gives no overdue alert",
+      len(said) == 1 and said[0]["ok"] is True, said)
+
+# 8b. Genuinely missing/stale reflection behind >512 KiB of other lanes still alerts.
+ledger("ada", [
+    {"ts": ck.iso(AT - 40 * 3600), "finished": ck.iso(AT - 40 * 3600 + 60),
+     "ok": True, "lane": "reflection"},
+    *noise_rows,
+])
+said = ck.reflections(AT, ["ada"])
+check("...genuinely stale reflection behind >512 KiB still alerts",
+      len(said) == 1 and said[0]["ok"] is False, said)
+
+# 8c. Bounded scan: a huge old history before the 26h window is not read through.
+old_history = [
+    {"ts": ck.iso(AT - 200 * 3600 + i), "finished": ck.iso(AT - 200 * 3600 + i + 1),
+     "ok": True, "lane": "cron:old", "detail": pad}
+    for i in range(1200)
+]
+ledger("ada", [*old_history, *noise_rows])
+scanned = 0
+real_iter = ck._iter_rows_reverse
+
+
+def _counting_iter(path, *a, **k):
+    global scanned
+    for row, nbytes in real_iter(path, *a, **k):
+        scanned = nbytes
+        yield row, nbytes
+
+
+ck._iter_rows_reverse = _counting_iter
+try:
+    said = ck.reflections(AT, ["ada"])
+finally:
+    ck._iter_rows_reverse = real_iter
+total_size = ada_ledger.stat().st_size
+check("...overdue scan stops once past the window instead of reading all old history",
+      said[0]["ok"] is False and scanned < total_size - 512 * 1024,
+      (said[0]["ok"], scanned, total_size))
+
+# 8d. refused_providers: >32 KiB of local failures / other-provider rows cannot hide
+# either two recent refusals or a later clearing success.
+noise_32k = [
+    {"ts": ck.iso(AT - 30 + i * 0.1), "finished": ck.iso(AT - 30 + i * 0.1),
+     "ok": False, "stage": "lock_timeout", "provider": "codex", "detail": pad}
+    for i in range(64)
+]
+ledger("ada", [
+    {"ts": ck.iso(AT - 200), "finished": ck.iso(AT - 200), "ok": False,
+     "stage": "account_refused", "provider": "codex"},
+    {"ts": ck.iso(AT - 100), "finished": ck.iso(AT - 100), "ok": False,
+     "stage": "account_refused", "provider": "codex"},
+    *noise_32k,
+])
+check("...refused_providers still detects two refusals behind >32 KiB of noise",
+      ada_ledger.stat().st_size > 32 * 1024
+      and ck.refused_providers(AT, ["ada"], {"codex"}) == {"codex"},
+      (ada_ledger.stat().st_size, ck.refused_providers(AT, ["ada"], {"codex"})))
+ledger("ada", [
+    {"ts": ck.iso(AT - 200), "finished": ck.iso(AT - 200), "ok": False,
+     "stage": "account_refused", "provider": "codex"},
+    {"ts": ck.iso(AT - 100), "finished": ck.iso(AT - 100), "ok": False,
+     "stage": "account_refused", "provider": "codex"},
+    {"ts": ck.iso(AT - 50), "finished": ck.iso(AT - 50), "ok": True,
+     "provider": "codex"},
+    *noise_32k,
+])
+check("...refused_providers still sees a clearing success behind >32 KiB of noise",
+      ck.refused_providers(AT, ["ada"], {"codex"}) == set(),
+      ck.refused_providers(AT, ["ada"], {"codex"}))
+
 server.shutdown()
 print()
 print("FAILURES:", results.count(False))
