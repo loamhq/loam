@@ -544,31 +544,225 @@ CLAUDE_CODE_MODELS = (
 PROVIDER_MODELS = {"claude-code": CLAUDE_CODE_MODELS}
 
 # What each alias runs on today (since 2026-11-10): `resolves_to` on the
-# providers row. The installed CLI carries its alias table in its own build,
-# a baked catalog of the form
-#   aliases:{opus:{default:"claude-opus-5-5",per_provider:{…}},…,
-#            fable:{default:"claude-fable-5-2",…}},defaults:{},best:"opus",
-# so it is read straight out of the binary the symlink at CLAUDE points to:
-# no session, no model call, ~0.25 s over a 340 MB file, done once per build
-# and kept until the symlink's target (or that file's size or mtime) changes.
-# This is the table the 2.1.319 → 2.1.322 bump diffed: 2.1.319's `fable` was
-# claude-fable-5-1, 2.1.322's is claude-fable-5-2 (and its `best` moved from
-# fable to opus). `per_provider` is not read: these sessions are first-party.
-# A build whose table cannot be found answers `resolves_to: null`, never a
-# guess; the menu works the same without it.
-ALIAS_TABLE_RE = re.compile(rb'aliases:\{\w+:\{default:"')
-ALIAS_ENTRY_RE = re.compile(rb'[{,](\w+):\{default:"([^"]+)"')
-ALIAS_BEST_RE = re.compile(rb'best:"(\w+)"')
+# providers row. Originally read by scraping a baked JS table out of the
+# binary; Claude Code 2.1.358 dropped that source text from the binary, so
+# since 2026-12-24 Loam asks the installed CLI directly over its stream-json
+# control protocol (`initialize` for family aliases and `claude_code_version`,
+# plus `set_model` for `best` and any family `initialize` omits): no paid model
+# call, no network, no credentials, ~0.2 s in a scratch HOME, done once per
+# build and kept until the symlink's target (or that file's size or mtime)
+# changes. A build that does not answer returns `resolves_to: null`, never a
+# guess or a previous build's answer; the menu works the same without it.
+ALIAS_PROBE_TIMEOUT_S = 10.0
+ALIAS_RETRY_S = 60.0
+_PLAIN_ALIAS_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _ALIASES: dict = {}
 _ALIASES_LOCK = threading.Lock()
 
 
+def _probe_claude_aliases(target: Path) -> tuple[str | None, dict[str, str], str | None]:
+    """Query `target` via Claude Code's stream-json control protocol (`initialize`
+    + `set_model`) in an isolated scratch HOME with no credentials or model calls.
+    Returns `(cli_version, aliases, best)`."""
+    import select  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+
+    if not os.access(target, os.X_OK):
+        return None, {}, None
+
+    cli_version: str | None = None
+    aliases: dict[str, str] = {}
+    best_model: str | None = None
+
+    with tempfile.TemporaryDirectory(prefix="loam-claude-alias-probe-") as scratch:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": scratch,
+            "CLAUDE_CONFIG_DIR": str(Path(scratch) / ".claude"),
+            "TMPDIR": scratch,
+            "DISABLE_AUTOUPDATER": "1",
+        }
+        for var in ("LANG", "LC_ALL", "LC_CTYPE", "SSL_CERT_FILE", "SSL_CERT_DIR"):
+            if var in os.environ:
+                env[var] = os.environ[var]
+
+        cmd = [
+            str(target),
+            "--print",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--setting-sources", "",
+            "--tools", "",
+        ]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                cwd=scratch,
+                env=env,
+            )
+        except OSError:
+            return None, {}, None
+
+        deadline = time.monotonic() + ALIAS_PROBE_TIMEOUT_S
+        buf = bytearray()
+        stdout_fd = proc.stdout.fileno() if proc.stdout is not None else -1
+
+        def rpc(req_id: str, request: dict) -> dict | None:
+            if proc.stdin is None or stdout_fd < 0:
+                return None
+            frame = json.dumps({
+                "type": "control_request",
+                "request_id": req_id,
+                "request": request,
+            }) + "\n"
+            try:
+                proc.stdin.write(frame.encode("utf-8"))
+                proc.stdin.flush()
+            except OSError:
+                return None
+
+            while True:
+                while b"\n" in buf:
+                    nl = buf.index(b"\n")
+                    raw = bytes(buf[:nl])
+                    del buf[:nl + 1]
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        obj = json.loads(text)
+                    except json.JSONDecodeError:
+                        continue
+                    if (isinstance(obj, dict)
+                            and obj.get("type") == "control_response"):
+                        resp = obj.get("response")
+                        if isinstance(resp, dict) and resp.get("request_id") == req_id:
+                            return resp
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                try:
+                    ready, _, _ = select.select([stdout_fd], [], [], remaining)
+                except (OSError, ValueError):
+                    return None
+                if not ready:
+                    return None
+                try:
+                    chunk = os.read(stdout_fd, 65536)
+                except OSError:
+                    return None
+                if not chunk:
+                    return None
+                buf.extend(chunk)
+
+        try:
+            init = rpc("alias-init", {"subtype": "initialize", "hooks": None})
+            if init and init.get("subtype") == "success":
+                payload = init.get("response")
+                if isinstance(payload, dict):
+                    ver = payload.get("claude_code_version")
+                    if isinstance(ver, str) and ver.strip():
+                        cli_version = ver.strip()
+                    models = payload.get("models")
+                    if isinstance(models, list):
+                        for item in models:
+                            if not isinstance(item, dict):
+                                continue
+                            val = item.get("value")
+                            resolved = item.get("resolvedModel")
+                            if not (isinstance(val, str) and isinstance(resolved, str)):
+                                continue
+                            val, resolved = val.strip(), resolved.strip()
+                            if not (val and resolved.startswith("claude-")):
+                                continue
+                            if val == "best":
+                                best_model = resolved
+                            elif (val != "default"
+                                  and not val.startswith("claude-")
+                                  and _PLAIN_ALIAS_RE.match(val)):
+                                aliases[val] = resolved
+
+                # Fill `best` (which initialize's models list omits) and any
+                # family exposed in CLAUDE_CODE_MODELS that initialize didn't
+                # report. Skip `opusplan` (in normal non-plan mode set_model
+                # reports its post-plan sonnet model) and `[1m]` variants.
+                to_query: list[str] = []
+                for alias, _ in CLAUDE_CODE_MODELS:
+                    base = alias.removesuffix("[1m]")
+                    if base in ("best", "opusplan") or base in aliases or base in to_query:
+                        continue
+                    to_query.append(base)
+                if best_model is None:
+                    to_query.append("best")
+
+                for alias in to_query:
+                    ans = rpc(f"alias-set-{alias}", {"subtype": "set_model", "model": alias})
+                    if not ans or ans.get("subtype") != "success":
+                        continue
+                    inner = ans.get("response")
+                    model = inner.get("model") if isinstance(inner, dict) else None
+                    if not (isinstance(model, str) and model.strip().startswith("claude-")):
+                        continue
+                    model = model.strip()
+                    if alias == "best":
+                        best_model = model
+                    else:
+                        aliases[alias] = model
+        finally:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+
+    best: str | None = None
+    if best_model:
+        # Prefer the family name when best_model matches a resolved family
+        # (e.g. "opus" for "claude-opus-5-6"); otherwise keep the concrete id
+        # so resolves_to("best") still answers accurately.
+        for family, model_id in aliases.items():
+            if model_id == best_model and best_model.startswith(f"claude-{family}-"):
+                best = family
+                break
+        if best is None:
+            for family, model_id in aliases.items():
+                if model_id == best_model:
+                    best = family
+                    break
+        if best is None:
+            best = best_model
+
+    return cli_version, aliases, best
+
+
 def alias_table(binary: str | Path | None = None) -> dict:
     """`{"version", "binary", "aliases": {family: id}, "best"}` of the
-    installed CLI, read once per build (see ALIAS_TABLE_RE). `aliases` is {}
-    when the build has no table this can read."""
-    import mmap  # noqa: PLC0415
-
+    installed CLI, queried once per build over its stream-json control
+    protocol (see `_probe_claude_aliases`). `aliases` is {} when the build
+    cannot be probed."""
     link = Path(binary or CLAUDE)
     try:
         target = link.resolve(strict=True)
@@ -576,42 +770,39 @@ def alias_table(binary: str | Path | None = None) -> dict:
     except OSError:
         return {"version": None, "binary": None, "aliases": {}, "best": None}
     key = (str(target), info.st_size, info.st_mtime_ns)
+    now = time.monotonic()
     if _ALIASES.get("key") == key:
-        return _ALIASES["table"]
-    with _ALIASES_LOCK:
-        if _ALIASES.get("key") == key:
+        expires = _ALIASES.get("expires")
+        if expires is None or now < expires:
             return _ALIASES["table"]
-        aliases, best = {}, None
-        try:
-            with target.open("rb") as handle, mmap.mmap(
-                    handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                found = ALIAS_TABLE_RE.search(data)
-                if found:
-                    segment = data[found.start():found.start() + 4000]
-                    segment = segment.split(b"alias_migration")[0]
-                    head = segment.split(b"defaults:")[0]
-                    aliases = {k.decode(): v.decode()
-                               for k, v in ALIAS_ENTRY_RE.findall(head)}
-                    match = ALIAS_BEST_RE.search(segment)
-                    best = match.group(1).decode() if match else None
-        except (OSError, ValueError):
-            aliases, best = {}, None
-        table = {"version": target.name, "binary": str(target),
+    with _ALIASES_LOCK:
+        now = time.monotonic()
+        if _ALIASES.get("key") == key:
+            expires = _ALIASES.get("expires")
+            if expires is None or now < expires:
+                return _ALIASES["table"]
+        cli_version, aliases, best = _probe_claude_aliases(target)
+        table = {"version": cli_version or target.name, "binary": str(target),
                  "aliases": aliases, "best": best}
-        _ALIASES.update(key=key, table=table)
+        expires = None if aliases else time.monotonic() + ALIAS_RETRY_S
+        _ALIASES.update(key=key, table=table, expires=expires)
         return table
 
 
 def resolves_to(alias: str, table: dict | None = None) -> str | None:
     """The concrete model id `alias` runs on with the installed CLI, or None
-    when the table does not say. A `[1m]` alias is the same model with the
-    long context; `best` is whichever family the build names; `opusplan` is
-    opus while planning (its `after_plan` is `resolves_after_plan`)."""
+    when the CLI does not say. A `[1m]` alias is the same model with the
+    long context; `best` is whichever family (or concrete id) the build names;
+    `opusplan` is opus while planning (its `after_plan` is
+    `resolves_after_plan`)."""
     table = table if table is not None else alias_table()
     aliases = table.get("aliases") or {}
     base = alias.removesuffix("[1m]")
     if base == "best":
-        base = table.get("best") or ""
+        best = table.get("best") or ""
+        if best in aliases:
+            return aliases[best]
+        return best if best.startswith("claude-") else None
     if base == "opusplan":
         base = "opus"
     if base in aliases:

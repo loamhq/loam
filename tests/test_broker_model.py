@@ -234,24 +234,91 @@ async def main() -> None:
     check("...read off that persona's profile, not stated here",
           cfg.persona_model("probe"), "fable")
 
-    # Model aliases resolve using the installed CLI build.
+    # Model aliases resolve by querying the installed CLI build via its
+    # stream-json control protocol (no binary scraping, no paid model call).
     builds = root / "cli-versions"
     builds.mkdir(exist_ok=True)
+    probe_log = root / "probe-calls.log"
 
-    def build(version: str, fable: str, best: str) -> Path:
+    def build_cli(
+        version: str,
+        init_models: list[dict],
+        set_model_map: dict[str, str],
+        *,
+        cli_version: str | None = None,
+        extra_error_aliases: set[str] | None = None,
+    ) -> Path:
         path = builds / version
-        path.write_bytes(
-            b"\x00junk" * 1000 + b'max_output_tokens:{default:64000}}],aliases:{'
-            b'opus:{default:"claude-opus-5-5",per_provider:{bedrock:"claude-opus-5-5"}},'
-            b'sonnet:{default:"claude-sonnet-5-5",per_provider:{}},'
-            b'haiku:{default:"claude-haiku-5-5",per_provider:{}},'
-            b'fable:{default:"' + fable.encode() + b'",per_provider:{gateway:"claude-fable-5"}}},'
-            b'defaults:{},best:"' + best.encode() + b'",latest_per_family:{fable:"x"},'
-            b'alias_migration:{}};' + b"\x00tail" * 1000)
+        payload = json.dumps({
+            "version": cli_version if cli_version is not None else version,
+            "init_models": init_models,
+            "set_model_map": set_model_map,
+            "errors": sorted(extra_error_aliases or ()),
+            "log": str(probe_log),
+        })
+        script = (
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"CFG = json.loads({payload!r})\n"
+            "with open(CFG['log'], 'a', encoding='utf-8') as fh:\n"
+            "    fh.write(CFG['version'] + '\\n')\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line:\n"
+            "        continue\n"
+            "    msg = json.loads(line)\n"
+            "    if msg.get('type') != 'control_request':\n"
+            "        continue\n"
+            "    rid = msg.get('request_id')\n"
+            "    req = msg.get('request') or {}\n"
+            "    sub = req.get('subtype')\n"
+            "    if sub == 'initialize':\n"
+            "        out = {'type': 'control_response', 'response': {\n"
+            "            'subtype': 'success', 'request_id': rid,\n"
+            "            'response': {\n"
+            "                'claude_code_version': CFG['version'],\n"
+            "                'models': CFG['init_models'],\n"
+            "            }}}\n"
+            "    elif sub == 'set_model':\n"
+            "        alias = req.get('model')\n"
+            "        if alias in CFG['errors'] or alias not in CFG['set_model_map']:\n"
+            "            out = {'type': 'control_response', 'response': {\n"
+            "                'subtype': 'error', 'request_id': rid,\n"
+            "                'error': 'Unable to validate model',\n"
+            "                'model': 'claude-wrong-fallback-9-9'}}\n"
+            "        else:\n"
+            "            out = {'type': 'control_response', 'response': {\n"
+            "                'subtype': 'success', 'request_id': rid,\n"
+            "                'response': {'model': CFG['set_model_map'][alias]}}}\n"
+            "    else:\n"
+            "        continue\n"
+            "    sys.stdout.write(json.dumps(out) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        path.write_text(script, encoding="utf-8")
+        path.chmod(0o755)
         return path
 
     link = root / "claude-link"
-    link.symlink_to(build("2.1.322", "claude-fable-5-2", "opus"))
+    cli_358 = build_cli(
+        "2.1.358",
+        init_models=[
+            {"value": "default", "resolvedModel": "claude-opus-5-5"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-6"},
+            {"value": "fable", "resolvedModel": "claude-fable-5-2"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5"},
+            {"value": "claude-opus-5-5", "resolvedModel": "claude-opus-5-5"},
+        ],
+        set_model_map={
+            "best": "claude-opus-5-6",
+            "opus": "claude-opus-5-6",
+            "sonnet": "claude-sonnet-5-6",
+            "haiku": "claude-haiku-5-5",
+            "fable": "claude-fable-5-2",
+        },
+    )
+    link.symlink_to(cli_358)
     saved_claude = cfg.CLAUDE
     cfg.CLAUDE = str(link)
     try:
@@ -259,35 +326,83 @@ async def main() -> None:
                                      params={"agent": "probe"})
         wired = {row["id"]: row for row in answer["providers"]}["claude-code"]
         by_id = {m["id"]: m for m in wired["models"]}
-        check("resolves_to: fable is the id this build maps it to",
-              (by_id["fable"]["resolves_to"], wired["cli_version"]),
-              ("claude-fable-5-2", "2.1.322"))
+        check("resolves_to: build with no scrapeable binary table answers from CLI protocol",
+              (by_id["fable"]["resolves_to"], by_id["opus"]["resolves_to"],
+               by_id["sonnet"]["resolves_to"], by_id["haiku"]["resolves_to"],
+               wired["cli_version"]),
+              ("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6",
+               "claude-haiku-5-5", "2.1.358"))
         check("...[1m] is the same model, best follows the build's choice",
-              (by_id["fable[1m]"]["resolves_to"], by_id["best"]["resolves_to"],
-               by_id["sonnet"]["resolves_to"]),
-              ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"))
+              (by_id["fable[1m]"]["resolves_to"], by_id["opus[1m]"]["resolves_to"],
+               by_id["sonnet[1m]"]["resolves_to"], by_id["best"]["resolves_to"]),
+              ("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6",
+               "claude-opus-5-6"))
         check("...opusplan names both halves",
               (by_id["opusplan"]["resolves_to"],
                by_id["opusplan"]["resolves_to_after_plan"]),
-              ("claude-opus-5-5", "claude-sonnet-5-5"))
+              ("claude-opus-5-6", "claude-sonnet-5-6"))
+
+        # Repeat read against the same unchanged build reuses the cache.
+        await route(server, "GET", "/v1/providers", params={"agent": "probe"})
+        calls = probe_log.read_text(encoding="utf-8").splitlines() if probe_log.exists() else []
+        check("...cached per build: repeat read does not re-probe the same binary",
+              calls, ["2.1.358"])
+
+        # Moving the symlink to another CLI version refreshes and never reuses the old answer.
         link.unlink()
-        link.symlink_to(build("2.1.319", "claude-fable-5-1", "fable"))
+        link.symlink_to(build_cli(
+            "2.1.319",
+            init_models=[
+                {"value": "opus", "resolvedModel": "claude-opus-5-5"},
+                {"value": "fable", "resolvedModel": "claude-fable-5-1"},
+                {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5"},
+            ],
+            set_model_map={
+                "haiku": "claude-haiku-5-4",
+                "best": "claude-fable-5-1",
+            },
+        ))
         status, answer = await route(server, "GET", "/v1/providers",
                                      params={"agent": "probe"})
         wired = {row["id"]: row for row in answer["providers"]}["claude-code"]
         by_id = {m["id"]: m for m in wired["models"]}
-        check("...the symlink moved: read again from the new build",
-              (by_id["fable"]["resolves_to"], by_id["best"]["resolves_to"],
+        check("...the symlink moved: changed CLI version refreshes and never reuses old answer",
+              (by_id["fable"]["resolves_to"], by_id["opus"]["resolves_to"],
+               by_id["haiku"]["resolves_to"], by_id["best"]["resolves_to"],
                wired["cli_version"]),
-              ("claude-fable-5-1", "claude-fable-5-1", "2.1.319"))
-        (builds / "2.1.400").write_bytes(b"no table in this one")
+              ("claude-fable-5-1", "claude-opus-5-5", "claude-haiku-5-4",
+               "claude-fable-5-1", "2.1.319"))
+
+        # best resolving to a concrete id distinct from any family, and error responses ignored.
+        link.unlink()
+        link.symlink_to(build_cli(
+            "2.1.360",
+            init_models=[
+                {"value": "opus", "resolvedModel": "claude-opus-5-7"},
+                {"value": "sonnet", "resolvedModel": "claude-sonnet-5-7"},
+            ],
+            set_model_map={"best": "claude-opus-5-6"},
+            extra_error_aliases={"fable", "haiku"},
+        ))
+        status, answer = await route(server, "GET", "/v1/providers",
+                                     params={"agent": "probe"})
+        wired = {row["id"]: row for row in answer["providers"]}["claude-code"]
+        by_id = {m["id"]: m for m in wired["models"]}
+        check("...best keeps a distinct concrete id; errored aliases stay null (never fallback)",
+              (by_id["best"]["resolves_to"], by_id["opus"]["resolves_to"],
+               by_id["fable"]["resolves_to"], by_id["haiku"]["resolves_to"]),
+              ("claude-opus-5-6", "claude-opus-5-7", None, None))
+
+        # A build that cannot be probed (non-executable or unresponsive) says null, not old cache.
+        (builds / "2.1.400").write_bytes(b"no table and not executable")
         link.unlink()
         link.symlink_to(builds / "2.1.400")
         status, answer = await route(server, "GET", "/v1/providers",
                                      params={"agent": "probe"})
         wired = {row["id"]: row for row in answer["providers"]}["claude-code"]
-        check("...a build with no table this reads says null, not a guess",
-              {m["resolves_to"] for m in wired["models"]}, {None})
+        check("...a build that does not answer says null, never reusing a previous version",
+              ({m["resolves_to"] for m in wired["models"]}, wired["cli_version"]),
+              ({None}, "2.1.400"))
     finally:
         cfg.CLAUDE = saved_claude
 

@@ -4643,3 +4643,24 @@ listener for immediate notification in an open page.
   be resurrected) and immediately sweep dead tickets whose holder exited or was
   `SIGKILL`ed. `wait_seconds=0` probes and late arrivals never barge ahead of a
   live queued waiter (`tests/test_landing_queue_fifo.py`).
+
+## 2026-12-24 — Claude Code alias resolution without binary scraping
+
+- **Claude Code 2.1.358 dropped plain JS source text from its binary**, breaking
+  the old `mmap` + `ALIAS_TABLE_RE` scrape in `lib/loam_broker.py:alias_table()`.
+- **Query the CLI's own `stream-json` control protocol instead
+  (`_probe_claude_aliases` in `lib/loam_broker.py`):** Launching the resolved
+  binary with `--print --input-format stream-json --output-format stream-json
+  --verbose --no-session-persistence --setting-sources "" --tools ""` in an
+  isolated scratch `HOME`/`CLAUDE_CONFIG_DIR` (with `DISABLE_AUTOUPDATER=1` and
+  no credentials) answers `control_request` `initialize` (`claude_code_version`
+  and `models[].{value, resolvedModel}` for family aliases) and `set_model`
+  (for `best` and any family `initialize` omits) locally in ~0.2 s with zero
+  network access and zero paid model calls. Known aliases succeed locally with
+  `subtype: "success"`; unknown strings fail with `subtype: "error"` and carry a
+  fallback `model` field that must be ignored. `opusplan`'s normal-mode
+  `set_model` reports its post-plan Sonnet target, so `opusplan` continues to
+  resolve to `opus` (`resolves_to`) + `sonnet` (`resolves_to_after_plan`).
+- **Cache invalidates automatically on pin moves** because the key is
+  `(str(target), st_size, st_mtime_ns)`; non-empty results cache until the
+  binary changes, while failed probes retry after `ALIAS_RETRY_S` (60 s).

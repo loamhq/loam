@@ -1064,25 +1064,26 @@ With no `?agent=`, the answer is the model every persona shares, and nothing
 is ticked when they disagree.
 
 **`resolves_to` says what each alias runs on today** (2026-11-10), on every
-Claude Code model: the concrete id the installed CLI maps it to — `fable` →
-`claude-fable-5-2` on 2.1.322, where 2.1.319 said `claude-fable-5-1`. A page
-draws it where the alias alone would leave a person guessing ("Fable 5.2"),
-without waiting for a reply to have been recorded on it. It is **read from
-the installed build**, not probed: the CLI carries its alias table baked into
-its binary (`aliases:{opus:{default:"claude-opus-5-5",…},…,fable:{default:
-"claude-fable-5-2",…}},defaults:{},best:"opus"`), and `cfg.alias_table()`
-finds it in the file `~/.local/bin/claude` points to (~0.25 s over 340 MB,
-no session, no model call), once per build: it is kept until the symlink's
-target, or that file's size or mtime, changes, so a CLI bump shows on the next
-read without a broker restart. `cli_version` on the row is that build. The
-`[1m]` variants resolve to the same model (the long context is a flag, not an
-id); `best` resolves through the family the build names (opus on 2.1.322,
-fable on 2.1.319); `opusplan` resolves to opus's id and adds
-`resolves_to_after_plan` (sonnet's). `per_provider` (Bedrock, Vertex, …) is
-not read: these sessions are first-party. A build whose table this cannot
-find answers `resolves_to: null`, never a guess. Codex has no aliases: its
-models are the concrete ids `model/list` answers, so its rows carry no
-`resolves_to` (read `id`). The app's `/api/providers` relays the answer whole.
+Claude Code model: the concrete id the installed CLI maps it to — e.g. `opus`
+→ `claude-opus-5-6` and `sonnet` → `claude-sonnet-5-6` on 2.1.358, where
+2.1.328 said `claude-opus-5-5` and `claude-sonnet-5-5`. A page draws it where
+the alias alone would leave a person guessing ("Opus 5.6"), without waiting for
+a reply to have been recorded on it. Since 2026-12-24 (after Claude Code
+2.1.358 stopped shipping plain JS source text in its binary), `cfg.alias_table()`
+asks the installed CLI directly over its `stream-json` control protocol
+(`initialize` for family aliases and `claude_code_version`, plus `set_model`
+for `best` and any family `initialize` omits) inside an isolated scratch
+`HOME`: no paid model call, no network, no credentials, ~0.2 s, done once per
+build and cached until the symlink's target, or that file's size or mtime,
+changes, so a CLI bump refreshes on the next read without a broker restart.
+`cli_version` on the row is that build. The `[1m]` variants resolve to the same
+model (the long context is a flag, not an id); `best` resolves to whichever
+family or concrete id the build names (opus on 2.1.358, fable on 2.1.319);
+`opusplan` resolves to opus's id and adds `resolves_to_after_plan` (sonnet's).
+A build that does not answer returns `resolves_to: null`, never a guess or a
+previous build's answer. Codex has no aliases: its models are the concrete ids
+`model/list` answers, so its rows carry no `resolves_to` (read `id`). The app's
+`/api/providers` relays the answer whole.
 
 **The efforts are the five `--effort` takes**: `low`, `medium`, `high`,
 `xhigh`, `max`. There is a sixth in the CLI, `ultracode`, and it is
