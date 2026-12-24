@@ -67,13 +67,11 @@ class Fake(pins.Provider):
     def build(self, version):
         return self.versions / version
 
-    def install(self, version):
+    def stage(self, version, dest):
         self.installs.append(version)
-        self.versions.mkdir(parents=True, exist_ok=True)
         says = "9.9.9" if version in self.lie else version
-        path = self.build(version)
-        path.write_text(f"#!/bin/sh\necho '{says} (Claude Code)'\n")
-        path.chmod(0o755)
+        dest.write_text(f"#!/bin/sh\necho '{says} (Claude Code)'\n")
+        dest.chmod(0o755)
 
 
 real_providers, real_pins = pins.PROVIDERS, dict(pins.PINS)
@@ -121,6 +119,130 @@ try:
 
     shutil.rmtree(TMP / "bin")
     check("a provider not on the box is not drift", pins.drift(), [])
+finally:
+    pins.PROVIDERS = real_providers
+    pins.PINS.clear()
+    pins.PINS.update(real_pins)
+
+
+# -- 3: repairing a wrong or unreadable build at the pinned path (loamhq/loam#55) -----
+class FakeAgy(pins.Provider):
+    name, label = "antigravity", "Antigravity"
+    mode = "ok"  # "ok", "fail", "wrong", "unreadable"
+
+    def __init__(self, link=None, versions=None):
+        super().__init__(TMP / "agy-bin" / "agy", TMP / "agy-versions")
+
+    def build(self, version):
+        return self.versions / version / "agy"
+
+    def stage(self, version, dest):
+        if self.mode == "fail":
+            raise OSError("download failed")
+        dest.mkdir()
+        if self.mode == "wrong":
+            body = "#!/bin/sh\necho '1.6.3'\n"
+        elif self.mode == "unreadable":
+            body = "#!/bin/sh\nexit 1\n"
+        else:
+            body = f"#!/bin/sh\necho '{version}'\n"
+        (dest / "agy").write_text(body)
+        (dest / "agy").chmod(0o755)
+
+
+class FakeCodex(pins.Provider):
+    name, label = "codex", "Codex"
+    mode = "ok"
+
+    def __init__(self, link=None, versions=None):
+        super().__init__(TMP / "codex-bin" / "codex", TMP / "codex-versions")
+
+    def build(self, version):
+        return self.versions / version / "node_modules" / ".bin" / "codex"
+
+    def stage(self, version, dest):
+        if self.mode == "fail":
+            raise RuntimeError("npm install exited 1")
+        bin_dir = dest / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (dest / "node_modules" / "marker").write_text(version)
+        (bin_dir / "codex").write_text(f"#!/bin/sh\necho 'codex-cli {version}'\n")
+        (bin_dir / "codex").chmod(0o755)
+
+
+pins.PROVIDERS = (FakeAgy,)
+try:
+    pins.PINS["antigravity"] = {"version": "1.5.12"}
+    agy_p = FakeAgy()
+    # Reproduce report: versions/1.5.12/agy self-updated in place to 1.6.3, link points at it.
+    agy_p.build("1.5.12").parent.mkdir(parents=True, exist_ok=True)
+    agy_p.build("1.5.12").write_text("#!/bin/sh\necho '1.6.3'\n")
+    agy_p.build("1.5.12").chmod(0o755)
+    agy_p.repoint("1.5.12")
+
+    check("repair: drift flags wrong build at pinned path",
+          len(pins.drift()) == 1 and "1.6.3" in pins.drift()[0] and "1.5.12" in pins.drift()[0])
+    dry = pins.apply(dry=True)
+    check("repair: dry run says reinstall and leaves wrong build untouched",
+          (dry[0]["would"], agy_p.version_of(agy_p.link)),
+          ("reinstall 1.5.12 and move the link", "1.6.3"))
+
+    FakeAgy.mode = "fail"
+    rows = pins.apply()
+    check("repair: staging failure keeps existing executable untouched and explains why",
+          (bool(rows[0]["error"]), "download failed" in rows[0]["error"],
+           agy_p.version_of(agy_p.build("1.5.12")),
+           [x.name for x in agy_p.versions.iterdir() if x.name.startswith(".")]),
+          (True, True, "1.6.3", []))
+
+    FakeAgy.mode = "wrong"
+    rows = pins.apply()
+    check("repair: bad staged --version keeps existing executable untouched and explains why",
+          (bool(rows[0]["error"]), "staged replacement" in rows[0]["error"],
+           agy_p.version_of(agy_p.build("1.5.12")),
+           [x.name for x in agy_p.versions.iterdir() if x.name.startswith(".")]),
+          (True, True, "1.6.3", []))
+
+    FakeAgy.mode = "ok"
+    rows = pins.apply()
+    check("repair: apply stages, verifies, and swaps pinned build into place",
+          (rows[0]["error"], rows[0]["installed"], rows[0]["moved"],
+           agy_p.version_of(agy_p.link), pins.drift(),
+           [x.name for x in agy_p.versions.iterdir() if x.name.startswith(".")]),
+          (None, True, True, "1.5.12", [], []))
+
+    # Unreadable binary at the pinned path is also repaired.
+    agy_p.build("1.5.12").write_text("#!/bin/sh\nexit 1\n")
+    agy_p.build("1.5.12").chmod(0o755)
+    rows = pins.apply()
+    check("repair: unreadable binary at pinned path is replaced",
+          (rows[0]["error"], rows[0]["installed"], agy_p.version_of(agy_p.link)),
+          (None, True, "1.5.12"))
+
+    # Multi-file directory layout (Codex): wrong build replaced, failure preserves old tree.
+    pins.PROVIDERS = (FakeCodex,)
+    pins.PINS["codex"] = {"version": "0.170.0"}
+    codex_p = FakeCodex()
+    codex_p.build("0.170.0").parent.mkdir(parents=True, exist_ok=True)
+    (codex_p.entry("0.170.0") / "node_modules" / "marker").write_text("stale")
+    codex_p.build("0.170.0").write_text("#!/bin/sh\necho 'codex-cli 0.171.0'\n")
+    codex_p.build("0.170.0").chmod(0o755)
+    codex_p.repoint("0.170.0")
+
+    FakeCodex.mode = "fail"
+    rows = pins.apply()
+    check("repair (dir tree): staging failure leaves existing tree untouched",
+          (bool(rows[0]["error"]), codex_p.version_of(codex_p.link),
+           (codex_p.entry("0.170.0") / "node_modules" / "marker").read_text()),
+          (True, "0.171.0", "stale"))
+
+    FakeCodex.mode = "ok"
+    rows = pins.apply()
+    check("repair (dir tree): apply swaps directory tree cleanly",
+          (rows[0]["error"], codex_p.version_of(codex_p.link),
+           (codex_p.entry("0.170.0") / "node_modules" / "marker").read_text(),
+           [x.name for x in codex_p.versions.iterdir() if x.name.startswith(".")]),
+          (None, "0.170.0", "0.170.0", []))
 finally:
     pins.PROVIDERS = real_providers
     pins.PINS.clear()

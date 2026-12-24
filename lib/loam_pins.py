@@ -139,6 +139,40 @@ def _partial(versions: Path, version: str) -> Path:
     return versions / f".{version}.pin-partial-{os.getpid()}"
 
 
+def _remove_path(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _swap(staged: Path, entry: Path, staged_bin: Path, target_bin: Path) -> None:
+    """Swap a verified staged build into ``entry`` atomically where possible."""
+    entry_is_dir = entry.is_dir() and not entry.is_symlink()
+    staged_is_dir = staged.is_dir() and not staged.is_symlink()
+    if staged_is_dir and entry_is_dir:
+        # Single-binary directory layout (Antigravity, OpenCode): replace the
+        # executable in place with one atomic rename, then drop the staging dir.
+        if (list(staged.iterdir()) == [staged_bin]
+                and staged_bin.is_file() and not staged_bin.is_symlink()
+                and not (target_bin.is_dir() and not target_bin.is_symlink())):
+            os.replace(staged_bin, target_bin)
+            shutil.rmtree(staged, ignore_errors=True)
+            return
+    if entry_is_dir or (staged_is_dir and (entry.exists() or entry.is_symlink())):
+        backup = entry.with_name(f".{entry.name}.pin-old-{os.getpid()}")
+        _remove_path(backup)
+        os.replace(entry, backup)
+        try:
+            os.replace(staged, entry)
+        except BaseException:
+            os.replace(backup, entry)
+            raise
+        _remove_path(backup)
+        return
+    os.replace(staged, entry)
+
+
 # --- one provider ---------------------------------------------------------------
 
 class Provider:
@@ -161,8 +195,24 @@ class Provider:
         """What lives in ``versions/`` for a version."""
         return self.versions / version
 
-    def install(self, version: str) -> None:
+    def stage(self, version: str, dest: Path) -> None:
+        """Install ``version`` into ``dest`` (a path beside ``self.entry(version)``)
+        without touching ``self.entry(version)`` or ``self.link``."""
         raise NotImplementedError
+
+    def install(self, version: str) -> None:
+        self.versions.mkdir(parents=True, exist_ok=True)
+        partial = _partial(self.versions, version)
+        _remove_path(partial)
+        try:
+            self.stage(version, partial)
+            entry = self.entry(version)
+            target = self.build(version)
+            rel = target.relative_to(entry)
+            _swap(partial, entry, partial / rel, target)
+        except BaseException:
+            _remove_path(partial)
+            raise
 
     def live(self) -> str | None:
         """The version the link points at, or None (no link, or not one of ours)."""
@@ -202,15 +252,46 @@ class Provider:
 
     def ensure(self, version: str | None = None) -> Path:
         """The build of ``version`` (default: the pin) on disk, installed
-        beside the others if it was not; the link is never touched."""
+        beside the others if it was missing or had the wrong ``--version``;
+        the link is never touched."""
         version = version or self.pin
-        if not self.build(version).exists():
-            self.install(version)
-        got = self.version_of(self.build(version))
-        if got != version:
-            raise RuntimeError(f"{self.build(version)} --version says {got!r}, "
-                               f"not {version}")
-        return self.build(version)
+        target = self.build(version)
+        entry = self.entry(version)
+        if target.exists():
+            existing = self.version_of(target)
+            if existing == version:
+                return target
+        else:
+            existing = None
+        repairing = target.exists() or entry.exists() or entry.is_symlink()
+        self.versions.mkdir(parents=True, exist_ok=True)
+        partial = _partial(self.versions, version)
+        _remove_path(partial)
+        try:
+            try:
+                self.stage(version, partial)
+            except Exception as exc:
+                if repairing:
+                    raise RuntimeError(
+                        f"{target} --version says {existing!r}, not {version}; "
+                        f"could not stage a fresh build: {exc}"
+                    ) from exc
+                raise
+            rel = target.relative_to(entry)
+            staged_bin = partial / rel
+            got = self.version_of(staged_bin)
+            if got != version:
+                if repairing:
+                    raise RuntimeError(
+                        f"{target} --version says {existing!r}, not {version}; "
+                        f"staged replacement --version says {got!r}, not {version}"
+                    )
+                raise RuntimeError(f"{target} --version says {got!r}, not {version}")
+            _swap(partial, entry, staged_bin, target)
+        except BaseException:
+            _remove_path(partial)
+            raise
+        return target
 
     def repoint(self, version: str) -> None:
         """Move the link to a version's build, atomically."""
@@ -249,7 +330,7 @@ class ClaudeCode(Provider):
     def build(self, version: str) -> Path:
         return self.versions / version
 
-    def install(self, version: str) -> None:
+    def stage(self, version: str, dest: Path) -> None:
         """Straight from the release bucket, checked against its manifest's
         checksum. The vendor's installer is not used: it moves the link."""
         plat = f"linux-{arch()}"
@@ -258,11 +339,8 @@ class ClaudeCode(Provider):
         blob = fetch(f"{self.DOWNLOADS}/{version}/{plat}/claude")
         if hashlib.sha256(blob).hexdigest() != want:
             raise ValueError(f"Claude Code {version}: checksum does not match its manifest")
-        self.versions.mkdir(parents=True, exist_ok=True)
-        partial = _partial(self.versions, version)
-        partial.write_bytes(blob)
-        partial.chmod(0o755)
-        os.replace(partial, self.build(version))
+        dest.write_bytes(blob)
+        dest.chmod(0o755)
 
 
 class Codex(Provider):
@@ -275,20 +353,14 @@ class Codex(Provider):
     def build(self, version: str) -> Path:
         return self.versions / version / "node_modules" / ".bin" / "codex"
 
-    def install(self, version: str) -> None:
+    def stage(self, version: str, dest: Path) -> None:
         """An npm prefix holding ``@openai/codex@<v>`` and nothing else."""
-        self.versions.mkdir(parents=True, exist_ok=True)
-        partial = _partial(self.versions, version)
-        shutil.rmtree(partial, ignore_errors=True)
-        done = subprocess.run(["npm", "install", "--prefix", str(partial), "--no-audit",
+        done = subprocess.run(["npm", "install", "--prefix", str(dest), "--no-audit",
                                "--no-fund", "--loglevel=error", f"@openai/codex@{version}"],
                               capture_output=True, text=True, timeout=900,
                               stdin=subprocess.DEVNULL)
         if done.returncode != 0:
-            shutil.rmtree(partial, ignore_errors=True)
             raise RuntimeError(f"npm install exited {done.returncode}: {done.stderr[-300:]}")
-        shutil.rmtree(self.entry(version), ignore_errors=True)
-        os.replace(partial, self.entry(version))
 
 
 class Antigravity(Provider):
@@ -301,7 +373,7 @@ class Antigravity(Provider):
     def build(self, version: str) -> Path:
         return self.versions / version / "agy"
 
-    def install(self, version: str) -> None:
+    def stage(self, version: str, dest: Path) -> None:
         """The pinned build's own file, by the address and SHA-512 the pin
         recorded (the release server offers no other version)."""
         spec = PINS[self.name]
@@ -318,14 +390,9 @@ class Antigravity(Provider):
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
             member = tar.getmember("antigravity")
             data = tar.extractfile(member).read()
-        self.versions.mkdir(parents=True, exist_ok=True)
-        partial = _partial(self.versions, version)
-        shutil.rmtree(partial, ignore_errors=True)
-        partial.mkdir()
-        (partial / "agy").write_bytes(data)
-        (partial / "agy").chmod(0o755)
-        shutil.rmtree(self.entry(version), ignore_errors=True)
-        os.replace(partial, self.entry(version))
+        dest.mkdir()
+        (dest / "agy").write_bytes(data)
+        (dest / "agy").chmod(0o755)
 
 
 class OpenCode(Provider):
@@ -339,7 +406,7 @@ class OpenCode(Provider):
     def build(self, version: str) -> Path:
         return self.versions / version / "opencode"
 
-    def install(self, version: str) -> None:
+    def stage(self, version: str, dest: Path) -> None:
         """The release tarball from anomalyco/opencode, verified by SHA-256
         when pinned."""
         plat = f"linux-{arch()}"
@@ -360,14 +427,9 @@ class OpenCode(Provider):
             if member is None:
                 raise ValueError(f"OpenCode {version}: tarball contains no `opencode` binary")
             data = tar.extractfile(member).read()
-        self.versions.mkdir(parents=True, exist_ok=True)
-        partial = _partial(self.versions, version)
-        shutil.rmtree(partial, ignore_errors=True)
-        partial.mkdir()
-        (partial / "opencode").write_bytes(data)
-        (partial / "opencode").chmod(0o755)
-        shutil.rmtree(self.entry(version), ignore_errors=True)
-        os.replace(partial, self.entry(version))
+        dest.mkdir()
+        (dest / "opencode").write_bytes(data)
+        (dest / "opencode").chmod(0o755)
 
 
 PROVIDERS = (ClaudeCode, Codex, Antigravity, OpenCode)
@@ -425,10 +487,16 @@ def apply(names: list[str] | None = None, dry: bool = False,
                 row["after"] = p.pin
             elif dry:
                 row["after"] = row["before"]
-                row["would"] = (f"install {p.pin} beside and move the link"
-                                if not p.build(p.pin).exists() else "move the link")
+                target = p.build(p.pin)
+                if not target.exists():
+                    row["would"] = f"install {p.pin} beside and move the link"
+                elif p.version_of(target) != p.pin:
+                    row["would"] = f"reinstall {p.pin} and move the link"
+                else:
+                    row["would"] = "move the link"
             else:
-                row["installed"] = not p.build(p.pin).exists()
+                target = p.build(p.pin)
+                row["installed"] = not target.exists() or p.version_of(target) != p.pin
                 p.ensure()
                 p.repoint(p.pin)
                 row["after"], row["moved"] = p.live(), True
