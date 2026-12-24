@@ -177,8 +177,9 @@ is what the installer runs.
   "pinned off" means "checked empty". Its per-conversation files
   (`brain/`, `implicit/`, `conversation_summaries.db`) are accepted working
   state (2026-11-16): counted for the log, never said. What is said is an
-  entry under its tree of a kind not known on 2026-11-16
-  (`AGY_KNOWN`), which is what a store of its own would look like.
+  entry under its tree of a kind not known on 2026-11-16 (`AGY_KNOWN`)
+  once it holds something — a non-empty file, or a folder with a non-empty
+  file beneath it (an empty directory tree counts zero).
   Those files are cleared after a week by `bin/clear-agy-files`, which
   the nightly housekeeping runs (`lib/loam_agy_files.py`): an engineer job's or reviewer run's a week
   after its last job, and every other conversation, a persona's included,

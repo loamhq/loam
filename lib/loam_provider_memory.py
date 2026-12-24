@@ -143,6 +143,36 @@ def _rows(db: Path, tables: tuple[str, ...], skip: set[str] | None = None,
         con.close()
 
 
+def _has_content(entry: Path) -> bool:
+    """True if ``entry`` is a non-empty file or a folder holding at least one
+    non-empty file somewhere beneath it."""
+    try:
+        if entry.is_file():
+            return entry.stat().st_size > 0
+        if entry.is_dir():
+            for dirpath, _, filenames in os.walk(entry):
+                for name in filenames:
+                    try:
+                        if os.path.getsize(os.path.join(dirpath, name)) > 0:
+                            return True
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return False
+
+
+def _other_entries(path: Path, skip: frozenset[str] | set[str]) -> list[str]:
+    """Names of entries in ``path`` not in ``skip`` that hold content."""
+    try:
+        return sorted(
+            e.name for e in path.iterdir()
+            if e.name not in skip and e.stem not in skip and _has_content(e)
+        )
+    except OSError:
+        return []
+
+
 def _entries(path: Path, skip: set[str] | None = None) -> int:
     """Entries in ``path``, less those named (a file's stem or a folder's
     name) in ``skip``."""
@@ -195,8 +225,20 @@ def stores() -> dict[str, int]:
         "antigravity conversation summaries": _rows(
             gemini / "conversation_summaries.db", ("conversation_summaries",),
             job_convs),
-        "antigravity other entries": _entries(gemini, AGY_KNOWN),
+        "antigravity other entries": len(_other_entries(gemini, AGY_KNOWN)),
     }
+
+
+def _growth_sentence(store: str, count: int, was: int) -> str:
+    if store == "antigravity other entries":
+        import loam_agy_files  # noqa: PLC0415
+        names = _other_entries(loam_agy_files.root(), AGY_KNOWN)
+        named = f" ({', '.join(names)})" if names else ""
+        return (f"{store}: {count}, was {was}{named}. An unfamiliar store "
+                f"appeared or grew in Antigravity's folder and is worth a look "
+                f"(lib/loam_provider_memory.py).")
+    return (f"{store}: {count}, was {was}. A provider is keeping a memory of "
+            f"its own, and memory is Loam's (lib/loam_provider_memory.py).")
 
 
 def check(provider: str | None = None) -> tuple[dict, list[str]]:
@@ -217,9 +259,7 @@ def check(provider: str | None = None) -> tuple[dict, list[str]]:
             seen[store] = count    # working state: kept current, never said
             continue
         if count > seen[store] and (provider is None or store.startswith(provider)):
-            grew.append(f"{store}: {count}, was {seen[store]}. A provider is "
-                        f"keeping a memory of its own, and memory is Loam's "
-                        f"(lib/loam_provider_memory.py).")
+            grew.append(_growth_sentence(store, count, seen[store]))
             seen[store] = count    # said once per growth, not at every start
         elif count < seen[store] and store.startswith(FALLS):
             seen[store] = count    # a job's files cleared: measured from here

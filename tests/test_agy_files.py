@@ -265,11 +265,34 @@ try:
     seen = json.loads(pm.BASELINE.read_text())
     check("...and its baseline is kept current",
           seen["antigravity brain entries"], counts["antigravity brain entries"])
-    (HOME / "knowledge").mkdir()
+    (HOME / "media_cas" / "cas").mkdir(parents=True)
     counts, grew = pm.check()
-    check("memory check: a store Antigravity adds under its tree is said",
-          [g.split(":")[0] for g in grew if g.startswith("antigravity")],
-          ["antigravity other entries"])
+    check("memory check: an empty unfamiliar directory tree does not count or alert",
+          ([g for g in grew if g.startswith("antigravity")],
+           counts["antigravity other entries"]), ([], 0))
+    # Transition: a saved baseline that already counted the empty folder falls
+    # back to 0 without alerting, then alerts if it later gets a non-empty file.
+    seen = json.loads(pm.BASELINE.read_text())
+    seen["antigravity other entries"] = 1
+    pm.BASELINE.write_text(json.dumps(seen))
+    counts, grew = pm.check()
+    check("memory check: saved baseline with empty folder follows down to 0 silently",
+          ([g for g in grew if g.startswith("antigravity")],
+           json.loads(pm.BASELINE.read_text())["antigravity other entries"]),
+          ([], 0))
+    (HOME / "media_cas" / "cas" / "empty.bin").write_bytes(b"")
+    counts, grew = pm.check()
+    check("memory check: zero-byte file in unfamiliar tree still does not alert",
+          ([g for g in grew if g.startswith("antigravity")],
+           counts["antigravity other entries"]), ([], 0))
+    (HOME / "media_cas" / "cas" / "blob").write_bytes(b"hello")
+    counts, grew = pm.check()
+    agy_grew = [g for g in grew if g.startswith("antigravity")]
+    check("memory check: a populated unfamiliar store alerts with new wording naming it",
+          agy_grew,
+          ["antigravity other entries: 1, was 0 (media_cas). An unfamiliar store "
+           "appeared or grew in Antigravity's folder and is worth a look "
+           "(lib/loam_provider_memory.py)."])
     counts, grew = pm.check()
     check("...once", [g for g in grew if g.startswith("antigravity")], [])
     del base
