@@ -39,19 +39,19 @@ LOG_DIR = lc.LOGS
 # so. That is the same defect as an unpinned CLI, one layer up. An explicit
 # id means a version change is a commit.
 #
-# `claude-opus-5-5` since 2026-09-25, in the same commit as the CLI pin move
-# to 2.1.281 -- and as an explicit id, not `opus` again. Opus 5.5 shipped in
-# 2.1.280 ("Added Claude Opus 5.5 (`claude-opus-5-5`), now the default Opus
-# model"), and the pin had to move first: earlier the same day this read
-# `claude-opus-5` because 2.1.270 could not reach 5.5 at all -- the string
-# `claude-opus-5-5` occurred 0 times in that binary and 51 times in 2.1.281,
-# and the server labelled it "Opus 5.5 (disabled) / Update to 2.1.280+".
-# The two levers are therefore one commit by necessity: this id without the
-# CLI move is a model the binary does not know, and the CLI move without
-# this id leaves every engineer on 5.0 while `opus` would have moved them
-# silently. Verified by causing on 2.1.281 before the commit landed, with
-# the flag derived from this constant rather than typed.
-ENGINEER_MODEL = os.environ.get("LOAM_ENGINEER_MODEL", "claude-opus-5-5")
+# `claude-opus-5-6` since 2026-12-24, in the same commit as the CLI pin move
+# to 2.1.358 -- and as an explicit id, not `opus` again. Opus 5.6 shipped in
+# 2.1.354 ("Added Claude Opus 5.6 (`claude-opus-5-6`) and Sonnet 5.6
+# (`claude-sonnet-5-6`), now the default Opus and Sonnet models"), and the pin
+# had to move first: `claude-opus-5-6` occurred 0 times in 2.1.328 and 3 times
+# in 2.1.358's compiled binary. Previously `claude-opus-5-5` (2026-09-25, with
+# 2.1.281; `claude-opus-5` before that on 2.1.270). The two levers are
+# therefore one commit by necessity: this id without the CLI move is a model
+# the binary does not know, and the CLI move without this id leaves every
+# Claude engineer on 5.5 while `opus` would have moved them silently. Verified
+# by causing on 2.1.358 before the commit landed, with the flag derived from
+# this constant rather than typed.
+ENGINEER_MODEL = os.environ.get("LOAM_ENGINEER_MODEL", "claude-opus-5-6")
 
 # No round-trip cap (2026-11-10, the owner: "Please remove any limitations on
 # how long a turn or session can run. I don't want any limitations at all.").

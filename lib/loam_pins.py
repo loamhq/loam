@@ -56,12 +56,12 @@ import loam_config as lc
 
 # --- the pin ------------------------------------------------------------------
 
-# The builds this release was tested with. Set 2026-11-19 at what this box
-# ran and had passed on: Claude Code 2.1.328 (live since 02:51 PT that day
-# after its smoke test and a clean hour), Codex 0.170.0 (live since 11-18,
-# a clean hour), Antigravity 1.5.12 (what it had updated itself to on 11-18).
+# The builds this release was tested with. Claude Code moved to 2.1.358 on
+# 2026-12-24 (Opus 5.6 and Sonnet 5.6 shipped in 2.1.354; 2.1.355-2.1.358 are
+# bug fixes). Codex 0.170.0 and Antigravity 1.5.12 set 2026-11-19; OpenCode
+# 2.5.1 set 2026-12-10.
 PINS = {
-    "claude-code": {"version": "2.1.328"},
+    "claude-code": {"version": "2.1.358"},
     "codex": {"version": "0.170.0"},
     "antigravity": {
         "version": "1.5.12",
