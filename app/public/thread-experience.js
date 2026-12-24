@@ -255,6 +255,8 @@ export function formatBackAt(resetsAt, now = Date.now(), timeContext) {
 }
 
 const USAGE_NON_WINDOWS = new Set(['provider', 'seen_at', 'session_id', 'status', 'is_using_overage', 'credits', 'planType', 'subscription_type', 'source', 'account', 'buckets', 'spend'])
+const OPENCODE_GO_NAME = 'OpenCode Go'
+const isOpenCodeGoModel = (model) => typeof model === 'string' && model.startsWith('opencode-go/')
 
 function windowResetMs(win) {
   if (!win || typeof win !== 'object' || Array.isArray(win)) return null
@@ -266,8 +268,12 @@ function windowResetMs(win) {
 
 // Quiet pre-send composer indicator when the stored usage reading already
 // reports an exhausted account window whose reset time is still ahead.
-export function providerLimitNotice(provider, { now = Date.now(), timeContext, hasOtherProvider = false } = {}) {
+export function providerLimitNotice(provider, { model, now = Date.now(), timeContext, hasOtherProvider = false } = {}) {
   if (!provider?.connected || !provider.usage || typeof provider.usage !== 'object') return null
+  // The OpenCode row can also carry Fireworks spend, but its timed windows
+  // belong to Go alone.
+  const openCode = provider.id === 'opencode'
+  if (openCode && !isOpenCodeGoModel(model ?? defaultsOf(provider).model)) return null
   const usage = provider.usage
   const status = typeof usage.status === 'string' ? usage.status.trim().toLowerCase() : ''
   const statusLimited = Boolean(status) && !['allowed', 'allowed_warning', 'ok', 'none'].includes(status)
@@ -288,7 +294,7 @@ export function providerLimitNotice(provider, { now = Date.now(), timeContext, h
   if (resetMs === null) return null
   const reset = formatResetAt(resetMs, now, timeContext)
   if (!reset || reset.passed || !reset.text) return null
-  const label = providerLabel(provider.id, [provider]) ?? provider.name ?? 'Provider'
+  const label = openCode ? OPENCODE_GO_NAME : (providerLabel(provider.id, [provider]) ?? provider.name ?? 'Provider')
   return {
     provider: label,
     resetsAt: new Date(resetMs).toISOString().replace('.000Z', 'Z'),
@@ -387,7 +393,6 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     raw = text || 'Ended without a reply'
   }
 
-  const provider = providerLabel(engine, providers)
   const hasOtherProvider = providers.some((p) => p.connected && p.id && p.id !== engine)
   const isBackground = source === 'job' || source === 'background'
   const retryable = Boolean((message.retryable || legacyEndedRetryable) && persona && !isBackground)
@@ -399,6 +404,14 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     else if (LEGACY_QUOTA_RE.test(raw)) kind = 'limit'
     else kind = 'provider_error'
   }
+
+  const houshcodeLimit = kind === 'limit' && engine === 'opencode' && /^hooshcode(?:-gpt)?\//.test(model ?? '')
+  const goLimit = kind === 'limit' && engine === 'opencode' && (isOpenCodeGoModel(model) || (!model && message.backend === 'opencode-go'))
+  const limitSource = houshcodeLimit ? 'Houshcode' : goLimit ? OPENCODE_GO_NAME : null
+  const provider = limitSource ?? providerLabel(engine, providers)
+  // A Houshcode failure mark can inherit a reset from the broker's cached Go
+  // meter. The mark doesn't say where the timestamp came from.
+  const resetsAt = houshcodeLimit ? null : (message.resets_at ?? null)
 
   let reason = typeof message.reason === 'string' && message.reason.trim() ? message.reason.trim() : ''
   if (!reason) {
@@ -412,10 +425,11 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     else reason = provider ? `${provider} didn’t answer` : 'Didn’t finish'
   }
 
+  if (limitSource) reason = `${limitSource} limit reached`
   // Refresh timed limit phrase in the viewer's own timezone (and drop stale past times).
-  if (kind === 'limit' && message.resets_at) {
+  if (kind === 'limit' && resetsAt) {
     const base = reason.replace(/\s*·\s*back\s+.+$/i, '').trim() || 'Limit reached'
-    const back = formatBackAt(message.resets_at, now, timeContext)
+    const back = formatBackAt(resetsAt, now, timeContext)
     reason = back && !back.passed && back.text ? `${base} · back ${back.text}` : base
   }
 
@@ -445,7 +459,7 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     }
   }
 
-  const summary = typeof message.summary === 'string' && message.summary.trim() ? message.summary.trim() : reason
+  const summary = limitSource ? reason : (typeof message.summary === 'string' && message.summary.trim() ? message.summary.trim() : reason)
 
   return {
     kind,
@@ -461,7 +475,7 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     button,
     buttonLabel,
     buttonTarget,
-    resetsAt: message.resets_at ?? null,
+    resetsAt,
     retryable,
     attempts: Number.isInteger(message.attempts) && message.attempts > 1 ? message.attempts : 1,
     partial: message.partial && typeof message.partial === 'object' ? message.partial : null,

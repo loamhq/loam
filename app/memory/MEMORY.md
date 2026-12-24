@@ -7,6 +7,12 @@ have never met.
 - **No dependencies, no build.** The app is Node's standard library
   (`package.json` has no dependencies), served from `src/server.js`, with
   the page in `public/`. `npm test` runs `test/` and `tools/*.test.js`.
+- **Composer limit notices follow the next model** (`public/thread-experience.js`).
+  OpenCode's timed windows belong to `opencode-go/` models; Fireworks spend
+  is not a reset window, and Free and Houshcode do not use the Go meter.
+  A failed OpenCode turn uses its recorded model instead. A Houshcode limit
+  mark can carry a cached Go reset without provenance, so the capsule names
+  the source without showing that timestamp.
 - **Outside taps** dismiss on the completed click. The shared menu controller
   pairs each popover with a hit target in the browser’s top layer so embedded
   documents and parent menus are covered too. See the [gesture checks and

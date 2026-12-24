@@ -213,6 +213,49 @@ test('providerLimitNotice shows a quiet pre-send line only while an account limi
   assert.equal(providerLimitNotice(agyBucketOnly, { now }), null)
 })
 
+test('only OpenCode Go models use the timed windows on the OpenCode row', () => {
+  const resetsAt = '2026-11-29T10:34:10Z'
+  const usage = { status: 'rate_limit_reached', seven_day: { utilization: 1, resets_at: resetsAt } }
+  const opencode = { id: 'opencode', name: 'OpenCode', connected: true, usage }
+  const options = {
+    now: Date.parse('2026-11-29T06:48:05Z'), hasOtherProvider: true,
+    timeContext: { locale: 'en-US', timeZone: 'UTC' },
+  }
+  for (const model of ['hooshcode/glm', 'hooshcode-gpt/gpt', 'opencode/free', 'fireworks-ai/model', null]) {
+    assert.equal(providerLimitNotice(opencode, { ...options, model }), null, model)
+  }
+  assert.deepEqual(providerLimitNotice(opencode, { ...options, model: 'opencode-go/glm' }), {
+    provider: 'OpenCode Go', resetsAt, text: 'OpenCode Go limit reached · resets at 10:34 AM', canSwitchModel: true,
+  })
+
+  const claude = { id: 'claude-code', name: 'Claude', connected: true, usage }
+  assert.deepEqual(providerLimitNotice(claude, { ...options, model: 'sonnet' }), {
+    provider: 'Claude', resetsAt, text: 'Claude limit reached · resets at 10:34 AM', canSwitchModel: true,
+  })
+})
+
+test('OpenCode limit capsules use the failed model’s source and only show the Go reset for Go', () => {
+  const resets_at = '2026-11-29T10:34:10Z'
+  const options = { now: Date.parse('2026-11-29T06:48:05Z'), timeContext: { locale: 'en-US', timeZone: 'UTC' } }
+  const failure = {
+    kind: 'system', engine: 'opencode', failureKind: 'limit', resets_at,
+    reason: 'Limit reached · back 10:34 AM', summary: "You've hit your limit until 10:34 AM",
+    button: 'switch_model', text: 'Rate limit reached',
+  }
+  for (const model of ['hooshcode/glm', 'hooshcode-gpt/gpt']) {
+    const info = failedTurnInfo({ ...failure, model }, options)
+    assert.equal(info.provider, 'Houshcode')
+    assert.equal(info.reason, 'Houshcode limit reached')
+    assert.equal(info.summary, info.reason)
+    assert.equal(info.resetsAt, null)
+    assert.equal(info.button, 'switch_model')
+  }
+  const go = failedTurnInfo({ ...failure, model: 'opencode-go/glm' }, options)
+  assert.equal(go.provider, 'OpenCode Go')
+  assert.equal(go.reason, 'OpenCode Go limit reached · back 10:34 AM')
+  assert.equal(go.resetsAt, resets_at)
+})
+
 test('non-owner failure marks (background job receipts and internal wakeups) stay non-retryable', () => {
   const providers = [
     { id: 'antigravity', name: 'Gemini', connected: true },

@@ -3057,9 +3057,11 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     // Do not duplicate the failed-turn limit card already visible in this thread.
     if ((o.marks ?? []).some((m) => m.persona === defaultMember.persona && (m.kind === 'limit' || m.failureKind === 'limit'))) return null
     const all = providerCatalog()
-    const provider = all.find((p) => p.id === defaultMember.engine)
-    const hasOtherProvider = all.some((p) => p.connected && p.id && p.id !== defaultMember.engine)
-    const info = providerLimitNotice(provider, { hasOtherProvider })
+    const { engine } = defaultMember
+    const model = defaultMember.model ?? defaultMember.default_model
+    const provider = all.find((p) => p.id === engine)
+    const hasOtherProvider = all.some((p) => p.connected && p.id && p.id !== engine)
+    const info = providerLimitNotice(provider, { model, hasOtherProvider })
     if (!info) return null
     return h('div', { class: 'noticerow warn tt-limit-notice', role: 'status' },
       h('span', { class: 'noticerow-dot', 'aria-hidden': 'true' }),
