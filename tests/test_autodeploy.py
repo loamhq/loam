@@ -184,6 +184,18 @@ def test_library() -> None:
           (ad.went_live(ROOT, B, B), ad.went_live(ROOT, "loam-ui:old", C)), ([], []))
     check("the table row", ad.receipt_cell(outcome, "loam-ui"),
           "`loam-ui` deployed: bbbbbbb → ccccccc, healthy")
+    for name, unconfirmed in {
+        "unknown health": {**outcome, "result": {**outcome["result"], "health": "unknown"}},
+        "no running commit": {**outcome, "result": {**outcome["result"], "after": None}},
+        "nonzero exit": {**outcome, "exit": 1},
+    }.items():
+        unconfirmed = {**unconfirmed, "went_live": ["ccccccc A change"]}
+        text = ad.receipt_text(unconfirmed)
+        check(f"{name}: live status is not confirmed",
+              ("**Deploy: not confirmed live**" in text,
+               "went live" in text,
+               "not confirmed live" in ad.receipt_cell(unconfirmed, "loam-ui")),
+              (True, False, True))
 
     def broken(argv, **kw):
         return subprocess.CompletedProcess(argv, 1, stdout="",
@@ -193,7 +205,8 @@ def test_library() -> None:
     check("a deploy that never ran says so, with its last lines",
           ("**Deploy failed** — exit 1, no result line" in text,
            "a password is required" in text), (True, True))
-    check("no deploy asked, no row", ad.receipt_cell(None, ""), "—")
+    check("no deploy asked, say the job did not deploy", ad.receipt_cell(None, ""),
+          "Not requested. This job did not deploy.")
     check("asked but not landed",
           ad.receipt_cell(None, "loam-ui"),
           "`loam-ui` asked; the job did not land, so nothing deployed")

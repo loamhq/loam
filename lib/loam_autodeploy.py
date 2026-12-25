@@ -141,6 +141,18 @@ def short(commit: str | None) -> str:
     return commit[:7] if len(commit) == 40 else commit
 
 
+def receipt_action(outcome: dict) -> str | None:
+    """Report a new live deployment only with a successful health result."""
+    result = outcome.get("result") or {}
+    action = result.get("action")
+    if action == "deployed" and (
+        outcome.get("exit") != 0 or result.get("health") != "healthy"
+        or not result.get("after")
+    ):
+        return "not_confirmed"
+    return action
+
+
 def receipt_text(outcome: dict | None) -> str:
     """The launcher's paragraph on the deploy, for the receipt."""
     if outcome is None:
@@ -148,9 +160,10 @@ def receipt_text(outcome: dict | None) -> str:
     if outcome.get("skipped"):
         return f"\n\n**Deploy: not run.** {outcome['skipped']}"
     r = outcome.get("result") or {}
-    action = r.get("action")
+    action = receipt_action(outcome)
     head = {
         "deployed": f"**Deploy: live at `{short(r.get('after'))}`**",
+        "not_confirmed": "**Deploy: not confirmed live**",
         "carried": (f"**Deploy: nothing to do** — `{outcome['app']}` already runs "
                     f"`{short(r.get('after'))}`, which carries "
                     f"`{outcome['sha'][:7]}`"),
@@ -171,7 +184,7 @@ def receipt_text(outcome: dict | None) -> str:
     tail_block = ("" if action in ("deployed", "carried") or not tail else
                   "\n\n```\n" + tail[-1500:] + "\n```")
     detail = f" {r['detail']}" if r.get("detail") and action not in ("deployed", "carried") else ""
-    live = outcome.get("went_live") or []
+    live = [] if action == "not_confirmed" else outcome.get("went_live") or []
     live_block = ""
     if live:
         more = " (and more)" if len(live) > 30 else ""
@@ -191,13 +204,15 @@ def unit_name_from(outcome: dict) -> str:
 def receipt_cell(outcome: dict | None, requested: str) -> str:
     """The `deploy at landing` row of the launcher's table."""
     if not requested:
-        return "—"
+        return "Not requested. This job did not deploy."
     if outcome is None:
         return f"`{requested}` asked; the job did not land, so nothing deployed"
     if outcome.get("skipped"):
         return f"`{requested}` asked; not run ({outcome['skipped']})"
     r = outcome.get("result") or {}
-    return (f"`{requested}` {r.get('action') or 'failed'}: "
+    action = receipt_action(outcome)
+    label = "not confirmed live" if action == "not_confirmed" else action or "failed"
+    return (f"`{requested}` {label}: "
             f"{short(r.get('before'))} → {short(r.get('after'))}, "
             f"{r.get('health') or '?'}")
 
