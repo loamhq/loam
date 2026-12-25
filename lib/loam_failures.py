@@ -162,7 +162,8 @@ AUTH_RE = re.compile(
     r"|invalid api key"
     r"|incorrect api key"
     r"|api[_ ]?key\s+(?:is\s+)?(?:missing|invalid|revoked|expired|rejected)"
-    r"|not logged in"
+    r"|not (?:logged|signed) in"
+    r"|(?:opencode|codex|gemini|antigravity|claude) is not connected"
     r"|log ?in again"
     r"|sign ?in again"
     r"|sign in to\b"
@@ -280,9 +281,11 @@ def infer_backend(provider: str | None, *, model: str | None = None,
     if m.startswith("opencode/"):
         return "opencode-free"
     low = (text or "").lower()
-    if "fireworks" in low:
+    has_fw = "fireworks" in low
+    has_go = "go-access" in low or "opencode go" in low or "subscribe to go" in low
+    if has_fw and not has_go:
         return "fireworks"
-    if "go-access" in low or "opencode go" in low or "subscribe to go" in low:
+    if has_go and not has_fw:
         return "opencode-go"
     if "free usage exceeded" in low:
         return "opencode-free"

@@ -195,9 +195,10 @@ def produced(event: dict) -> dict | None:
     if line is not None:
         out["wake_log"] = str(WAKE_LOGS / f"wake-{agent}.jsonl")
         out["line"] = {k: line[k] for k in (
-            "ts", "finished", "ok", "stage", "vault_ref", "total_cost_usd",
-            "error", "failure", "reported_by", "task_ran", "requested_model",
-            "identity_probe_model", "identity_verdict", "identity_probe_asked")
+            "ts", "finished", "ok", "stage", "refused_at", "vault_ref",
+            "total_cost_usd", "error", "failure", "reported_by", "task_ran",
+            "requested_model", "requested_effort", "identity_probe_model",
+            "identity_verdict", "identity_probe_asked")
             if k in line}
     if event.get("outcome") in ("failed", "killed", "missed"):
         out["failure_log"] = str(FAILURE_LOG)
@@ -218,7 +219,35 @@ def _fire_item(event: dict) -> dict:
         if isinstance(fail, dict):
             item["failure"] = dict(fail)
             if fail.get("summary"):
-                item["why"] = fail["summary"]
+                summary = fail["summary"]
+                if (line.get("task_ran") is False
+                        or (line.get("stage") == "account_refused"
+                            and line.get("refused_at") == "identity")):
+                    if "did not run" not in summary.lower():
+                        summary = f"{summary}; task did not run"
+                item["why"] = summary
+        elif line.get("stage") == "account_refused" and line.get("refused_at") == "identity":
+            import loam_failures as failures  # noqa: PLC0415
+            raw_line = WAKE_LOG_INDEX.line(
+                event.get("agent") or "", event.get("started"), event.get("lane")
+            ) or {}
+            raw = str(line.get("error") or "")
+            probe_m = line.get("identity_probe_model")
+            classify_m = (
+                probe_m
+                if isinstance(probe_m, str) and probe_m and probe_m != "provider default"
+                else None
+            )
+            fallback = failures.classify(
+                raw_line.get("provider"),
+                raw_error=raw or "account_refused",
+                model=classify_m,
+            ).activity_dict()
+            item["failure"] = fallback
+            summary = fallback["summary"]
+            if "did not run" not in summary.lower():
+                summary = f"{summary}; task did not run"
+            item["why"] = summary
         elif line.get("stage") == "identity":
             import loam_failures as failures  # noqa: PLC0415
             raw = str(line.get("error") or "")

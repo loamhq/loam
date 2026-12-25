@@ -123,6 +123,16 @@ def errors(lane, agent, job, now):
                 detail.append("no probe")
             if row.get("task_ran") is False:
                 detail.append("task not run")
+        elif stage == "account_refused" and row.get("refused_at") == "identity":
+            detail.append("identity")
+            fail = row.get("failure")
+            fail_kind = fail.get("kind") if isinstance(fail, dict) else None
+            if isinstance(fail_kind, str) and fail_kind in FAILURE_KINDS:
+                detail.append(fail_kind)
+            if row.get("identity_probe_asked") is False:
+                detail.append("no probe")
+            if row.get("task_ran") is False:
+                detail.append("task not run")
         suffix = f" ({', '.join(detail)})" if detail else ""
         lines.append(f"{at.astimezone(timezone.utc):%H:%M UTC} {stage}{suffix}")
     # Broker failures also affect a running conversation or unfinished job.

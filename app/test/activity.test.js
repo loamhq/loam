@@ -120,6 +120,31 @@ test('time spans use completion for jobs, never invent an end for fires, and gro
     }).reason,
     'Pre-run identity check stopped the run; task did not run',
   )
+  assert.equal(
+    activityWords({
+      kind: 'fire', record: 'thinking-proof', outcome: 'failed',
+      failure: { kind: 'limit', summary: "You're out of credit on Fireworks AI" },
+      produced: { line: { stage: 'account_refused', refused_at: 'identity', task_ran: false } },
+    }).reason,
+    "You're out of credit on Fireworks AI; task did not run",
+  )
+  assert.equal(
+    activityWords({
+      kind: 'fire', record: 'thinking-proof', outcome: 'failed',
+      why: "You've hit your limit until 3pm; task did not run",
+      failure: { kind: 'limit', summary: "You've hit your limit until 3pm" },
+      produced: { line: { stage: 'account_refused', refused_at: 'identity', task_ran: false } },
+    }).reason,
+    "You've hit your limit until 3pm; task did not run",
+  )
+  assert.equal(
+    activityWords({
+      kind: 'fire', record: 'thinking-proof', outcome: 'failed',
+      failure: { kind: 'limit', summary: "You're out of credit on Fireworks AI" },
+      produced: { line: { stage: 'account_refused', refused_at: 'invoke' } },
+    }).reason,
+    "You're out of credit on Fireworks AI",
+  )
   assert.equal(activityWords({ kind: 'job', title: 'A change', outcome: 'completed', landing: 'landed_earlier' }).summary, 'A change landed')
 })
 test('kind chips filter events and threads share the same history row in main and scoped feeds', async () => {

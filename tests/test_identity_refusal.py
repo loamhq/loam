@@ -35,7 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 AGENTS = Path(__file__).resolve().parent.parent
@@ -125,6 +125,7 @@ def build_fixture(root: Path) -> tuple[Path, Path, Path]:
 def clear_state(root: Path, vault: Path) -> None:
     attention.done(attention.pending())
     (root / "attention" / "seen.json").unlink(missing_ok=True)
+    Path(os.environ["LOAM_AUTH_REFUSALS_FILE"]).unlink(missing_ok=True)
     flog = vault / inbox.FAILURE_LOG
     if flog.exists():
         flog.unlink()
@@ -146,6 +147,9 @@ def run_provider_case(
     cron: str | None = "thinking-proof",
     ts: str = "2026-12-24T12:15:01Z",
     effort: str | None = "low",
+    login_refusal_msg: str | None = None,
+    task_outcome=None,
+    stored_usage_stub=...,
 ) -> tuple[int, int, int]:
     """Drive the real bin/wake gate for ``provider``.
 
@@ -172,35 +176,54 @@ def run_provider_case(
     real_wake_sub = wake.subprocess.run
     real_li_sub = li.subprocess.run
     real_claude_run = li.claude_stop.run_claude
+    real_stored_usage = failures.stored_provider_usage
 
     try:
         if probe_model_stub is not ...:
             li.probe_model = lambda _p, _m=probe_model_stub: _m
+        if stored_usage_stub is not ...:
+            failures.stored_provider_usage = (
+                stored_usage_stub
+                if callable(stored_usage_stub)
+                else (lambda _p, _u=stored_usage_stub: _u)
+            )
 
         if provider == "codex":
-            cw.login_refusal = lambda: None
+            cw.login_refusal = lambda _m=login_refusal_msg: _m
             cw.ask = lambda project, instr, model, prompt, env=None: do_probe()
             def fake_codex_run(*a, **kw):
                 nonlocal task_calls
                 task_calls += 1
+                if callable(task_outcome):
+                    return task_outcome()
+                if task_outcome is not None:
+                    return task_outcome
                 return cw.Outcome(ok=True, reply="done", thread_id="th-1", model=task_model, turns=1)
             cw.run = fake_codex_run
         elif provider == "antigravity":
-            aw.login_refusal = lambda: None
+            aw.login_refusal = lambda _m=login_refusal_msg: _m
             aw.ask = lambda project, model, prompt, env=None: do_probe()
             def fake_agy_run(*a, **kw):
                 nonlocal task_calls
                 task_calls += 1
+                if callable(task_outcome):
+                    return task_outcome()
+                if task_outcome is not None:
+                    return task_outcome
                 return aw.Outcome(ok=True, reply="done", conversation_id="conv-1", model=task_model, turns=1)
             aw.run = fake_agy_run
         elif provider == "opencode":
-            ow.login_refusal = lambda: None
+            ow.login_refusal = lambda _m=login_refusal_msg: _m
             if probe_model_stub is not ...:
                 opencode.default_model = lambda _m=probe_model_stub: _m
             ow.ask = lambda project, model, prompt, env=None: do_probe()
             def fake_oc_run(*a, **kw):
                 nonlocal task_calls
                 task_calls += 1
+                if callable(task_outcome):
+                    return task_outcome()
+                if task_outcome is not None:
+                    return task_outcome
                 return ow.Outcome(ok=True, reply="done", thread_id="ses-1", model=task_model, turns=1)
             ow.run = fake_oc_run
         elif provider == "claude-code":
@@ -208,6 +231,10 @@ def run_provider_case(
                 nonlocal task_calls
                 if "--output-format" in argv:
                     task_calls += 1
+                    if callable(task_outcome):
+                        return task_outcome()
+                    if task_outcome is not None:
+                        return task_outcome
                     return _ClaudeDone(json.dumps({"subtype": "success", "result": "ok", "num_turns": 1}))
                 ans = do_probe()
                 return _ClaudeDone(ans)
@@ -225,6 +252,7 @@ def run_provider_case(
         li.subprocess.run = real_li_sub
         li.claude_stop.run_claude = real_claude_run
         wake.claude_stop.run_claude = real_claude_run
+        failures.stored_provider_usage = real_stored_usage
 
 
 def main() -> int:
@@ -592,15 +620,412 @@ def main() -> int:
         rc_acc, p_acc, t_acc = run_provider_case(
             wake, ws, vault, "claude-code", "sonnet", "opus",
             "You've hit your monthly spend limit.",
-            cron="thinking-proof", ts=recent_ts,
+            cron="thinking-proof", ts=recent_ts, effort="low",
         )
         acc_row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
-        check("AccountRefused during identity probe still exits 7 with stage=account_refused and limit kind",
+        acc_fail = acc_row.get("failure") or {}
+        acc_ln = lane_notice.line("ada", [("cron:thinking-proof", acc_row)], logs=wake.LOG_DIR)
+        acc_fire = activity._fire_item({
+            "id": "fire-claude-acc-id", "ts": recent_ts, "agent": "ada",
+            "record": "thinking-proof", "outcome": "failed",
+            "lane": "cron:thinking-proof", "started": recent_ts,
+            "finished": recent_ts, "stage": "exit 7",
+        })
+        check("AccountRefused during identity probe (Claude): exits 7, attributes to probe model opus, task not run",
               rc_acc == 7 and p_acc == 1 and t_acc == 0
               and acc_row.get("stage") == "account_refused"
               and acc_row.get("refused_at") == "identity"
-              and (acc_row.get("failure") or {}).get("kind") == "limit",
-              (rc_acc, p_acc, t_acc, acc_row))
+              and acc_row.get("task_ran") is False
+              and acc_row.get("requested_model") == "sonnet"
+              and acc_row.get("requested_effort") == "low"
+              and "model" not in acc_row
+              and "effort" not in acc_row
+              and acc_row.get("identity_probe_asked") is True
+              and acc_row.get("identity_probe_model") == "opus"
+              and acc_fail.get("kind") == "limit"
+              and acc_fail.get("model") == "opus"
+              and "stopped before running" in acc_ln
+              and "did not run to the end" not in acc_ln
+              and acc_fail.get("summary", "") in acc_ln
+              and (acc_fire.get("why") or "").startswith(acc_fail.get("summary", ""))
+              and "task did not run" in (acc_fire.get("why") or "").lower()
+              and (acc_fire.get("failure") or {}).get("kind") == "limit"
+              and usage_by_lane.launched(acc_row) is False,
+              (rc_acc, p_acc, t_acc, acc_row, acc_ln, acc_fire))
+
+        # Provider-default probe (Codex, probe_m=None) + effort=None ->
+        # identity_probe_model="provider default", requested_effort omitted,
+        # classified with model=None (never the task model).
+        clear_state(TMP, vault)
+        rc_cx, p_cx, t_cx = run_provider_case(
+            wake, ws, vault, "codex", "gpt-5.4-mini", None,
+            "You've hit your usage limit",
+            cron="thinking-proof", ts=recent_ts, effort=None,
+        )
+        cx_row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
+        cx_fail = cx_row.get("failure") or {}
+        check("AccountRefused during identity probe (Codex provider default, effort=None): never blames task model",
+              rc_cx == 7 and p_cx == 1 and t_cx == 0
+              and cx_row.get("stage") == "account_refused"
+              and cx_row.get("refused_at") == "identity"
+              and cx_row.get("task_ran") is False
+              and cx_row.get("requested_model") == "gpt-5.4-mini"
+              and "requested_effort" not in cx_row
+              and "model" not in cx_row and "effort" not in cx_row
+              and cx_row.get("identity_probe_asked") is True
+              and cx_row.get("identity_probe_model") == "provider default"
+              and cx_fail.get("kind") == "limit"
+              and "model" not in cx_fail,
+              (rc_cx, p_cx, t_cx, cx_row))
+
+        # ------------------------------------------------------------------
+        # 8. OpenCode cross-backend account refusals during identity probe:
+        #    both directions (Fireworks probe + Go task, Go probe + Fireworks task),
+        #    covering credit wording, reset time, and Settings target.
+        # ------------------------------------------------------------------
+        future_reset_dt = now_dt + timedelta(hours=2)
+        future_reset_iso = future_reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        go_exhausted_usage = {
+            "provider": "opencode",
+            "five_hour": {
+                "utilization": 1.0,
+                "resets_at": future_reset_iso,
+                "resets_at_epoch": future_reset_dt.timestamp(),
+            },
+        }
+        fw_model = "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro"
+        go_model = "opencode-go/glm-5"
+
+        # 8a. Fireworks probe + OpenCode Go task: credit exhaustion -> Fireworks wording, NO Go reset time.
+        clear_state(TMP, vault)
+        rc, p_calls, t_calls = run_provider_case(
+            wake, ws, vault, "opencode", go_model, fw_model,
+            "402 Payment Required: credit balance is too low",
+            cron="thinking-proof", ts=recent_ts, effort="low",
+            stored_usage_stub=go_exhausted_usage,
+        )
+        row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
+        fail = row.get("failure") or {}
+        ln_text = lane_notice.line("ada", [("cron:thinking-proof", row)], logs=wake.LOG_DIR)
+        fire = activity._fire_item({
+            "id": "fire-oc-fw-probe-credit", "ts": recent_ts, "agent": "ada",
+            "record": "thinking-proof", "outcome": "failed",
+            "lane": "cron:thinking-proof", "started": recent_ts,
+            "finished": recent_ts, "stage": "exit 7",
+        })
+        prev_wake_env = os.environ.get("LOAM_WAKE")
+        os.environ["LOAM_WAKE"] = "cron:thinking-proof"
+        try:
+            diag_fw = diagnostics.errors("cron", "ada", "", now_dt)
+        finally:
+            if prev_wake_env is None:
+                os.environ.pop("LOAM_WAKE", None)
+            else:
+                os.environ["LOAM_WAKE"] = prev_wake_env
+        check("OpenCode Fireworks probe + Go task (credit): exits 7, Fireworks backend + credit wording, no Go reset time",
+              rc == 7 and p_calls == 1 and t_calls == 0
+              and row.get("stage") == "account_refused"
+              and row.get("refused_at") == "identity"
+              and row.get("task_ran") is False
+              and row.get("requested_model") == go_model
+              and row.get("requested_effort") == "low"
+              and "model" not in row and "effort" not in row
+              and row.get("identity_probe_asked") is True
+              and row.get("identity_probe_model") == fw_model
+              and fail.get("kind") == "limit"
+              and fail.get("backend") == "fireworks"
+              and fail.get("model") == fw_model
+              and fail.get("summary") == "You're out of credit on Fireworks AI"
+              and "resets_at" not in fail
+              and fail.get("owner_action_needed") is True
+              and "stopped before running" in ln_text
+              and "did not run to the end" not in ln_text
+              and "You're out of credit on Fireworks AI" in ln_text
+              and (fire.get("why") or "").startswith("You're out of credit on Fireworks AI")
+              and "task did not run" in (fire.get("why") or "").lower()
+              and (fire.get("failure") or {}).get("backend") == "fireworks"
+              and ((fire.get("produced") or {}).get("line") or {}).get("task_ran") is False
+              and ((fire.get("produced") or {}).get("line") or {}).get("refused_at") == "identity"
+              and ((fire.get("produced") or {}).get("line") or {}).get("identity_probe_model") == fw_model
+              and "account_refused (identity, limit, task not run)" in diag_fw
+              and fw_model not in diag_fw and go_model not in diag_fw
+              and usage_by_lane.launched(row) is False,
+              (rc, row, ln_text, fire, diag_fw))
+
+        # 8b. Fireworks probe + OpenCode Go task: invalid key -> Fireworks Settings target + auth_refusals store.
+        clear_state(TMP, vault)
+        rc, p_calls, t_calls = run_provider_case(
+            wake, ws, vault, "opencode", go_model, fw_model,
+            "401 Unauthorized: invalid api key",
+            cron="thinking-proof", ts=recent_ts, effort="low",
+        )
+        row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
+        fail = row.get("failure") or {}
+        ln_text = lane_notice.line("ada", [("cron:thinking-proof", row)], logs=wake.LOG_DIR)
+        fire = activity._fire_item({
+            "id": "fire-oc-fw-probe-auth", "ts": recent_ts, "agent": "ada",
+            "record": "thinking-proof", "outcome": "failed",
+            "lane": "cron:thinking-proof", "started": recent_ts,
+            "finished": recent_ts, "stage": "exit 7",
+        })
+        check("OpenCode Fireworks probe + Go task (signin): Fireworks Settings target + auth refusal stored",
+              rc == 7 and p_calls == 1 and t_calls == 0
+              and row.get("stage") == "account_refused"
+              and row.get("refused_at") == "identity"
+              and row.get("task_ran") is False
+              and row.get("requested_model") == go_model
+              and "model" not in row
+              and row.get("identity_probe_asked") is True
+              and row.get("identity_probe_model") == fw_model
+              and fail.get("kind") == "signin"
+              and fail.get("backend") == "fireworks"
+              and fail.get("model") == fw_model
+              and fail.get("summary") == "OpenCode needs a valid key"
+              and fail.get("button") == "check_key"
+              and fail.get("button_target") == {"page": "api-key", "provider": "fireworks"}
+              and "opencode" in failures.active_auth_refusals()
+              and "stopped before running" in ln_text
+              and "OpenCode needs a valid key" in ln_text
+              and (fire.get("why") or "").startswith("OpenCode needs a valid key")
+              and "task did not run" in (fire.get("why") or "").lower()
+              and (fire.get("failure") or {}).get("button_target") == {"page": "api-key", "provider": "fireworks"},
+              (rc, row, ln_text, fire, failures.active_auth_refusals()))
+
+        # 8c. OpenCode Go probe + Fireworks task: usage limit -> opencode-go backend + Go reset time kept.
+        clear_state(TMP, vault)
+        rc, p_calls, t_calls = run_provider_case(
+            wake, ws, vault, "opencode", fw_model, go_model,
+            "You've hit your usage limit",
+            cron="thinking-proof", ts=recent_ts, effort="low",
+            stored_usage_stub=go_exhausted_usage,
+        )
+        row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
+        fail = row.get("failure") or {}
+        ln_text = lane_notice.line("ada", [("cron:thinking-proof", row)], logs=wake.LOG_DIR)
+        fire = activity._fire_item({
+            "id": "fire-oc-go-probe-limit", "ts": recent_ts, "agent": "ada",
+            "record": "thinking-proof", "outcome": "failed",
+            "lane": "cron:thinking-proof", "started": recent_ts,
+            "finished": recent_ts, "stage": "exit 7",
+        })
+        check("OpenCode Go probe + Fireworks task (limit): opencode-go backend + Go reset time kept",
+              rc == 7 and p_calls == 1 and t_calls == 0
+              and row.get("stage") == "account_refused"
+              and row.get("refused_at") == "identity"
+              and row.get("task_ran") is False
+              and row.get("requested_model") == fw_model
+              and row.get("requested_effort") == "low"
+              and "model" not in row and "effort" not in row
+              and row.get("identity_probe_asked") is True
+              and row.get("identity_probe_model") == go_model
+              and fail.get("kind") == "limit"
+              and fail.get("backend") == "opencode-go"
+              and fail.get("model") == go_model
+              and fail.get("resets_at") == future_reset_iso
+              and (fail.get("summary") or "").startswith("You've hit your limit until ")
+              and "stopped before running" in ln_text
+              and "You've hit your limit until " in ln_text
+              and (fire.get("why") or "").startswith("You've hit your limit until ")
+              and "task did not run" in (fire.get("why") or "").lower()
+              and (fire.get("failure") or {}).get("resets_at") == future_reset_iso,
+              (rc, row, ln_text, fire))
+
+        # 8d. OpenCode Go probe + Fireworks task: auth refusal -> OpenCode provider Settings target (not Fireworks).
+        clear_state(TMP, vault)
+        rc, p_calls, t_calls = run_provider_case(
+            wake, ws, vault, "opencode", fw_model, go_model,
+            "Failed to authenticate",
+            cron="thinking-proof", ts=recent_ts, effort="low",
+        )
+        row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
+        fail = row.get("failure") or {}
+        check("OpenCode Go probe + Fireworks task (signin): opencode-go backend + OpenCode Settings target",
+              rc == 7 and p_calls == 1 and t_calls == 0
+              and row.get("stage") == "account_refused"
+              and row.get("refused_at") == "identity"
+              and row.get("task_ran") is False
+              and row.get("requested_model") == fw_model
+              and "model" not in row
+              and row.get("identity_probe_asked") is True
+              and row.get("identity_probe_model") == go_model
+              and fail.get("kind") == "signin"
+              and fail.get("backend") == "opencode-go"
+              and fail.get("model") == go_model
+              and fail.get("button") == "check_key"
+              and fail.get("button_target") == {"page": "provider", "provider": "opencode"}
+              and "opencode" in failures.active_auth_refusals(),
+              (rc, row))
+
+        # ------------------------------------------------------------------
+        # 9. Login refusals before any probe (Codex, Antigravity, OpenCode):
+        #    no probe asked, no probe model claimed, task not run, signin kept.
+        # ------------------------------------------------------------------
+        login_cases = [
+            ("codex", "gpt-5.4-mini", "Codex is not signed in: no login",
+             "ChatGPT needs you to sign in again", "signin",
+             {"page": "provider", "provider": "codex"}),
+            ("antigravity", "gemini-4-flash-low", "Gemini is not signed in: no login",
+             "Gemini needs you to sign in again", "signin",
+             {"page": "provider", "provider": "antigravity"}),
+            ("opencode", fw_model,
+             "OpenCode is not connected: Add a Fireworks API key or connect OpenCode Go",
+             "OpenCode needs a valid key", "check_key",
+             {"page": "provider", "provider": "opencode"}),
+        ]
+        for prov, task_m, login_msg, want_summary, want_btn, want_target in login_cases:
+            clear_state(TMP, vault)
+            rc, p_calls, t_calls = run_provider_case(
+                wake, ws, vault, prov, task_m, "should-never-appear",
+                "YES NO",
+                cron="thinking-proof", ts=recent_ts, effort="low",
+                login_refusal_msg=login_msg,
+            )
+            row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
+            fail = row.get("failure") or {}
+            ln_text = lane_notice.line("ada", [("cron:thinking-proof", row)], logs=wake.LOG_DIR)
+            fire = activity._fire_item({
+                "id": f"fire-login-{prov}", "ts": recent_ts, "agent": "ada",
+                "record": "thinking-proof", "outcome": "failed",
+                "lane": "cron:thinking-proof", "started": recent_ts,
+                "finished": recent_ts, "stage": "exit 7",
+            })
+            prev_wake_env = os.environ.get("LOAM_WAKE")
+            os.environ["LOAM_WAKE"] = "cron:thinking-proof"
+            try:
+                diag_login = diagnostics.errors("cron", "ada", "", now_dt)
+            finally:
+                if prev_wake_env is None:
+                    os.environ.pop("LOAM_WAKE", None)
+                else:
+                    os.environ["LOAM_WAKE"] = prev_wake_env
+            check(f"login_refusal ({prov}): exits 7 before probe, claims no probe model, signin + task not run",
+                  rc == 7 and p_calls == 0 and t_calls == 0
+                  and row.get("stage") == "account_refused"
+                  and row.get("refused_at") == "identity"
+                  and row.get("task_ran") is False
+                  and row.get("requested_model") == task_m
+                  and row.get("requested_effort") == "low"
+                  and "model" not in row and "effort" not in row
+                  and row.get("identity_probe_asked") is False
+                  and "identity_probe_model" not in row
+                  and fail.get("kind") == "signin"
+                  and "model" not in fail
+                  and "backend" not in fail
+                  and fail.get("summary") == want_summary
+                  and fail.get("button") == want_btn
+                  and fail.get("button_target") == want_target
+                  and fail.get("owner_action_needed") is True
+                  and prov in failures.active_auth_refusals()
+                  and "stopped before running" in ln_text
+                  and "did not run to the end" not in ln_text
+                  and want_summary in ln_text
+                  and (fire.get("why") or "").startswith(want_summary)
+                  and "task did not run" in (fire.get("why") or "").lower()
+                  and (fire.get("failure") or {}).get("button_target") == want_target
+                  and "account_refused (identity, signin, no probe, task not run)" in diag_login
+                  and usage_by_lane.launched(row) is False,
+                  (rc, p_calls, t_calls, row, ln_text, fire, diag_login))
+
+        # ------------------------------------------------------------------
+        # 10. Refusal at invoke: UNCHANGED (task model ran into it).
+        # ------------------------------------------------------------------
+        clear_state(TMP, vault)
+        rc_inv, p_inv, t_inv = run_provider_case(
+            wake, ws, vault, "opencode", fw_model, go_model,
+            "YES NO",
+            cron="thinking-proof", ts=recent_ts, effort="low",
+            task_outcome=ow.Outcome(
+                ok=False,
+                error="402 Payment Required: credit balance is too low",
+                thread_id="ses-inv-1",
+                model=fw_model,
+                turns=1,
+            ),
+            stored_usage_stub=go_exhausted_usage,
+        )
+        inv_row = json.loads((wake.LOG_DIR / "wake-ada.jsonl").read_text().splitlines()[-1])
+        inv_fail = inv_row.get("failure") or {}
+        inv_ln = lane_notice.line("ada", [("cron:thinking-proof", inv_row)], logs=wake.LOG_DIR)
+        inv_fire = activity._fire_item({
+            "id": "fire-oc-invoke-refused", "ts": recent_ts, "agent": "ada",
+            "record": "thinking-proof", "outcome": "failed",
+            "lane": "cron:thinking-proof", "started": recent_ts,
+            "finished": recent_ts, "stage": "exit 7",
+        })
+        check("AccountRefused at invoke: unchanged (task model ran, classified against task model)",
+              rc_inv == 7 and p_inv == 1 and t_inv == 1
+              and inv_row.get("stage") == "account_refused"
+              and inv_row.get("refused_at") == "invoke"
+              and "task_ran" not in inv_row
+              and "requested_model" not in inv_row
+              and "identity_probe_asked" not in inv_row
+              and "identity_probe_model" not in inv_row
+              and inv_row.get("model") == fw_model
+              and inv_row.get("effort") == "low"
+              and inv_fail.get("kind") == "limit"
+              and inv_fail.get("backend") == "fireworks"
+              and inv_fail.get("model") == fw_model
+              and inv_fail.get("summary") == "You're out of credit on Fireworks AI"
+              and "did not run to the end" in inv_ln
+              and "stopped before running" not in inv_ln
+              and inv_fire.get("why") == "You're out of credit on Fireworks AI"
+              and usage_by_lane.launched(inv_row) is True,
+              (rc_inv, p_inv, t_inv, inv_row, inv_ln, inv_fire))
+
+        # ------------------------------------------------------------------
+        # 11. Old account_refused (identity) row without new fields + readers
+        #     cope with model absent on new account_refused rows.
+        # ------------------------------------------------------------------
+        clear_state(TMP, vault)
+        old_acc_row = {
+            "ts": recent_ts,
+            "ok": False,
+            "stage": "account_refused",
+            "refused_at": "identity",
+            "lane": "cron:thinking-proof",
+            "provider": "claude-code",
+            "model": "sonnet",
+            "error": "You've hit your monthly spend limit.",
+        }
+        (wake.LOG_DIR / "wake-ada.jsonl").write_text(
+            json.dumps(old_acc_row) + "\n", encoding="utf-8",
+        )
+        activity.WAKE_LOG_INDEX.cache.clear()
+        old_acc_classified = wake._classify_wake_failure(dict(old_acc_row))
+        old_acc_ln = lane_notice.line("ada", [("cron:thinking-proof", old_acc_row)], logs=wake.LOG_DIR)
+        old_acc_fire = activity._fire_item({
+            "id": "fire-old-acc", "ts": recent_ts, "agent": "ada",
+            "record": "thinking-proof", "outcome": "failed",
+            "lane": "cron:thinking-proof", "started": recent_ts,
+            "finished": recent_ts, "stage": "exit 7",
+        })
+        check("old account_refused (identity) row without new fields still reads cleanly",
+              old_acc_classified.get("kind") == "limit"
+              and "stopped before running" in old_acc_ln
+              and "did not run to the end" not in old_acc_ln
+              and "task did not run" in (old_acc_fire.get("why") or "").lower()
+              and (old_acc_fire.get("failure") or {}).get("kind") == "limit"
+              and usage_by_lane.launched(old_acc_row) is False,
+              (old_acc_classified, old_acc_ln, old_acc_fire))
+
+        # Readers of account_refused rows cope with `model` absent (loam_check.refused_providers).
+        clear_state(TMP, vault)
+        t1 = (now_dt - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t2 = (now_dt - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run_provider_case(
+            wake, ws, vault, "opencode", go_model, fw_model,
+            "402 Payment Required: credit balance is too low",
+            cron="thinking-proof", ts=t1, effort="low",
+        )
+        run_provider_case(
+            wake, ws, vault, "opencode", go_model, fw_model,
+            "402 Payment Required: credit balance is too low",
+            cron="thinking-proof", ts=t2, effort="low",
+        )
+        refused_set = check_mod.refused_providers(now_dt.timestamp(), ["ada"], {"opencode"})
+        check("loam_check.refused_providers handles model-less account_refused rows",
+              refused_set == {"opencode"},
+              refused_set)
     finally:
         li.AI_LABS = real_ai_labs
         activity.WAKE_LOGS = real_act_logs

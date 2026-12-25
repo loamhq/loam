@@ -366,6 +366,15 @@ def _classify_wake_failure(payload: dict) -> dict:
             if not (failures.is_auth_error(raw) or failures.is_quota_error(raw)
                     or failures.is_network_error(raw)):
                 explicit_kind = "identity_check"
+    elif stage == "account_refused" and payload.get("refused_at") == "identity":
+        probe_asked = payload.get("identity_probe_asked")
+        probe_m = payload.get("identity_probe_model")
+        if probe_asked is False:
+            model = None
+        elif isinstance(probe_m, str) and probe_m and probe_m != "provider default":
+            model = probe_m
+        elif probe_asked is True or payload.get("task_ran") is False:
+            model = None
     f = failures.classify(
         provider,
         raw_error=raw or str(stage or "failed"),
@@ -426,7 +435,10 @@ def log_line(agent: str, payload: dict) -> None:
 
 
 def account_refused(agent: str, vault: Path, started: str, lane: str,
-                    stage: str, reason: str, **extra) -> int:
+                    stage: str, reason: str, *,
+                    probe_asked: bool | None = None,
+                    probe_model_name: str | None = None,
+                    **extra) -> int:
     """The provider refused this lane: the account's fault, named as such.
 
     The failure log and wake ledger keep the evidence. The marker is not
@@ -435,10 +447,26 @@ def account_refused(agent: str, vault: Path, started: str, lane: str,
     line = f"{lane} account_refused ({stage}): {reason}"
     print(line, file=sys.stderr)
     record_failure(agent, vault, line)
-    log_line(agent, {
+    payload: dict = {
         "ts": started, "ok": False, "stage": "account_refused",
         "refused_at": stage, "lane": lane, "error": reason, **extra,
-    })
+    }
+    if stage == "identity":
+        asked = bool(probe_asked)
+        payload["task_ran"] = False
+        payload["requested_model"] = LANE_MODEL
+        if LANE_EFFORT:
+            payload["requested_effort"] = LANE_EFFORT
+        payload["identity_probe_asked"] = asked
+        if asked:
+            classify_model = (
+                probe_model_name
+                if isinstance(probe_model_name, str) and probe_model_name
+                and probe_model_name != "provider default"
+                else None
+            )
+            payload["identity_probe_model"] = classify_model or "provider default"
+    log_line(agent, payload)
     return 7
 
 
@@ -865,7 +893,8 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
     step("identity")
     refused_login = cw.login_refusal()
     if refused_login:
-        return account_refused(agent, vault, started, lane, "identity", refused_login)
+        return account_refused(agent, vault, started, lane, "identity",
+                               refused_login, probe_asked=False)
     label = f"cron `{cron}`" if cron else "reflection wake"
     probe_text = cw.instructions(project, label, None, None)
     text = cw.instructions(project, label, lane_path, lane_text)
@@ -878,7 +907,9 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
             project, model=probe_m,
             ask=lambda q: cw.ask(project, probe_text, probe_m, q, env=env))
     except AccountRefused as exc:
-        return account_refused(agent, vault, started, lane, "identity", str(exc))
+        return account_refused(agent, vault, started, lane, "identity", str(exc),
+                               probe_asked=True,
+                               probe_model_name=cw._last_probe_model or probe_m)
     except ProbeMisbehaved as exc:
         # Structural checks passed and the model did not return a wrong-soul
         # verdict (NO NO / NO YES / YES YES) or an account refusal; the probe
@@ -1010,7 +1041,8 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
     step("identity")
     refused_login = aw.login_refusal()
     if refused_login:
-        return account_refused(agent, vault, started, lane, "identity", refused_login)
+        return account_refused(agent, vault, started, lane, "identity",
+                               refused_login, probe_asked=False)
     label = f"cron `{cron}`" if cron else "reflection wake"
     env = aw.env_for_lane()
     probe_m = probe_model("antigravity")
@@ -1021,7 +1053,9 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
             project, model=probe_m,
             ask=lambda q: aw.ask(project, probe_m, q, env=env))
     except AccountRefused as exc:
-        return account_refused(agent, vault, started, lane, "identity", str(exc))
+        return account_refused(agent, vault, started, lane, "identity", str(exc),
+                               probe_asked=True,
+                               probe_model_name=aw._last_probe_model or probe_m)
     except ProbeMisbehaved as exc:
         canary = getattr(exc, "canary", None)
         decoy_owner = getattr(exc, "decoy_owner", None)
@@ -1154,7 +1188,8 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
     step("identity")
     refused_login = ow.login_refusal()
     if refused_login:
-        return account_refused(agent, vault, started, lane, "identity", refused_login)
+        return account_refused(agent, vault, started, lane, "identity",
+                               refused_login, probe_asked=False)
     label = f"cron `{cron}`" if cron else "reflection wake"
     env = ow.env_for_lane()
     probe_m = probe_model("opencode")
@@ -1165,7 +1200,9 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
             project, model=probe_m,
             ask=lambda q: ow.ask(project, probe_m, q, env=env))
     except AccountRefused as exc:
-        return account_refused(agent, vault, started, lane, "identity", str(exc))
+        return account_refused(agent, vault, started, lane, "identity", str(exc),
+                               probe_asked=True,
+                               probe_model_name=ow._last_probe_model or probe_m)
     except ProbeMisbehaved as exc:
         canary = getattr(exc, "canary", None)
         decoy_owner = getattr(exc, "decoy_owner", None)
@@ -1374,7 +1411,8 @@ def run(project: Path, agent: str, vault: Path, started: str,
     try:
         canary, decoy_owner = preflight_identity(project, model=probe_m)
     except AccountRefused as exc:
-        return account_refused(agent, vault, started, lane, "identity", str(exc))
+        return account_refused(agent, vault, started, lane, "identity", str(exc),
+                               probe_asked=True, probe_model_name=probe_m)
     except ProbeMisbehaved as exc:
         canary = getattr(exc, "canary", None)
         decoy_owner = getattr(exc, "decoy_owner", None)

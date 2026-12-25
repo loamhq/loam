@@ -117,14 +117,33 @@ def pending(agent: str, logs: Path | None = None,
             and told.get(lane) != str(row.get("ts"))]
 
 
+def _stopped_before_running(row: dict) -> bool:
+    return (
+        row.get("task_ran") is False
+        or row.get("stage") == "identity"
+        or (row.get("stage") == "account_refused"
+            and row.get("refused_at") == "identity")
+    )
+
+
+def _line_detail(row: dict) -> str:
+    cause = cause_of(row)
+    if row.get("stage") == "account_refused" and _stopped_before_running(row):
+        fail = row.get("failure")
+        summary = fail.get("summary") if isinstance(fail, dict) else None
+        if isinstance(summary, str) and summary.strip():
+            return f"{summary.strip()} ({cause})"
+    return cause
+
+
 def line(agent: str, items: list[tuple[str, dict]],
          logs: Path | None = None) -> str:
     """The one line: every untold failure, joined."""
     parts = [
         (
             f"your last {lane_label(lane)} ({row.get('ts')}) was stopped "
-            f"before running -- {cause_of(row)}"
-            if row.get("task_ran") is False or row.get("stage") == "identity"
+            f"before running -- {_line_detail(row)}"
+            if _stopped_before_running(row)
             else f"your last {lane_label(lane)} ({row.get('ts')}) did not run "
                  f"to the end -- {cause_of(row)}"
         )

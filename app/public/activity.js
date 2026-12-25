@@ -50,14 +50,20 @@ export function activityWords(item) {
   const action = item.kind === 'run' ? 'run requested' : item.kind === 'change' ? op ?? 'changed' : outcome
   const summary = `${subject}${action ? ` ${action}` : ''}`
   // `stage` identifies where a run stopped; it is not a failure reason.
-  const failure = item.failure ?? item.produced?.line?.failure ?? null
-  const reason = failed
+  const line = item.produced?.line ?? null
+  const failure = item.failure ?? line?.failure ?? null
+  const taskNotRun = line?.task_ran === false
+    || (line?.stage === 'account_refused' && line?.refused_at === 'identity')
+  const baseReason = failed
     ? item.why
       ?? failure?.summary
       ?? (failure?.kind === 'identity_check' ? 'Pre-run identity check stopped the run; task did not run' : null)
-      ?? item.produced?.line?.error
+      ?? line?.error
       ?? null
     : null
+  const reason = baseReason && taskNotRun && !/did not run|didn[’']t run/i.test(baseReason)
+    ? `${baseReason}; task did not run`
+    : baseReason
   return { summary, subject, action, failed, reason }
 }
 
