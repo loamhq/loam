@@ -735,8 +735,9 @@ def check_deploy(findings: list) -> list[str]:
       a host block has no gate and the operator file does not name it;
       a container publishes on 0.0.0.0, which the daemon default forbids
       but a compose file can override;
-      something other than sshd, caddy or a listener a plugin that is on
-      declares (box.listener) answers off-loopback;
+      something other than sshd (or an active, verified systemd SSH socket
+      unit), caddy or a listener a plugin that is on declares (box.listener)
+      answers off-loopback;
       the box's user is in the docker group, which is root-equivalent.
 
     Each is a finding with the datum quoted. Returns summary lines.
@@ -879,6 +880,8 @@ def check_deploy(findings: list) -> list[str]:
                                  f"container {name} publishes {pub}; only 127.0.0.1 "
                                  f"leaves the proxy as the box's one listener."))
         plugin_listeners = contributions.listeners()
+        allowed = dep.ALLOWED_PUBLIC_LISTENERS | set(plugin_listeners)
+        ssh_endpoints: frozenset[tuple[str, str, int]] | None = None
         for addr, proc in dep.live_listeners():
             # The session broker is off loopback and is meant to be: it binds
             # the gateway of its own Docker bridge, which is the only way a
@@ -889,12 +892,21 @@ def check_deploy(findings: list) -> list[str]:
             # around. check_broker() below asserts that wall is up.
             if addr == f"{brk.BIND_ADDR}:{brk.PORT}":
                 continue
-            allowed = dep.ALLOWED_PUBLIC_LISTENERS | set(plugin_listeners)
-            if not dep.is_loopback(addr) and proc not in allowed:
-                findings.append((f"deploy listener {addr}", "ss -tlnp",
-                                 f"{proc} listens on {addr}, off loopback. Only "
-                                 f"{', '.join(sorted(allowed))} may (a plugin "
-                                 f"that is on may declare one: box.listener)."))
+            if dep.is_loopback(addr) or proc in allowed:
+                continue
+            # Socket-activated SSH leaves systemd holding the listening socket
+            # while ssh.service is idle. Never grant `systemd` broadly: verify
+            # that an SSH socket unit is active, triggers the SSH service, and
+            # listens on this exact endpoint.
+            if proc == "systemd":
+                if ssh_endpoints is None:
+                    ssh_endpoints = dep.ssh_socket_endpoints()
+                if dep.is_ssh_socket_endpoint(addr, ssh_endpoints):
+                    continue
+            findings.append((f"deploy listener {addr}", "ss -tlnp",
+                             f"{proc} listens on {addr}, off loopback. Only "
+                             f"{', '.join(sorted(allowed))} may (a plugin "
+                             f"that is on may declare one: box.listener)."))
         # Which networks each container is on. The generator refuses a compose
         # file that joins anything but the app's own default and the broker's
         # (2026-09-25); this is the same question asked of the running box,

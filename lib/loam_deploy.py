@@ -11,6 +11,7 @@ sides of the proxy. Keep secrets in their provisioned files outside the checkout
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
 import json
 import os
 import re
@@ -3385,6 +3386,140 @@ def live_listeners() -> list[tuple[str, str]]:
     return rows
 
 
+# Debian/Ubuntu ship `ssh.socket` -> `ssh.service`; other systemd distributions
+# use `sshd.socket` -> `sshd.service`. Both are checked, and only an active,
+# loaded socket unit that triggers an SSH service can vouch for a `systemd`
+# listener on its exact listed endpoint(s).
+SSH_SOCKET_UNITS = ("ssh.socket", "sshd.socket")
+SSH_SERVICE_UNITS = frozenset({"ssh.service", "sshd.service"})
+
+
+def _parse_tcp_endpoint(addr: str, *, allow_star: bool = False) -> tuple[str, str, int] | None:
+    """Parse a TCP `host:port` (optional `[...]` and `%iface`) into `(host, iface, port)`."""
+    host_part, sep, port_str = addr.rpartition(":")
+    if not sep or not port_str.isdigit():
+        return None
+    port = int(port_str)
+    if not 1 <= port <= 65535:
+        return None
+    iface = ""
+    if host_part.startswith("["):
+        if "]%" in host_part:
+            inner, _, iface = host_part[1:].partition("]%")
+        elif host_part.endswith("]"):
+            inner = host_part[1:-1]
+        else:
+            return None
+        if "%" in inner:
+            if iface:
+                return None
+            inner, _, iface = inner.partition("%")
+        host = inner
+    else:
+        host, _, iface = host_part.partition("%")
+    if host == "*":
+        if not allow_star:
+            return None
+        return ("*", iface, port)
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    return (str(ip), iface, port)
+
+
+def parse_ssh_socket_endpoints(show_stdout: str) -> frozenset[tuple[str, str, int]]:
+    """Verified TCP endpoints held by an active SSH socket unit.
+
+    Reads the output of `systemctl show <units> -p Id -p LoadState
+    -p ActiveState -p Triggers -p Listen -p BindIPv6Only -p BindToDevice`.
+    Only units in `SSH_SOCKET_UNITS` that are loaded, active, and trigger
+    only a service in `SSH_SERVICE_UNITS` contribute endpoints. Each
+    `Listen=<addr> (Stream)` TCP entry expands to the exact `ss` address
+    form(s) systemd creates for it: `[::]:port` with `BindIPv6Only=default`
+    or `both` opens a dual-stack socket that `ss` prints as `*:port` (or
+    `[::]:port` when `net.ipv6.bindv6only=1`), whereas `BindIPv6Only=ipv6-only`
+    binds only `[::]:port`. Non-Stream, non-TCP, or unverified entries yield
+    nothing.
+    """
+    blocks: list[list[str]] = []
+    cur: list[str] = []
+    for line in show_stdout.splitlines():
+        if not line.strip():
+            if cur:
+                blocks.append(cur)
+                cur = []
+        else:
+            cur.append(line)
+    if cur:
+        blocks.append(cur)
+
+    endpoints: set[tuple[str, str, int]] = set()
+    for block in blocks:
+        props: dict[str, str] = {}
+        listens: list[str] = []
+        for line in block:
+            key, sep, value = line.partition("=")
+            if not sep:
+                continue
+            if key == "Listen":
+                listens.append(value)
+            else:
+                props[key] = value
+        if props.get("Id") not in SSH_SOCKET_UNITS:
+            continue
+        if props.get("LoadState") != "loaded" or props.get("ActiveState") != "active":
+            continue
+        triggers = props.get("Triggers", "").split()
+        if not triggers or any(t not in SSH_SERVICE_UNITS for t in triggers):
+            continue
+        bind_v6_only = props.get("BindIPv6Only", "default")
+        bind_dev = props.get("BindToDevice", "")
+        for entry in listens:
+            if not entry.endswith(" (Stream)"):
+                continue
+            raw_addr = entry[:-len(" (Stream)")].strip()
+            parsed = _parse_tcp_endpoint(raw_addr, allow_star=False)
+            if parsed is None:
+                continue
+            host, iface, port = parsed
+            eff_iface = iface or bind_dev
+            endpoints.add((host, eff_iface, port))
+            if host == "::" and bind_v6_only in ("default", "both", ""):
+                endpoints.add(("*", eff_iface, port))
+    return frozenset(endpoints)
+
+
+def ssh_socket_endpoints() -> frozenset[tuple[str, str, int]]:
+    """Verified TCP endpoints currently held by an active SSH socket unit.
+
+    Returns empty if no SSH socket unit is active and verified, or if
+    `systemctl` cannot be run or fails: unverified is never silently allowed.
+    """
+    cmd = [
+        "systemctl", "show", *SSH_SOCKET_UNITS,
+        "-p", "Id", "-p", "LoadState", "-p", "ActiveState",
+        "-p", "Triggers", "-p", "Listen", "-p", "BindIPv6Only",
+        "-p", "BindToDevice",
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError:
+        return frozenset()
+    if res.returncode != 0:
+        return frozenset()
+    return parse_ssh_socket_endpoints(res.stdout)
+
+
+def is_ssh_socket_endpoint(
+    addr: str,
+    endpoints: frozenset[tuple[str, str, int]],
+) -> bool:
+    """Whether an `ss` address string matches a verified SSH socket endpoint."""
+    parsed = _parse_tcp_endpoint(addr, allow_star=True)
+    return parsed is not None and parsed in endpoints
+
+
 def is_loopback(addr: str) -> bool:
     host = addr.rsplit(":", 1)[0]
     return host in ("127.0.0.1", "[::1]", "::1") or host.startswith("127.")
@@ -3401,6 +3536,9 @@ def docker_group_members() -> list[str]:
 # Non-loopback listeners the box is allowed: ssh and the proxy. Anything else
 # answering off-loopback is a finding, unless a plugin that is on declares it
 # (`box.listener`, lib/loam_contributions.py; the owner's file sync is one).
+# Socket-activated SSH (`systemd` holding the socket while `ssh.service` is
+# idle) is NOT granted by process name here; `check-drift` verifies each
+# `systemd` endpoint individually via `ssh_socket_endpoints()`.
 ALLOWED_PUBLIC_LISTENERS = frozenset({"sshd", "caddy"})
 
 CADDY_ADMIN = "http://localhost:2019/config/"
