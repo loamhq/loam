@@ -266,6 +266,12 @@ try:
     check("...and its baseline is kept current",
           seen["antigravity brain entries"], counts["antigravity brain entries"])
     (HOME / "media_cas" / "cas").mkdir(parents=True)
+    (HOME / "media_cas" / "cas" / "blob").write_bytes(b"cached-media")
+    counts, grew = pm.check()
+    check("memory check: known agy 1.6.x media_cas cache does not count or alert",
+          ([g for g in grew if g.startswith("antigravity")],
+           counts["antigravity other entries"]), ([], 0))
+    (HOME / "novel_store" / "sub").mkdir(parents=True)
     counts, grew = pm.check()
     check("memory check: an empty unfamiliar directory tree does not count or alert",
           ([g for g in grew if g.startswith("antigravity")],
@@ -280,17 +286,17 @@ try:
           ([g for g in grew if g.startswith("antigravity")],
            json.loads(pm.BASELINE.read_text())["antigravity other entries"]),
           ([], 0))
-    (HOME / "media_cas" / "cas" / "empty.bin").write_bytes(b"")
+    (HOME / "novel_store" / "sub" / "empty.bin").write_bytes(b"")
     counts, grew = pm.check()
     check("memory check: zero-byte file in unfamiliar tree still does not alert",
           ([g for g in grew if g.startswith("antigravity")],
            counts["antigravity other entries"]), ([], 0))
-    (HOME / "media_cas" / "cas" / "blob").write_bytes(b"hello")
+    (HOME / "novel_store" / "sub" / "blob").write_bytes(b"hello")
     counts, grew = pm.check()
     agy_grew = [g for g in grew if g.startswith("antigravity")]
     check("memory check: a populated unfamiliar store alerts with new wording naming it",
           agy_grew,
-          ["antigravity other entries: 1, was 0 (media_cas). An unfamiliar store "
+          ["antigravity other entries: 1, was 0 (novel_store). An unfamiliar store "
            "appeared or grew in Antigravity's folder and is worth a look "
            "(lib/loam_provider_memory.py)."])
     counts, grew = pm.check()

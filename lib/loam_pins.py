@@ -58,26 +58,27 @@ import loam_config as lc
 
 # The builds this release was tested with. Claude Code moved to 2.1.358 on
 # 2026-12-24 (Opus 5.6 and Sonnet 5.6 shipped in 2.1.354; 2.1.355-2.1.358 are
-# bug fixes). Codex moved to 0.180.0 on 2026-12-24; Antigravity 1.5.12 set
-# 2026-11-19; OpenCode 2.5.1 set 2026-12-10.
+# bug fixes). Codex 0.180.0 and Antigravity 1.6.4 set 2026-12-24; OpenCode
+# 2.5.1 set 2026-12-10.
 PINS = {
     "claude-code": {"version": "2.1.358"},
     "codex": {"version": "0.180.0"},
     "antigravity": {
-        "version": "1.5.12",
-        # From https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json
+        "version": "1.6.4",
+        # From https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<goarch>.json
+        # (linux_amd64.json and linux_arm64.json)
         "builds": {
             "linux-x64": {
                 "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
-                       "1.5.12-5281398513336320/linux-x64/cli_linux_x64.tar.gz",
-                "sha512": "26de25fccb3fbf0b093e090ce14a14ac1df1ec3e90ef4ea6106887d3a81b0cc9"
-                          "edb0dadea7b9101d07f9606eba159062a6fb7b78e91b73f7520684a24db73428",
+                       "1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz",
+                "sha512": "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591"
+                          "d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272",
             },
             "linux-arm64": {
                 "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
-                       "1.5.12-5281398513336320/linux-arm/cli_linux_arm64.tar.gz",
-                "sha512": "1030d89ce9e5cb39509e272cb89b71fde0e0d5d6527b7392525d5ef2683da54f"
-                          "b49230449107486d91c02ded39a678faaa649b2041304a6cf82a3a332d5819d9",
+                       "1.6.4-4620199824064512/linux-arm/cli_linux_arm64.tar.gz",
+                "sha512": "4ccca64dd7eb8aafcc0513350f4d7f3b46c71c2a71751eca329a0c492b4c59fe"
+                          "627d9e741786dcba0fb02c70143747392eb1380573ce0629690868afee409265",
             },
         },
     },

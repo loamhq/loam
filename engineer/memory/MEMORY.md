@@ -4684,3 +4684,21 @@ listener for immediate notification in an open page.
   (`CODEX_TOML` / `CODEX_OVERRIDES`). Codex 0.180.0's automatic approval review
   does not interfere with `approval_policy="never"` in `workspace-write`
   engineer jobs or `danger-full-access` persona sessions.
+
+## 2026-12-24 — Antigravity 1.6.4 pin
+
+- **Updater manifest URL uses Go arch names (`<os>_<goarch>.json`):** The
+  manifest endpoints for `lib/loam_pins.py` are `linux_amd64.json` and
+  `linux_arm64.json`, not `linux-x64.json`.
+- **`media_cas/` is a known 1.6.x local media cache, not a memory store:**
+  Antigravity 1.6.x creates `~/.gemini/antigravity-cli/media_cas/`
+  (`ANTIGRAVITY_LOCAL_MEDIA_CAS`); added to `AGY_KNOWN` in
+  `lib/loam_provider_memory.py` so populated media cache entries do not trigger
+  unfamiliar-store alerts.
+- **Compatibility verified across 1.5.13–1.6.4:** Unknown `--conversation` exits
+  non-zero and still matches `loam_antigravity.is_not_found_error()`;
+  `PreToolUse` (`hooks/antigravity_images.py`) still denies built-in image
+  generation under 1.5.25's fail-open hook behavior; zero Loam MCP tools are
+  disabled by 1.6.4's stricter MCP schema validator; `--add-dir` skills and
+  `.agents/rules/loam-persona-*.md` continue to load; `conversation_summaries.db`
+  remains on schema version 3.

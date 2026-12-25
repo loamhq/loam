@@ -193,15 +193,17 @@ FALLS = ("antigravity ",)
 WORKING = frozenset({"antigravity brain entries", "antigravity implicit entries",
                      "antigravity conversation summaries"})
 
-# Every entry of Antigravity's tree as read on 2026-11-16 (agy 1.5.9). One
-# not named here is counted as "antigravity other entries", whose growth is
-# said: a store a later build adds is what a memory of its own would be.
+# Every entry of Antigravity's tree as read on 2026-11-16 (agy 1.5.9), plus
+# `media_cas` (local content-addressed media cache added in agy 1.6.x, not a
+# memory store; verified 2026-12-24 on agy 1.6.4). One not named here is
+# counted as "antigravity other entries", whose growth is said: a store a
+# later build adds is what a memory of its own would be.
 AGY_KNOWN = frozenset({
     "antigravity-oauth-token", "bin", "brain", "builtin", "cache", "cli.log",
     "conversations", "conversation_summaries.db", "conversation_summaries.db-shm",
     "conversation_summaries.db-wal", "conversation_summaries.db-journal",
     "crashes", "implicit", "installation_id", "jetbox_summaries_proto.pb",
-    "jetski_state.pbtxt", "last_check.timestamp", "log", "mcp",
+    "jetski_state.pbtxt", "last_check.timestamp", "log", "mcp", "media_cas",
     "persistent_terminals", "presence", "updater"})
 
 
