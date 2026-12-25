@@ -50,6 +50,10 @@ elif "run" in args and "--standalone" in args:
         assert "--session" not in args
         assert Path(os.getcwd()) != Path(os.environ["SUMMARY_EXPECT_WORKSPACE"])
     assert args[-1] == "private prompt"
+    if os.environ.get("SUMMARY_FIXTURE_EXIT"):
+        sys.exit(1)
+    if os.environ.get("SUMMARY_FIXTURE_EMPTY"):
+        sys.exit(0)
     print(json.dumps({"type":"step_start","part":{"type":"step-start"}}))
     print(json.dumps({"type":"text","part":{"type":"text","text":"OpenCode handoff"}}))
     print(json.dumps({"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}))
@@ -96,6 +100,17 @@ else:
         # OpenCode without thread_id runs in scratch without --session/--fork.
         s.thread_id = None
         assert await summaries.ask(s, "private prompt") == "OpenCode handoff"
+
+        for flag, reason in (("SUMMARY_FIXTURE_EXIT", "summary_process_exit"),
+                             ("SUMMARY_FIXTURE_EMPTY", "summary_empty")):
+            with patch.dict(os.environ, {flag: "1"}):
+                try:
+                    await summaries.ask(s, "private prompt")
+                except summaries.ProviderFailure as exc:
+                    assert exc.kind == reason, str(exc)
+                else:
+                    raise AssertionError("failed summary returned a handoff")
+        print("PASS process exit and empty output are named summary failures")
 
         # Cancellation reaps the provider PID.
         s.provider, s.model = "claude-code", "block"
