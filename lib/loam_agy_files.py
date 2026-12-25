@@ -253,7 +253,8 @@ def clear(now: float | None = None, dry: bool = False) -> list[dict]:
         files = [base / "conversations" / f"{cid}.db",
                  base / "conversations" / f"{cid}.db-wal",
                  base / "conversations" / f"{cid}.db-shm",
-                 base / "brain" / cid]
+                 base / "brain" / cid,
+                 base / "annotations" / f"{cid}.pbtxt"]
         implicit = sorted({n for r in named for n in r["implicit"]})
         files += [base / "implicit" / n for n in implicit]
         row = {"conversation": cid, "jobs": sorted(r["dir"].name for r in named),
@@ -317,6 +318,7 @@ def last_active(conversation: str) -> float | None:
     newest = None
     paths = [base / "conversations" / f"{conversation}{ext}"
              for ext in (".db", ".db-wal", ".db-shm")]
+    paths.append(base / "annotations" / f"{conversation}.pbtxt")
     brain = base / "brain" / conversation
     paths.append(brain)
     if brain.is_dir():
@@ -342,6 +344,10 @@ def known() -> set[str]:
         pass
     try:
         ids.update(p.name for p in (base / "brain").iterdir() if p.is_dir())
+    except OSError:
+        pass
+    try:
+        ids.update(p.stem for p in (base / "annotations").glob("*.pbtxt"))
     except OSError:
         pass
     db = base / "conversation_summaries.db"
@@ -418,7 +424,9 @@ def clear_idle(rows: list[dict], now: float | None = None,
     done = []
     for cid, last in sorted(idle(rows, now).items()):
         files = [base / "conversations" / f"{cid}{ext}"
-                 for ext in (".db", ".db-wal", ".db-shm")] + [base / "brain" / cid]
+                 for ext in (".db", ".db-wal", ".db-shm")] + [
+                     base / "brain" / cid,
+                     base / "annotations" / f"{cid}.pbtxt"]
         row = {"conversation": cid, "jobs": [],
                "idle_since": iso(last) if last else None,
                "removed": [], "rows": 0, "error": None}

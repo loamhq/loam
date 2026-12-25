@@ -51,10 +51,11 @@ def load(name: str, path: Path):
 
 
 def conversation(cid: str) -> None:
-    """A conversation's files as agy 1.5.9 leaves them."""
+    """A conversation's files as agy 1.5.9 / 1.6.4 leaves them."""
     (HOME / "conversations" / f"{cid}.db").write_text("x")
     (HOME / "brain" / cid).mkdir(parents=True)
     (HOME / "brain" / cid / "notes.md").write_text("x")
+    (HOME / "annotations" / f"{cid}.pbtxt").write_text("plan_execute:true")
     con = sqlite3.connect(HOME / "conversation_summaries.db")
     con.execute("INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)",
                 (cid, cid))
@@ -90,7 +91,7 @@ def rows(table: str, column: str = "conversation_id") -> set[str]:
 job = load("engineer_job_under_test_agy_files", AGENTS / "bin" / "engineer-job")
 
 try:
-    for sub in ("conversations", "brain", "implicit"):
+    for sub in ("conversations", "brain", "implicit", "annotations"):
         (HOME / sub).mkdir(parents=True)
     con = sqlite3.connect(HOME / "conversation_summaries.db")
     con.executescript(
@@ -134,9 +135,13 @@ try:
     done = af.clear(NOW)
     check("clear: one conversation, no error",
           [(r["conversation"], r["error"]) for r in done], [("OLD", None)])
-    check("clear: its .db, brain and attributed implicit files gone",
+    check("clear: its .db, brain, annotation and attributed implicit files gone",
           sorted(done[0]["removed"]),
-          ["brain/OLD", "conversations/OLD.db", "implicit/old-1.pb", "implicit/old-2.pb"])
+          ["annotations/OLD.pbtxt", "brain/OLD", "conversations/OLD.db",
+           "implicit/old-1.pb", "implicit/old-2.pb"])
+    check("clear: annotations for kept conversations stay",
+          sorted(p.stem for p in (HOME / "annotations").iterdir()),
+          ["CHAIN", "NEW", "PERSONA", "RUNNING"])
     check("clear: its summary, search and parent rows gone",
           ("OLD" in rows("conversation_summaries"), "OLD" in rows("conversations_fts"),
            "OLD" in rows("conversation_parents"), done[0]["rows"]),
@@ -271,6 +276,19 @@ try:
     check("memory check: known agy 1.6.x media_cas cache does not count or alert",
           ([g for g in grew if g.startswith("antigravity")],
            counts["antigravity other entries"]), ([], 0))
+    # Populated annotations folder (already holding PERSONA/PERSONA2/RUNNING/JOB2
+    # .pbtxt files) does not count or alert, and a saved baseline that had counted
+    # it falls back to 0 silently.
+    seen = json.loads(pm.BASELINE.read_text())
+    seen["antigravity other entries"] = 1
+    pm.BASELINE.write_text(json.dumps(seen))
+    counts, grew = pm.check()
+    check("memory check: populated annotations folder does not count or alert, "
+          "and saved baseline falls back to 0 silently",
+          ([g for g in grew if g.startswith("antigravity")],
+           counts["antigravity other entries"],
+           json.loads(pm.BASELINE.read_text())["antigravity other entries"]),
+          ([], 0, 0))
     (HOME / "novel_store" / "sub").mkdir(parents=True)
     counts, grew = pm.check()
     check("memory check: an empty unfamiliar directory tree does not count or alert",
@@ -313,6 +331,7 @@ try:
         conversation(cid)
         age(HOME / "conversations" / f"{cid}.db", 20)
         age(HOME / "brain" / cid, 20)
+        age(HOME / "annotations" / f"{cid}.pbtxt", 20)
     # Begun three weeks ago, resumed two days ago: the turn wrote its .db.
     age(HOME / "conversations" / "RESUMED.db", 2)
     # A summary row whose conversation's files are already gone.
@@ -330,6 +349,7 @@ try:
     conversation("JOBIDLE")
     age(HOME / "conversations" / "JOBIDLE.db", 20)
     age(HOME / "brain" / "JOBIDLE", 20)
+    age(HOME / "annotations" / "JOBIDLE.pbtxt", 20)
 
     real_running = af.running
     af.running = lambda: {"BUSY"}           # an agy process is on it
@@ -344,11 +364,16 @@ try:
               (["IDLE", "ORPHAN", None], True))
         done = af.clear(NOW)
         by = {r["conversation"]: r for r in done}
-        check("idle: the idle conversation's .db and brain go, and its rows",
+        check("idle: the idle conversation's .db, brain and annotation go, and its rows",
               (sorted(by["IDLE"]["removed"]), by["IDLE"]["rows"], by["IDLE"]["error"],
                "IDLE" in rows("conversation_summaries"), "IDLE" in rows("conversations_fts"),
                "IDLE" in rows("conversation_parents")),
-              (["brain/IDLE", "conversations/IDLE.db"], 3, None, False, False, False))
+              (["annotations/IDLE.pbtxt", "brain/IDLE", "conversations/IDLE.db"],
+               3, None, False, False, False))
+        check("idle: annotations for kept conversations stay",
+              sorted(p.stem for p in (HOME / "annotations").iterdir()
+                     if p.stem in ("IDLE", "RESUMED", "BUSY", "JOBIDLE")),
+              ["BUSY", "JOBIDLE", "RESUMED"])
         check("idle: a summary row with no files left goes too",
               ("ORPHAN" in rows("conversation_summaries"), by["ORPHAN"]["rows"]), (False, 1))
         check("idle: resumed within the week, running now, or a job's: all stay",

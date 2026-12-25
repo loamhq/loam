@@ -4695,6 +4695,11 @@ listener for immediate notification in an open page.
   (`ANTIGRAVITY_LOCAL_MEDIA_CAS`); added to `AGY_KNOWN` in
   `lib/loam_provider_memory.py` so populated media cache entries do not trigger
   unfamiliar-store alerts.
+- **`annotations/` holds per-conversation metadata, not cross-conversation memory:**
+  Antigravity 1.6.4 writes `~/.gemini/antigravity-cli/annotations/<cid>.pbtxt`
+  (`ConversationAnnotations`, e.g. `plan_execute:true`); added to `AGY_KNOWN` in
+  `lib/loam_provider_memory.py` and cleared alongside each conversation's `.db`
+  and `brain/<cid>` in `lib/loam_agy_files.py` (both job and idle clearing paths).
 - **Compatibility verified across 1.5.13–1.6.4:** Unknown `--conversation` exits
   non-zero and still matches `loam_antigravity.is_not_found_error()`;
   `PreToolUse` (`hooks/antigravity_images.py`) still denies built-in image
