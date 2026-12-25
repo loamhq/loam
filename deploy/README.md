@@ -767,9 +767,15 @@ in `bin/provision`), rendered from the deployment records.
   `/etc/loam/inbound/firewall.sh` and `loam-inbound-firewall.service`
   (raised at boot, before the network) and runs it: chain `LOAM-INBOUND`,
   appended last in `INPUT` for IPv4 and IPv6, accepts loopback, replies,
-  ping and neighbour discovery, DHCP replies, SSH (22 and every port
-  `sshd` is on, read at each run, so a changed SSH port never locks anyone
-  out; established sessions are accepted first), TCP 80 and 443, UDP 443,
+  ping and neighbour discovery, DHCP replies, SSH (22, `sshd -T`, live
+  `sshd` listeners from `ss`, and off-loopback TCP `Listen` ports from
+  verified `ssh.socket`/`sshd.socket` units triggering `ssh.service`/
+  `sshd.service` that are active, enabled, or pulled into boot as
+  `static`/`generated` — queried with a short `systemctl` timeout so a
+  missing, failing, or slow `systemctl` early in boot falls back to the
+  other sources; read at each run and at every boot, with established
+  sessions accepted first; restarting `loam-inbound-firewall.service`
+  refreshes the live chain after an SSH port change), TCP 80 and 443, UDP 443,
   and the owner's `firewall.open` ports, and drops the rest. The broker's
   and the sight's jumps sit above it in `INPUT` and decide their own
   traffic first. Published container ports go through FORWARD and are not
