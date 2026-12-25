@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import { installDom } from './fakedom.js'
 
 installDom()
-const { markdown, strip, safeHref, imageRefs, setVaultUrls } = await import('../public/markdown.js')
+const { markdown, strip, safeHref, imageRefs, setVaultUrls, fileRef } = await import('../public/markdown.js')
 
 // A tree small enough to read in a failure message: `p(strong("x"))`.
 function shape(node) {
@@ -587,4 +587,37 @@ test('safeHref accepts plugin app paths (/x/<id>/…) and in-app settings/market
   assert.equal(anchors[3].getAttribute('class'), 'filelink')
   anchors[3].fire('click')
   assert.deepEqual(fileCalls, ['/files/vault/Notes/plan.md'])
+})
+
+test('fileRef reads a file:// URL as the absolute path it names, left encoded for the host', () => {
+  assert.equal(fileRef('file:///example/vault/Boards/Chat%20board.md'), '/example/vault/Boards/Chat%20board.md')
+  assert.equal(fileRef('file://localhost/example/vault/a.md'), '/example/vault/a.md')
+  assert.equal(fileRef('file://otherhost/path/file.py'), null)
+  assert.equal(safeHref('file:///example/vault/a.md'), null)
+})
+
+test('fileRef strips local file:// fragments and keeps an encoded # in the name', () => {
+  assert.equal(fileRef('file:///path/file.py#L541-L562'), '/path/file.py')
+  assert.equal(fileRef('file://localhost/path/file.py#L3'), '/path/file.py')
+  assert.equal(fileRef('file:///path/file%20name.py#L3'), '/path/file%20name.py')
+  assert.equal(fileRef('file:///path/file%23name.py#L3'), '/path/file%23name.py')
+  assert.equal(fileRef('file:///path/what%3F.md'), '/path/what%3F.md')
+  assert.equal(fileRef('file://otherhost/path/file.py#L3'), null)
+  assert.equal(fileRef('file:///path/file.py?view=text#L3'), null)
+  assert.equal(fileRef('file:///path/file.py#L\t3'), null)
+  assert.equal(fileRef('file:///path/file%00.py#L3'), null)
+  assert.equal(safeHref('file:///path/file.py#L3'), null)
+})
+
+test('a local file:// link with a line fragment opens the file from chat', () => {
+  const refs = []
+  const nodes = markdown('[source](file:///path/file.py#L541-L562)', {
+    onLink: (ref) => refs.push(ref),
+    chatLinks: true,
+  })
+  const [link] = fileLinksIn(nodes)
+  assert.equal(link?.textContent, 'source')
+  assert.equal(link.getAttribute('href'), '#')
+  link.fire('click')
+  assert.deepEqual(refs, ['/path/file.py'])
 })

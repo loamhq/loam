@@ -310,8 +310,19 @@ export function setFileLinks(handler) {
 export function fileRef(raw, from = null) {
   if (typeof raw !== 'string') return null
   const ref = raw.trim().replace(/^<|>$/g, '')
-  if (ref === '' || /[\u0000-\u001f\u007f]/.test(ref)) return null
+  const controls = /[\u0000-\u001f\u007f]/
+  if (ref === '' || controls.test(ref)) return null
   if (/^obsidian:\/\/open\?/i.test(ref)) return ref
+  // A local file URL names the same file as the absolute path, which the host
+  // resolves (or refuses). Files does not use source line anchors, so only the
+  // path is passed, still encoded: the host decodes it, and a `#` or `?`
+  // decoded here would be read there as the end of the path.
+  const local = /^file:\/\/(?:localhost)?(\/[^?#]*)(?:#.*)?$/is.exec(ref)
+  if (local) {
+    let decoded = local[1]
+    try { decoded = decodeURIComponent(decoded) } catch { /* keep the literal path */ }
+    return controls.test(decoded) ? null : local[1]
+  }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(ref)) return null
   if (ref.startsWith('/files/') || ref.startsWith('/')) return ref
   if (from && !ref.startsWith('#')) return ref
