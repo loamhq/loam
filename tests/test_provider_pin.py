@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -52,6 +53,12 @@ check("Antigravity's pin names its build for linux-x64 and linux-arm64",
 check("...each by an https address that carries the version, and a SHA-512",
       all(b["url"].startswith("https://") and pins.PINS["antigravity"]["version"] in b["url"]
           and re.fullmatch(r"[0-9a-f]{128}", b["sha512"]) for b in agy.values()))
+oc_builds = pins.PINS["opencode"]["builds"]
+check("OpenCode's pin names its build for linux-x64 and linux-arm64",
+      sorted(oc_builds), ["linux-arm64", "linux-x64"])
+check("...each by an https address that carries the version, and a SHA-256",
+      all(b["url"].startswith("https://") and pins.PINS["opencode"]["version"] in b["url"]
+          and re.fullmatch(r"[0-9a-f]{64}", b["sha256"]) for b in oc_builds.values()))
 check("the classes cover the pin", sorted(c.name for c in pins.PROVIDERS), sorted(pins.PINS))
 
 
@@ -303,6 +310,71 @@ check("loam_antigravity.env(): every agy child has it, as `true`",
 check("SELF_UPDATE_OFF says the same", pins.SELF_UPDATE_OFF,
       {"DISABLE_AUTOUPDATER": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
        "OPENCODE_DISABLE_AUTOUPDATE": "1"})
+
+
+# -- 6: OpenCode pre-upgrade SQLite DB backup ---------------------------------------------
+class FakeOpenCode(pins.OpenCode):
+    def __init__(self, link=None, versions=None, db_path=None):
+        super().__init__(
+            link or TMP / "oc-bin" / "opencode",
+            versions or TMP / "oc-versions",
+            db_path or TMP / "oc-state" / "data" / "opencode" / "opencode.db",
+        )
+
+    def stage(self, version, dest):
+        dest.mkdir()
+        (dest / "opencode").write_text(f"#!/bin/sh\necho 'opencode v{version}'\n")
+        (dest / "opencode").chmod(0o755)
+
+
+oc_db = TMP / "oc-state" / "data" / "opencode" / "opencode.db"
+oc_db.parent.mkdir(parents=True, exist_ok=True)
+con = sqlite3.connect(str(oc_db))
+con.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY)")
+con.execute("INSERT INTO session_v2 VALUES ('ses_orig')")
+con.commit()
+con.close()
+
+pins.PROVIDERS = (FakeOpenCode,)
+try:
+    pins.PINS["opencode"] = {"version": "2.5.1"}
+    pins.apply()
+    backups_dir = TMP / "oc-state" / "backups"
+    check("opencode backup: fresh install creates no pre-upgrade backup",
+          not backups_dir.exists())
+
+    pins.PINS["opencode"] = {"version": "2.6.7"}
+    rows = pins.apply()
+    b1 = backups_dir / "opencode-2.5.1-pre-2.6.7.db"
+    b1_con = sqlite3.connect(str(b1))
+    b1_rows = b1_con.execute("SELECT id FROM session_v2").fetchall()
+    b1_con.close()
+    check("opencode backup: forward upgrade saves verified 0600 SQLite backup",
+          (rows[0]["error"], rows[0]["moved"], b1.is_file(),
+           b1.stat().st_mode & 0o777, b1_rows),
+          (None, True, True, 0o600, [("ses_orig",)]))
+
+    # Downgrading back to 2.5.1 leaves the pre-upgrade backup intact and adds no downgrade snapshot.
+    pins.PINS["opencode"] = {"version": "2.5.1"}
+    rows = pins.apply()
+    check("opencode backup: downgrade does not clobber or create a downgrade snapshot",
+          (rows[0]["error"], sorted(p.name for p in backups_dir.glob("*.db"))),
+          (None, ["opencode-2.5.1-pre-2.6.7.db"]))
+
+    # Retention prunes oldest backups beyond KEEP_DB_BACKUPS.
+    for old_v, new_v in (("2.6.7", "2.7.0"), ("2.7.0", "2.8.0"), ("2.8.0", "2.9.0")):
+        pins.PINS["opencode"] = {"version": old_v}
+        pins.apply()
+        pins.PINS["opencode"] = {"version": new_v}
+        pins.apply()
+    kept = sorted(p.name for p in backups_dir.glob("opencode-*-pre-*.db"))
+    check("opencode backup: retention keeps the latest KEEP_DB_BACKUPS snapshots",
+          (len(kept), "opencode-2.8.0-pre-2.9.0.db" in kept),
+          (pins.OpenCode.KEEP_DB_BACKUPS, True))
+finally:
+    pins.PROVIDERS = real_providers
+    pins.PINS.clear()
+    pins.PINS.update(real_pins)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()

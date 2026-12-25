@@ -4702,3 +4702,25 @@ listener for immediate notification in an open page.
   disabled by 1.6.4's stricter MCP schema validator; `--add-dir` skills and
   `.agents/rules/loam-persona-*.md` continue to load; `conversation_summaries.db`
   remains on schema version 3.
+
+## 2026-12-24 — OpenCode 2.6.7 pin and automatic pre-upgrade DB backups
+
+- **SQLite migrations (2.5.1 -> 2.6.7):** Five additive migrations apply on
+  first 2.6.7 start (`75 -> 80`: `session_media_blobs`, `automation_timeout`,
+  `session_asset`, `session_doorbell`, `clear_env_secret`; no tables or columns
+  dropped) and `kv` advances from `models-dev:v7:catalog` to
+  `models-dev:v10:catalog` (`loam_opencode._catalog_from_db()` reads
+  `models-dev:%:catalog` across versions). Existing sessions resume cleanly,
+  and 2.5.1 still boots and writes against a 2.6.7-migrated DB copy.
+- **Automatic pre-upgrade SQLite snapshot (`lib/loam_pins.py:OpenCode.before_repoint`):**
+  Because OpenCode 2.6+ migrations are forward-only in general, moving OpenCode
+  to a newer pin via `provider-pin apply` or `loam update` now creates a
+  verified `0600` online `.backup()` snapshot at
+  `<state>/broker/opencode/backups/opencode-<from>-pre-<to>.db` before
+  repointing the symlink (keeping the 3 most recent snapshots; untouched on
+  downgrade).
+- **Auth & reviewer confinement verified:** Basic auth (`opencode:<pw>`) is
+  accepted under 2.6.0's `config.username` enforcement, and `reviewer_overlay`
+  (`permissions: [{"action": "*", "resource": "*", "effect": "deny"}]`) blocks
+  2.6.0's built-in `opencode.session.create` / `opencode.session.prompt` tools
+  so the reviewer sees only its `files` and `history` MCP tools.

@@ -51,7 +51,7 @@ for d in (HOME, VAULT, WORKSPACES, PLUGINS, STATE / "broker", BIN_DIR):
 
 # Fake opencode binary so shutil.which / os.access sees it as installed.
 FAKE_OC = BIN_DIR / "opencode"
-FAKE_OC.write_text("#!/bin/sh\necho 'opencode v2.5.1'\n", encoding="utf-8")
+FAKE_OC.write_text("#!/bin/sh\necho 'opencode v2.6.7'\n", encoding="utf-8")
 FAKE_OC.chmod(0o755)
 
 CFG_TOML = TMP / "loam.toml"
@@ -652,8 +652,8 @@ check(".opencode/opencode.json sets V2 neutral persona agent, automations off, d
 
 oc_pin = pins.OpenCode()
 check("loam_pins.OpenCode pin & version_of work cleanly",
-      (oc_pin.name, oc_pin.pin, oc_pin.version_of(FAKE_OC)),
-      ("opencode", "2.5.1", "2.5.1"))
+      (oc_pin.name, oc_pin.pin, pins.is_version(oc_pin.pin), oc_pin.version_of(FAKE_OC)),
+      ("opencode", pins.PINS["opencode"]["version"], True, "2.6.7"))
 
 
 # -- 9. Wake adapter against mock V2 HTTP+SSE OpenCode server -----------------

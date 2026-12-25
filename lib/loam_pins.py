@@ -47,8 +47,10 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 import tarfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -56,10 +58,9 @@ import loam_config as lc
 
 # --- the pin ------------------------------------------------------------------
 
-# The builds this release was tested with. Claude Code moved to 2.1.358 on
-# 2026-12-24 (Opus 5.6 and Sonnet 5.6 shipped in 2.1.354; 2.1.355-2.1.358 are
-# bug fixes). Codex 0.180.0 and Antigravity 1.6.4 set 2026-12-24; OpenCode
-# 2.5.1 set 2026-12-10.
+# The builds this release was tested with. Claude Code 2.1.358, Codex 0.180.0,
+# Antigravity 1.6.4, and OpenCode 2.6.7 set 2026-12-24 (Claude Code moved for
+# Opus 5.6 and Sonnet 5.6 in 2.1.354 plus 2.1.355-2.1.358 bug fixes).
 PINS = {
     "claude-code": {"version": "2.1.358"},
     "codex": {"version": "0.180.0"},
@@ -83,18 +84,18 @@ PINS = {
         },
     },
     "opencode": {
-        "version": "2.5.1",
-        # From https://github.com/anomalyco/opencode/releases/tag/v2.5.1 (SHA256SUMS)
+        "version": "2.6.7",
+        # From https://github.com/anomalyco/opencode/releases/tag/v2.6.7 (SHA256SUMS)
         "builds": {
             "linux-x64": {
                 "url": "https://github.com/anomalyco/opencode/releases/download/"
-                       "v2.5.1/opencode-linux-x64.tar.gz",
-                "sha256": "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def",
+                       "v2.6.7/opencode-linux-x64.tar.gz",
+                "sha256": "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217",
             },
             "linux-arm64": {
                 "url": "https://github.com/anomalyco/opencode/releases/download/"
-                       "v2.5.1/opencode-linux-arm64.tar.gz",
-                "sha256": "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372",
+                       "v2.6.7/opencode-linux-arm64.tar.gz",
+                "sha256": "0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184",
             },
         },
     },
@@ -294,6 +295,9 @@ class Provider:
             raise
         return target
 
+    def before_repoint(self, before: str | None, after: str) -> None:
+        """Hook called right before ``repoint`` moves the live link."""
+
     def repoint(self, version: str) -> None:
         """Move the link to a version's build, atomically."""
         target = self.build(version)
@@ -399,13 +403,71 @@ class Antigravity(Provider):
 class OpenCode(Provider):
     name, label = "opencode", "OpenCode"
     RELEASES = "https://github.com/anomalyco/opencode/releases/download"
+    KEEP_DB_BACKUPS = 3
 
-    def __init__(self, link: Path | None = None, versions: Path | None = None) -> None:
+    def __init__(self, link: Path | None = None, versions: Path | None = None,
+                 db_path: Path | None = None) -> None:
         super().__init__(link or lc.OPENCODE_BIN,
                          versions or lc.HOME / ".local/share/opencode/versions")
+        self.db_path = (Path(db_path) if db_path is not None
+                        else lc.STATE / "broker" / "opencode" / "data" / "opencode" / "opencode.db")
 
     def build(self, version: str) -> Path:
         return self.versions / version / "opencode"
+
+    @staticmethod
+    def _sqlite_ok(path: Path) -> bool:
+        try:
+            con = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro",
+                                  uri=True, timeout=5.0)
+            try:
+                row = con.execute("PRAGMA integrity_check").fetchone()
+            finally:
+                con.close()
+            return bool(row and row[0] == "ok")
+        except sqlite3.Error:
+            return False
+
+    def before_repoint(self, before: str | None, after: str) -> None:
+        """Snapshot ``opencode.db`` before moving OpenCode to a newer version
+        so an overnight update always leaves a consistent pre-migration copy
+        for rollback (SQLite migrations in OpenCode 2.6+ are forward-only)."""
+        if not (is_version(before) and is_version(after) and vkey(after) > vkey(before)):
+            return
+        if not self.db_path.is_file() or self.db_path.stat().st_size == 0:
+            return
+        backups_dir = self.db_path.parent.parent.parent / "backups"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(backups_dir, 0o700)
+        target = backups_dir / f"opencode-{before}-pre-{after}.db"
+        if not (target.is_file() and self._sqlite_ok(target)):
+            tmp = backups_dir / f".{target.name}.tmp-{os.getpid()}"
+            tmp.unlink(missing_ok=True)
+            src_uri = f"file:{urllib.parse.quote(str(self.db_path))}?mode=ro"
+            try:
+                src = sqlite3.connect(src_uri, uri=True, timeout=30.0)
+                try:
+                    dst = sqlite3.connect(str(tmp), timeout=30.0)
+                    try:
+                        src.backup(dst)
+                    finally:
+                        dst.close()
+                finally:
+                    src.close()
+                if not self._sqlite_ok(tmp):
+                    raise RuntimeError(f"backup integrity check failed for {target}")
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, target)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        existing = sorted(
+            (p for p in backups_dir.glob("opencode-*-pre-*.db") if p.is_file()),
+            key=lambda p: (p.stat().st_mtime_ns, p.name),
+        )
+        for stale in existing[:-self.KEEP_DB_BACKUPS]:
+            if stale != target:
+                stale.unlink(missing_ok=True)
 
     def stage(self, version: str, dest: Path) -> None:
         """The release tarball from anomalyco/opencode, verified by SHA-256
@@ -499,6 +561,7 @@ def apply(names: list[str] | None = None, dry: bool = False,
                 target = p.build(p.pin)
                 row["installed"] = not target.exists() or p.version_of(target) != p.pin
                 p.ensure()
+                p.before_repoint(row["before"] or row["before_says"], p.pin)
                 p.repoint(p.pin)
                 row["after"], row["moved"] = p.live(), True
                 if p.version_of(p.link) != p.pin:
