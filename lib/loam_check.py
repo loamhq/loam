@@ -309,7 +309,10 @@ def provider_logins(names: list[str]) -> dict:
         try:
             state = readers[provider]()
             connected, reason = available(provider, state)
-            return {**state, "connected": connected, "reason": reason}
+            out = {**state, "connected": connected, "reason": reason}
+            if not connected and reason == "the CLI is not installed":
+                out["inconclusive"] = False
+            return out
         except Exception as exc:  # a broken reading is local to one provider
             return {"reason": type(exc).__name__}
 
@@ -322,7 +325,7 @@ def provider_logins(names: list[str]) -> dict:
             if provider in states:
                 continue
             state = read(provider)
-            if state.get("source", "none") != "none":
+            if state.get("source", "none") != "none" or state.get("inconclusive"):
                 states[provider] = state
     return states
 
@@ -335,9 +338,10 @@ def logins(states: dict) -> list[dict]:
     for provider, state in states.items():
         name = PROVIDER_NAMES[provider]
         days = state.get("days_left")
-        if "connected" not in state:
+        if "connected" not in state or state.get("inconclusive"):
+            why = state.get("reason") or "unknown error"
             out.append(fact(f"login:{provider}", None,
-                            f"the {name} login could not be read ({state['reason']})", page))
+                            f"the {name} login could not be read ({why})", page))
         elif not state["connected"]:
             out.append(fact(f"login:{provider}:gone", False,
                             f"the {name} login cannot be used: {state.get('reason') or 'not signed in'}; "
@@ -690,7 +694,9 @@ def run_status(at: float, names: list[str], states: dict) -> dict:
     why, action = [], None
     for provider, state in states.items():
         name = PROVIDER_NAMES[provider]
-        if state.get("connected") is False or provider in auth_refused:
+        if state.get("inconclusive") and provider not in auth_refused:
+            why.append(f"Loam couldn't read the {name} sign-in.")
+        elif state.get("connected") is False or provider in auth_refused:
             reason = ("Check your OpenCode key" if provider == "opencode"
                       else f"Sign in to {name} again")
             if action is None:

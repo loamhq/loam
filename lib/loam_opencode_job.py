@@ -223,6 +223,8 @@ def login_refusal(model: str | None = None) -> str | None:
     has no usable credential, else None."""
     state = opencode.login_state()
     if not state.get("connected"):
+        if state.get("inconclusive"):
+            return None
         reason = state.get("reason") or "no model source is connected"
         return actionable_refusal(
             f"OpenCode is not connected: {reason}", model=model, auth_error=True)
@@ -859,13 +861,18 @@ def run(*,
 
     split = opencode.split_model(chosen_model)
     if split is None:
-        msg = actionable_refusal(
-            "OpenCode has no connected model available",
-            model=chosen_model, auth_error=True)
-        state.account_refused = True
-        state.auth_error = True
-        state.failed = msg
-        state.refusal_text = msg
+        login = opencode.login_state()
+        if login.get("inconclusive"):
+            msg = login.get("reason") or "Could not check OpenCode just now; try again."
+            state.failed = msg
+        else:
+            msg = actionable_refusal(
+                "OpenCode has no connected model available",
+                model=chosen_model, auth_error=True)
+            state.account_refused = True
+            state.auth_error = True
+            state.failed = msg
+            state.refusal_text = msg
         try:
             stderr.write_text(msg + "\n", encoding="utf-8")
         except OSError:

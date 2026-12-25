@@ -807,9 +807,12 @@ class AntigravityLoginFlow:
         if proc is not self.proc or self.state in ("done", "failed", "idle"):
             return
         # Judged on the credential: the CLI exited 0 AND the probe, asked
-        # fresh, now answers signed in.
-        login = await asyncio.to_thread(agy.login_state, True) if code == 0 \
-            else {"connected": False}
+        # fresh without reusing a prior account's cache, now answers signed in.
+        if code == 0:
+            agy.invalidate_cache()
+            login = await asyncio.to_thread(agy.login_state, True)
+        else:
+            login = {"connected": False}
         if login["connected"]:
             account = agy.signed_in_as(self._buf)
             await asyncio.to_thread(agy.remember_account, account)
@@ -819,8 +822,12 @@ class AntigravityLoginFlow:
             loam_failures.clear_auth_refusal("antigravity")
         else:
             self.state = "failed"
-            self.message = (cfg.login_message(self._buf, self._secret)
-                            or "the CLI exited without a login")
+            self.message = (
+                login.get("reason")
+                if login.get("inconclusive")
+                else (cfg.login_message(self._buf, self._secret)
+                      or "the CLI exited without a login")
+            )
         self._secret = None
         self.finished_at = cfg.now_iso()
 
@@ -6001,6 +6008,7 @@ class Server:
         return {
             "connected": connected,
             "reason": reason,
+            **({"inconclusive": True} if state.get("inconclusive") and not connected else {}),
             "usage": usage,
             "usage_reason": None if usage is not None else
             "no reading yet: /quota has not answered on this login",
@@ -6035,6 +6043,7 @@ class Server:
         return {
             "connected": connected,
             "reason": reason,
+            **({"inconclusive": True} if state.get("inconclusive") and not connected else {}),
             "usage": usage,
             "usage_reason": usage_reason,
             "login": opencode.row_login(state),

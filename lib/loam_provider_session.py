@@ -3201,6 +3201,10 @@ class AntigravitySession(Session):
                                    f"run bin/provision --antigravity {self.agent}")
         login = await asyncio.to_thread(agy.login_state)
         if not login["connected"]:
+            if login.get("inconclusive"):
+                raise BrokerError(
+                    503, login.get("reason")
+                    or "could not check the Gemini login just now")
             raise BrokerError(409, f"Antigravity is not connected: "
                                    f"{login['reason']}")
         await asyncio.to_thread(loam_skills.quiet_refresh, self.workspace)
@@ -4198,6 +4202,10 @@ class OpenCodeSession(Session):
                      f"run bin/provision --opencode {self.agent}")
         login = await asyncio.to_thread(opencode.login_state)
         if not login["connected"]:
+            if login.get("inconclusive"):
+                raise BrokerError(
+                    503, login.get("reason")
+                    or "Could not check OpenCode just now; try again.")
             raise BrokerError(
                 409, f"OpenCode is not connected: {login['reason']}")
         await asyncio.to_thread(opencode.write_instructions, self.agent, self.workspace)

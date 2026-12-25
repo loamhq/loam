@@ -45,10 +45,15 @@ STRIPPED_ENV = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH",
                 "GOOGLE_APPLICATION_CREDENTIALS")
 
 # The probe's answer is kept this long: the providers route is read often
-# and a probe is a process.
+# and a probe is a process. An inconclusive probe (no answer from the CLI) is
+# kept briefly so readers neither block nor loop, and is asked again soon.
 LOGIN_CACHE_S = 60
+LOGIN_INCONCLUSIVE_CACHE_S = 15
 LOGIN_TIMEOUT_S = 20
-SIGN_IN_RE = re.compile(r"sign in|log in|authenticat", re.I)
+SIGN_IN_RE = re.compile(
+    r"sign in|log in|not (?:signed|logged) in|authenticat|unauthori[sz]ed|invalid_grant",
+    re.I,
+)
 
 # Where the persona's instructions are rendered, inside its workspace,
 # because Antigravity loads rule files from the workspace and ``~/.gemini``
@@ -136,26 +141,35 @@ def env(base: dict | None = None) -> dict:
 # -- the login -------------------------------------------------------------
 
 _login_cache: tuple[float, tuple, dict] | None = None
+_cache_gen = 0
+_cache_lock = threading.Lock()
 
 
 def _probe() -> dict:
-    base = {"source": "none", "connected": False, "reason": None,
-            "account": None, "plan": None, "expires_at": None,
-            "days_left": None, "models": []}
+    base = {"source": "none", "connected": False, "inconclusive": False,
+            "reason": None, "account": None, "plan": None,
+            "expires_at": None, "days_left": None, "models": []}
     if not os.access(AGY, os.X_OK):
         return {**base, "reason": "agy is not installed on the box"}
     try:
         proc = subprocess.run([AGY, "models"], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, env=env(),
                               timeout=LOGIN_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {**base, "reason": f"agy models did not answer ({type(exc).__name__})"}
+    except subprocess.TimeoutExpired:
+        return {**base, "inconclusive": True,
+                "reason": "could not check the Gemini login just now: agy models timed out"}
+    except OSError as exc:
+        return {**base, "inconclusive": True,
+                "reason": (f"could not check the Gemini login just now: "
+                           f"agy models did not answer ({type(exc).__name__})")}
     said = (proc.stdout + "\n" + proc.stderr).strip()
     if proc.returncode != 0:
         if SIGN_IN_RE.search(said):
             return {**base, "reason": "no login on the box"}
-        return {**base, "reason": said.splitlines()[-1][:240] if said else
-                f"agy models exited {proc.returncode}"}
+        detail = (said.splitlines()[-1][:240] if said
+                  else f"agy models exited {proc.returncode}")
+        return {**base, "inconclusive": True,
+                "reason": f"could not check the Gemini login just now: {detail}"}
     models = parse_models(proc.stdout)
     keep_models(models)
     return {**base, "source": "google-account", "connected": True,
@@ -384,15 +398,38 @@ def _login_key() -> tuple:
     return signature(TOKEN_FILE), signature(ACCOUNT_FILE)
 
 
+def invalidate_cache() -> None:
+    """Drop the cached login reading immediately without waiting on an in-flight
+    probe. Any probe started before this call will not store its answer."""
+    global _login_cache, _cache_gen
+    with _cache_lock:
+        _cache_gen += 1
+        _login_cache = None
+
+
 def _refresh(*, force: bool = True) -> dict:
     global _login_cache
     with _probe_lock:
+        with _cache_lock:
+            gen = _cache_gen
+            prev = _login_cache
         key = _login_key()
-        if not force and _login_cache and _login_cache[1] == key:
-            return _login_cache[2]
+        if not force and prev and prev[1] == key:
+            return prev[2]
         state = _probe()
-        _login_cache = (time.monotonic(), _login_key(), state)
-        return state
+        key_after = _login_key()
+        if (state.get("inconclusive")
+                and prev is not None
+                and prev[1] == key
+                and key_after == key
+                and prev[2].get("connected")):
+            result = prev[2]
+        else:
+            result = state
+        with _cache_lock:
+            if _cache_gen == gen and key_after == key:
+                _login_cache = (time.monotonic(), key_after, result)
+        return result
 
 
 def _start_background_refresh() -> None:
@@ -411,7 +448,8 @@ def login_state(fresh: bool = False) -> dict:
     """
     now = time.monotonic()
     key = _login_key()
-    cached = _login_cache
+    with _cache_lock:
+        cached = _login_cache
     if fresh or not cached:
         return _refresh(force=fresh)
     if cached[1] != key:
@@ -425,7 +463,8 @@ def login_state(fresh: bool = False) -> dict:
             _start_background_refresh()
             return cached[2]
         return _refresh(force=False)
-    if now - cached[0] >= LOGIN_CACHE_S:
+    ttl = LOGIN_INCONCLUSIVE_CACHE_S if cached[2].get("inconclusive") else LOGIN_CACHE_S
+    if now - cached[0] >= ttl:
         _start_background_refresh()
     return cached[2]
 
@@ -507,6 +546,7 @@ def sign_out() -> dict:
             removed = removed or path == TOKEN_FILE
         except FileNotFoundError:
             pass
+    invalidate_cache()
     return {"removed": removed, "login": row_login(login_state(fresh=True))}
 
 

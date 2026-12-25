@@ -38,6 +38,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import loam_account
 import loam_codex as codex
 import loam_failures as failures
 import loam_opencode as opencode
@@ -695,6 +696,8 @@ def ask(workspace: Path, model: str | None, prompt: str,
         if out is not None and out.model:
             _last_probe_model = out.model
     except OpenCodeWakeError as exc:
+        if exc.refused or _account_words(str(exc)):
+            raise loam_account.AccountRefused(str(exc)) from exc
         return str(exc)
     finally:
         if sid:
@@ -704,6 +707,9 @@ def ask(workspace: Path, model: str | None, prompt: str,
                 pass
         server.close()
     if not out.ok:
+        refused = account_refusal(out)
+        if refused:
+            raise loam_account.AccountRefused(refused)
         return out.error or "the OpenCode turn failed with no message"
     if out.tool_calls or out.subagents:
         return (
@@ -813,7 +819,7 @@ def account_refusal(out: Outcome) -> str | None:
 
 def login_refusal() -> str | None:
     state = opencode.login_state()
-    if state.get("connected"):
+    if state.get("connected") or state.get("inconclusive"):
         return None
     return f"OpenCode is not connected: {state.get('reason') or 'no model source'}"
 

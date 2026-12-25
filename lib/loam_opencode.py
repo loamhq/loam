@@ -116,8 +116,10 @@ BACKENDS: tuple[dict, ...] = (
 BACKENDS_BY_ID = {b["id"]: b for b in BACKENDS}
 
 LOGIN_CACHE_S = 60
+LOGIN_INCONCLUSIVE_CACHE_S = 15
 MODELS_CACHE_S = 300
 HTTP_TIMEOUT_S = 20
+_TRANSIENT_HTTP_RE = re.compile(r"\banswered 5\d\d\b")
 SPEND_RETENTION_DAYS = 90
 USER_AGENT = "Loam/1.0"
 
@@ -867,12 +869,23 @@ def split_model(model: str | None) -> tuple[str, str] | None:
 # -- login state & probing ----------------------------------------------------
 
 _login_cache: tuple[float, tuple, dict] | None = None
+_cache_gen = 0
+_cache_lock = threading.Lock()
 _refreshing = threading.Lock()
+_probe_lock = threading.Lock()
 
 
 def invalidate_cache() -> None:
-    global _login_cache
-    _login_cache = None
+    """Drop the cached login reading immediately without waiting on an in-flight
+    probe. Any probe started before this call will not store its answer."""
+    global _login_cache, _cache_gen
+    with _cache_lock:
+        _cache_gen += 1
+        _login_cache = None
+
+
+def _is_transient_probe_error(err: str | None) -> bool:
+    return bool(err) and ("Could not reach" in err or bool(_TRANSIENT_HTTP_RE.search(err)))
 
 
 def _sig(path: Path):
@@ -911,6 +924,7 @@ def _probe() -> dict:
     fw_models: list[dict] = []
     fw_connected = False
     fw_reason: str | None = None
+    fw_inconclusive = False
     if not cli_ok:
         fw_reason = "opencode is not installed on the box"
     elif not fw_key:
@@ -922,13 +936,14 @@ def _probe() -> dict:
         else:
             fetched, err = _fetch_fireworks_models(fw_key)
             if err:
-                # Fall back to cached Fireworks models only on transient network error
+                # Fall back to cached Fireworks models only on transient network/5xx error
                 cached_fw = [m for m in read_models() if m.get("backend") == "fireworks"]
-                if "Could not reach" in err and cached_fw:
+                if _is_transient_probe_error(err) and cached_fw:
                     fw_models = cached_fw
                     fw_connected = True
                 else:
                     fw_reason = err
+                    fw_inconclusive = _is_transient_probe_error(err)
             else:
                 fw_models = fetched
                 fw_connected = True
@@ -959,6 +974,7 @@ def _probe() -> dict:
     go_models: list[dict] = []
     go_connected = False
     go_reason: str | None = None
+    go_inconclusive = False
     if not cli_ok:
         go_reason = "opencode is not installed on the box"
     elif not go_secret:
@@ -966,13 +982,14 @@ def _probe() -> dict:
     else:
         ok, why, raw_usage = check_go_key(go_secret)
         if not ok:
-            if "Could not reach" in why:
+            if _is_transient_probe_error(why):
                 cached_go = [m for m in read_models() if m.get("backend") == "opencode-go"]
                 if cached_go:
                     go_models = cached_go
                     go_connected = True
                 else:
                     go_reason = why
+                    go_inconclusive = True
             else:
                 go_reason = why
         else:
@@ -988,6 +1005,7 @@ def _probe() -> dict:
                     go_connected = True
                 else:
                     go_reason = err
+                    go_inconclusive = _is_transient_probe_error(err)
             else:
                 go_models = fetched
                 go_connected = True
@@ -1025,10 +1043,13 @@ def _probe() -> dict:
     if connected:
         keep_models(all_models, default_id)
 
+    inconclusive = bool(cli_ok and not connected and (fw_inconclusive or go_inconclusive))
     if not cli_ok:
         reason = "opencode is not installed on the box"
     elif connected:
         reason = None
+    elif inconclusive:
+        reason = (fw_reason if fw_inconclusive else go_reason) or "Could not check OpenCode just now; try again."
     else:
         # Surface an invalid key reason if the user attempted one, else calm guidance.
         bad = [b["reason"] for b in backends if b.get("shown") and b.get("reason")]
@@ -1044,6 +1065,7 @@ def _probe() -> dict:
     return {
         "source": source,
         "connected": connected,
+        "inconclusive": inconclusive,
         "reason": reason,
         "account": account,
         "plan": plan,
@@ -1056,28 +1078,41 @@ def _probe() -> dict:
     }
 
 
-_probe_lock = threading.Lock()
-
-
 def _refresh(*, force: bool = True) -> dict:
     global _login_cache
     with _probe_lock:
+        with _cache_lock:
+            gen = _cache_gen
+            prev = _login_cache
         key = _login_key()
-        if not force and _login_cache and _login_cache[1] == key:
-            return _login_cache[2]
+        if not force and prev and prev[1] == key:
+            return prev[2]
         state = _probe()
-        _login_cache = (time.monotonic(), _login_key(), state)
-        return state
+        key_after = _login_key()
+        if (state.get("inconclusive")
+                and prev is not None
+                and prev[1] == key
+                and key_after == key
+                and prev[2].get("connected")):
+            result = prev[2]
+        else:
+            result = state
+        with _cache_lock:
+            if _cache_gen == gen and key_after == key:
+                _login_cache = (time.monotonic(), key_after, result)
+        return result
 
 
 def login_state(fresh: bool = False) -> dict:
     """Probe connected backends on first read or credential change; refresh in
     background after ``LOGIN_CACHE_S`` so ``GET /v1/providers`` stays fast."""
     now = time.monotonic()
-    cached = _login_cache
+    with _cache_lock:
+        cached = _login_cache
     if fresh or not cached or cached[1] != _login_key():
         return _refresh(force=fresh)
-    if now - cached[0] >= LOGIN_CACHE_S and _refreshing.acquire(blocking=False):
+    ttl = LOGIN_INCONCLUSIVE_CACHE_S if cached[2].get("inconclusive") else LOGIN_CACHE_S
+    if now - cached[0] >= ttl and _refreshing.acquire(blocking=False):
         def run():
             try:
                 _refresh(force=True)

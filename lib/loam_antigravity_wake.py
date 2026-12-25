@@ -574,12 +574,17 @@ def ask(workspace: Path, model: str | None, prompt: str,
         if out is not None and out.model:
             _last_probe_model = out.model
     except AntigravityWakeError as exc:
+        if exc.refused or _account_words(str(exc)):
+            raise loam_account.AccountRefused(str(exc)) from exc
         return str(exc)
     finally:
         shutil.rmtree(probe_dir, ignore_errors=True)
         if out is not None:
             _cleanup_conversation(out.conversation_id, run_env)
     if not out.ok:
+        refused = account_refusal(out)
+        if refused:
+            raise loam_account.AccountRefused(refused)
         return out.error or "the Antigravity turn failed with no message"
     if out.tool_calls or out.subagents:
         return (
@@ -647,7 +652,7 @@ def account_refusal(out: Outcome) -> str | None:
 
 def login_refusal() -> str | None:
     state = agy.login_state()
-    if state.get("connected"):
+    if state.get("connected") or state.get("inconclusive"):
         return None
     return f"Gemini is not signed in: {state.get('reason') or 'no login'}"
 
