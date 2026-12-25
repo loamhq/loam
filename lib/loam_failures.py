@@ -62,6 +62,7 @@ ACCOUNT_ERRORS = frozenset({
 })
 AUTH_CATEGORIES = frozenset({
     "authentication_failed",
+    "oauth_org_not_allowed",
     "account_on_hold",
     "providerautherror",
     "provider.go-access",
@@ -171,6 +172,7 @@ AUTH_RE = re.compile(
     r"|credential(?:s)?\s+(?:missing|invalid|expired|revoked|not found)"
     r"|account (?:is )?on hold"
     r"|account_on_hold"
+    r"|your organization has disabled Claude subscription access for Claude Code\b"
     r"|forbidden"
     r"|providerautherror"
     r"|provider\.go-access"
@@ -981,6 +983,8 @@ def classify(
                          fallback=explicit_kind or "provider error")
     backend = infer_backend(canon, model=model, text=raw)
     cat = (error_category or "").strip().lower()
+    if not cat and (result_event or {}).get("api_error_category") == "oauth_org_not_allowed":
+        cat = "oauth_org_not_allowed"
 
     if explicit_kind in ("no_room", "killed", "empty"):
         kind = explicit_kind
