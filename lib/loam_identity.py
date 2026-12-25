@@ -110,7 +110,18 @@ def _shared_texts() -> str:
 
 
 class IdentityError(Exception):
-    """Identity did not arrive. Always fatal for an unattended wake."""
+    """Identity check refused the run. Always fatal for an unattended wake."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        verdict: str | None = None,
+        probe_asked: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.verdict = verdict
+        self.probe_asked = probe_asked
 
 
 class ProbeMisbehaved(IdentityError):
@@ -118,8 +129,17 @@ class ProbeMisbehaved(IdentityError):
     to use tools, answered off-format, or timed out). Distinct from a structural
     import failure or a genuine wrong-soul verdict (NO NO, NO YES, YES YES)."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, verdict=None, probe_asked=True)
+
 
 _WRONG_VERDICT_RE = re.compile(r"^(?:NO\s+NO|NO\s+YES|YES\s+YES)[.!\s]*$")
+
+WRONG_VERDICT_DESCRIPTIONS: dict[str, str] = {
+    "NO NO": "no to this agent's phrase and no to a sibling's phrase",
+    "NO YES": "no to this agent's phrase and yes to a sibling's phrase",
+    "YES YES": "yes to this agent's phrase and yes to a sibling's phrase",
+}
 
 
 def imported_paths(project: Path) -> list[Path]:
@@ -311,9 +331,12 @@ def judge(raw: str, stderr: str = "") -> None:
     if "YES NO" in answer:
         return
     if _WRONG_VERDICT_RE.match(answer):
+        verdict = " ".join(re.findall(r"YES|NO", answer)[:2])
+        described = WRONG_VERDICT_DESCRIPTIONS.get(verdict, verdict)
         raise IdentityError(
-            "soul.md content is not in the composed context "
-            f"(expected 'YES NO' for real/decoy, got {answer[:120]!r})"
+            f"identity probe answered '{verdict}' ({described}; expected 'YES NO')",
+            verdict=verdict,
+            probe_asked=True,
         )
     raise ProbeMisbehaved(
         "identity probe did not return a YES/NO verdict "
@@ -368,6 +391,11 @@ def assert_soul_in_context(
                 raise ProbeMisbehaved(
                     f"identity probe timed out after {exc.timeout}s on both attempts"
                 ) from exc
+        except (IdentityError, AccountRefused):
+            raise
+        except Exception as exc:
+            exc.probe_asked = True
+            raise
 
 
 def preflight_identity(project: Path, model: str = "fable",
@@ -384,7 +412,7 @@ def preflight_identity(project: Path, model: str = "fable",
     decoy, decoy_owner = pick_decoy(project)
     try:
         assert_soul_in_context(project, canary, decoy, model=model, ask=ask)
-    except ProbeMisbehaved as exc:
+    except IdentityError as exc:
         exc.canary = canary
         exc.decoy_owner = decoy_owner
         raise

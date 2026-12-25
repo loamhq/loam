@@ -32,6 +32,7 @@ KINDS = (
     "no_room",
     "killed",
     "empty",
+    "identity_check",
 )
 
 PROVIDER_NAMES = {
@@ -798,6 +799,7 @@ class Failure:
             "summary": self.summary,
             "provider": self.provider,
             "backend": self.backend,
+            "model": self.model,
             "resets_at": self.resets_at,
             "owner_action_needed": self.owner_action_needed,
             "button": self.button,
@@ -852,7 +854,7 @@ def _button_for(
         if retryable:
             return "retry", "Try again", None
         return None, None, None
-    if kind == "bad_attachment":
+    if kind in ("bad_attachment", "identity_check"):
         return None, None, None
     if retryable:
         return "retry", "Try again", None
@@ -901,6 +903,8 @@ def _summary_for(
         return f"{who} couldn't finish" if who else "Stopped unexpectedly"
     if kind == "empty":
         return f"{who} ended without a reply" if who else "Ended without a reply"
+    if kind == "identity_check":
+        return "Pre-run identity check stopped the run; task did not run"
     # provider_error fallback
     if provider_name:
         return f"{provider_name} couldn't answer"
@@ -947,6 +951,8 @@ def _reason_for(
         return "Stopped unexpectedly"
     if kind == "empty":
         return "Ended without a reply"
+    if kind == "identity_check":
+        return "Stopped by identity check; task didn\u2019t run"
     if provider_name:
         return f"{provider_name} didn\u2019t answer"
     return "Didn\u2019t finish"
@@ -982,7 +988,7 @@ def classify(
     backend = infer_backend(canon, model=model, text=raw)
     cat = (error_category or "").strip().lower()
 
-    if explicit_kind in ("no_room", "killed", "empty"):
+    if explicit_kind in ("no_room", "killed", "empty", "identity_check"):
         kind = explicit_kind
     elif usage_indicates_limit(rate_limit, provider=canon, model=model) or cat in LIMIT_CATEGORIES:
         kind = "limit"
@@ -1014,7 +1020,7 @@ def classify(
     effective_retryable = bool(retryable)
     if source in ("job", "background") and not message_id:
         effective_retryable = False
-    if kind == "bad_attachment":
+    if kind in ("bad_attachment", "identity_check"):
         effective_retryable = False
 
     switchable = False

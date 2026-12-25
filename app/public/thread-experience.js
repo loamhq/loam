@@ -298,7 +298,7 @@ export function providerLimitNotice(provider, { now = Date.now(), timeContext, h
 }
 
 function defaultButton(kind, { engine, backend, retryable, hasOtherProvider }) {
-  if (kind === 'bad_attachment') return { button: null, buttonLabel: null, buttonTarget: null }
+  if (kind === 'bad_attachment' || kind === 'identity_check') return { button: null, buttonLabel: null, buttonTarget: null }
   if (kind === 'signin') {
     if (engine === 'opencode') {
       const target = backend === 'fireworks'
@@ -409,6 +409,7 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
     else if (kind === 'limit') reason = 'Limit reached'
     else if (kind === 'empty') reason = 'Ended without a reply'
     else if (kind === 'killed') reason = /broker restarted|loam restarted/i.test(raw) ? 'Loam restarted' : (/out of memory|\boom\b/i.test(raw) ? 'Ran out of memory' : 'Stopped unexpectedly')
+    else if (kind === 'identity_check') reason = 'Stopped by identity check; task didn’t run'
     else reason = provider ? `${provider} didn’t answer` : 'Didn’t finish'
   }
 
@@ -422,7 +423,7 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
   let button = null
   let buttonLabel = null
   let buttonTarget = null
-  if (kind !== 'bad_attachment') {
+  if (kind !== 'bad_attachment' && kind !== 'identity_check') {
     if (Object.hasOwn(message, 'button') && message.button) {
       button = message.button
       buttonLabel = message.button_label || ({

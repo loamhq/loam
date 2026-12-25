@@ -636,6 +636,9 @@ def thread_exists(thread_id: str | None, workspace: Path | None = None) -> tuple
     return True, ""
 
 
+_last_probe_model: str | None = None
+
+
 def ask(workspace: Path, instructions_text: str, model: str | None,
         prompt: str, env: dict | None = None,
         timeout: float = PROBE_TIMEOUT_S) -> str:
@@ -643,10 +646,13 @@ def ask(workspace: Path, instructions_text: str, model: str | None,
     persona's shared instructions (the identity preflight's half on Codex).
     Answers the reply's text; an account refusal comes back as Codex's own
     sentence, which ``loam_identity.judge`` reads before the soul."""
+    global _last_probe_model
+    _last_probe_model = model
     server = open_server(workspace, env, argv=probe_argv(workspace))
     try:
         started = start_thread(server, workspace, instructions_text, model,
                                ephemeral=True, probe=True)
+        _last_probe_model = started.get("model") or model
         tid = (started.get("thread") or {}).get("id")
         out = drive(server, tid, prompt, model=model,
                     deadline=time.monotonic() + timeout,

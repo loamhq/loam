@@ -543,11 +543,16 @@ def claude_usage(usage: dict) -> dict:
     }
 
 
+_last_probe_model: str | None = None
+
+
 def ask(workspace: Path, model: str | None, prompt: str,
         env: dict | None = None, timeout: float = PROBE_TIMEOUT_S) -> str:
     """One question to a fresh, tool-less, MCP-less session in ``workspace``
     carrying the persona's rendered ``.agents/rules/loam-persona-*.md`` files
     (the identity preflight's half on Antigravity)."""
+    global _last_probe_model
+    _last_probe_model = model
     agy.write_instructions(workspace)
     run_env = env_for_lane(env)
     probe_dir = Path(tempfile.mkdtemp(prefix="loam-agy-probe-"))
@@ -566,6 +571,8 @@ def ask(workspace: Path, model: str | None, prompt: str,
             "--add-dir", str(probe_dir),
         ]
         out = _exec_agy(cmd, workspace, env=run_env, model=model, timeout=timeout)
+        if out is not None and out.model:
+            _last_probe_model = out.model
     except AntigravityWakeError as exc:
         return str(exc)
     finally:

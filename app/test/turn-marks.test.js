@@ -162,6 +162,15 @@ test('server-driven capsule fields preserve exact reason and action for all prov
   assert.equal(badAtt.reason, 'Couldn’t read the attachment')
   assert.equal(badAtt.button, null)
 
+  const idCheck = failedTurnInfo({
+    id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
+    failureKind: 'identity_check', engine: 'opencode', retryable: true,
+    text: "Ada's turn failed: identity probe answered 'YES YES'", error: "identity probe answered 'YES YES'",
+  }, { agentName: () => 'Ada', providers })
+  assert.equal(idCheck.kind, 'identity_check')
+  assert.equal(idCheck.reason, 'Stopped by identity check; task didn’t run')
+  assert.equal(idCheck.button, null)
+
   const ocKey = failedTurnInfo({
     id: 'mark:ada', kind: 'system', mark: true, persona: 'ada',
     failureKind: 'signin', engine: 'opencode', backend: 'fireworks',

@@ -196,7 +196,9 @@ def produced(event: dict) -> dict | None:
         out["wake_log"] = str(WAKE_LOGS / f"wake-{agent}.jsonl")
         out["line"] = {k: line[k] for k in (
             "ts", "finished", "ok", "stage", "vault_ref", "total_cost_usd",
-            "error", "failure", "reported_by") if k in line}
+            "error", "failure", "reported_by", "task_ran", "requested_model",
+            "identity_probe_model", "identity_verdict", "identity_probe_asked")
+            if k in line}
     if event.get("outcome") in ("failed", "killed", "missed"):
         out["failure_log"] = str(FAILURE_LOG)
     return out or None
@@ -217,6 +219,20 @@ def _fire_item(event: dict) -> dict:
             item["failure"] = dict(fail)
             if fail.get("summary"):
                 item["why"] = fail["summary"]
+        elif line.get("stage") == "identity":
+            import loam_failures as failures  # noqa: PLC0415
+            raw = str(line.get("error") or "")
+            if (line.get("identity_verdict")
+                    or line.get("identity_probe_asked") is False
+                    or not (failures.is_auth_error(raw)
+                            or failures.is_quota_error(raw)
+                            or failures.is_network_error(raw))):
+                fallback = failures.classify(
+                    None, raw_error=raw or "identity",
+                    explicit_kind="identity_check",
+                ).activity_dict()
+                item["failure"] = fallback
+                item["why"] = fallback["summary"]
         elif outcome == "killed":
             stage_txt = str(item.get("stage") or "")
             item["why"] = ("Ran out of memory" if "oom-kill" in stage_txt

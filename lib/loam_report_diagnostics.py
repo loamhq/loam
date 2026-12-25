@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import loam_config as lc
+import loam_failures
 import loam_lane_notice
 import loam_waiters
 
@@ -22,6 +23,8 @@ def instant(value):
 LIMIT = 4096
 STAGES = {"preflight", "identity", "invoke", "account_refused", "lock_timeout",
           "crash", "died_mid_run", "cancelled", "landing", "session", "timeout"}
+IDENTITY_VERDICTS = {"NO NO", "NO YES", "YES YES"}
+FAILURE_KINDS = set(loam_failures.KINDS)
 
 
 def bounded(text, size):
@@ -105,7 +108,23 @@ def errors(lane, agent, job, now):
         stage = row.get("stage") or row.get("landing")
         stage = stage if isinstance(stage, str) and stage in STAGES else "run failed"
         code = row.get("returncode")
-        lines.append(f"{at.astimezone(timezone.utc):%H:%M UTC} {stage}" + (f" (exit {code})" if type(code) is int else ""))
+        detail = []
+        if type(code) is int:
+            detail.append(f"exit {code}")
+        if stage == "identity":
+            fail = row.get("failure")
+            fail_kind = fail.get("kind") if isinstance(fail, dict) else None
+            if isinstance(fail_kind, str) and fail_kind in FAILURE_KINDS:
+                detail.append(fail_kind)
+            verdict = row.get("identity_verdict")
+            if isinstance(verdict, str) and verdict in IDENTITY_VERDICTS:
+                detail.append(f"verdict {verdict}")
+            elif row.get("identity_probe_asked") is False:
+                detail.append("no probe")
+            if row.get("task_ran") is False:
+                detail.append("task not run")
+        suffix = f" ({', '.join(detail)})" if detail else ""
+        lines.append(f"{at.astimezone(timezone.utc):%H:%M UTC} {stage}{suffix}")
     # Broker failures also affect a running conversation or unfinished job.
     # Select machine-generated HTTP error codes and exception classes only.
     try:

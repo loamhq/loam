@@ -670,10 +670,15 @@ def _create_session_body(workspace: Path, model: str | None = None,
     return body
 
 
+_last_probe_model: str | None = None
+
+
 def ask(workspace: Path, model: str | None, prompt: str,
         env: dict | None = None, timeout: float = PROBE_TIMEOUT_S) -> str:
     """One question to a fresh, tool-less session carrying only the persona's
     shared instructions (the identity preflight's half on OpenCode)."""
+    global _last_probe_model
+    _last_probe_model = model
     server = open_server(workspace, supplement=None, probe=True, env=env)
     sid = None
     try:
@@ -687,6 +692,8 @@ def ask(workspace: Path, model: str | None, prompt: str,
             deadline=time.monotonic() + timeout,
             allow_approvals=False, disable_tools=True,
         )
+        if out is not None and out.model:
+            _last_probe_model = out.model
     except OpenCodeWakeError as exc:
         return str(exc)
     finally:

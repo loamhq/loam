@@ -120,8 +120,16 @@ def pending(agent: str, logs: Path | None = None,
 def line(agent: str, items: list[tuple[str, dict]],
          logs: Path | None = None) -> str:
     """The one line: every untold failure, joined."""
-    parts = [f"your last {lane_label(lane)} ({row.get('ts')}) did not run to "
-             f"the end -- {cause_of(row)}" for lane, row in items]
+    parts = [
+        (
+            f"your last {lane_label(lane)} ({row.get('ts')}) was stopped "
+            f"before running -- {cause_of(row)}"
+            if row.get("task_ran") is False or row.get("stage") == "identity"
+            else f"your last {lane_label(lane)} ({row.get('ts')}) did not run "
+                 f"to the end -- {cause_of(row)}"
+        )
+        for lane, row in items
+    ]
     log = (logs or LOGS) / f"wake-{agent}.jsonl"
     return (f"[Loam: {'; '.join(parts)}. The record is in {failure_log()}, "
             f"and the run's own line in {log}. This is said once; the next "

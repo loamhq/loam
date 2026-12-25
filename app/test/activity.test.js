@@ -105,6 +105,21 @@ test('time spans use completion for jobs, never invent an end for fires, and gro
   assert.deepEqual(activityWords({ kind: 'fire', record: 'reflection', outcome: 'failed', stage: 'died_mid_run' }),
     { summary: 'reflection failed', subject: 'reflection', action: 'failed', failed: true, reason: null })
   assert.equal(activityWords({ kind: 'fire', outcome: 'failed', produced: { line: { error: 'Permission refused' } } }).reason, 'Permission refused')
+  assert.equal(
+    activityWords({
+      kind: 'fire', record: 'thinking-proof', outcome: 'failed',
+      why: 'Pre-run identity check stopped the run; task did not run',
+      failure: { kind: 'identity_check', summary: 'Pre-run identity check stopped the run; task did not run' },
+    }).reason,
+    'Pre-run identity check stopped the run; task did not run',
+  )
+  assert.equal(
+    activityWords({
+      kind: 'fire', record: 'thinking-proof', outcome: 'failed',
+      failure: { kind: 'identity_check' },
+    }).reason,
+    'Pre-run identity check stopped the run; task did not run',
+  )
   assert.equal(activityWords({ kind: 'job', title: 'A change', outcome: 'completed', landing: 'landed_earlier' }).summary, 'A change landed')
 })
 test('kind chips filter events and threads share the same history row in main and scoped feeds', async () => {

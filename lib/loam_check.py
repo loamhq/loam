@@ -260,7 +260,10 @@ def reflections(at: float, names: list[str] | None = None) -> list[dict]:
             continue
         tail = ""
         if last and not last.get("ok"):
-            why = last.get("stage") or last.get("error") or last.get("detail") or "no reason recorded"
+            fail = last.get("failure")
+            fail_summary = fail.get("summary") if isinstance(fail, dict) else None
+            why = (fail_summary or last.get("stage") or last.get("error")
+                   or last.get("detail") or "no reason recorded")
             tail = f" Its last try, at {last.get('ts')}, failed ({str(why)[:160]})."
         out.append(fact(
             f"reflection:{agent}", False,

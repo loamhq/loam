@@ -249,11 +249,14 @@ def test_wake_names_the_night():
         otto = wake_once(root, "otto", "NO NO")
         log, comms = log_of(vault), comms_of(vault)
         check("wake: a genuine 'NO NO' is still an identity preflight failure",
-              otto == 5 and "**otto** — reflection identity preflight "
-              "refused: soul.md content is not in the composed context "
-              "(expected 'YES NO' for real/decoy, got 'NO NO')" in log, log)
+              otto == 5
+              and "**otto** — reflection stopped by pre-run identity check" in log
+              and "identity probe answered 'NO NO' (no to this agent's phrase and no to a sibling's phrase; expected 'YES NO')" in log
+              and "task did not run" in log, log)
         check("wake: an identity refusal reaches attention with its own cause",
-              comms == "" and any("otto" in f and "identity:" in f for f in facts()), facts())
+              comms == "" and any("otto" in f and "identity:" in f
+                                  and "couldn't answer" not in f.lower()
+                                  for f in facts()), facts())
         iris = wake_once(root, "iris", "YES NO", Done(
             1, json.dumps({"subtype": "error_during_execution"}), "boom"))
         check("wake: a genuine non-zero exit is still the CLI's failure",

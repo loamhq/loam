@@ -336,6 +336,7 @@ def _classify_wake_failure(payload: dict) -> dict:
     raw = str(payload.get("error") or payload.get("stderr") or payload.get("detail") or "")
     explicit_kind = None
     oom = False
+    model = payload.get("model")
     if stage == "died_mid_run":
         explicit_kind = "killed"
         oom = payload.get("systemd_result") == "oom-kill"
@@ -344,12 +345,33 @@ def _classify_wake_failure(payload: dict) -> dict:
     elif payload.get("mem_oom_kill"):
         explicit_kind = "killed"
         oom = True
+    elif stage == "identity":
+        probe_asked = payload.get("identity_probe_asked")
+        verdict = payload.get("identity_verdict")
+        probe_m = payload.get("identity_probe_model")
+        model = (
+            probe_m
+            if isinstance(probe_m, str) and probe_m and probe_m != "provider default"
+            else None
+        )
+        if verdict or probe_asked is False:
+            explicit_kind = "identity_check"
+            if probe_asked is False:
+                provider = None
+                model = None
+        elif probe_asked is None:
+            # Old stage="identity" rows written before identity_verdict /
+            # identity_probe_asked existed: treat as identity_check unless the
+            # raw error is clearly a sign-in, quota, or network fault.
+            if not (failures.is_auth_error(raw) or failures.is_quota_error(raw)
+                    or failures.is_network_error(raw)):
+                explicit_kind = "identity_check"
     f = failures.classify(
         provider,
         raw_error=raw or str(stage or "failed"),
         error_category=payload.get("error_kind"),
-        model=payload.get("model"),
-        stored_usage=failures.stored_provider_usage(provider),
+        model=model,
+        stored_usage=failures.stored_provider_usage(provider) if provider else None,
         explicit_kind=explicit_kind,
         oom=oom,
     )
@@ -360,9 +382,10 @@ def log_line(agent: str, payload: dict) -> None:
     if LOCK_WAIT_S is not None:
         payload.setdefault("lock_wait_s", LOCK_WAIT_S)
     payload.setdefault("provider", LANE_PROVIDER)
-    payload.setdefault("model", LANE_MODEL)
-    if LANE_EFFORT:
-        payload.setdefault("effort", LANE_EFFORT)
+    if payload.get("task_ran") is not False:
+        payload.setdefault("model", LANE_MODEL)
+        if LANE_EFFORT:
+            payload.setdefault("effort", LANE_EFFORT)
     if LANE_NOTE:
         payload.setdefault("provider_not_honoured", LANE_NOTE)
     lane = payload.get("lane") or "reflection"
@@ -417,6 +440,121 @@ def account_refused(agent: str, vault: Path, started: str, lane: str,
         "refused_at": stage, "lane": lane, "error": reason, **extra,
     })
     return 7
+
+
+def identity_failed(
+    agent: str,
+    vault: Path,
+    started: str,
+    lane: str,
+    exc: BaseException,
+    probe_model_name: str | None,
+) -> int:
+    """Record a pre-run identity check refusal or probe error and exit 5.
+
+    Shared by all four provider paths so wrong-verdict refusals, no-probe
+    IdentityErrors (imports/canary/decoy), and provider/subprocess errors
+    during the probe each record truthfully and keep the probe model separate
+    from the requested task model (which did not run).
+    """
+    from loam_identity import IdentityError  # noqa: PLC0415
+
+    verdict = getattr(exc, "verdict", None)
+    is_identity_err = isinstance(exc, IdentityError)
+    probe_asked = bool(
+        getattr(exc, "probe_asked", False)
+        or verdict
+        or type(exc).__name__.endswith("WakeError")
+    )
+    if isinstance(exc, subprocess.CalledProcessError):
+        detail = (exc.stderr or exc.output or "").strip()
+        exc_text = f"{exc}: {detail}" if detail else str(exc)
+    else:
+        exc_text = str(exc)
+
+    req_label = LANE_MODEL or "provider default"
+    classify_model = (
+        probe_model_name
+        if isinstance(probe_model_name, str) and probe_model_name and probe_model_name != "provider default"
+        else None
+    )
+    probe_label = classify_model or "provider default"
+
+    if is_identity_err and verdict:
+        error_text = (
+            f"{exc_text}; task did not run "
+            f"(probe: {probe_label}; requested: {req_label})"
+        )
+        log_reason = (
+            f"{lane} stopped by pre-run identity check "
+            f"(task did not run; probe: {probe_label}; requested: {req_label}): "
+            f"{exc_text}"
+        )
+        failure_dict = failures.classify(
+            LANE_PROVIDER,
+            raw_error=error_text,
+            model=classify_model,
+            explicit_kind="identity_check",
+        ).activity_dict()
+    elif not probe_asked:
+        error_text = (
+            f"no probe was asked; task did not run "
+            f"(requested: {req_label}): {exc_text}"
+        )
+        log_reason = (
+            f"{lane} stopped by pre-run identity check before probing "
+            f"(task did not run; requested: {req_label}): {exc_text}"
+        )
+        failure_dict = failures.classify(
+            None,
+            raw_error=error_text,
+            model=None,
+            explicit_kind="identity_check",
+        ).activity_dict()
+    else:
+        error_text = (
+            f"probe failed before the task ran "
+            f"(probe: {probe_label}; requested: {req_label}, not run): {exc_text}"
+        )
+        log_reason = (
+            f"{lane} pre-run identity check probe error "
+            f"(task did not run; probe: {probe_label}; requested: {req_label}): "
+            f"{exc_text}"
+        )
+        # Classify the probe's own error text against the probe model so a real
+        # provider/network/auth/limit fault is recognized accurately and never
+        # attributed to the unrun task model or its backend.
+        failure_dict = failures.classify(
+            LANE_PROVIDER,
+            raw_error=exc_text,
+            model=classify_model,
+            stored_usage=failures.stored_provider_usage(LANE_PROVIDER),
+        ).activity_dict()
+
+    print(log_reason, file=sys.stderr)
+    record_failure(agent, vault, log_reason)
+    payload: dict = {
+        "ts": started,
+        "ok": False,
+        "stage": "identity",
+        "lane": lane,
+        "task_ran": False,
+        "requested_model": LANE_MODEL,
+        "identity_probe_asked": probe_asked,
+        "error": error_text,
+        "failure": failure_dict,
+    }
+    if LANE_EFFORT:
+        payload["requested_effort"] = LANE_EFFORT
+    if probe_asked:
+        payload["identity_probe_model"] = probe_label
+    if verdict:
+        payload["identity_verdict"] = verdict
+    decoy_from = getattr(exc, "decoy_owner", None)
+    if decoy_from:
+        payload["identity_decoy_from"] = decoy_from
+    log_line(agent, payload)
+    return 5
 
 
 USAGE = "usage: wake <agent-project-dir> [--cron <name> | --results]"
@@ -734,6 +872,7 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
     env = cw.env_for_lane()
     probe_m = probe_model("codex")
     probe_warning: str | None = None
+    cw._last_probe_model = None
     try:
         canary, decoy_owner = preflight_identity(
             project, model=probe_m,
@@ -751,12 +890,10 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
         print(f"preflight warning: {lane} identity probe misbehaved after retry "
               f"({probe_warning}); proceeding", file=sys.stderr)
     except (IdentityError, cw.CodexWakeError, subprocess.SubprocessError, OSError) as exc:
-        reason = f"{lane} identity preflight refused: {exc}"
-        print(reason, file=sys.stderr)
-        record_failure(agent, vault, reason)
-        log_line(agent, {"ts": started, "ok": False, "stage": "identity",
-                         "lane": lane, "error": str(exc)})
-        return 5
+        return identity_failed(
+            agent, vault, started, lane, exc, cw._last_probe_model or probe_m
+        )
+    used_probe_m = cw._last_probe_model or probe_m
 
     step("prompt")
     prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
@@ -848,7 +985,7 @@ def run_codex(project: Path, agent: str, vault: Path, started: str,
         **common, "ok": True, "vault_ref": head,
         "num_turns": None, "max_turns": None, "hit_turn_cap": False,
         "identity_canary": canary, "identity_decoy_from": decoy_owner,
-        **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
+        **({"identity_probe_model": used_probe_m} if used_probe_m and used_probe_m != LANE_MODEL else {}),
         **({"identity_probe_warning": probe_warning} if probe_warning else {}),
         "lane_chars": len(lane_text or ""),
     })
@@ -878,6 +1015,7 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
     env = aw.env_for_lane()
     probe_m = probe_model("antigravity")
     probe_warning: str | None = None
+    aw._last_probe_model = None
     try:
         canary, decoy_owner = preflight_identity(
             project, model=probe_m,
@@ -891,12 +1029,10 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
         print(f"preflight warning: {lane} identity probe misbehaved after retry "
               f"({probe_warning}); proceeding", file=sys.stderr)
     except (IdentityError, aw.AntigravityWakeError, subprocess.SubprocessError, OSError) as exc:
-        reason = f"{lane} identity preflight refused: {exc}"
-        print(reason, file=sys.stderr)
-        record_failure(agent, vault, reason)
-        log_line(agent, {"ts": started, "ok": False, "stage": "identity",
-                         "lane": lane, "error": str(exc)})
-        return 5
+        return identity_failed(
+            agent, vault, started, lane, exc, aw._last_probe_model or probe_m
+        )
+    used_probe_m = aw._last_probe_model or probe_m
 
     step("prompt")
     prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
@@ -992,6 +1128,7 @@ def run_antigravity(project: Path, agent: str, vault: Path, started: str,
         **common, "ok": True, "vault_ref": head,
         "num_turns": out.num_turns, "max_turns": None, "hit_turn_cap": False,
         "identity_canary": canary, "identity_decoy_from": decoy_owner,
+        **({"identity_probe_model": used_probe_m} if used_probe_m and used_probe_m != LANE_MODEL else {}),
         **({"identity_probe_warning": probe_warning} if probe_warning else {}),
         **({"ignored_side_call_error": out.ignored_side_call_error}
            if out.ignored_side_call_error else {}),
@@ -1022,6 +1159,7 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
     env = ow.env_for_lane()
     probe_m = probe_model("opencode")
     probe_warning: str | None = None
+    ow._last_probe_model = None
     try:
         canary, decoy_owner = preflight_identity(
             project, model=probe_m,
@@ -1035,15 +1173,10 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
         print(f"preflight warning: {lane} identity probe misbehaved after retry "
               f"({probe_warning}); proceeding", file=sys.stderr)
     except (IdentityError, ow.OpenCodeWakeError, subprocess.SubprocessError, OSError) as exc:
-        reason = f"{lane} identity preflight refused: {exc}"
-        print(reason, file=sys.stderr)
-        record_failure(agent, vault, reason)
-        log_line(agent, {
-            "ts": started, "ok": False, "stage": "identity",
-            "lane": lane, "error": str(exc),
-            **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
-        })
-        return 5
+        return identity_failed(
+            agent, vault, started, lane, exc, ow._last_probe_model or probe_m
+        )
+    used_probe_m = ow._last_probe_model or probe_m
 
     step("prompt")
     prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
@@ -1137,7 +1270,7 @@ def run_opencode(project: Path, agent: str, vault: Path, started: str,
         **common, "ok": True, "vault_ref": head,
         "num_turns": None, "max_turns": None, "hit_turn_cap": False,
         "identity_canary": canary, "identity_decoy_from": decoy_owner,
-        **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
+        **({"identity_probe_model": used_probe_m} if used_probe_m and used_probe_m != LANE_MODEL else {}),
         **({"identity_probe_warning": probe_warning} if probe_warning else {}),
         "lane_chars": len(lane_text or ""),
     })
@@ -1249,15 +1382,7 @@ def run(project: Path, agent: str, vault: Path, started: str,
         print(f"preflight warning: {lane} identity probe misbehaved after retry "
               f"({probe_warning}); proceeding", file=sys.stderr)
     except (IdentityError, subprocess.SubprocessError, OSError) as exc:
-        reason = f"{lane} identity preflight refused: {exc}"
-        print(reason, file=sys.stderr)
-        record_failure(agent, vault, reason)
-        log_line(agent, {
-            "ts": started, "ok": False, "stage": "identity",
-            "lane": lane, "error": str(exc),
-            **({"identity_probe_model": probe_m} if probe_m and probe_m != LANE_MODEL else {}),
-        })
-        return 5
+        return identity_failed(agent, vault, started, lane, exc, probe_m)
 
     step("prompt")
     prompt, head, state_path = lane_prompt(agent, vault, started, cron, project)
