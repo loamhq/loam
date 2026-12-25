@@ -3,16 +3,24 @@
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-# Isolate the plugin directories so the comparison sees only declared fixtures.
-import tempfile  # noqa: E402
-os.environ["LOAM_PLUGINS_DIR"] = tempfile.mkdtemp(prefix="loam-parity-yours-")
+# Isolate the plugin directories when run directly so offline checks see only declared fixtures.
+if __name__ == "__main__":
+    _PLUGINS_TMP = tempfile.mkdtemp(prefix="loam-parity-yours-")
+    os.environ["LOAM_PLUGINS_DIR"] = _PLUGINS_TMP
+    atexit.register(shutil.rmtree, _PLUGINS_TMP, True)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import loam_codex as codex  # noqa: E402
@@ -34,15 +42,156 @@ def check(label: str, ok: bool, detail: str = "") -> None:
     print(f"{'PASS' if ok else 'FAIL'}  {label}" + (f"  | {detail}" if detail else ""))
 
 
+def mcp_server_of(tool: str) -> str:
+    """The server name in ``mcp__<server>__<tool>``."""
+    rest = tool[5:]
+    return rest.split("__", 1)[0] if "__" in rest else rest
+
+
+def configured_mcp_servers(ws: Path) -> set[str]:
+    """The MCP server names Loam configured for this workspace."""
+    data = json.loads((ws / ".mcp.json").read_text(encoding="utf-8"))
+    return set((data.get("mcpServers") or {}).keys())
+
+
+def split_mcp_tools(tools: list[str],
+                    configured_servers: set[str]) -> tuple[list[str], list[str]]:
+    """Separate Loam's configured MCP tools from tools a provider itself added."""
+    loam_tools, provider_added = [], []
+    for tool in sorted(t for t in tools if t.startswith("mcp__")):
+        if mcp_server_of(tool) in configured_servers:
+            loam_tools.append(tool)
+        else:
+            provider_added.append(tool)
+    return loam_tools, provider_added
+
+
+def expected_loading_files(ws: Path) -> list[str]:
+    """Ordered loading files a persona workspace must load (matching bin/provision)."""
+    import loam_loading  # noqa: PLC0415
+    want = ["CLAUDE.md", "soul.md"]
+    if loam_loading.LOAM_TEXT.is_file():
+        want.append("loam.md")
+    if loam_loading.owner_page().is_file():
+        want.append("owner.md")
+    has_config = (ws / "config.md").is_file()
+    has_understanding = (ws / loam_loading.UNDERSTANDING).is_file()
+    if has_config:
+        want.append("config.md")
+    if has_understanding or not has_config:
+        want.append(loam_loading.UNDERSTANDING)
+    if (ws / loam_loading.MAP).is_file():
+        want.append(loam_loading.MAP)
+    if (ws.parent / "_shared" / "reach.md").is_file():
+        want.append("reach.md")
+    return want
+
+
+def _source_index(ws: Path, sources: list[Path], expected: str) -> int | None:
+    for i, path in enumerate(sources):
+        if expected == "loam.md":
+            if path.parts[-3:] == ("docs", "persona", "loam.md"):
+                return i
+        elif expected in ("owner.md", "reach.md"):
+            if path.name == expected:
+                return i
+        elif path.is_relative_to(ws) and str(path.relative_to(ws)) == expected:
+            return i
+    return None
+
+
+def loading_order_ok(ws: Path, sources: list[Path]) -> tuple[bool, str]:
+    """Check that ``sources`` starts with CLAUDE.md and includes every expected
+    loading file in strictly increasing order."""
+    names = [str(p.relative_to(ws)) if p.is_relative_to(ws) else str(p) for p in sources]
+    expected = expected_loading_files(ws)
+    if not sources or names[0] != "CLAUDE.md":
+        return False, f"expected CLAUDE.md first; got {names}"
+    indices: list[int] = []
+    missing: list[str] = []
+    for item in expected:
+        idx = _source_index(ws, sources, item)
+        if idx is None:
+            missing.append(item)
+        else:
+            indices.append(idx)
+    if missing:
+        return False, f"missing {missing}; got {names}"
+    if indices != sorted(indices) or len(set(indices)) != len(indices):
+        return False, f"out of order (expected {expected}); got {names}"
+    return True, str(names)
+
+
+@contextlib.contextmanager
+def isolated_codex_home(codex_home: Path):
+    """Point lib/loam_codex at a throwaway CODEX_HOME (linking only the live
+    auth.json and models_cache.json) so live tests leave no config,
+    instructions, rollout, or sqlite thread in the live broker's CODEX_HOME."""
+    real_auth = codex.AUTH_PATH
+    real_cache = codex.CODEX_HOME / codex.CATALOGUE_NAME
+    codex_home.mkdir(parents=True, exist_ok=True)
+    os.chmod(codex_home, 0o700)
+    if real_auth.exists():
+        (codex_home / "auth.json").symlink_to(real_auth)
+    if real_cache.exists():
+        (codex_home / codex.CATALOGUE_NAME).symlink_to(real_cache)
+    saved = {
+        "CODEX_HOME": codex.CODEX_HOME,
+        "AUTH_PATH": codex.AUTH_PATH,
+        "INSTRUCTIONS_DIR": codex.INSTRUCTIONS_DIR,
+        "HOME_CONFIG": codex.HOME_CONFIG,
+        "MODELS_PATH": codex.MODELS_PATH,
+        "USAGE_PATH": codex.USAGE_PATH,
+    }
+    codex.CODEX_HOME = codex_home
+    codex.AUTH_PATH = codex_home / "auth.json"
+    codex.INSTRUCTIONS_DIR = codex_home / "instructions"
+    codex.HOME_CONFIG = codex_home / "config.toml"
+    codex.MODELS_PATH = codex_home / "codex-models.json"
+    codex.USAGE_PATH = codex_home / "codex-usage.json"
+    try:
+        yield codex_home
+    finally:
+        for attr, value in saved.items():
+            setattr(codex, attr, value)
+
+
+def stage_probe_workspace(ws: Path, root: Path, codex_home: Path) -> Path:
+    """A throwaway mirror of ``ws`` pointing Codex at ``codex_home``, so live
+    probes never run inside or leave sessions/files in a real persona workspace."""
+    probe = root / ws.name
+    probe.mkdir(parents=True, exist_ok=True)
+    for entry in ws.iterdir():
+        if entry.name == ".codex":
+            continue
+        (probe / entry.name).symlink_to(entry)
+    if (ws / ".codex").is_dir():
+        (probe / ".codex").mkdir()
+        for entry in (ws / ".codex").iterdir():
+            if entry.name == "config.toml":
+                text = entry.read_text(encoding="utf-8")
+                target = json.dumps(str(codex_home / "instructions" / f"{ws.name}.md"),
+                                    ensure_ascii=False)
+                text = re.sub(r"(?m)^model_instructions_file\s*=\s*.*$",
+                              f"model_instructions_file = {target}", text)
+                (probe / ".codex" / "config.toml").write_text(text, encoding="utf-8")
+            else:
+                (probe / ".codex" / entry.name).symlink_to(entry)
+    return probe
+
+
 def claude_half(ws: Path, binary: str = CLAUDE) -> tuple[list[str], str]:
     """The Claude half, on ``binary`` (``bin.claude`` by default:
-    ``bin/provider-pin test`` points it at the pinned build)."""
-    env = {k: v for k, v in os.environ.items() if k != "LOAM_WAKE"}
+    ``bin/provider-pin test`` points it at the pinned build). Runs without
+    session persistence and with ``LOAM_WAKE=probe`` so no session file,
+    history entry, or transcript capture is left behind."""
+    env = {k: v for k, v in os.environ.items() if k != "LOAM_SESSION_ID"}
     env.update({"CLAUDE_PROJECT_DIR": str(ws), "LOAM_PROBE": "1",
-                "DISABLE_AUTOUPDATER": "1"})
+                "LOAM_WAKE": "probe", "DISABLE_AUTOUPDATER": "1"})
     done = subprocess.run(
         [binary, "-p", QUESTION, "--model", CLAUDE_MODEL,
-         "--output-format", "stream-json", "--verbose", "--max-turns", "1"],
+         "--output-format", "stream-json", "--verbose", "--max-turns", "1",
+         "--no-session-persistence"],
         cwd=str(ws), env=env, capture_output=True, text=True, timeout=300)
     tools, answer = [], ""
     for line in done.stdout.splitlines():
@@ -72,7 +221,8 @@ def codex_mcp_status(ws: Path, binary: str | None = None) -> tuple[dict, list[di
     broker starts one, on ``binary`` (``bin.codex`` by default:
     ``bin/provider-pin test`` points it at the pinned build)."""
     codex.write_instructions(ws.name, ws)
-    codex.write_trust(codex.persona_workspaces(), codex.read_trusted_hooks())
+    workspaces = sorted(set(codex.persona_workspaces()) | {ws})
+    codex.write_trust(workspaces, codex.read_trusted_hooks())
     proc = subprocess.Popen([binary or codex.CODEX, *codex.APP_SERVER_ARGV],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, cwd=str(ws),
@@ -176,7 +326,6 @@ def config_cases() -> None:
     # present when set to low/medium/high, absent when unset or invalid,
     # ignored by non-Codex providers, and preserved by `loam_profile.kept`.
     import loam_profile  # noqa: PLC0415
-    import tempfile  # noqa: PLC0415
     with tempfile.TemporaryDirectory() as tmp:
         fx = Path(tmp) / "fixture"
         fx.mkdir()
@@ -222,6 +371,55 @@ def config_cases() -> None:
               kept.get("verbosity") == "high"
               and keys.index("verbosity") == keys.index("effort") + 1, str(keys))
 
+    # Provider-added MCP tools vs Loam's configured MCP tools.
+    loam_c, extra_c = split_mcp_tools(
+        ["Read", "mcp__loam__read_epub", "mcp__engineer__status",
+         "mcp__claude-code-remote__list_events"],
+        {"loam", "engineer"},
+    )
+    check("split_mcp_tools separates provider-added MCP tools from Loam's",
+          loam_c == ["mcp__engineer__status", "mcp__loam__read_epub"]
+          and extra_c == ["mcp__claude-code-remote__list_events"],
+          f"loam={loam_c}, extra={extra_c}")
+
+    # Loading-order check: accepts current understanding.md layout and rejects wrong order / omission.
+    import loam_loading  # noqa: PLC0415
+    with tempfile.TemporaryDirectory() as tmp:
+        ai_labs = Path(tmp) / "ai-labs"
+        p_ws = ai_labs / "probe"
+        p_ws.mkdir(parents=True)
+        (ai_labs / "_shared").mkdir()
+        (ai_labs / "_shared" / "reach.md").write_text("reach\n", encoding="utf-8")
+        (p_ws / "soul.md").write_text("soul\n", encoding="utf-8")
+        (p_ws / "understanding.md").write_text("understanding\n", encoding="utf-8")
+        (p_ws / "map.md").write_text("map\n", encoding="utf-8")
+        (p_ws / "CLAUDE.md").write_text(
+            f"@soul.md\n@{loam_loading.LOAM_TEXT}\n@understanding.md\n@map.md\n"
+            f"@{ai_labs / '_shared' / 'reach.md'}\n",
+            encoding="utf-8",
+        )
+        ok_good, detail_good = loading_order_ok(p_ws, codex.instruction_sources(p_ws))
+        check("loading_order_ok passes on soul -> loam -> understanding -> map -> reach",
+              ok_good, detail_good)
+
+        (p_ws / "CLAUDE.md").write_text(
+            f"@soul.md\n@{loam_loading.LOAM_TEXT}\n@map.md\n@understanding.md\n"
+            f"@{ai_labs / '_shared' / 'reach.md'}\n",
+            encoding="utf-8",
+        )
+        ok_swapped, detail_swapped = loading_order_ok(p_ws, codex.instruction_sources(p_ws))
+        check("loading_order_ok fails when loading files are out of order",
+              not ok_swapped, detail_swapped)
+
+        (p_ws / "CLAUDE.md").write_text(
+            f"@soul.md\n@{loam_loading.LOAM_TEXT}\n@map.md\n"
+            f"@{ai_labs / '_shared' / 'reach.md'}\n",
+            encoding="utf-8",
+        )
+        ok_missing, detail_missing = loading_order_ok(p_ws, codex.instruction_sources(p_ws))
+        check("loading_order_ok fails when understanding.md is omitted",
+              not ok_missing, detail_missing)
+
 
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -232,15 +430,12 @@ def main() -> int:
     agent = args[0] if args else lc.LEAD_AGENT
     ws = lc.WORKSPACES / agent
 
-    # 1. Instruction sources.
+    # 1. Instruction sources (read-only against the persona's workspace).
     sources = codex.instruction_sources(ws)
     text = codex.instructions(ws)
-    # A source outside the workspace (Loam's own persona text, under the
-    # runtime's docs/persona/ since cf8cc3c) is named by its full path.
-    names = [str(p.relative_to(ws)) if p.is_relative_to(ws) else str(p) for p in sources]
-    check("Claude Code's sources include soul, config and map in order",
-          names[0] == "CLAUDE.md" and all(n in names for n in ("soul.md", "config.md", "map.md"))
-          and names.index("soul.md") < names.index("config.md") < names.index("map.md"), str(names))
+    order_ok, order_detail = loading_order_ok(ws, sources)
+    check("Claude Code's sources include the persona's loading files in order",
+          order_ok, order_detail)
     check("the provider line opens the Codex file", text.startswith(codex.PROVIDER_LINE))
     cursor = 0
     for path in sources:
@@ -250,18 +445,33 @@ def main() -> int:
         if pos >= 0:
             cursor = pos + len(body)
 
-    # 2. MCP tool names.
-    claude_tools, claude_answer = claude_half(ws)
-    claude_mcp = sorted(t for t in claude_tools if t.startswith("mcp__"))
-    codex_mcp = codex_mcp_tools(ws)
+    # 2. MCP tool names (in a throwaway mirror workspace + isolated CODEX_HOME
+    #    so nothing writes a session, file, or model reading into any real agent).
+    configured = configured_mcp_servers(ws)
+    with tempfile.TemporaryDirectory(prefix="loam-codex-parity-") as tmp:
+        tmp_path = Path(tmp)
+        with isolated_codex_home(tmp_path / "codex-home") as codex_home:
+            probe_ws = stage_probe_workspace(ws, tmp_path / "ws", codex_home)
+            claude_tools, claude_answer = claude_half(probe_ws)
+            codex_mcp_all = codex_mcp_tools(probe_ws)
+
+    claude_mcp, claude_provider_mcp = split_mcp_tools(claude_tools, configured)
+    codex_mcp, codex_provider_mcp = split_mcp_tools(codex_mcp_all, configured)
     check(f"Claude Code ({CLAUDE_MODEL}) reported its tools",
           bool(claude_tools), f"{len(claude_tools)} tools")
     check("Codex app-server reported its MCP tools", bool(codex_mcp),
           f"{len(codex_mcp)} tools")
+    if claude_provider_mcp or codex_provider_mcp:
+        parts = []
+        if claude_provider_mcp:
+            parts.append(f"Claude Code: {claude_provider_mcp}")
+        if codex_provider_mcp:
+            parts.append(f"Codex: {codex_provider_mcp}")
+        print(f"NOTE  provider-added MCP tools (not Loam's): {'; '.join(parts)}")
     only_claude = sorted(set(claude_mcp) - set(codex_mcp))
     only_codex = sorted(set(codex_mcp) - set(claude_mcp))
-    check("MCP tool names identical on both providers",
-          not only_claude and not only_codex,
+    check("Loam's MCP tool names identical on both providers",
+          bool(claude_mcp) and not only_claude and not only_codex,
           f"only Claude: {only_claude}; only Codex: {only_codex}")
 
     # Allow the documented differences in provider built-ins, including the subagent tool

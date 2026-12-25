@@ -333,7 +333,7 @@ HOME_CONFIG = CODEX_HOME / "config.toml"
 PROVIDER_LINE = ("You are running on Codex through Loam's broker: the box's "
                  "shell, apply_patch, the MCP tools below, and Codex's own "
                  "subagents (spawn_agent, wait_agent). Claude Code's Read, "
-                 "Edit, Grep, ToolSearch and Skill are not here.")
+                 "Edit, ToolSearch and Skill are not here.")
 # Sent as the thread's `developerInstructions` on every start and resume,
 # conversation and wake alike. Where it is placed was measured (gpt-6-luna,
 # 2026-11-13, the model asked whether it may spawn a sub-agent unasked): in
@@ -357,8 +357,11 @@ CHAT_SUBAGENT_ASK = (SUBAGENT_ASK + " When you spawn sub-agents to help with "
                      "your final answer.")
 # The documented difference in built-in tools, which the parity test holds
 # the two providers to and nothing wider. Claude Code's `Agent` is not on
-# it: Codex has subagents of its own, under its own names.
-CLAUDE_ONLY_TOOLS = ("Read", "Edit", "Grep", "ToolSearch", "Skill")
+# it: Codex has subagents of its own, under its own names. `Grep` was
+# removed on 2026-12-24: Claude Code omits `Grep` and `Glob` whenever `Bash`
+# is enabled (verified on 2.1.328 and 2.1.358 across `-p` and streaming
+# sessions; only the Bash-less reviewer keeps them).
+CLAUDE_ONLY_TOOLS = ("Read", "Edit", "ToolSearch", "Skill")
 
 # A Claude Code memory import: `@path` as a line of its own. Every import in
 # every persona's CLAUDE.md is that shape (2026-10-01). Imports nest, to the

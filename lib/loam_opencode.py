@@ -62,7 +62,7 @@ CONFIG_FILE = Path(".opencode") / "opencode.json"
 PROVIDER_LINE = (
     "You are running on OpenCode through Loam's broker: the box's shell and "
     "OpenCode's own tools, and the MCP tools below; Claude Code's Read, Edit, "
-    "Grep, Agent, ToolSearch and Skill are not here under those names."
+    "Agent, ToolSearch and Skill are not here under those names."
 )
 
 # Custom primary agent declared in each persona's `.opencode/opencode.json` so

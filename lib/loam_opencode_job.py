@@ -61,7 +61,7 @@ import loam_stuck
 PROVIDER_LINE = (
     "You are a project engineer running on OpenCode (`opencode serve`), "
     "headless: OpenCode's own tools (shell, read, write, edit, apply_patch, "
-    "glob, grep, subagent, ...). Claude Code's Read, Edit, Grep, Agent, "
+    "glob, grep, subagent, ...). Claude Code's Read, Edit, Agent, "
     "ToolSearch and Skill tools are not here under those names; the files "
     "below are the instructions the Claude Code engineer reads, unchanged, "
     "and they bind you the same way. Nobody can answer an approval or a "
@@ -71,7 +71,7 @@ PLATFORM_LINE = (
     "You are the platform engineer running on OpenCode (`opencode serve`), "
     "headless: OpenCode's own tools (shell, read, write, edit, apply_patch, "
     "glob, grep, subagent, ...), with this box's sudo, behind the job's wall. "
-    "Claude Code's Read, Edit, Grep, Agent, ToolSearch and Skill tools are "
+    "Claude Code's Read, Edit, Agent, ToolSearch and Skill tools are "
     "not here under those names; the files below are the instructions the "
     "Claude Code engineer reads, unchanged, and they bind you the same way, "
     "including every line the Claude engineer's settings would have enforced "

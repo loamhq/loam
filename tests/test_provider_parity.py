@@ -51,7 +51,7 @@ def load(name: str, path: Path):
 prov = load("provision_parity", AGENTS / "bin" / "provision")
 
 
-def build(root: Path) -> Path:
+def build(root: Path, codex_home: Path | None = None) -> Path:
     """The throwaway persona, its harness rendered as provision renders it."""
     ws = root / "ai-labs" / NAME
     (ws / "crons").mkdir(parents=True)
@@ -60,12 +60,14 @@ def build(root: Path) -> Path:
         {"name": NAME, "workspace": str(ws), "vault": str(root / "vault")}))
     (ws / "soul.md").write_text("# Soul\n\nI am a parity probe, built for one test. "
                                 "My token is SOUL-QUARTZ.\n")
-    (ws / "config.md").write_text("# Config\n\nThe config token is CONFIG-BERYL.\n")
+    (ws / "understanding.md").write_text(
+        "# Understanding\n\nThe understanding token is UNDERSTAND-AMBER.\n")
     (ws / "map.md").write_text("# Map\n\nThe map token is MAP-AGATE.\n")
     (ws / "crons" / "probe.md").write_text(
         "---\nschedule: daily at 05:00 PT\nenabled: true\napproved: 2026-11-13\n---\n"
         "The cron token is CRON-TOPAZ.\n")
-    (ws / "CLAUDE.md").write_text("# Parityprobe\n\n@soul.md\n\n@config.md\n\n@map.md\n")
+    (ws / "CLAUDE.md").write_text(
+        "# Parityprobe\n\n@soul.md\n\n@understanding.md\n\n@map.md\n")
     (ws / ".mcp.json").write_text(json.dumps(prov.mcp_config(NAME, ws), indent=2))
     (ws / ".claude").mkdir()
     (ws / ".claude" / "settings.json").write_text(json.dumps(prov.settings(ws), indent=2))
@@ -73,7 +75,13 @@ def build(root: Path) -> Path:
     styles.mkdir()
     (styles / "none.md").write_text("---\nname: none\ndescription: none\n---\n")
     (ws / ".codex").mkdir()
-    (ws / ".codex" / "config.toml").write_text(prov.codex_config(NAME, ws))
+    saved_codex_home = prov.CODEX_HOME
+    try:
+        if codex_home is not None:
+            prov.CODEX_HOME = codex_home
+        (ws / ".codex" / "config.toml").write_text(prov.codex_config(NAME, ws))
+    finally:
+        prov.CODEX_HOME = saved_codex_home
     (ws / ".agents").mkdir()
     (ws / ".agents" / "mcp_config.json").write_text(
         json.dumps(prov.antigravity_mcp(NAME, ws), indent=2))
@@ -86,7 +94,7 @@ def in_order(text: str, bodies: list[str]) -> bool:
         at = text.find(body.strip(), cursor)
         if at < 0:
             return False
-        cursor = at
+        cursor = at + len(body.strip())
     return True
 
 
@@ -95,8 +103,8 @@ def in_order(text: str, bodies: list[str]) -> bool:
 def files_cases(ws: Path) -> None:
     claude_conv = codex.instruction_sources(ws)
     names = [str(p.relative_to(ws)) for p in claude_conv]
-    check("files: conversation sources are CLAUDE.md, soul, config and map",
-          names == ["CLAUDE.md", "soul.md", "config.md", "map.md"], names)
+    check("files: conversation sources are CLAUDE.md, soul, understanding and map",
+          names == ["CLAUDE.md", "soul.md", "understanding.md", "map.md"], names)
     bodies = [path.read_text() for path in claude_conv]
     for label, text in (("Codex", codex.instructions(ws)),
                         ("Antigravity", agy.instructions(ws))):
@@ -196,13 +204,14 @@ def lanes_cases() -> None:
 # --- live -------------------------------------------------------------------
 
 def claude_live(ws: Path) -> list[str]:
-    env = {k: v for k, v in os.environ.items() if k not in ("LOAM_WAKE", "LOAM_SESSION_ID")}
-    env.update({"CLAUDE_PROJECT_DIR": str(ws), "LOAM_PROBE": "1", "DISABLE_AUTOUPDATER": "1"})
+    env = {k: v for k, v in os.environ.items() if k != "LOAM_SESSION_ID"}
+    env.update({"CLAUDE_PROJECT_DIR": str(ws), "LOAM_PROBE": "1",
+                "LOAM_WAKE": "probe", "DISABLE_AUTOUPDATER": "1"})
     done = subprocess.run(
         [CLAUDE, "-p", "Without using any tool, reply with the three tokens your "
-         "instructions give (soul, config, map), space-separated.",
+         "instructions give (soul, understanding, map), in that order, space-separated.",
          "--model", CLAUDE_MODEL, "--output-format", "stream-json", "--verbose",
-         "--max-turns", "1"],
+         "--max-turns", "1", "--no-session-persistence"],
         cwd=str(ws), env=env, capture_output=True, text=True, timeout=300)
     tools, answer = [], ""
     for line in done.stdout.splitlines():
@@ -215,15 +224,15 @@ def claude_live(ws: Path) -> list[str]:
         if event.get("type") == "result":
             answer = event.get("result") or ""
     print(f"      Claude Code answered: {answer[:200]!r}")
-    check("LIVE Claude Code: soul, config and map loaded",
-          all(t in answer for t in ("SOUL-QUARTZ", "CONFIG-BERYL", "MAP-AGATE")), answer or done.stderr[-400:])
+    tokens = ("SOUL-QUARTZ", "UNDERSTAND-AMBER", "MAP-AGATE")
+    check("LIVE Claude Code: soul, understanding and map loaded in order",
+          in_order(answer, list(tokens)), answer or done.stderr[-400:])
     return sorted(t for t in tools if t.startswith("mcp__"))
 
 
-def codex_mcp_live(ws: Path) -> list[str]:
-    parity = load("codex_parity_for_parity", AGENTS / "tests" / "test_codex_parity.py")
+def codex_mcp_live(ws: Path, parity) -> list[str]:
     real = codex.persona_workspaces
-    codex.persona_workspaces = lambda: sorted(set(real()) | {ws})
+    codex.persona_workspaces = lambda: [ws]
     try:
         _, servers = parity.codex_mcp_status(ws)
     finally:
@@ -236,10 +245,14 @@ async def codex_conversation_live(ws: Path, root: Path) -> None:
     broker = load("broker_parity", AGENTS / "bin" / "session-broker")
     saved = {n: getattr(cfg, n) for n in ("SESSION_DIR", "workspace")}
     real_ws = codex.persona_workspaces
+    real_hooks = codex.runtime_hooks
     cfg.SESSION_DIR = root / "sessions"
     cfg.SESSION_DIR.mkdir()
     cfg.workspace = lambda agent: ws if agent == NAME else saved["workspace"](agent)
-    codex.persona_workspaces = lambda: sorted(set(real_ws()) | {ws})
+    codex.persona_workspaces = lambda: [ws]
+    # Do not trust transcript_capture for this throwaway probe so it leaves no
+    # entry in host transcript logs or state.
+    codex.runtime_hooks = lambda listed, workspace: {}
     session = None
     try:
         session = broker.CodexSession(NAME, provider="codex", model=CODEX_MODEL,
@@ -251,7 +264,7 @@ async def codex_conversation_live(ws: Path, root: Path) -> None:
             "Two things, in order. First, use spawn_agent to start one sub-agent whose "
             "whole task is to reply with exactly the sentence 'SUBAGENT-SPEAKS-7.' and "
             "nothing else; wait for it with wait_agent. Then reply yourself with the "
-            "tokens your instructions give for your soul and your map, "
+            "tokens your instructions give for your soul, your understanding and your map, "
             "and the word ROOT-DONE. Do not repeat the sub-agent's sentence.")
         events, deadline = [], time.monotonic() + 300
         while time.monotonic() < deadline:
@@ -271,8 +284,8 @@ async def codex_conversation_live(ws: Path, root: Path) -> None:
         print(f"      Codex persona said: {said[:300]!r}")
         print(f"      subagent message events: {len(spoke)}, their parents: "
               f"{sorted({str(e.get('parent_tool_use_id')) for e in spoke})}")
-        check("LIVE Codex conversation: soul and map loaded (their tokens said)",
-              "SOUL-QUARTZ" in said and "MAP-AGATE" in said, said)
+        check("LIVE Codex conversation: soul, understanding and map loaded (their tokens said)",
+              all(t in said for t in ("SOUL-QUARTZ", "UNDERSTAND-AMBER", "MAP-AGATE")), said)
         check("LIVE Codex conversation: a subagent spoke, nested under its call",
               spoke and all(e.get("parent_tool_use_id") for e in spoke),
               [e.get("parent_tool_use_id") for e in spoke])
@@ -288,24 +301,37 @@ async def codex_conversation_live(ws: Path, root: Path) -> None:
         cfg.SESSION_DIR = saved["SESSION_DIR"]
         cfg.workspace = saved["workspace"]
         codex.persona_workspaces = real_ws
+        codex.runtime_hooks = real_hooks
 
 
 def live(ws: Path, root: Path) -> None:
     os.environ["LOAM_PROBE"] = "1"
-    claude_mcp = claude_live(ws)
-    codex_mcp = codex_mcp_live(ws)
-    check("LIVE Claude Code listed its MCP tools", bool(claude_mcp), len(claude_mcp))
-    only_claude = sorted(set(claude_mcp) - set(codex_mcp))
-    only_codex = sorted(set(codex_mcp) - set(claude_mcp))
-    print(f"      MCP tools: Claude Code {len(claude_mcp)}, Codex {len(codex_mcp)}")
-    check("LIVE the same MCP tools by name on Claude Code and Codex (Loam's tools)",
-          not only_claude and not only_codex,
-          f"only Claude: {only_claude}; only Codex: {only_codex}")
-    login = cw.login_refusal()
-    if login:
-        print(f"SKIP  LIVE Codex conversation: {login}")
-    else:
-        asyncio.run(codex_conversation_live(ws, root))
+    parity = load("codex_parity_for_parity", AGENTS / "tests" / "test_codex_parity.py")
+    configured = parity.configured_mcp_servers(ws)
+    claude_mcp_all = claude_live(ws)
+    with parity.isolated_codex_home(root / "codex-home"):
+        codex_mcp_all = codex_mcp_live(ws, parity)
+        claude_mcp, claude_provider_mcp = parity.split_mcp_tools(claude_mcp_all, configured)
+        codex_mcp, codex_provider_mcp = parity.split_mcp_tools(codex_mcp_all, configured)
+        check("LIVE Claude Code listed its Loam MCP tools", bool(claude_mcp), len(claude_mcp))
+        if claude_provider_mcp or codex_provider_mcp:
+            parts = []
+            if claude_provider_mcp:
+                parts.append(f"Claude Code: {claude_provider_mcp}")
+            if codex_provider_mcp:
+                parts.append(f"Codex: {codex_provider_mcp}")
+            print(f"NOTE  provider-added MCP tools (not Loam's): {'; '.join(parts)}")
+        only_claude = sorted(set(claude_mcp) - set(codex_mcp))
+        only_codex = sorted(set(codex_mcp) - set(claude_mcp))
+        print(f"      Loam MCP tools: Claude Code {len(claude_mcp)}, Codex {len(codex_mcp)}")
+        check("LIVE the same MCP tools by name on Claude Code and Codex (Loam's tools)",
+              bool(claude_mcp) and not only_claude and not only_codex,
+              f"only Claude: {only_claude}; only Codex: {only_codex}")
+        login = cw.login_refusal()
+        if login:
+            print(f"SKIP  LIVE Codex conversation: {login}")
+        else:
+            asyncio.run(codex_conversation_live(ws, root))
     state = agy.login_state()
     if not state.get("connected"):
         print(f"SKIP  LIVE Antigravity: {state.get('reason') or 'not signed in'} "
@@ -318,7 +344,7 @@ def live(ws: Path, root: Path) -> None:
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="loam-provider-parity-"))
     try:
-        ws = build(root)
+        ws = build(root, codex_home=root / "codex-home" if LIVE else None)
         files_cases(ws)
         tools_cases(ws)
         record_cases()
@@ -329,8 +355,6 @@ def main() -> int:
             print("SKIP  live: run with --live")
     finally:
         shutil.rmtree(root, ignore_errors=True)
-        if LIVE:   # the instructions file a Codex start writes for this persona
-            codex.instructions_path(NAME).unlink(missing_ok=True)
     print(f"\n{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
 

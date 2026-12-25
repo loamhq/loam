@@ -78,7 +78,7 @@ LOADING_SIZE_MATCHER = (
 
 PROVIDER_LINE = ("You are running on Antigravity through Loam's broker: the "
                  "box's shell and Antigravity's own tools, and the MCP tools "
-                 "below; Claude Code's Read, Edit, Grep, Agent, ToolSearch "
+                 "below; Claude Code's Read, Edit, Agent, ToolSearch "
                  "and Skill are not here under those names.")
 
 # A prompt longer than this goes in a file the turn is told to read: one

@@ -4724,3 +4724,34 @@ listener for immediate notification in an open page.
   (`permissions: [{"action": "*", "resource": "*", "effect": "deny"}]`) blocks
   2.6.0's built-in `opencode.session.create` / `opencode.session.prompt` tools
   so the reviewer sees only its `files` and `history` MCP tools.
+
+## 2026-12-24 — `provider-pin test` parity, Claude Code `Grep`, and probe isolation
+
+- **Claude Code omits `Grep` and `Glob` whenever `Bash` is enabled:** Verified
+  in both 2.1.328 and 2.1.358 (`init.tools` across `-p` and `--input-format
+  stream-json` on Haiku and Opus, and in the 2.1.328 bundle's tool filter):
+  Claude Code drops `Grep` and `Glob` by default when `Bash` is available,
+  instructing the model to use `grep`/`find` via `Bash`. Disallowing `Bash`
+  (as `bin/review` does) re-enables both. Removed `Grep` from
+  `lib/loam_codex.py` (`CLAUDE_ONLY_TOOLS` and `PROVIDER_LINE`) and the
+  non-Claude persona/engineer `PROVIDER_LINE`/`PLATFORM_LINE` strings
+  (`loam_antigravity.py`, `loam_opencode.py`, `loam_codex_job.py`,
+  `loam_agy_job.py`, `loam_opencode_job.py`), keeping `bin/review`'s reviewer
+  lines unchanged.
+- **Provider-added MCP tools vs Loam's MCP tools:** Claude Code 2.1.358 adds
+  built-in `mcp__claude-code-remote__list_events`, which is not in `.mcp.json`.
+  `tests/test_codex_parity.py` and `tests/test_provider_parity.py` now split
+  `mcp__*` tools by whether `<server>` is configured in the workspace's
+  `.mcp.json`: Loam's configured MCP tools must still match 1:1 across
+  providers, while provider-added MCP tools are printed as a `NOTE` rather
+  than failing parity.
+- **Live parity tests leave no trace in real workspaces or history:**
+  `tests/test_codex_parity.py --live` checks loading order (`CLAUDE.md`,
+  `soul.md`, `loam.md`, optional legacy `owner.md`/`config.md`,
+  `understanding.md`, `map.md`, `reach.md`) read-only, then stages a throwaway
+  mirror workspace and an isolated `CODEX_HOME` (symlinking only `auth.json`
+  and `models_cache.json`). Both live parity tests pass
+  `--no-session-persistence` and `LOAM_WAKE=probe` to Claude Code and avoid
+  trusting `transcript_capture.py` in throwaway Codex probes, so no session
+  JSONL, model reading, Codex thread, or transcript log entry lands on any
+  real persona or broker state.

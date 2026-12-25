@@ -84,8 +84,9 @@ def test_instructions(root: Path) -> None:
     check("instructions: the wake's provider line opens them, saying unattended",
           got.startswith(cw.PROVIDER_LINE) and "unattended" in cw.PROVIDER_LINE
           and "spawn_agent" in cw.PROVIDER_LINE)
-    check("instructions: Claude Code's Agent is no longer listed as missing on Codex",
-          "Agent" not in codex.CLAUDE_ONLY_TOOLS and "Agent," not in codex.PROVIDER_LINE)
+    check("instructions: Claude Code's Agent and Grep are not listed as missing on Codex",
+          "Agent" not in codex.CLAUDE_ONLY_TOOLS and "Agent," not in codex.PROVIDER_LINE
+          and "Grep" not in codex.CLAUDE_ONLY_TOOLS and "Grep," not in codex.PROVIDER_LINE)
 
 
 # --- answers ----------------------------------------------------------------

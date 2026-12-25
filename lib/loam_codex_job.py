@@ -53,7 +53,7 @@ import loam_provider_memory as pm
 # here that the role file may name.
 PROVIDER_LINE = (
     "You are a project engineer running on Codex (`codex exec`), headless: a "
-    "sandboxed shell and apply_patch. Claude Code's Read, Edit, Grep, Agent, "
+    "sandboxed shell and apply_patch. Claude Code's Read, Edit, Agent, "
     "ToolSearch and Skill tools are not here; the files below are the "
     "instructions the Claude Code engineer reads, unchanged, and they bind "
     "you the same way. Nobody can answer an approval: a command the sandbox "
@@ -69,7 +69,7 @@ PROVIDER_LINE = (
 PLATFORM_LINE = (
     "You are the platform engineer running on Codex (`codex exec`), headless: "
     "a shell with this box's sudo, behind the job's wall rather than Codex's "
-    "sandbox, and apply_patch. Claude Code's Read, Edit, Grep, Agent, "
+    "sandbox, and apply_patch. Claude Code's Read, Edit, Agent, "
     "ToolSearch and Skill tools are not here; the files below are the "
     "instructions the Claude Code engineer reads, unchanged, and they bind "
     "you the same way, including every line the Claude engineer's settings "

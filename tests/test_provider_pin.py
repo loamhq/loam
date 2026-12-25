@@ -376,6 +376,27 @@ finally:
     pins.PINS.clear()
     pins.PINS.update(real_pins)
 
+
+# -- 7: provider-pin test fails when a pinned build reports the wrong version ------------
+import importlib.machinery  # noqa: E402
+import importlib.util  # noqa: E402
+_pp_loader = importlib.machinery.SourceFileLoader("provider_pin_cli", str(AGENTS / "bin" / "provider-pin"))
+_pp_spec = importlib.util.spec_from_loader("provider_pin_cli", _pp_loader)
+_pp = importlib.util.module_from_spec(_pp_spec)
+_pp_loader.exec_module(_pp)
+
+pins.PROVIDERS = (Fake,)
+try:
+    Fake.lie = {"2.1.999"}
+    pins.PINS["claude-code"] = {"version": "2.1.999"}
+    check("provider-pin test exits 1 when a provider's pinned build reports the wrong version",
+          _pp.cmd_test(None), 1)
+finally:
+    Fake.lie = set()
+    pins.PROVIDERS = real_providers
+    pins.PINS.clear()
+    pins.PINS.update(real_pins)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 print("FAILURES:", results.count(False))
