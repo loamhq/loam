@@ -310,8 +310,18 @@ export function setFileLinks(handler) {
 export function fileRef(raw, from = null) {
   if (typeof raw !== 'string') return null
   const ref = raw.trim().replace(/^<|>$/g, '')
-  if (ref === '' || /[\u0000-\u001f\u007f]/.test(ref)) return null
+  const controls = /[\u0000-\u001f\u007f]/
+  if (ref === '' || controls.test(ref)) return null
   if (/^obsidian:\/\/open\?/i.test(ref)) return ref
+  // A local file URL names the
+  // same file as the absolute path, which the host resolves (or refuses).
+  // Files does not use source line anchors, so pass only the path.
+  const local = /^file:\/\/(?:localhost)?(\/[^?#]*)(?:#.*)?$/is.exec(ref)
+  if (local) {
+    let path = local[1]
+    try { path = decodeURIComponent(path) } catch { /* keep the literal path */ }
+    return controls.test(path) ? null : path
+  }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(ref)) return null
   if (ref.startsWith('/files/') || ref.startsWith('/')) return ref
   if (from && !ref.startsWith('#')) return ref
