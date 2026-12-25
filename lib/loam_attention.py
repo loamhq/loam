@@ -97,12 +97,14 @@ def _normalize_target(to: str | None) -> str | None:
 
 def recipient_of(record: dict, people: list[str] | None = None) -> str | None:
     """Which awake persona hears ``record``: its explicit ``to`` target while
-    that agent is awake, else the current system persona."""
+    that agent is awake, else the current system persona unless target-only."""
     target = _normalize_target(record.get("to"))
     if target:
         roster = awake() if people is None else people
         if target in roster:
             return target
+    if record.get("target_only"):
+        return None
     return persona()
 
 
@@ -122,6 +124,8 @@ def recipients(records: list[dict]) -> set[str]:
             if target in people:
                 out.add(target)
                 continue
+        if record.get("target_only"):
+            continue
         if not has_sys:
             sys_who = persona()
             has_sys = True
@@ -250,7 +254,7 @@ def withdraw_prefix(prefix: str) -> None:
 
 def tell(fact: str, *, by: str = "loam", key: str | None = None,
          evidence: str | None = None, detail: str | None = None,
-         kick: bool = True, to: str | None = None) -> str:
+         kick: bool = True, to: str | None = None, target_only: bool = False) -> str:
     """Hand the system persona (or a named awake agent when ``to`` is given)
     a fact. Returns ``told`` (a record was written and the drain started),
     ``repeat`` (the same key was told and has not been quiet for
@@ -261,13 +265,16 @@ def tell(fact: str, *, by: str = "loam", key: str | None = None,
     log, a command. ``detail`` is longer text the fact comes with, kept
     as written (an update's notice, which says what its release asks).
     ``to`` optionally directs the fact to a specific awake agent instead of
-    only whichever agent is the current system persona."""
+    only whichever agent is the current system persona. With ``target_only``,
+    the fact waits for that agent if they are unavailable."""
     try:
         _guard_state("attention write")
         fact = " ".join(str(fact).split())[:FACT_CHARS]
         if not fact:
             return "failed: no fact"
         target = _normalize_target(to)
+        if target_only and not target:
+            return "failed: target-only fact needs an agent"
         ident = (key or key_of(fact))[:KEY_CHARS]
         ident = f"{by}:{target}:{ident}" if target else f"{by}:{ident}"
         now = time.time()
@@ -297,13 +304,15 @@ def tell(fact: str, *, by: str = "loam", key: str | None = None,
                                   if detail else None)}
             if target:
                 payload["to"] = target
+            if target_only:
+                payload["target_only"] = True
             _write(STATE / f"{rid}.json", payload)
     except Exception as exc:  # noqa: BLE001 -- telling never fails its caller
         return f"failed: {exc}"
     if kick:
         try:
             import loam_results  # noqa: PLC0415
-            who = recipient_of({"to": target}) if target else persona()
+            who = recipient_of(payload)
             if who:
                 loam_results.kick(who)
         except Exception:  # noqa: BLE001 -- the sweep starts it within 5 min

@@ -84,9 +84,21 @@ conversation-only: `describe schedule.model` and `describe schedule.effort` list
 each connected provider's valid models and thinking levels; schedule a one-off
 (or recurring) run with `do schedule.create` (`target` your agent id, `by`, a
 `reason`, and JSON `value` carrying `name`, `at` as `"YYYY-MM-DD HH:MM <zone>"`
-or `schedule`, `body`, plus optional `note`, `model` and `effort`), or change an
+or `schedule`, `body`, `note` for a one-off, and optional `model` and `effort`), or change an
 existing one with `set schedule.model` / `set schedule.effort` (`target`
 `<agent>/<name>`, `null` to return to your default, with a `reason`).
+
+**Schedule verdicts.** Check the result of `schedule.create` before promising a
+timer: a refusal comes back in the same tool call. From a shell, prepare the
+Markdown outside `crons/` and run `bin/schedule set YOUR_ID NAME FILE --actor YOUR_ID --lane conversation --reason "why"`
+from the Loam checkout (`--lane wake` or `--lane cron` in those runs; `-` reads
+the record from stdin). Exit status 1 gives the refusal reason immediately.
+Direct writes are checked on the minute sweep and a new refusal is sent to
+your agent through an attention wake. `bin/schedule refused --agent YOUR_ID`
+lists refused records with no later accepted replacement under the same name;
+add `--counts` for a nightly count. `bin/schedule refused --help` shows the
+date filters.
+
 Sign-ins and config are the owner's hands (Settings › Account holds who is signed in, this Loam's domain, what it runs on, Signing in — password, passkeys and sign out in the owner's browser — and From the makers; when an enabled plugin adds controls to Account, you may use its tools or settings for the owner on their yes). Shared API keys live in Settings ›
 Connections, under API keys (`openai`, `google`, `fireworks`, plus any provider a
 plugin declares). The shared **Fireworks AI** key powers OpenCode's Fireworks models

@@ -7,19 +7,24 @@ exactly like theirs.
 Usage:
   schedule reconcile                        what loam-schedules.timer runs
   schedule migrate                          approved: -> enabled:
-  schedule set <agent> <name> <file>        write a record from a file
+  schedule set <agent> <name> <file|->      validate and write a record (use - for stdin)
   schedule pause|resume|delete <agent> <name>
   schedule log [<n>]                        the last n events (default 20)
+  schedule refused [--agent ID] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--counts]
 
   set, pause, resume and delete take --actor <owner|engineer|<agent>>
   (default engineer), --lane <lane> (default engineer) and --reason "<why>",
   required for anyone but the owner.
+  Agent lanes are conversation, wake and cron. A rejected change prints the
+  reason to stderr and exits 1 before writing the record.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -37,8 +42,38 @@ def opt(argv: list[str], flag: str, default: str | None = None) -> str | None:
     return default
 
 
+def list_refused(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="schedule refused",
+        description="List refused schedules with no later accepted replacement (JSON Lines).")
+    parser.add_argument("--agent", help="only this agent")
+    parser.add_argument("--since", type=date.fromisoformat, help="first UTC day (inclusive)")
+    parser.add_argument("--until", type=date.fromisoformat, help="last UTC day (inclusive)")
+    parser.add_argument("--counts", action="store_true", help="omit individual records")
+    args = parser.parse_args(argv)
+    if args.since and args.until and args.since > args.until:
+        parser.error("--since must be on or before --until")
+    grouped: dict[str, list[dict]] = {args.agent: []} if args.agent else {}
+    for event in loam_schedule.unrecovered_refusals():
+        agent = event["agent"]
+        day = date.fromisoformat(event["ts"][:10])
+        if ((args.agent and agent != args.agent) or (args.since and day < args.since)
+                or (args.until and day > args.until)):
+            continue
+        grouped.setdefault(agent, []).append({key: event.get(key) for key in
+                                              ("record", "ts", "id", "why", "lane", "direct")})
+    for agent, records in sorted(grouped.items()):
+        row = {"agent": agent, "count": len(records)}
+        if not args.counts:
+            row["records"] = records
+        print(json.dumps(row, ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
+    if argv[:1] == ["refused"]:
+        return list_refused(argv[1:])
     actor = opt(argv, "--actor", "engineer")
     lane = opt(argv, "--lane", "engineer")
     reason = opt(argv, "--reason")
@@ -48,7 +83,7 @@ def main() -> int:
     cmd, rest = argv[0], argv[1:]
     try:
         if cmd == "reconcile":
-            for action in loam_schedule.reconcile():
+            for action in loam_schedule.reconcile(notify=True):
                 print(json.dumps(action))
             return 0
         if cmd == "migrate":
@@ -64,7 +99,7 @@ def main() -> int:
             return 0
         kw = dict(actor=actor, lane=lane, reason=reason)
         if cmd == "set" and len(rest) == 3:
-            text = Path(rest[2]).read_text(encoding="utf-8")
+            text = sys.stdin.read() if rest[2] == "-" else Path(rest[2]).read_text(encoding="utf-8")
             event = loam_schedule.change(rest[0], rest[1], text, **kw)
         elif cmd in ("pause", "resume") and len(rest) == 2:
             event = loam_schedule.set_key(

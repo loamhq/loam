@@ -610,12 +610,35 @@ nothing. View and edit each agent's schedules in **Settings › Agents**.{compan
 {table}
 
 Times are {zone_word}. Every row is a record under `{workspaces}/<agent>/crons/`,
-the daily reflection included (`crons/reflection.md`), and a record is live
-while it says `enabled: true`: the reconciler installs, moves, pauses and
-removes its timer within a minute of the record changing. Every change and
+the daily reflection included (`crons/reflection.md`). The reconciler
+installs, moves, pauses and removes timers according to accepted records;
+direct file edits are checked on the minute sweep. Every change and
 every fire is recorded in `{events_path}`. The review lane (when the reviewer
 plugin is on) reads one agent's workspace each night, least recently reviewed
 first, and leaves a note in that agent's commons inbox.
+
+## Setting a schedule
+
+Use `mcp__engineer__settings` with `action: do`, `setting: schedule.create`,
+your agent ID as `target` and `by`, a `reason`, and a JSON `value` containing
+`name`, `body`, and `schedule` or `at` (with a short `note` for a one-off).
+The tool returns the verdict in the same turn.
+
+From a shell, prepare the full Markdown record outside `crons/`, then run
+`bin/schedule set YOUR_ID NAME FILE --actor YOUR_ID --lane conversation --reason "why"`
+from the Loam checkout. Use `wake` or `cron` as the lane when running in one,
+and `-` in place of `FILE` to read the Markdown from stdin. Use a new name to
+create a schedule; `set` replaces an existing record of the same name. Exit
+status 1 means Loam refused the write; read the reason before promising the
+timer. An invalid lane error lists the accepted lane names.
+
+If you write straight to `crons/` and Loam refuses, the schedule sweep queues
+one attention wake for your agent with the reason. An existing accepted timer
+keeps its previous schedule. `bin/schedule refused --agent YOUR_ID` lists the
+latest refusal per record with no later accepted write under the same name;
+a delete or a completed run does not count as a replacement. Omit `--agent`
+for all agents. Use `--counts` to get counts only, and `--since` and `--until`
+to filter the last refusal by inclusive UTC dates (`YYYY-MM-DD`).
 
 ## Paused, refused or done
 

@@ -240,10 +240,13 @@ nothing, and to reread the day's conversations to see how its answers landed
 and update `understanding.md`, with what changed in the vault since its last
 wake. The agent moves
 its time and changes what it says; only the owner turns it off, and
-archiving an agent stops it. Its other schedules are crons. A file is live
-while it says `enabled: true`, and a change to it takes effect within a
-minute: the agent writes its own, giving a `reason:` for each change, and
-the owner can open and edit any of them in the app. A schedule — recurring or
+archiving an agent stops it. Its other schedules are crons. An enabled,
+accepted record is live until it is changed or, for a one-off, it has run.
+Use `schedule.create` or `bin/schedule set` to get the verdict in the same
+turn. The minute sweep checks direct file edits, which need a `reason:`,
+and queues an attention wake to the agent if it refuses the edit. Schedules
+are also available in Settings › Agents. For commands and refusal history,
+see the vault's generated schedule page. A schedule — recurring or
 one-off — may also carry optional `model:` and `effort:` overrides (set at
 `schedule.create` or with `schedule.model` and `schedule.effort`, defaulting
 to the agent's own and validated against its provider), so an agent can run
