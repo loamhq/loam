@@ -4664,3 +4664,23 @@ listener for immediate notification in an open page.
 - **Cache invalidates automatically on pin moves** because the key is
   `(str(target), st_size, st_mtime_ns)`; non-empty results cache until the
   binary changes, while failed probes retry after `ALIAS_RETRY_S` (60 s).
+
+## 2026-12-24 — Codex 0.180.0 pin
+
+- **Bundled default model change (0.170.0 -> 0.180.0):** The bundled catalog
+  default for eligible consumer/business plans moved from `gpt-6.2-sol` to
+  `gpt-6.3-astra` (with a new `persistent` reasoning effort); free-plan logins
+  stay on `gpt-6-luna`. Both `lib/loam_provider_defaults.py` and
+  `app/public/providers.js` accept Codex's per-model `efforts` list dynamically,
+  so `persistent` needs no hardcoded allowlist update.
+- **Keep `-c` overrides for rollback compatibility:** Codex 0.175.0+ deprecates
+  `-c model_reasoning_effort=...`, `-c memories.use_memories=false`, and
+  `-c web_search=...` (printing stderr warnings even under `--strict-config`),
+  but still accepts them with exit 0. Because 0.170.0 lacks `--effort` and
+  `--no-read-memories`, keeping `-c` preserves clean pin rollback without code
+  changes.
+- **Memory pin & approval review:** `external_agent_memory_import` became
+  default-on in 0.179.0 and stays off through `lib/loam_provider_memory.py`
+  (`CODEX_TOML` / `CODEX_OVERRIDES`). Codex 0.180.0's automatic approval review
+  does not interfere with `approval_policy="never"` in `workspace-write`
+  engineer jobs or `danger-full-access` persona sessions.

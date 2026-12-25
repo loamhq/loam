@@ -58,11 +58,11 @@ import loam_config as lc
 
 # The builds this release was tested with. Claude Code moved to 2.1.358 on
 # 2026-12-24 (Opus 5.6 and Sonnet 5.6 shipped in 2.1.354; 2.1.355-2.1.358 are
-# bug fixes). Codex 0.170.0 and Antigravity 1.5.12 set 2026-11-19; OpenCode
-# 2.5.1 set 2026-12-10.
+# bug fixes). Codex moved to 0.180.0 on 2026-12-24; Antigravity 1.5.12 set
+# 2026-11-19; OpenCode 2.5.1 set 2026-12-10.
 PINS = {
     "claude-code": {"version": "2.1.358"},
-    "codex": {"version": "0.170.0"},
+    "codex": {"version": "0.180.0"},
     "antigravity": {
         "version": "1.5.12",
         # From https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json
