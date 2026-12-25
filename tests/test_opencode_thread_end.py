@@ -33,6 +33,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import http.client
 import importlib.machinery
 import importlib.util
 import json
@@ -42,6 +43,9 @@ import signal
 import sys
 import tempfile
 import textwrap
+import time
+import uuid
+from contextlib import chdir
 from pathlib import Path
 
 AGENTS = Path(__file__).resolve().parent.parent
@@ -84,6 +88,7 @@ FAKE_OC.write_text(
         import sys
         import threading
         import time
+        from pathlib import Path
 
         args = sys.argv[1:]
         port = int(args[args.index("--port") + 1])
@@ -176,12 +181,15 @@ FAKE_OC.write_text(
             def do_POST(self):
                 route = self.path.split("?", 1)[0]
                 n = int(self.headers.get("Content-Length") or "0")
-                _ = self.rfile.read(n)
+                body = json.loads(self.rfile.read(n)) if n else {}
                 sc = load_scenario()
                 if route == "/api/session":
                     self._json(200, {"data": {"id": "ses_oc_1"}})
                     return
                 if route.endswith("/interrupt"):
+                    if sc.get("ignore_interrupt"):
+                        self._json(200, {"data": {}})
+                        return
                     with lock:
                         state["active"] = False
                         state["outcome"] = "interrupted"
@@ -189,9 +197,17 @@ FAKE_OC.write_text(
                     push({"type": "session.execution.interrupted", "data": {"sessionID": "ses_oc_1"}})
                     return
                 if route.endswith("/prompt"):
+                    mode = sc["mode"]
+                    if log := sc.get("prompt_log"):
+                        text = body["text"]
+                        first = "record the fixture effect" in text
+                        followup = "answer the queued question" in text
+                        with Path(log).open("a") as f:
+                            print(json.dumps([first, followup]), file=f)
+                        if followup:
+                            mode = "slow_active_then_reply"
                     self._json(200, {"data": {"id": "msg_1"}})
-                    def run():
-                        mode = sc["mode"]
+                    def run(mode=mode):
                         sid = "ses_oc_1"
                         model_ref = sc.get("model_ref") or {"providerID": "custom-prov", "id": "glm-5.4"}
                         with lock:
@@ -456,6 +472,79 @@ async def run_scenario(eng, broker, title: str, scenario: dict, model: str,
     return tid, marks, mark_evs, msgs, sess_row, sess
 
 
+async def stop_with_queued_input():
+    from loam_session_client import RemoteRegistry
+    from loam_session_host import SessionHost
+    from loam_session_socket import listen
+    import loam_thread_inputs as inputs
+
+    log = TMP / "stop-prompts.jsonl"
+    SCENARIO_FILE.write_text(json.dumps({
+        "mode": "hang_until_stop", "ignore_interrupt": True, "prompt_log": str(log),
+    }))
+    socket_path = Path("runtime/host.sock")
+    host = SessionHost()
+    async with listen(host, socket_path):
+        remote = RemoteRegistry(socket_path)
+        fixture_key = uuid.uuid4().hex
+        remote.token = fixture_key
+        server = broker_mod.Server(remote)
+        eng = server.threads
+        tcp = await asyncio.start_server(server.handle, "127.0.0.1", 0)
+        port = tcp.sockets[0].getsockname()[1]
+
+        def request(method, path):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                conn.request(method, path, headers={"Authorization": f"Bearer {fixture_key}"})
+                response = conn.getresponse()
+                assert response.status == 200, response.status
+                return json.load(response)
+            finally:
+                conn.close()
+
+        tid = threads.create("ada", "Stop the fixture")["id"]
+        threads.update(tid, engines={"ada": "opencode"}, models={"ada": "custom-prov/glm-5.4"})
+        key = tid, "ada"
+        try:
+            eng.post_person(tid, "record the fixture effect")
+            async with asyncio.timeout(10):
+                while key not in eng.turn_watch or not eng.turn_sessions[key]._busy:
+                    await asyncio.sleep(.01)
+            session = host.load(eng.turn_sessions[key].id)
+            proc = session.proc
+            started = time.monotonic()
+            async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+                stop = tasks.create_task(asyncio.to_thread(request, "DELETE", f"/v1/sessions/{session.id}"))
+                async with asyncio.timeout(8):
+                    while not session._stop_requested:
+                        await asyncio.sleep(.01)
+                eng.post_person(tid, "answer the queued question")
+                assert inputs.items(*key)[-1].get("sent") is None
+            assert stop.result()["ended_turn_in"] == tid
+            stopped_s = time.monotonic() - started
+            assert proc.returncode == -signal.SIGTERM, proc.returncode
+            await wait_idle(eng, *key)
+            body = await asyncio.to_thread(request, "GET", f"/v1/threads/{tid}")
+            assert body["turns"] == []
+            messages = body["messages"]
+            assert [m["text"] for m in messages if m["author"] == "ada"] == ["Finished slow work cleanly."]
+            ended, = [m["text"] for m in messages if m["author"] == "system"]
+            assert ended.endswith(" ended Ada's turn")
+            assert [json.loads(line) for line in log.read_text().splitlines()] == [[True, False], [False, True]]
+            assert inputs.items(*key) == []
+            print(f"PASS Stop via HTTP/host socket: SIGTERM and DELETE in {stopped_s:.2f}s; "
+                  f"queued reply and refresh in {time.monotonic() - started:.2f}s; each prompt sent once")
+        finally:
+            tcp.close()
+            await tcp.wait_closed()
+            eng.stop_all_tails()
+            await remote.client.close_readers()
+            for session in host.sessions.values():
+                if session.state == "running":
+                    await session.stop()
+
+
 async def main() -> None:
     saved_oc = oc.OPENCODE
     saved_login = oc.login_state
@@ -483,6 +572,8 @@ async def main() -> None:
     eng = engine_mod.ThreadEngine(broker)
 
     try:
+        with chdir(TMP):  # Keep the Unix socket path within sun_path on long test roots.
+            await stop_with_queued_input()
         # ------------------------------------------------------------------
         # 1. 33-step tool turn ending in session.execution.failed
         #    ("OpenCode stopped making progress.") + context.used NOT summed

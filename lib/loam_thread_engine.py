@@ -1025,6 +1025,7 @@ class ThreadEngine:
         # (thread id, persona) -> the lock one steer at a time holds
         # (2026-11-14), so rapid messages go in in their order.
         self.steer_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self.steer_tasks: set[asyncio.Task] = set()
         # (thread id, persona) -> wake event interrupting a quiet retry backoff
         # immediately if the owner stops the turn.
         self._retry_wake: dict[tuple[str, str], asyncio.Event] = {}
@@ -1670,12 +1671,16 @@ class ThreadEngine:
     def steer_soon(self, key: tuple[str, str]) -> None:
         """A steer, off the caller's stack (``schedule`` is not async)."""
         turn = self.turns.get(key)
-        if turn is None or self.turn_watch.get(key) is None:
+        if turn is None or self.turn_watch.get(key) is None or getattr(self.broker, "stopping", False):
             return
         session = self.turn_sessions.get(key)
         if not getattr(session, "STEERS", False):
             return
-        asyncio.get_running_loop().create_task(self._steer(key))
+        # asyncio holds tasks weakly. Losing this task during host I/O can
+        # strand its claimed inputs and leave the worker waiting on its lock.
+        task = asyncio.create_task(self._steer(key))
+        self.steer_tasks.add(task)
+        task.add_done_callback(self.steer_tasks.discard)
 
     def joins(self, key: tuple[str, str], queued: Turn,
               model: str | None) -> bool:
