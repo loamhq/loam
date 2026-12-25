@@ -6240,9 +6240,9 @@ async def serve(addr: str, port: int, remote_path=None) -> int:
     await asyncio.gather(usage_record_task, return_exceptions=True)
     await server.threads.handoffs.close()
     if remote_path:
-        # Cancel the workers before closing readers. Cancellation preserves
+        # Cancel the workers and steers before closing readers. Cancellation preserves
         # their bound inputs; an EOF would instead file an interrupted turn.
-        workers = list(server.threads.workers.values())
+        workers = [*server.threads.workers.values(), *server.threads.steer_tasks]
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)

@@ -273,6 +273,11 @@ no "(no reply)" is written, a mention in it starts no turn, and one system
 line says "Sam ended Iris's turn". `POST /v1/sessions/end-idle` ends every
 `idle` one and lists the rest in `kept` with why.
 
+A member's worker waits for the last steering acknowledgement before it
+settles the turn and advances the queue. The broker retains steering tasks
+until they finish; on a broker-only restart, unfinished acknowledgements
+are reconciled against the host journal before any input is sent again.
+
 **Restarting the split services.** Landings and release updates run
 `bin/session-services reconcile`. It checks the running revision and the
 target for each service. A running revision can lag the checkout after a

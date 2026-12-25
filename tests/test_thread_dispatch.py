@@ -5,6 +5,7 @@ The session host and its stream-json child are real processes throughout.
 The private host socket carries the dispatch, the live reply and journal replay.
 """
 import asyncio
+import gc
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import weakref
 from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -185,8 +187,7 @@ async def steering(host, cli, folder):
     key = tid, "iris"
     engine = ThreadEngine(host)
     engine._memory_pins = AsyncMock()
-    tasks = []
-    engine.steer_soon = lambda key: tasks.append(asyncio.create_task(engine._steer(key)))
+    awaiting_ack = None
     engine.post_person(tid, "first-input")
     async def until(check):
         async with asyncio.timeout(10):
@@ -195,29 +196,39 @@ async def steering(host, cli, folder):
     await until(lambda: key in engine.turn_watch)
     session = engine.turn_sessions[key]
     session._titled = True
-    hold = asyncio.Event()
-    original = session.steer
-    async def delayed(text, *args, **kwargs):
-        seq = await original(text, *args, **kwargs)
-        if "fourth-input" in text:
-            await hold.wait()
+    dispatch = session.dispatch
+
+    async def delayed_ack(dispatch_id, text, *args, **kwargs):
+        nonlocal awaiting_ack
+        seq = await dispatch(dispatch_id, text, *args, **kwargs)
+        if kwargs.get("steer") and "fourth-input" in text:
+            # Simulate a host acknowledgement whose I/O no longer roots the
+            # API task. The actual write and journal receipt already exist.
+            pending = asyncio.get_running_loop().create_future()
+            awaiting_ack = weakref.ref(pending)
+            await pending
         return seq
-    session.steer = delayed
+
+    session.dispatch = delayed_ack
     try:
         engine.post_person(tid, "second-input")
         await until(lambda: len(engine.turn_live[key].carried) == 1)
         engine.schedule(Turn(*key, 0, "job:probe", note="job-note", briefed_at=time.time()))
         await until(lambda: len(engine.turn_live[key].carried) == 2)
         engine.post_person(tid, "fourth-input")
-        await until(lambda: (folder / "steer-reads").exists() and
+        await until(lambda: awaiting_ack is not None and
+                    (folder / "steer-reads").exists() and
                     len((folder / "steer-reads").read_text().splitlines()) == 4)
         entries = inputs.items(*key)
         assert [e["reason"] for e in entries] == ["m1", "m2", "job:probe", "m3"]
         assert entries[-1].get("sent") is None
-        for task in [engine.workers[key], *tasks]:
+        gc.collect()
+        assert awaiting_ack() is not None, "in-flight steer was garbage-collected"
+        tasks = [engine.workers[key], *engine.steer_tasks]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(engine.workers[key], *tasks, return_exceptions=True)
-        hold.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        session.dispatch = dispatch
         (folder / "finish-steers").touch()
         await until(lambda: len(session.turns) == 2)
         replacement = ThreadEngine(host)
@@ -234,7 +245,7 @@ async def steering(host, cli, folder):
         print(f"PASS child={session.proc.pid} root/m2/job/m3 in FIFO order, third steer "
               "acknowledgement lost, both background replies filed once, inputs=0")
     finally:
-        hold.set()
+        session.dispatch = dispatch
         await session.stop()
 
 
