@@ -145,8 +145,10 @@ class Summaries:
                     raise TimeoutError(
                         f"private {row['engine']} summary timed out after {RPC_TIMEOUT_S:g}s"
                     ) from None
-            if not text or len(text) > threads.SUMMARY_CHARS:
-                raise ValueError("empty or oversized handoff")
+            # An older host can still return a handoff it hasn't validated.
+            if not isinstance(text, str) or not text.strip() or len(text) > threads.SUMMARY_CHARS:
+                steps.log(f"{tid} {persona}: private summary deferred (summary_invalid_output)")
+                return
             with threads.locked(threads.VAULT):
                 sessions = threads.load_state("sessions.json")
                 current = sessions.get(tid, {}).get(persona, {})

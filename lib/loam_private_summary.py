@@ -11,11 +11,19 @@ import loam_claude_stop as claude_stop
 import loam_codex as codex
 import loam_opencode as opencode
 from loam_provider_session import first_to_go
+from loam_threads import SUMMARY_CHARS
 
 # Hard ceiling for a single private handoff turn across all providers.
 # A summary is background housekeeping and must never sit open indefinitely
 # or hold back a session-host restart.
 TIMEOUT_S = 180.0
+
+
+class ProviderFailure(Exception):
+    def __init__(self, session, kind, detail=None):
+        self.kind = kind
+        reason = f"{kind}: {detail}" if detail else kind
+        super().__init__(f"private {session.provider} turn failed ({reason})")
 
 
 def command(session, prompt, scratch):
@@ -76,10 +84,19 @@ def command(session, prompt, scratch):
         oc_env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
         oc_env.pop("PWD", None)
         return argv, target, oc_env, None
-    raise ValueError("provider has no private summary adapter")
+    raise ProviderFailure(session, "summary_adapter_unavailable")
 
 
 async def ask(session, prompt, *, timeout: float = TIMEOUT_S):
+    text = await _ask(session, prompt, timeout=timeout)
+    if not text:
+        raise ProviderFailure(session, "summary_empty")
+    if len(text) > SUMMARY_CHARS:
+        raise ProviderFailure(session, "summary_oversized")
+    return text
+
+
+async def _ask(session, prompt, *, timeout: float):
     with tempfile.TemporaryDirectory(prefix="thread-summary-") as tmp:
         scratch = Path(tmp)
         argv, cwd, env, stdin = command(session, prompt, scratch)
@@ -107,14 +124,17 @@ async def ask(session, prompt, *, timeout: float = TIMEOUT_S):
                     codex.kill_group(proc.pid)
                     await proc.wait()
         if proc.returncode:
-            raise ValueError(f"private {session.provider} turn exited {proc.returncode}")
+            raise ProviderFailure(session, "summary_process_exit", f"exit status {proc.returncode}")
         if session.provider == "codex":
-            return (scratch / "answer").read_text().strip()
+            try:
+                return (scratch / "answer").read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                raise ProviderFailure(session, "summary_invalid_output") from None
         if session.provider == "claude-code":
-            result = json.loads(stdout)
+            result = _json_result(session, stdout)
             if result.get("is_error") or result.get("subtype") != "success":
-                raise ValueError("private Claude turn failed")
-            return (result.get("result") or "").strip()
+                raise ProviderFailure(session, "summary_provider_error")
+            return _answer(session, result.get("result"))
         if session.provider == "opencode":
             texts = []
             for raw in stdout.decode("utf-8", errors="replace").splitlines():
@@ -131,9 +151,27 @@ async def ask(session, prompt, *, timeout: float = TIMEOUT_S):
                     if isinstance(txt, str) and txt.strip():
                         texts.append(txt.strip())
                 elif isinstance(ev, dict) and ev.get("type") == "error":
-                    raise ValueError("private OpenCode turn failed")
+                    raise ProviderFailure(session, "summary_provider_error")
             return "\n\n".join(texts).strip()
-        result = json.loads(stdout)
+        result = _json_result(session, stdout)
         if result.get("status") != "SUCCESS":
-            raise ValueError("private Antigravity turn failed")
-        return (result.get("response") or "").strip()
+            raise ProviderFailure(session, "summary_provider_error")
+        return _answer(session, result.get("response"))
+
+
+def _json_result(session, stdout):
+    try:
+        result = json.loads(stdout)
+    except ValueError:
+        raise ProviderFailure(session, "summary_invalid_output") from None
+    if not isinstance(result, dict):
+        raise ProviderFailure(session, "summary_invalid_output")
+    return result
+
+
+def _answer(session, value):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ProviderFailure(session, "summary_invalid_output")
+    return value.strip()

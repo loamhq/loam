@@ -185,6 +185,8 @@ After 30 quiet minutes, or sooner when a resident session is due to leave
 memory or a large session is ready to rotate, Loam asks privately for a
 short handoff. A new message takes priority. The next fresh session gets
 the last completed handoff, the recent exchange and the thread file's path.
+If the private run fails or returns an unusable handoff, Loam records the
+reason and keeps the prior handoff.
 The handoff names the last message it covers. If a member already keeps a
 workspace summary, Loam uses that until a private handoff is ready and
 honors later edits to it.

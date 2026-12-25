@@ -423,9 +423,26 @@ async def main():
     check("a known rotation is due immediately", engine.summary_due(fixture_turn, new_session)
           <= time.time(), True)
 
+    from loam_provider_session import BrokerError
+    async def failed_summary(sid, prompt):
+        raise BrokerError(502, "private opencode turn failed (summary_process_exit)",
+                          {"failure_kind": "summary_process_exit"})
+
+    async def blank_summary(sid, prompt):
+        return " \n"
+
+    with threads.locked(threads.VAULT):
+        all_s = threads.load_state("sessions.json")
+        all_s[tid]["ada"]["summary_due"] = time.time() - 5
+        threads.save_state("sessions.json", all_s)
+    for provider_reply in (failed_summary, blank_summary):
+        fake.private_summary = provider_reply
+        await hk.run(key)
+        check(f"{provider_reply.__name__} keeps the entire previous handoff",
+              threads.load_state("handoffs.json")[tid]["ada"] == saved, True)
+
     # A summary that hits its ceiling (504) clears summary_due so it is skipped
     # until the next real turn, keeps the last good handoff, and leaves no timer.
-    from loam_provider_session import BrokerError
     async def timed_out_summary(sid, prompt):
         raise BrokerError(504, "private opencode turn timed out after 180s")
     fake.private_summary = timed_out_summary
