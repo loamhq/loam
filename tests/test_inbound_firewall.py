@@ -412,11 +412,14 @@ try:
           and tcp_p["iptables"] == tcp_p["ip6tables"] == {22, 80, 443, 2270, 2271},
           f"rc={res.returncode} v4={tcp_p['iptables']}")
 
+    # exec so the stub is one process (like real systemctl show); uutils
+    # timeout on Ubuntu 26.04 kills only the direct child on -k, so an
+    # un-exec'd `sleep` child would outlive the shell and hold stdout open.
     hang_show = (
         "#!/bin/sh\n"
         'if [ "${1:-}" = "is-active" ]; then exit 3; fi\n'
         'trap "" TERM\n'
-        "sleep 60\n"
+        "exec sleep 60\n"
     )
     res, tcp_p, _, elapsed = run_stubbed(
         systemctl_body=hang_show, sshd_out="port 2270\n", ss_out=ss_sshd,
