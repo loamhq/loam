@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""List engineer job outcomes and read undelivered verdicts."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import loam_config as lc  # noqa: E402
+import loam_waiters as lw  # noqa: E402
+from loam_memory import front_matter  # noqa: E402
+
+
+def read_json(text: str) -> dict:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+
+
+def utc(value: str) -> datetime:
+    ts = datetime.fromisoformat(value)
+    return ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+
+def delivery_log() -> dict:
+    latest = {}
+    try:
+        with lw.LOG.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                event = read_json(line)
+                job = event.get("job")
+                if not isinstance(job, str):
+                    continue
+                if (latest.get(job, {}).get("outcome") == "read"
+                        or event.get("outcome") == "rerouted" and job in latest):
+                    # A sweep can finish while the agent reads, or before the move is logged.
+                    continue
+                latest[job] = event
+    except OSError:
+        pass
+    return latest
+
+
+def delivery_state(result: dict, pending: dict, last: dict) -> str:
+    if not result or result.get("stage") == "queued":
+        return "pending"
+    outcome = last.get("outcome")
+    if outcome == "read":
+        return "read"
+    if pending.get("headless"):
+        return "undelivered"
+    if outcome in ("delivered", "already delivered", "resumed", "fresh"):
+        return "delivered"
+    if outcome in (*lw.THREAD_UNAVAILABLE, "rerouted", "failed",
+                   "given; its run ended without a record"):
+        return "undelivered"
+    return "pending" if pending else "unrecorded"
+
+
+def jobs(job_id: str | None = None):
+    events = delivery_log()
+    waiters = {record["job"]: record for record in lw.records()}
+    roots = [lc.JOBS, *(lc.STATE / "projects").glob("*/jobs")]
+    for root in dict.fromkeys(roots):
+        for path in root.glob(job_id or "*"):
+            if not lw.JOB_ID_RE.fullmatch(path.name) or not path.is_dir():
+                continue
+            brief = front_matter(read_text(path / "brief.md"))
+            result = read_json(read_text(path / "result.json"))
+            pending = waiters.get(path.name, {})
+            last = events.get(path.name, {})
+            try:
+                stamp = utc(result.get("finished") or brief.get("created"))
+            except (TypeError, ValueError):
+                try:
+                    stamp = datetime.strptime(path.name[:15], "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+            yield stamp, {
+                "job": path.name, "project": brief.get("project") or (
+                    "Loam" if root == lc.JOBS else root.parent.name),
+                "title": brief.get("title") or "", "briefed_by": (
+                    pending.get("persona") or brief.get("briefed_by") or last.get("persona")),
+                "timestamp": stamp.isoformat(timespec="seconds"),
+                "stage": result.get("stage"), "outcome": result.get("outcome"),
+                "session_state": lw.session_state(result),
+                "landing_state": result.get("landing_state"),
+                "landing_reason": result.get("landing_reason"),
+                "landed_sha": result.get("landed_sha"),
+                "deployment_state": lw.deployment_state(result),
+                "delivery_state": delivery_state(result, pending, last),
+                "delivery_reason": (pending.get("headless_why") or last.get("reason")
+                                    or (last.get("outcome") if last.get("outcome") in lw.THREAD_UNAVAILABLE else None)),
+                "receipt": lw.receipt_path({"job_dir": path, "result": result}),
+                "verdict": lw.verdict_line(result) if result and result.get("stage") != "queued" else None,
+            }, pending
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="loam jobs", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    listing = commands.add_parser("list", help="list both platform and project jobs, newest first")
+    listing.add_argument("--not-landed", action="store_true", help="only jobs with a failed landing")
+    listing.add_argument("--undelivered", action="store_true", help="only results still owed after a delivery failure")
+    listing.add_argument("--since", metavar="DATE", help="include results since an ISO date or timestamp (UTC if unspecified)")
+    listing.add_argument("--json", action="store_true", help="print a JSON array")
+    read = commands.add_parser("read", help="read a verdict; acknowledge a result that could not be handed over")
+    read.add_argument("job", metavar="JOB-ID")
+    args = parser.parse_args()
+    if args.command == "read":
+        if not lw.JOB_ID_RE.fullmatch(args.job):
+            read.error("expected a job ID")
+        matches = list(jobs(args.job))
+        if len(matches) != 1 or not matches[0][1]["verdict"]:
+            read.error("no unique job with a verdict has that ID")
+        _, row, pending = matches[0]
+        agent = os.environ.get("LOAM_AGENT")
+        if agent and agent != row["briefed_by"]:
+            read.error("only the briefing agent can read this verdict")
+        print(f"{row['verdict']}\nReceipt: {row['receipt']}", flush=True)
+        if row["delivery_state"] == "undelivered":
+            if not lw.log_delivery({"job": args.job, "persona": row["briefed_by"]}, "read",
+                                   reason=row["delivery_reason"]):
+                read.error("could not record that the verdict was read")
+            if pending and (not pending.get("given") or pending.get("manual_read")):
+                lw.settle(args.job)
+        return 0
+
+    try:
+        since = utc(args.since) if args.since else None
+    except ValueError:
+        listing.error("--since expects an ISO date or timestamp")
+    rows = [row for ts, row, _ in jobs() if (since is None or ts >= since)
+            and (not args.not_landed or row["landing_state"] == "not_landed")
+            and (not args.undelivered or row["delivery_state"] == "undelivered")]
+    rows.sort(key=lambda row: (row["timestamp"], row["job"]), reverse=True)
+    if args.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+    else:
+        for row in rows:
+            reason = row["delivery_reason"]
+            delivery = row["delivery_state"] + (f" ({reason})" if reason else "")
+            print(f"{row['timestamp']} | {row['job']} | {row['project']} | {row['title']} | "
+                  f"{row['verdict'] or 'Verdict pending.'} Delivery: {delivery}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

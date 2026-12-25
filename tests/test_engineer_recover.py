@@ -230,6 +230,14 @@ try:
           git(Path(lost_rec["path"]), "log", "-1", "--format=%s"), "half")
     check("crash after the canonical advanced: recorded as landed",
           by_job.get("20261002-120000-000000d1"), "landed_before_death")
+    gr = json.loads(pushed["result"].read_text())
+    check("...and the verdict carries landing_state and the full landed_sha",
+          (gr.get("landing_state"), gr.get("landed_sha"), gr.get("ok")),
+          ("landed_earlier", git(checkout, "rev-parse", "main"), False))
+    nr = json.loads(lost["result"].read_text())
+    check("unlanded work: the verdict says why and has no landed SHA",
+           (nr.get("landing_state"), nr.get("landing_reason"), nr.get("landed_sha")),
+           ("not_landed", "interrupted", None))
     origin_now = git(checkout, "ls-remote", "origin", "refs/heads/main").split()[0]
     check("...and the pending push is completed (origin was behind)",
           (behind != git(checkout, "rev-parse", "main"),

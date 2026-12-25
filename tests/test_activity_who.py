@@ -130,18 +130,28 @@ check("...owed once the job has a verdict",
 note = w.handoff_text(owed[0], "Fix it")
 check("the persona's input names the job, the receipt's path, the verdict, the landing",
       all(s in note for s in ("20261112-120000-aaaaaaaa", "/v/r.md",
-                              "verdict: completed", "Landing: landed",
+                               "Session: finished", "Landing: landed on main", "Deployment:",
                               "Nothing was posted", "end your turn without writing")),
       True)
 check("...and the receipt's own path when the vault copy is not named",
       w.receipt_path({"job_dir": "/j/x", "result": {}}), "/j/x/receipt.md")
-check("the verdict line: the outcome and the landing's sentence, plain",
-      (w.verdict_line({"outcome": "completed", "stage": "done",
-                       "landing": "**Landing: landed at `abc1234`** — merged"}),
-       w.verdict_line({"stage": "died", "receipt_text": "The job stopped.\nMore."}),
-       w.status_words({"landing_state": "nothing", "outcome": "completed"})),
-      ("completed: Landing: landed at abc1234 — merged", "died: The job stopped.",
-       "nothing to land"))
+check("the verdict line: independent session, landing, and deployment facts",
+       (w.verdict_line({"outcome": "completed", "stage": "done",
+                        "landing_state": "landed", "landed_sha": "abc1234",
+                        "deploy": {"exit": 0, "result": {"action": "deployed"}}}),
+        w.verdict_line({"stage": "died", "receipt_text": "The job stopped.\nMore."})),
+       ("Session: finished. Landing: landed on main at abc1234. Deployment: deployed.",
+        "Session: did not finish. Landing: not recorded. Deployment: unverified. "
+        "Outcome: died. The job stopped."))
+check("a successful session cannot mask failed branch tests",
+      w.verdict_line({"ok": True, "stage": "done", "outcome": "completed",
+                      "landing_state": "not_landed", "landing_reason": "branch_tests",
+                      "deploy_requested": "fixture"}),
+      "Did not land on main: the tests fail on the branch itself, so it was not merged. "
+      "Session: finished. Landing: did not land on main. Deployment: not deployed.")
+check("read-only jobs have no landing or deployment",
+      w.verdict_line({"ok": True, "outcome": "completed", "landing_state": "read_only"}),
+      "Session: finished. Landing: read-only, nothing to land. Deployment: not applicable.")
 w.done(owed[0], "delivered")
 w.register("20261112-120000-aaaaaaaa", "Loam", jobdir, "ada",
            {"caller": "conversation", "thread": "t-x"})
@@ -357,6 +367,19 @@ async def broker_checks():
           server.threads.deliver_job({**record, "persona": "iris"}, "x"), "not a member")
     check("...nor a thread that is gone",
           server.threads.deliver_job({**record, "thread": "t-nope"}, "x"), "thread gone")
+
+    from unittest.mock import patch
+
+    job_id = jobdir.name
+    w.register(job_id, "Loam", jobdir, "ada", {"caller": "conversation", "thread": "t-nope"})
+    with patch.object(w, "write", return_value=None):
+        await server.deliver_once()
+    check("a failed fallback write leaves the original result owed", [r["job"] for r in w.owed()], [job_id])
+    await server.deliver_once()
+    check("the broker reroutes a result from a missing thread to its briefing agent",
+          [(r["job"], r["persona"], r["headless_why"]) for r in w.owed(by="run")],
+          [(job_id, "ada", "thread gone")])
+    check("the result is no longer owed in the missing thread", w.owed(), [])
 
 
 asyncio.run(broker_checks())

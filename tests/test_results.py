@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -161,7 +162,7 @@ try:
     first = prompt(got[0])
     check("...its input is the result: job, receipt, verdict, landing, and silence",
           all(s in first for s in ("20261119-100000-0000aaaa", "/v/20261119-100000-0000aaaa.md",
-                                   "completed: landed at abc1234", "Landing: landed",
+                                    "Session: finished", "Landing: landed on main", "Deployment:",
                                    "resumed your session", "nothing has been posted")), first)
     r = rows()
     check("...each its own row in the wake log, lane result:<job>, resumed",
@@ -304,6 +305,49 @@ try:
           "t-x" in fresh and "thread gone" in fresh, fresh)
     session, why = lr.resumable(moved, ws, "claude-code")
     check("...never resuming a session the session host may hold", session is None, why)
+
+    # The public history command reads both job roots and the same delivery state.
+    w.LOG = w.lc.LOGS / "engineer-deliveries.jsonl"
+    project_jobs = w.lc.STATE / "projects" / "fixture" / "jobs"
+    ids = ["20261119-230000-00003333", "20261120-010000-00004444", "20261120-020000-00005555"]
+    for jid, root, state in zip(ids, [w.lc.JOBS, project_jobs, w.lc.JOBS],
+                                ["landed", "not_landed", "read_only"]):
+        path = root / jid
+        path.mkdir(parents=True)
+        (path / "brief.md").write_text(f"---\nbriefed_by: {AGENT}\ntitle: Outcome example\n---\n")
+        (path / "result.json").write_text(json.dumps({
+            "ok": True, "stage": "done", "outcome": "completed", "landing_state": state,
+            "landing_reason": "branch_tests" if state == "not_landed" else None,
+            "deploy": {"exit": 0, "result": {"action": "deployed"}} if state == "landed" else None,
+        }))
+    w.register(ids[1], "fixture", project_jobs / ids[1], AGENT, {"thread": "t-gone"})
+    lr.to_headless(next(r for r in w.owed() if r["job"] == ids[1]), "thread gone")
+
+    def jobs_cli(*args):
+        return subprocess.check_output([str(AGENTS / "bin" / "loam"), "jobs", *args], text=True,
+                                       env={**os.environ, "LOAM_AGENT": AGENT})
+
+    index = json.loads(jobs_cli("list", "--json", "--since", "2026-11-19"))
+    check("history lists both job roots newest first, with independent verdict facts",
+          [(r["job"], r["session_state"], r["landing_state"], r["deployment_state"]) for r in index]
+          == [(ids[2], "finished", "read_only", "not_applicable"),
+              (ids[1], "finished", "not_landed", "unverified"),
+              (ids[0], "finished", "landed", "deployed")], index)
+    failed = json.loads(jobs_cli("list", "--json", "--not-landed", "--undelivered"))
+    check("a rerouted result is undelivered until the briefing agent gets it",
+          len(failed) == 1 and failed[0]["job"] == ids[1]
+          and failed[0]["delivery_reason"] == "thread gone"
+          and failed[0]["verdict"].startswith("Did not land on main: the tests fail"), failed)
+    fallback = next(r for r in w.owed(by="run") if r["job"] == ids[1])
+    w.done(fallback, "failed")
+    check("a failed fallback stays available for reading without another automatic run",
+          not any(r["job"] == ids[1] for r in w.owed(by="run"))
+          and len(json.loads(jobs_cli("list", "--json", "--undelivered", "--not-landed"))) == 1)
+    said = jobs_cli("read", ids[1])
+    read = json.loads(jobs_cli("list", "--json", "--not-landed"))
+    check("reading the failed fallback acknowledges it and points to the receipt",
+          "Did not land on main" in said and "Receipt:" in said
+          and read[0]["delivery_state"] == "read", read)
 
     # -- 7: ChatGPT, Gemini, and OpenCode session resumption & fallbacks ------
     import sqlite3  # noqa: PLC0415

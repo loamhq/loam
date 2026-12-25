@@ -525,7 +525,7 @@ async def deliveries():
         jid, p = brief(title, THREAD_ENV)
         (p["dir"] / "result.json").write_text(json.dumps({
             "ok": True, "stage": "done", "outcome": "completed",
-            "landing_state": "landed", "landing": "**Landing: landed at `abc1234`**",
+            "landing_state": "landed", "landed_sha": "abc1234",
             "finished": iso(finished_at)}))
         w.register(jid, "Loam", p["dir"], LEAD,
                    {"caller": "conversation", "thread": quiet})
@@ -570,8 +570,8 @@ async def deliveries():
           len(prompts) == 3 and first in prompts[1] and second in prompts[2]
           and second not in prompts[1], [p[-400:] for p in prompts[1:]])
     check("...the input carries the receipt's path, the verdict and the landing",
-          all(s in prompts[1] for s in ("receipt.md", "completed: Landing: landed at abc1234",
-                                        "Landing: landed", "Nothing was posted")),
+          all(s in prompts[1] for s in ("receipt.md", "Session: finished",
+                                        "Landing: landed on main at abc1234", "Nothing was posted")),
           prompts[1][-500:])
     msgs = threads.read(quiet)[1]
     check("the thread holds no new Loam line (the count before and after)",

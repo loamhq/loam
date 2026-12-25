@@ -23,6 +23,7 @@ SESSION_ENV = "LOAM_SESSION_ID"
 SESSION_FILE_ENV = "LOAM_SESSION_FILE"
 THREAD_ENV = "LOAM_THREAD_ID"
 JOB_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4,16}$")
+THREAD_UNAVAILABLE = ("no thread", "thread gone", "not a member")
 
 # The one vocabulary of "what kind of run is this", shared by the session
 # rows (`GET /v1/sessions/live`) and the job and run rows (`GET /v1/activity`).
@@ -281,19 +282,21 @@ def settle(job_id: str) -> None:
 
 
 def records() -> list[dict]:
-    out = []
+    out = {}
     try:
-        paths = sorted([*STATE.glob("*.json"), *RUNS.glob("*.json")])
+        # If a move was interrupted after writing the run but before removing
+        # the thread record, only the run is owed.
+        paths = [*STATE.glob("*.json"), *RUNS.glob("*.json")]
     except OSError:
-        return out
+        return []
     for path in paths:
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if isinstance(record, dict) and JOB_ID_RE.match(str(record.get("job") or "")):
-            out.append(record)
-    return out
+            out[record["job"]] = record
+    return [out[job] for job in sorted(out)]
 
 
 def route(record: dict) -> str:
@@ -322,6 +325,8 @@ def owed(by: str | None = "thread", persona: str | None = None) -> list[dict]:
     ``run``, or None for both); ``persona`` narrows to one asker."""
     out = []
     for record in records():
+        if record.get("manual_read"):
+            continue
         if by and route(record) != by:
             continue
         if persona and record.get("persona") != persona:
@@ -334,8 +339,7 @@ def owed(by: str | None = "thread", persona: str | None = None) -> list[dict]:
                                       str(r.get("job"))))
 
 
-def done(record: dict, outcome: str, **extra) -> None:
-    """A record dealt with: logged, and removed."""
+def log_delivery(record: dict, outcome: str, **extra) -> bool:
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8") as handle:
@@ -343,23 +347,18 @@ def done(record: dict, outcome: str, **extra) -> None:
                                      "thread": record.get("thread"),
                                      "persona": record.get("persona"),
                                      "outcome": outcome, **extra}) + "\n")
+        return True
     except OSError:
-        pass
+        return False
+
+
+def done(record: dict, outcome: str, **extra) -> None:
+    """A record dealt with: logged, and removed unless it still needs reading."""
+    log_delivery(record, outcome, **extra)
+    if record.get("headless") and (outcome == "failed" or outcome.startswith("given;")):
+        write({**record, "manual_read": True})
+        return
     settle(str(record.get("job")))
-
-
-# What a finished job's landing reads as in its delivery.
-LANDED_WORDS = {"landed": "landed", "landed_earlier": "landed",
-                "not_landed": "did not land", "nothing": "nothing to land",
-                "read_only": "read-only, nothing landed",
-                "pull_request": "opened a pull request"}
-
-
-def status_words(result: dict) -> str:
-    """``landed``, ``did not land``, or the job's outcome (``completed``,
-    ``failed``, ...) when it had nothing to land."""
-    state = LANDED_WORDS.get(str(result.get("landing_state") or ""))
-    return state or str(result.get("outcome") or result.get("stage") or "finished")
 
 
 def receipt_path(record: dict) -> str:
@@ -370,18 +369,76 @@ def receipt_path(record: dict) -> str:
                or Path(str(record.get("job_dir") or "")) / "receipt.md")
 
 
+def session_state(result: dict) -> str:
+    if not result or result.get("stage") == "queued":
+        return "pending"
+    if result.get("outcome") == "recovered" and "session_finished" not in result:
+        return "unverified"
+    if result.get("session_finished", result.get("outcome") == "completed"):
+        return "finished"
+    return "did_not_finish"
+
+
+def deployment_state(result: dict) -> str:
+    if not result or result.get("stage") == "queued":
+        return "pending"
+    if result.get("read_only") or result.get("landing_state") == "read_only":
+        return "not_applicable"
+    deploy = result.get("deploy")
+    if isinstance(deploy, dict):
+        report = deploy.get("result")
+        report = report if isinstance(report, dict) else {}
+        if deploy.get("exit") == 0 and report.get("action") == "deployed":
+            return "deployed"
+        if deploy.get("exit") == 0 and report.get("action") == "carried":
+            return "already_live"
+        return "not_deployed" if report or deploy.get("skipped") else "unverified"
+    if str(result.get("deploy_brief") or "—") != "—":
+        return "unverified"
+    if result.get("deploy_requested"):
+        return "not_deployed"
+    if result.get("landing_state") == "nothing":
+        return "not_applicable"
+    if "deploy_requested" in result or result.get("deploy_at_landing") == "—":
+        return "not_deployed"
+    return "unverified"
+
+
 def verdict_line(result: dict, limit: int = 240) -> str:
-    """The launcher's verdict in one line: the outcome, and the landing's
-    own sentence when there was one, else the first line of what the
-    launcher said (a refusal, a death)."""
-    outcome = str(result.get("outcome") or result.get("stage") or "finished")
-    said = str(result.get("landing") or "").strip()
-    if not said and result.get("stage") != "done":
-        said = next((ln.strip() for ln in str(result.get("receipt_text") or "")
-                     .splitlines() if ln.strip() and not ln.startswith(("---", "#"))), "")
-    said = re.sub(r"[*`]", "", " ".join(said.split()))
-    line = f"{outcome}: {said}" if said else outcome
-    return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+    """Keep the three facts visible, even when the outcome detail is long."""
+    state = result.get("landing_state")
+    outcome = str(result.get("outcome") or result.get("stage") or "unknown")
+    session = session_state(result).replace("_", " ")
+    deploy = deployment_state(result).replace("_", " ")
+    if state == "not_landed":
+        from loam_worktree import REASONS  # noqa: PLC0415
+        reason = result.get("landing_reason")
+        why = REASONS.get(reason, reason or "no reason recorded")
+        head = f"Did not land on main: {why}"
+        landing = "did not land on main"
+    else:
+        commit = result.get("landed_sha")
+        landing = {
+            "landed": "landed on main", "landed_earlier": "landed on main earlier",
+            "nothing": "nothing to land", "read_only": "read-only, nothing to land",
+            "pull_request": "pull request opened; did not land on main",
+        }.get(state, "not recorded")
+        if commit and state in ("landed", "landed_earlier"):
+            landing += f" at {commit[:7]}"
+        head = ""
+    line = f"Session: {session}. Landing: {landing}. Deployment: {deploy}."
+    if head:
+        line = f"{head}. {line}"
+    detail = "" if outcome == "completed" else f" Outcome: {' '.join(outcome.split())}."
+    if not state and result.get("stage") != "done":
+        said = next((ln.strip() for ln in str(result.get("receipt_text") or "").splitlines()
+                     if ln.strip() and not ln.startswith(("---", "#"))), "")
+        if said:
+            detail += f" {said}"
+    room = limit - len(line)
+    if len(detail) > room:
+        detail = detail[:room - 1].rstrip() + "…" if room > 1 else ""
+    return line + detail
 
 
 def handoff_text(record: dict, title: str | None = None) -> str:
@@ -396,10 +453,9 @@ def handoff_text(record: dict, title: str | None = None) -> str:
     if result.get("finished"):
         import loam_clock  # noqa: PLC0415
         when = f" at {loam_clock.local_stamp(str(result['finished']))}"
-    return (f"[Loam: the engineer job {record.get('job')}{named} you briefed "
-            f"from this thread has finished{when}. Nothing was posted in the thread. "
-            f"Receipt: {receipt_path(record)}. Launcher's verdict: "
-            f"{verdict_line(result)}. Landing: {status_words(result)}. "
+    return (f"[Loam: {verdict_line(result)} The engineer job {record.get('job')}{named} "
+            f"you briefed from this thread returned its verdict{when}. Nothing was posted in the thread. "
+            f"Receipt: {receipt_path(record)}. "
             f"Read the receipt if you need it. Tell {lc.OWNER_NAME} only what they "
             f"need to hear, in your own words and without the receipt's ids or "
             f"paths; if nothing, end your turn without writing anything (or reply "
