@@ -1237,6 +1237,53 @@ try:
     finally:
         up.loam_deploy.DOCKER_IDLE_WATCH_TIMER = orig_wtimer
         up.loam_deploy.DOCKER_IDLE_WATCH_UNIT = orig_wunit
+
+    # Rollback across inbound-firewall-refresh -> older release (pre-refresh) removes the timer/service
+    # so the older firewall.sh (which treated any non-status arg as a full rebuild) is never called with `refresh`.
+    write(RB_REPO / "lib" / "loam_deploy.py",
+          "def authelia_unit():\n    return ''\n\n"
+          "def docker_idle_watch_timer():\n    return ''\n\n"
+          "def inbound_firewall_refresh_timer():\n    return ''\n")
+    git(RB_REPO, "add", "-A")
+    git(RB_REPO, "commit", "-qm", "Inbound firewall refresh timer")
+    refresh_commit = git(RB_REPO, "rev-parse", "HEAD")
+
+    orig_rtimer = up.loam_deploy.INBOUND_REFRESH_TIMER
+    orig_runit = up.loam_deploy.INBOUND_REFRESH_UNIT
+    try:
+        fake_rtimer = TMP / "loam-inbound-firewall-refresh.timer"
+        fake_runit = TMP / "loam-inbound-firewall-refresh.service"
+        fake_rtimer.write_text("[Timer]\n", encoding="utf-8")
+        fake_runit.write_text("[Service]\n", encoding="utf-8")
+        up.loam_deploy.INBOUND_REFRESH_TIMER = fake_rtimer
+        up.loam_deploy.INBOUND_REFRESH_UNIT = fake_runit
+        check("_target_has_inbound_refresh distinguishes pre-refresh from refresh commit",
+              (up._target_has_inbound_refresh(watch_commit),
+               up._target_has_inbound_refresh(refresh_commit)),
+              (False, True))
+        ref_cmds: list[list[str]] = []
+
+        def ref_subproc(argv, **kw):
+            if argv and argv[0] == "sudo":
+                ref_cmds.append(list(argv))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return orig_subproc(argv, **kw)
+
+        up.subprocess.run = ref_subproc
+        up.remove_inbound_refresh_if_older(refresh_commit)
+        check("rolling to a commit with inbound_firewall_refresh_timer leaves refresh units untouched",
+              ref_cmds, [])
+        up.remove_inbound_refresh_if_older(watch_commit)
+        check("rolling back to pre-refresh commit disables, removes refresh units, and daemon-reloads",
+              (len(ref_cmds) == 3
+               and "disable" in ref_cmds[0]
+               and up.loam_deploy.INBOUND_REFRESH_TIMER_NAME in ref_cmds[0]
+               and "rm" in ref_cmds[1] and str(fake_rtimer) in ref_cmds[1]
+               and "daemon-reload" in ref_cmds[2]),
+              True)
+    finally:
+        up.loam_deploy.INBOUND_REFRESH_TIMER = orig_rtimer
+        up.loam_deploy.INBOUND_REFRESH_UNIT = orig_runit
 finally:
     up.lc.ROOT = orig_root
     up.subprocess.run = orig_subproc

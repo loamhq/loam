@@ -70,6 +70,8 @@ Rendered by `sudo bin/gen-deploy` into, and diffed by `bin/check-drift` against:
 | `/etc/systemd/system/loam-sight-firewall.service` | `loam_deploy.sight_firewall_unit()` |
 | `/etc/loam/inbound/firewall.sh` | `loam_deploy.inbound_firewall_script()`; check-drift asks it who guards inbound |
 | `/etc/systemd/system/loam-inbound-firewall.service` | `loam_deploy.inbound_firewall_unit()` |
+| `/etc/systemd/system/loam-inbound-firewall-refresh.service` | `loam_deploy.inbound_firewall_refresh_unit()` |
+| `/etc/systemd/system/loam-inbound-firewall-refresh.timer` | `loam_deploy.inbound_firewall_refresh_timer()` |
 | `/etc/sudoers.d/loam-deploy` | `loam_deploy.sudoers()` |
 | `/etc/sysctl.d/60-loam-preview.conf` | `loam_deploy.preview_sysctl()`; check-drift also reads the kernel's value |
 | `/etc/loam/login/{index.html,login.css,login.js,icon.svg}` | `loam_deploy.login_files()`, from `deploy/login/` |
@@ -764,22 +766,33 @@ in `bin/provision`), rendered from the deployment records.
 - **The inbound wall: this server's own ports** (2026-11-19). Every agent
   is root and can start a server on `0.0.0.0`; without a firewall that
   server is on the open web with no login. `gen-deploy` renders
-  `/etc/loam/inbound/firewall.sh` and `loam-inbound-firewall.service`
-  (raised at boot, before the network) and runs it: chain `LOAM-INBOUND`,
-  appended last in `INPUT` for IPv4 and IPv6, accepts loopback, replies,
-  ping and neighbour discovery, DHCP replies, SSH (22, `sshd -T`, live
-  `sshd` listeners from `ss`, and off-loopback TCP `Listen` ports from
-  verified `ssh.socket`/`sshd.socket` units triggering `ssh.service`/
-  `sshd.service` that are active, enabled, or pulled into boot as
-  `static`/`generated` — queried with a short `systemctl` timeout so a
+  `/etc/loam/inbound/firewall.sh`, `loam-inbound-firewall.service`
+  (raised at boot, before the network), and a minute refresh pair
+  (`loam-inbound-firewall-refresh.timer` / `.service`) and runs them: chain
+  `LOAM-INBOUND`, appended last in `INPUT` for IPv4 and IPv6, accepts
+  loopback, replies, ping and neighbour discovery, DHCP replies, SSH (22,
+  `sshd -T`, live `sshd` listeners from `ss`, and off-loopback TCP `Listen`
+  ports from verified `ssh.socket`/`sshd.socket` units triggering
+  `ssh.service`/`sshd.service` that are active, enabled, or pulled into boot
+  as `static`/`generated` — queried with a short `systemctl` timeout so a
   missing, failing, or slow `systemctl` early in boot falls back to the
   other sources; read at each run and at every boot, with established
-  sessions accepted first; restarting `loam-inbound-firewall.service`
-  refreshes the live chain after an SSH port change), TCP 80 and 443, UDP 443,
-  and the owner's `firewall.open` ports, and drops the rest. The broker's
-  and the sight's jumps sit above it in `INPUT` and decide their own
-  traffic first. Published container ports go through FORWARD and are not
-  its business (Loam publishes on 127.0.0.1 only).
+  sessions accepted first), TCP 80 and 443, UDP 443, and the owner's
+  `firewall.open` ports, and drops the rest. When `LOAM-INBOUND` is already
+  up, both `firewall.sh` and `firewall.sh refresh` reconcile port rules in
+  place without flushing the chain or detaching the `INPUT` jump (new ports
+  are inserted ahead of the trailing `DROP` before any obsolete port is
+  removed, leaving port 22 and `firewall.open` intact, and never removing a
+  currently allowed port when any SSH port reading fails or comes back
+  empty). `loam-inbound-firewall-refresh.timer` runs `firewall.sh refresh`
+  every minute with `LogLevelMax=notice` and `SyslogLevel=notice`, so
+  changes to `sshd_config`, `sshd_config.d`, or `ssh.socket` overrides take
+  effect within about a minute with no reboot or manual step while steady-
+  state runs and hosts guarded by another firewall make no rule changes and
+  write nothing to the journal. The broker's and the sight's jumps sit above
+  it in `INPUT` and decide their own traffic first. Published container
+  ports go through FORWARD and are not its business (Loam publishes on
+  127.0.0.1 only).
   - **It stands aside** for a firewall the server already has: with ufw or
     firewalld active, or a family's INPUT policy already DROP, it takes its
     own chain out of that family and says so (`firewall.sh status`:
