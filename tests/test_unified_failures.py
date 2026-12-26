@@ -214,6 +214,15 @@ def test_classifier_matrix() -> None:
 
     # 1. All 4 providers × signin (including OpenCode Go & Fireworks Decision #3)
     f_cl = failures.classify("claude-code", raw_error="OAuth token has expired", retryable=True)
+    check("Claude subscription refusal without HTTP status is signin",
+          failures.classify("claude-code", raw_error=(
+              "Your organization has disabled Claude subscription access for Claude Code"
+              " · Use an Anthropic API key instead, or ask your admin to enable access"
+          )).kind, "signin")
+    check("Claude structured organization refusal without HTTP status is signin",
+          failures.classify("claude-code", result_event={
+              "api_error_category": "oauth_org_not_allowed", "result": "Access denied"
+          }).kind, "signin")
     check("Claude signin summary & target",
           (f_cl.kind, f_cl.summary, f_cl.button, f_cl.button_label,
            f_cl.button_target, f_cl.owner_action_needed, f_cl.auto_retryable),
