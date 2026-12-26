@@ -154,12 +154,33 @@ try:
         triggers="", wanted="",
     )
 
+    def write_fake_proc(
+        proc_root: Path,
+        entries: dict[int, tuple[int, int, bytes, str]],
+    ) -> None:
+        """Populate a fake /proc tree: pid -> (euid, ppid, cmdline_bytes, comm)."""
+        proc_root.mkdir(parents=True, exist_ok=True)
+        for pid, (euid, ppid, cmdline, comm) in entries.items():
+            pdir = proc_root / str(pid)
+            pdir.mkdir(exist_ok=True)
+            (pdir / "status").write_text(
+                f"Name:\t{comm}\nPPid:\t{ppid}\nUid:\t{euid}\t{euid}\t{euid}\t{euid}\n"
+            )
+            (pdir / "cmdline").write_bytes(cmdline)
+            (pdir / "comm").write_text(f"{comm}\n")
+
+    DEFAULT_DAEMON_PROC = {
+        500: (0, 1, b"sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\x00", "sshd"),
+        600: (0, 1, b"sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\x00", "sshd"),
+    }
+
     def run_stubbed(
         *,
         systemctl_body: str | None = "#!/bin/sh\nexit 3\n",
         sshd_out: str = "port 22\n",
         ss_out: str = "",
         ufw_out: str = "Status: inactive\n",
+        proc_entries: dict[int, tuple[int, int, bytes, str]] | None = DEFAULT_DAEMON_PROC,
         script_text: str = script,
         timeout_s: float = 20.0,
     ) -> tuple[subprocess.CompletedProcess, dict[str, set[int]], dict[str, set[int]], float]:
@@ -167,6 +188,10 @@ try:
         try:
             fake = tmp / "bin"
             fake.mkdir()
+            fake_proc = tmp / "proc"
+            fake_proc.mkdir()
+            if proc_entries:
+                write_fake_proc(fake_proc, proc_entries)
             log = tmp / "fw.log"
             for fam in ("iptables", "ip6tables"):
                 (fake / fam).write_text(
@@ -203,7 +228,7 @@ try:
             try:
                 res = subprocess.run(
                     [str(sh)],
-                    env={"PATH": run_path},
+                    env={"PATH": run_path, "LOAM_PROC_DIR": str(fake_proc)},
                     capture_output=True,
                     text=True,
                     timeout=timeout_s,
@@ -476,6 +501,67 @@ try:
           and not tcp_p["iptables"] and not tcp_p["ip6tables"],
           res.stdout.strip())
 
+    # 9. Pre-9.8 and 9.8+ OpenSSH ss filtering: ignore forwarded/session ports
+    #    and loopback listeners; keep verified listening daemons (multiple,
+    #    manual sshd -p, pre-8.2 raw argv, truncated env -i, shared FD).
+    pre98_ss = "\n".join([
+        # Listening daemons (should open: 2222, 2223, 2224, 2225, 2226)
+        'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=724,fd=3))',
+        'LISTEN 0 128 [::]:2223 [::]:* users:(("sshd",pid=726,fd=4))',
+        'LISTEN 0 128 *:2224 *:* users:(("sshd",pid=727,fd=3))',
+        'LISTEN 0 128 192.0.2.10:2225 0.0.0.0:* users:(("sshd",pid=728,fd=3))',
+        'LISTEN 0 128 0.0.0.0:2226 0.0.0.0:* users:(("sshd",pid=724,fd=5),("sshd",pid=738,fd=5))',
+        # Pre-9.8 SSH sessions holding remote forwards / X11 (must NEVER open!)
+        'LISTEN 0 128 0.0.0.0:6010 0.0.0.0:* users:(("sshd",pid=737,fd=10))',
+        'LISTEN 0 128 [::]:6010 [::]:* users:(("sshd",pid=737,fd=11))',
+        'LISTEN 0 128 0.0.0.0:9090 0.0.0.0:* users:(("sshd",pid=737,fd=5))',
+        'LISTEN 0 128 0.0.0.0:9092 0.0.0.0:* users:(("sshd",pid=738,fd=3))',
+        'LISTEN 0 128 [::]:9092 [::]:* users:(("sshd",pid=738,fd=5))',
+        'LISTEN 0 128 0.0.0.0:9094 0.0.0.0:* users:(("sshd",pid=739,fd=4))',
+        'LISTEN 0 128 0.0.0.0:9095 0.0.0.0:* users:(("sshd",pid=740,fd=4))',
+        'LISTEN 0 128 0.0.0.0:9096 0.0.0.0:* users:(("sshd",pid=741,fd=4))',
+        'LISTEN 0 128 0.0.0.0:9097 0.0.0.0:* users:(("sshd",pid=742,fd=4))',
+        # Unprivileged process spoofing comm="sshd" and listener cmdline (must NEVER open!)
+        'LISTEN 0 128 0.0.0.0:9098 0.0.0.0:* users:(("sshd",pid=743,fd=4))',
+        # OpenSSH >= 9.8 session holding wide remote forward (must NEVER open!)
+        'LISTEN 0 128 0.0.0.0:9099 0.0.0.0:* users:(("sshd-session",pid=750,fd=8))',
+        'LISTEN 0 128 [::]:9099 [::]:* users:(("sshd-session",pid=750,fd=10))',
+        # Loopback-only listeners (even for verified daemon 724! Must NEVER open!)
+        'LISTEN 0 128 127.0.0.1:2291 0.0.0.0:* users:(("sshd",pid=724,fd=8))',
+        'LISTEN 0 128 127.0.0.53:2292 0.0.0.0:* users:(("sshd",pid=724,fd=9))',
+        'LISTEN 0 128 [::1]:2293 [::]:* users:(("sshd",pid=724,fd=10))',
+        'LISTEN 0 128 [::ffff:127.0.0.1]:2294 [::]:* users:(("sshd",pid=724,fd=11))',
+        'LISTEN 0 128 ::1:2295 :::* users:(("sshd",pid=724,fd=12))',
+        'LISTEN 0 128 192.0.2.1%lo:2296 0.0.0.0:* users:(("sshd",pid=724,fd=13))',
+        'LISTEN 0 128 [fe80::1%lo]:2297 [::]:* users:(("sshd",pid=724,fd=14))',
+    ]) + "\n"
+    pre98_proc = {
+        724: (0, 1, b"sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\x00", "sshd"),
+        726: (0, 1, b"sshd: /usr/sbin/sshd -p 2223 [listener] 0 of 10-100 startups   \x00", "sshd"),
+        727: (0, 1, b"sshd: /usr/sbin\x00D\x00", "sshd"),  # truncated env -i daemon
+        728: (0, 1, b"/usr/sbin/sshd\x00-D\x00-o\x00PermitRootLogin=yes\x00-p\x002225\x00", "sshd"),  # raw argv pre-8.2
+        729: (0, 724, b"sshd: alice [priv]\x00", "sshd"),
+        737: (1000, 729, b"sshd: alice@notty\x00\x00\x00", "sshd"),  # non-root session (-R, -X)
+        738: (0, 724, b"sshd: root\x00\x00\x00", "sshd"),  # root session (-R GatewayPorts)
+        739: (0, 1, b"sshd: root@pts/0\x00", "sshd"),  # reparented root session (PPid=1)
+        740: (0, 724, b"/usr/sbin/sshd\x00-D\x00-R\x00", "sshd"),  # pre-9.8 rexec session child
+        741: (0, 1, b"/usr/sbin/sshd\x00-i\x00", "sshd"),  # inetd session
+        742: (0, 724, b"/usr/sbin/sshd\x00-D\x00", "sshd"),  # just-forked child of sshd 724
+        743: (1000, 1, b"sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\x00", "sshd"),  # non-root spoof
+        750: (0, 724, b"sshd-session: root\x00", "sshd-session"),
+    }
+    res, tcp_p, _, _ = run_stubbed(
+        systemctl_body=systemctl_show_stub(disabled_payload),
+        sshd_out="port 22\n",
+        ss_out=pre98_ss,
+        proc_entries=pre98_proc,
+    )
+    want_daemons = {22, 80, 443, 2222, 2223, 2224, 2225, 2226}
+    check("stub: opens only verified off-loopback sshd daemons; ignores pre-9.8/9.8+ forwards & loopback",
+          res.returncode == 0
+          and tcp_p["iptables"] == tcp_p["ip6tables"] == want_daemons,
+          f"v4={tcp_p['iptables']} v6={tcp_p['ip6tables']}")
+
     # -- stateful iptables emulator: proves zero-gap in-place refresh, silent
     #    no-op, failed/empty-reading safety, and stand-aside no-ops -----------
     STATEFUL_IPTABLES = r'''#!/usr/bin/env python3
@@ -624,6 +710,8 @@ sys.exit(rc)
         st_sh.write_text(script)
         st_sh.chmod(0o755)
 
+        st_proc = st_tmp / "proc"
+        st_proc.mkdir()
         def run_st(*args: str, script_path: Path = st_sh) -> tuple[subprocess.CompletedProcess, list[dict]]:
             st_ops.unlink(missing_ok=True)
             env = {
@@ -631,6 +719,7 @@ sys.exit(rc)
                 "FAKE_IPT_STATE": str(st_state),
                 "FAKE_IPT_OPS": str(st_ops),
                 "LOAM_INBOUND_LOCK": str(st_tmp / "fw.lock"),
+                "LOAM_PROC_DIR": str(st_proc),
             }
             proc = subprocess.run([str(script_path), *args], env=env, capture_output=True, text=True, timeout=15)
             ops = [json.loads(line) for line in st_ops.read_text().splitlines()] if st_ops.exists() else []
@@ -774,6 +863,81 @@ sys.exit(rc)
               rf7.returncode == 0 and "-tcp:2223" in rf7.stdout and "-tcp:2224" in rf7.stdout
               and set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")) == {22, 80, 443},
               f"out={rf7.stdout!r} v4={st_tcp_ports('iptables')}")
+
+        # 6g. Config edited (2222->2223) before sshd restarted while pre-9.8 root session holds 9092:
+        #     both 2222 (live daemon) and 2223 (sshd -T) open, 9092 NEVER opens; once sshd restarts
+        #     onto 2223, 2222 closes even with the root session still active!
+        write_fake_proc(st_proc, {
+            724: (0, 1, b"sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\x00", "sshd"),
+            738: (0, 724, b"sshd: root\x00\x00\x00", "sshd"),
+        })
+        (st_bin / "sshd").write_text("#!/bin/sh\necho 'port 2223'\n")
+        (st_bin / "sshd").chmod(0o755)
+        (st_bin / "ss").write_text(
+            "#!/bin/sh\n"
+            'echo \'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=724,fd=3))\'\n'
+            'echo \'LISTEN 0 128 0.0.0.0:9092 0.0.0.0:* users:(("sshd",pid=738,fd=3))\'\n'
+        )
+        (st_bin / "ss").chmod(0o755)
+        rf8, _ = run_st("refresh")
+        check("stateful: pre-restart edit keeps daemon 2222 + new 2223 open and ignores root forward 9092",
+              rf8.returncode == 0
+              and set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")) == {22, 80, 443, 2222, 2223},
+              f"out={rf8.stdout!r} v4={st_tcp_ports('iptables')}")
+        # Now daemon restarts onto 2223 while reparented root session still holds 9092 -> 2222 closes!
+        write_fake_proc(st_proc, {
+            725: (0, 1, b"sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\x00", "sshd"),
+            738: (0, 1, b"sshd: root\x00\x00\x00", "sshd"),
+        })
+        (st_bin / "ss").write_text(
+            "#!/bin/sh\n"
+            'echo \'LISTEN 0 128 0.0.0.0:2223 0.0.0.0:* users:(("sshd",pid=725,fd=3))\'\n'
+            'echo \'LISTEN 0 128 0.0.0.0:9092 0.0.0.0:* users:(("sshd",pid=738,fd=3))\'\n'
+        )
+        (st_bin / "ss").chmod(0o755)
+        rf9, _ = run_st("refresh")
+        check("stateful: after restart onto 2223, old 2222 closes even while root session holds 9092",
+              rf9.returncode == 0 and "-tcp:2222" in rf9.stdout
+              and set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")) == {22, 80, 443, 2223},
+              f"out={rf9.stdout!r} v4={st_tcp_ports('iptables')}")
+
+        # 6h. Indeterminate ss pid (missing /proc, unrecognized root cmdline, or missing pid=):
+        #     NEVER adds the unverified port, NEVER removes existing 2223, and still lets sshd -T add 2225!
+        (st_bin / "sshd").write_text("#!/bin/sh\necho 'port 2225'\n")
+        (st_bin / "sshd").chmod(0o755)
+        # Missing /proc/888:
+        (st_bin / "ss").write_text(
+            "#!/bin/sh\n"
+            'echo \'LISTEN 0 128 0.0.0.0:9998 0.0.0.0:* users:(("sshd",pid=888,fd=3))\'\n'
+        )
+        (st_bin / "ss").chmod(0o755)
+        rf10, _ = run_st("refresh")
+        check("stateful: unreadable /proc adds nothing (9998 blocked), keeps 2223, still adds sshd -T 2225",
+              rf10.returncode == 0
+              and set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")) == {22, 80, 443, 2223, 2225},
+              f"out={rf10.stdout!r} v4={st_tcp_ports('iptables')}")
+        # Unrecognized root cmdline & missing pid= in ss:
+        write_fake_proc(st_proc, {889: (0, 1, b"mystery-wrapper\x00--serve\x00", "sshd")})
+        (st_bin / "sshd").write_text("#!/bin/sh\necho 'port 22'\n")
+        (st_bin / "sshd").chmod(0o755)
+        (st_bin / "ss").write_text(
+            "#!/bin/sh\n"
+            'echo \'LISTEN 0 128 0.0.0.0:9997 0.0.0.0:* users:(("sshd",pid=889,fd=3))\'\n'
+            'echo \'LISTEN 0 128 0.0.0.0:9996 0.0.0.0:* users:(("sshd",fd=4))\'\n'
+        )
+        (st_bin / "ss").chmod(0o755)
+        rf11, ops_f11 = run_st("refresh")
+        check("stateful: unknown root cmdline or missing pid= adds nothing and removes nothing",
+              rf11.returncode == 0 and rf11.stdout == "" and ops_f11 == []
+              and set(st_tcp_ports("iptables")) == {22, 80, 443, 2223, 2225},
+              f"out={rf11.stdout!r} v4={st_tcp_ports('iptables')}")
+        # Clean ss restores pruning:
+        (st_bin / "ss").write_text("#!/bin/sh\nexit 0\n")
+        (st_bin / "ss").chmod(0o755)
+        rf12, _ = run_st("refresh")
+        check("stateful: clean ss after indeterminate allows closing obsolete 2223/2225",
+              rf12.returncode == 0 and set(st_tcp_ports("iptables")) == {22, 80, 443},
+              f"out={rf12.stdout!r} v4={st_tcp_ports('iptables')}")
 
         # 7. MANAGE=no, ufw, firewalld, own-rules: refresh does nothing and stays silent!
         off_sh = st_tmp / "off.sh"
@@ -1261,6 +1425,60 @@ sys.exit(rc)
                   and f"-A {dep.INBOUND_CHAIN} -j DROP" in res.stdout
                   and res.stdout.count(f"-A INPUT -j {dep.INBOUND_CHAIN}") == 1,
                   res.stdout[-240:])
+
+            # Live kernel test with real /usr/sbin/sshd (main daemon on 2222 + manual `sshd -p 2223`)
+            # and a real `ssh -R 0.0.0.0:9090:127.0.0.1:80` session (GatewayPorts yes) inside unshare -n.
+            real_ssh = shutil.which("ssh")
+            real_keygen = shutil.which("ssh-keygen")
+            if real_sshd and real_ssh and real_keygen:
+                rssh_dir = tmp / "realssh"
+                rssh_dir.mkdir()
+                subprocess.run([real_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(rssh_dir / "host_key")], check=True)
+                subprocess.run([real_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(rssh_dir / "id_ed25519")], check=True)
+                shutil.copy2(rssh_dir / "id_ed25519.pub", rssh_dir / "authorized_keys")
+                rssh_cfg = rssh_dir / "sshd_config"
+                rssh_cfg.write_text(
+                    f"Port 2222\n"
+                    f"HostKey {rssh_dir / 'host_key'}\n"
+                    f"AuthorizedKeysFile {rssh_dir / 'authorized_keys'}\n"
+                    f"PidFile {rssh_dir / 'sshd.pid'}\n"
+                    "PermitRootLogin yes\n"
+                    "GatewayPorts yes\n"
+                    "AllowTcpForwarding yes\n"
+                    "StrictModes no\n"
+                )
+                (fake / "sshd").write_text(f"#!/bin/sh\nexec {shlex.quote(real_sshd)} -f {shlex.quote(str(rssh_cfg))} \"$@\"\n")
+                (fake / "sshd").chmod(0o755)
+                (fake / "ss").unlink(missing_ok=True)  # use real host ss!
+                (fake / "systemctl").write_text(systemctl_show_stub(
+                    show_block("ssh.socket", active="inactive", unit_file="disabled", wanted="",
+                               listens=("[::]:22 (Stream)",)) + "\n" + not_found_sshd
+                ))
+                (fake / "systemctl").chmod(0o755)
+                res = ns(
+                    f"ip link set lo up"
+                    f" && {shlex.quote(real_sshd)} -D -f {shlex.quote(str(rssh_cfg))} &"
+                    f" D1=$!"
+                    f" && {shlex.quote(real_sshd)} -f {shlex.quote(str(rssh_cfg))} -p 2223 -o PidFile={shlex.quote(str(rssh_dir / 'sshd2.pid'))}"
+                    f" && sleep 0.4"
+                    f" && {shlex.quote(real_ssh)} -f -N -i {shlex.quote(str(rssh_dir / 'id_ed25519'))}"
+                    f"   -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+                    f"   -R 0.0.0.0:9090:127.0.0.1:80 -R 127.0.0.1:9091:127.0.0.1:80 -p 2222 root@127.0.0.1"
+                    f" && sleep 0.4"
+                    f" && {sh} >/dev/null"
+                    f" && {sh} refresh"
+                    f" && echo '===CHAIN===' && iptables -S {dep.INBOUND_CHAIN} && ip6tables -S {dep.INBOUND_CHAIN};"
+                    f" kill $D1 $(cat {shlex.quote(str(rssh_dir / 'sshd2.pid'))} 2>/dev/null) 2>/dev/null || true",
+                    timeout_s=25.0,
+                )
+                chain_out = res.stdout.split("===CHAIN===")[1] if "===CHAIN===" in res.stdout else ""
+                check("live real sshd + ssh -R: opens daemons 2222 & manual -p 2223, never opens 9090/9091",
+                      res.returncode == 0
+                      and chain_out.count("--dport 2222 -j ACCEPT") == 2
+                      and chain_out.count("--dport 2223 -j ACCEPT") == 2
+                      and "--dport 9090" not in chain_out
+                      and "--dport 9091" not in chain_out,
+                      (res.stdout + " " + res.stderr).strip()[-350:])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 finally:

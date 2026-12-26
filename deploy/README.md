@@ -771,8 +771,10 @@ in `bin/provision`), rendered from the deployment records.
   (`loam-inbound-firewall-refresh.timer` / `.service`) and runs them: chain
   `LOAM-INBOUND`, appended last in `INPUT` for IPv4 and IPv6, accepts
   loopback, replies, ping and neighbour discovery, DHCP replies, SSH (22,
-  `sshd -T`, live `sshd` listeners from `ss`, and off-loopback TCP `Listen`
-  ports from verified `ssh.socket`/`sshd.socket` units triggering
+  `sshd -T`, off-loopback listening `sshd` daemons from `ss` verified via
+  `/proc/<pid>` so ports held by SSH sessions such as `-R` or `-X` forwards
+  on pre-9.8 OpenSSH are never opened, and off-loopback TCP `Listen` ports
+  from verified `ssh.socket`/`sshd.socket` units triggering
   `ssh.service`/`sshd.service` that are active, enabled, or pulled into boot
   as `static`/`generated` — queried with a short `systemctl` timeout so a
   missing, failing, or slow `systemctl` early in boot falls back to the
