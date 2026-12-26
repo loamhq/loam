@@ -35,13 +35,24 @@ def model_family(value: str) -> str:
     return re.sub(r"^claude-", "", _strip_window(value)).split("-")[0]
 
 
+_DATE_SUFFIX = re.compile(r"-\d{8}$")
+
+
 def model_matches(configured: str, seen: str) -> bool:
-    """A model family accepts its point releases. An explicit model ID must match exactly
-    so a downgrade is detectable.
+    """A model family accepts its point releases. An explicit model ID matches itself
+    or the same undated ID with an 8-digit release date suffix, so different point
+    releases and different dated snapshots still differ.
     """
     cfg = _strip_window(configured)
     if cfg.startswith("claude-"):
-        return _strip_window(seen) == cfg
+        act = _strip_window(seen)
+        if act == cfg:
+            return True
+        cfg_dated = bool(_DATE_SUFFIX.search(cfg))
+        act_dated = bool(_DATE_SUFFIX.search(act))
+        if cfg_dated != act_dated:
+            return _DATE_SUFFIX.sub("", cfg) == _DATE_SUFFIX.sub("", act)
+        return False
     return model_family(seen) == model_family(cfg)
 
 

@@ -163,6 +163,16 @@ def lane_requested_model_checks(cd) -> None:
               f == [] and any("chosen:" in n and "claude-opus-5-5" in n for n in notes),
               repr((f, notes)))
 
+        # 1b. Explicit outside-Loam short id ("claude-haiku-4-5") resolved to
+        # dated id ("claude-haiku-4-5-20251001"): no finding, noted chosen
+        f, notes = run_once("manual-haiku-short.jsonl", [
+            asst("claude-haiku-4-5-20251001", "2026-12-25T10:01:00.000Z",
+                 requested="claude-haiku-4-5"),
+        ])
+        check("check-drift: short requested id matching dated actual id is not a finding",
+              f == [] and any("chosen:" in n and "claude-haiku-4-5" in n for n in notes),
+              repr((f, notes)))
+
         # 2. Refusal fallback after explicit request (even if requestedModel follows fallback): finding
         fb = json.dumps({
             "type": "system", "subtype": "model_refusal_fallback", "level": "warning",

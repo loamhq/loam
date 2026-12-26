@@ -4764,12 +4764,16 @@ listener for immediate notification in an open page.
 ## 2026-12-25 — Model check reads `requestedModel` and Loam launch records
 
 - **Claude Code's top-level `requestedModel` on assistant records** (present on
-  2.1.322–2.1.358, absent on older transcripts) lets `lib/loam_session.py`
-  (`effective_model` and `model_verdict`, shared by `bin/lane-check` and
-  `bin/check-drift`) recognise an outside-Loam `--model` run without flagging
-  it as an unexplained switch. `SessionModel` appends `requested` and
-  `requested_throughout` after its six positional fields so `seen[:3]` callers
-  keep working.
+  2.1.322–2.1.358, absent on older transcripts) holds the model name as passed
+  (for example `claude-haiku-4-5` when `message.model` resolves to
+  `claude-haiku-4-5-20251001`). `model_matches` treats an undated explicit ID
+  and the same ID with an 8-digit `-YYYYMMDD` release date suffix as one model
+  (while different point releases and two different dates of the same ID still
+  differ). `lib/loam_session.py` (`effective_model` and `model_verdict`, shared
+  by `bin/lane-check` and `bin/check-drift`) uses it to recognise an
+  outside-Loam `--model` run without flagging it as an unexplained switch.
+  `SessionModel` appends `requested` and `requested_throughout` after its six
+  positional fields so `seen[:3]` callers keep working.
 - **Unproven after a refusal fallback:** Whether Claude Code keeps the original
   model or adopts the fallback model in `requestedModel` after
   `model_refusal_fallback` has not been observed on disk. To stay safe under

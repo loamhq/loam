@@ -105,6 +105,20 @@ try:
           loam_session.model_matches("claude-opus-5", "claude-opus-4-8"), False)
     check("id: and would reject a newer one until the pin is moved",
           loam_session.model_matches("claude-opus-5", "claude-opus-5-5"), False)
+    check("id: claude-opus-4-8 REJECTS claude-opus-5-5",
+          loam_session.model_matches("claude-opus-4-8", "claude-opus-5-5"), False)
+    check("id: undated id accepts the same id with an 8-digit release date",
+          loam_session.model_matches("claude-haiku-4-5", "claude-haiku-4-5-20251001"), True)
+    check("id: dated id accepts the same undated id",
+          loam_session.model_matches("claude-haiku-4-5-20251001", "claude-haiku-4-5"), True)
+    check("id: undated id with [1m] suffix accepts its dated id",
+          loam_session.model_matches("claude-haiku-4-5[1m]", "claude-haiku-4-5-20251001"), True)
+    check("id: two different dates of the same id still differ",
+          loam_session.model_matches("claude-haiku-4-5-20251001", "claude-haiku-4-5-20260101"), False)
+    check("id: undated id still rejects a different point release with a date",
+          loam_session.model_matches("claude-opus-5", "claude-opus-5-5-20260101"), False)
+    check("id: non-8-digit numeric suffix is not a release date",
+          loam_session.model_matches("claude-haiku-4-5", "claude-haiku-4-5-2025100"), False)
     check("family alone would have missed the stale Opus",
           loam_session.model_family("claude-opus-4-8")
           == loam_session.model_family("claude-opus-5"), True)
@@ -426,6 +440,46 @@ try:
               loam_session.model_verdict("fable", seen, None)[0], "chosen")
         check("issue #64: lane-check main() reports no problem",
               run_lane_check_json(), [])
+
+        # 4.1b Undated requestedModel ("claude-haiku-4-5") resolved by CLI to
+        # its dated snapshot ("claude-haiku-4-5-20251001"): must be accepted
+        # both as an explicit outside-Loam choice and when configured to that id.
+        clear_lane_dir()
+        (ld / "manual-haiku-short.jsonl").write_text(
+            assistant("claude-haiku-4-5-20251001", "2026-12-25T10:02:00.000Z",
+                      requested="claude-haiku-4-5") + "\n",
+            encoding="utf-8",
+        )
+        seen = loam_session.effective_model(lane)
+        check("short id vs dated id: requested_throughout is True",
+              seen.requested_throughout, True)
+        check("short id vs dated id: verdict is chosen when config is fable",
+              loam_session.model_verdict("fable", seen, None)[0], "chosen")
+        check("short id vs dated id: verdict is ok when config is claude-haiku-4-5",
+              loam_session.model_verdict("claude-haiku-4-5", seen, None)[0], "ok")
+        check("short id vs dated id: verdict is ok when config is haiku",
+              loam_session.model_verdict("haiku", seen, None)[0], "ok")
+        check("short id vs dated id: lane-check main() reports no problem (config fable)",
+              run_lane_check_json(), [])
+        (lane / "agent.json").write_text(json.dumps({"name": "lane", "model": "claude-haiku-4-5"}))
+        shutil.rmtree(rcp.MODEL_MEMORY, ignore_errors=True)
+        check("short id vs dated id: lane-check main() reports no problem (config claude-haiku-4-5)",
+              run_lane_check_json(), [])
+        (lane / "agent.json").write_text(json.dumps({"name": "lane", "model": "fable"}))
+
+        # Two different dates of the same id still report drift.
+        clear_lane_dir()
+        (ld / "diff-date.jsonl").write_text(
+            assistant("claude-haiku-4-5-20260101", "2026-12-25T10:03:00.000Z",
+                      requested="claude-haiku-4-5-20251001") + "\n",
+            encoding="utf-8",
+        )
+        probs = run_lane_check_json()
+        check("different dates of same id: still reported as drift",
+              len(probs) == 1
+              and "claude-haiku-4-5-20251001" in probs[0]
+              and "claude-haiku-4-5-20260101" in probs[0],
+              True)
 
         # 4.2 Real fallbacks are still reported:
         # (a) refusal fallback where requestedModel follows the fallback model
