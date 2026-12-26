@@ -562,15 +562,21 @@ class TestBootOrderingAndVolumeSeam(unittest.TestCase):
         import loam_deploy as dep
         with patch.object(dep.lc, "DATA_DIR", None):
             plain = dep.inbound_firewall_unit()
+            plain_ref = dep.inbound_firewall_refresh_unit()
         self.assertIn("Before=network-pre.target", plain)
         self.assertNotIn(dd.GATE_UNIT_NAME, plain)
+        self.assertNotIn(dd.GATE_UNIT_NAME, plain_ref)
+        self.assertIn(f"ConditionPathExists={dep.INBOUND_FIREWALL_SCRIPT}", plain_ref)
 
         with patch.object(dep.lc, "DATA_DIR", Path("/mnt/loam-data")):
             with_disk = dep.inbound_firewall_unit()
+            with_disk_ref = dep.inbound_firewall_refresh_unit()
         self.assertNotIn("Before=network-pre.target", with_disk)
         self.assertIn(f"Requires={dd.GATE_UNIT_NAME}", with_disk)
         self.assertIn(f"After=local-fs.target {dd.GATE_UNIT_NAME}", with_disk)
         self.assertIn("Before=docker.service caddy.service", with_disk)
+        self.assertIn(f"After={dd.GATE_UNIT_NAME} {dep.INBOUND_WALL_SERVICE}", with_disk_ref)
+        self.assertIn(f"ConditionPathExists={dep.INBOUND_FIREWALL_SCRIPT}", with_disk_ref)
 
 
 class TestInstallerAdoptionGuards(unittest.TestCase):

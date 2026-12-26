@@ -1850,6 +1850,25 @@ class Box:
             )
             subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"],
                            capture_output=True, text=True, check=False)
+        # On rollback to a release whose firewall.sh predates `refresh`,
+        # remove the inbound refresh timer/service so it cannot invoke an
+        # older firewall.sh (which treated any non-status arg as a full rebuild).
+        if (loam_deploy.INBOUND_REFRESH_TIMER.exists()
+                and dep_text and "def inbound_firewall_refresh_timer(" not in dep_text):
+            subprocess.run(
+                ["sudo", "-n", "systemctl", "disable", "--now",
+                 loam_deploy.INBOUND_REFRESH_TIMER_NAME,
+                 loam_deploy.INBOUND_REFRESH_SERVICE],
+                capture_output=True, text=True, check=False,
+            )
+            subprocess.run(
+                ["sudo", "-n", "rm", "-f",
+                 str(loam_deploy.INBOUND_REFRESH_TIMER),
+                 str(loam_deploy.INBOUND_REFRESH_UNIT)],
+                capture_output=True, text=True, check=False,
+            )
+            subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"],
+                           capture_output=True, text=True, check=False)
         # Belt-and-suspenders if rolling back to a pre-service login release
         # without having gone through restore_container_login_if_older().
         if (loam_deploy.AUTHELIA_UNIT.exists()
@@ -2282,6 +2301,40 @@ def remove_docker_idle_watch_if_older(target: str) -> None:
     )
 
 
+def _target_has_inbound_refresh(target: str) -> bool:
+    text = show(target, prefix() + "lib/loam_deploy.py") or ""
+    return "def inbound_firewall_refresh_timer(" in text
+
+
+def remove_inbound_refresh_if_older(target: str) -> None:
+    """Called under the live lock before moving back to a release whose
+    firewall.sh predates `refresh`: disables and removes
+    loam-inbound-firewall-refresh.{timer,service} before git reset and re-exec."""
+    timer, unit = loam_deploy.INBOUND_REFRESH_TIMER, loam_deploy.INBOUND_REFRESH_UNIT
+    if not timer.exists() and not unit.exists():
+        return
+    if not lc.is_install_config() and str(timer).startswith("/etc/systemd/"):
+        return
+    if not (runtime() / "bin" / "gen-deploy").is_file():
+        return
+    if show(target, prefix() + "lib/loam_deploy.py") is None or _target_has_inbound_refresh(target):
+        return
+    subprocess.run(
+        ["sudo", "-n", "systemctl", "disable", "--now",
+         loam_deploy.INBOUND_REFRESH_TIMER_NAME,
+         loam_deploy.INBOUND_REFRESH_SERVICE],
+        capture_output=True, text=True, check=False,
+    )
+    subprocess.run(
+        ["sudo", "-n", "rm", "-f", str(timer), str(unit)],
+        capture_output=True, text=True, check=False,
+    )
+    subprocess.run(
+        ["sudo", "-n", "systemctl", "daemon-reload"],
+        capture_output=True, text=True, check=False,
+    )
+
+
 def remove_auto_update_if_older(target: str) -> None:
     """Called under the live lock before moving back to a release that predates
     loam-auto-update.{timer,service}: disables and removes both user units so
@@ -2311,6 +2364,7 @@ def reset_to(commit: str) -> str:
         combine_if_older(commit)
         restore_container_login_if_older(commit)
         remove_docker_idle_watch_if_older(commit)
+        remove_inbound_refresh_if_older(commit)
         remove_auto_update_if_older(commit)
         git("merge", "--abort", check=False)
         git("reset", "--quiet", "--hard", commit)

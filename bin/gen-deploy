@@ -20,8 +20,10 @@ Usage:
                                      docker-idle-unit | docker-idle-watch-unit |
                                      docker-idle-watch-timer | firewall |
                                      firewall-unit | inbound-firewall |
-                                     inbound-firewall-unit | sudoers |
-                                     preview-sysctl
+                                     inbound-firewall-unit |
+                                     inbound-firewall-refresh-unit |
+                                     inbound-firewall-refresh-timer |
+                                     sudoers | preview-sysctl
   gen-deploy --init-login <user>     ONCE: mint Authelia's secrets, the user
                                      with a generated password, start the
                                      login, pre-generate a TOTP device, write
@@ -1090,6 +1092,7 @@ def generate(dry: bool) -> int:
             dep.BROWSER_PROXY_SOCKET, dep.BROWSER_PROXY_UNIT,
             dep.DOCKER_IDLE_UNIT, dep.DOCKER_IDLE_WATCH_UNIT, dep.DOCKER_IDLE_WATCH_TIMER,
             dep.SIGHT_FIREWALL_UNIT, dep.INBOUND_FIREWALL_UNIT,
+            dep.INBOUND_REFRESH_UNIT, dep.INBOUND_REFRESH_TIMER,
         )
     )
     if need_daemon_reload:
@@ -1242,6 +1245,17 @@ def generate(dry: bool) -> int:
     status = dep.inbound_wall_status()
     print(f"  inbound wall: {status or 'not raised'} (exit {res.returncode})"
           f"{': ' + res.stderr.strip() if res.returncode and res.stderr.strip() else ''}")
+    if dep.inbound_managed():
+        if dep.INBOUND_REFRESH_TIMER in changed:
+            run(["systemctl", "enable", dep.INBOUND_REFRESH_TIMER_NAME])
+            t_res = run(["systemctl", "restart", dep.INBOUND_REFRESH_TIMER_NAME])
+        else:
+            t_res = run(["systemctl", "enable", "--now", dep.INBOUND_REFRESH_TIMER_NAME])
+        print(f"  inbound refresh timer: enabled (exit {t_res.returncode})"
+              f"{': ' + t_res.stderr.strip() if t_res.returncode and t_res.stderr.strip() else ''}")
+    else:
+        run(["systemctl", "disable", "--now", dep.INBOUND_REFRESH_TIMER_NAME])
+        print("  inbound refresh timer: disabled (firewall.manage = false)")
     # If Docker was started solely to prepare loam-browser or migrate the login
     # and no other container needs it, put Docker and containerd back to sleep.
     # Otherwise, if Docker remains active (e.g. for an app container), make sure
@@ -1283,6 +1297,8 @@ def show(name: str) -> int:
         "firewall": dep.sight_firewall_script, "firewall-unit": dep.sight_firewall_unit,
         "inbound-firewall": dep.inbound_firewall_script,
         "inbound-firewall-unit": dep.inbound_firewall_unit,
+        "inbound-firewall-refresh-unit": dep.inbound_firewall_refresh_unit,
+        "inbound-firewall-refresh-timer": dep.inbound_firewall_refresh_timer,
         "preview-sysctl": dep.preview_sysctl,
     }
     if name not in renders:

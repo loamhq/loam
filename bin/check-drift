@@ -971,6 +971,23 @@ def check_deploy(findings: list) -> list[str]:
                          f"`sudo systemctl restart {dep.INBOUND_WALL_SERVICE}` raises it"))
     elif inbound:
         notes.append(f"  {inbound}")
+    if dep.inbound_managed() and dep.INBOUND_FIREWALL_SCRIPT.exists():
+        ref_enabled = subprocess.run(
+            ["systemctl", "is-enabled", dep.INBOUND_REFRESH_TIMER_NAME],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        ref_active = subprocess.run(
+            ["systemctl", "is-active", dep.INBOUND_REFRESH_TIMER_NAME],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        if ref_enabled != "enabled" or ref_active != "active":
+            findings.append((
+                "deploy inbound refresh",
+                f"systemctl is-enabled/is-active {dep.INBOUND_REFRESH_TIMER_NAME}",
+                f"{dep.INBOUND_REFRESH_TIMER_NAME} is {ref_enabled or 'disabled'}/{ref_active or 'inactive'}, "
+                f"not enabled/active; SSH port changes will not refresh the inbound wall. "
+                f"`sudo {lc.ROOT}/bin/gen-deploy`",
+            ))
     members = dep.docker_group_members()
     if lc.USER in members:
         findings.append(("deploy docker group", "/etc/group",

@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 AGENTS = Path(__file__).resolve().parent.parent
@@ -465,6 +466,84 @@ def listener_checks(cd) -> None:
     )
     check("BindToDevice matches interface-qualified endpoint and flags unqualified one",
           [x[0] for x in f] == ["deploy listener 203.0.113.10:2222"], repr(f))
+
+    # 10. Inbound refresh timer drift check (when inbound_managed() is True).
+    def run_refresh_timer_check(*, managed: bool, timer_enabled: str, timer_active: str) -> list:
+        saved_dep = {}
+        saved_sub_run = subprocess.run
+        saved_contrib = cd.contributions.listeners
+
+        def patch_dep(attr, val):
+            saved_dep[attr] = getattr(dep, attr)
+            setattr(dep, attr, val)
+
+        def fake_sudo(argv):
+            if argv[:2] == ["ss", "-Htlnp"]:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        def fake_run(argv, **kw):
+            if argv and argv[0] == "systemctl":
+                if len(argv) >= 3 and argv[2] == dep.INBOUND_REFRESH_TIMER_NAME:
+                    if argv[1] == "is-enabled":
+                        return subprocess.CompletedProcess(argv, 0 if timer_enabled == "enabled" else 1, timer_enabled + "\n", "")
+                    if argv[1] == "is-active":
+                        return subprocess.CompletedProcess(argv, 0 if timer_active == "active" else 3, timer_active + "\n", "")
+                if len(argv) >= 2 and argv[1] == "is-active":
+                    return subprocess.CompletedProcess(argv, 0, "active\n", "")
+                if len(argv) >= 2 and argv[1] == "is-enabled":
+                    return subprocess.CompletedProcess(argv, 0, "enabled\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        td = tempfile.TemporaryDirectory(prefix="loam-drift-fw-")
+        tmp_fw = Path(td.name) / "firewall.sh"
+        tmp_fw.write_text("#!/bin/sh\n", encoding="utf-8")
+        try:
+            patch_dep("generated", lambda: {})
+            patch_dep("records", lambda: [])
+            patch_dep("public_names", lambda: set())
+            patch_dep("sites", lambda apps: [])
+            patch_dep("AI_LABS", Path("/nonexistent-loam-test-ai-labs"))
+            patch_dep("read_root_text", lambda p: "")
+            patch_dep("moved_targets", lambda apps: [])
+            patch_dep("moved_overdue", lambda: None)
+            patch_dep("forward_hosts", lambda: set())
+            patch_dep("landings", lambda: [])
+            patch_dep("unclaimed", lambda: False)
+            patch_dep("live_host_blocks", lambda s: [])
+            patch_dep("live_hosts_unlogged", lambda s: [])
+            patch_dep("caddy_running", lambda: {})
+            patch_dep("caddy_adapted", lambda p: {})
+            patch_dep("live_publishes", lambda: [])
+            patch_dep("network_findings", lambda apps: [])
+            patch_dep("log_findings", lambda apps: [])
+            patch_dep("service_findings", lambda apps: [])
+            patch_dep("login_findings", lambda: [])
+            patch_dep("sight_wall_missing", lambda: [])
+            patch_dep("inbound_wall_status", lambda: "inbound: IPv4:loam IPv6:loam")
+            patch_dep("inbound_managed", lambda: managed)
+            patch_dep("INBOUND_FIREWALL_SCRIPT", tmp_fw)
+            patch_dep("docker_group_members", lambda: [])
+            patch_dep("_sudo", fake_sudo)
+            subprocess.run = fake_run
+            cd.contributions.listeners = lambda: set()
+            findings: list = []
+            cd.check_deploy(findings)
+            return findings
+        finally:
+            td.cleanup()
+            subprocess.run = saved_sub_run
+            cd.contributions.listeners = saved_contrib
+            for attr, val in saved_dep.items():
+                setattr(dep, attr, val)
+
+    check("inbound refresh timer: enabled+active produces no finding",
+          run_refresh_timer_check(managed=True, timer_enabled="enabled", timer_active="active") == [])
+    f_ref = run_refresh_timer_check(managed=True, timer_enabled="disabled", timer_active="inactive")
+    check("inbound refresh timer: disabled/inactive flagged when managed",
+          [x[0] for x in f_ref] == ["deploy inbound refresh"], repr(f_ref))
+    check("inbound refresh timer: ignored when firewall.manage = false",
+          run_refresh_timer_check(managed=False, timer_enabled="disabled", timer_active="inactive") == [])
 
 
 def main() -> int:

@@ -25,6 +25,7 @@ Run: python3 tests/test_inbound_firewall.py
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -57,6 +58,8 @@ dep.lc.get = lambda key, default=None: conf.get(key, real_get(key, default))
 try:
     script = dep.inbound_firewall_script()
     unit = dep.inbound_firewall_unit()
+    refresh_unit = dep.inbound_firewall_refresh_unit()
+    refresh_timer = dep.inbound_firewall_refresh_timer()
     lines = script.splitlines()
 
     def at(text: str) -> int:
@@ -64,7 +67,7 @@ try:
 
     check("render: established accepted before any port rule",
           0 < at("--ctstate ESTABLISHED,RELATED -j ACCEPT") < at("--dport \"$P\" -j ACCEPT"))
-    check("render: the chain ends by dropping", at("$T -A $CHAIN -j DROP") > at("--dport \"$P\""))
+    check("render: the chain ends by dropping", at('$T -A "$C" -j DROP') > at('--dport "$P"'))
     check("render: 80 and 443 TCP, 443 UDP", 'TCP="80 443"' in script and 'UDP="443"' in script)
     check("render: sshd's own ports read at run time, 22 always",
           "sshd -T" in script and "echo 22" in script)
@@ -81,8 +84,21 @@ try:
           "Type=oneshot" in unit and "Before=network-pre.target" in unit
           and f"ExecStart={dep.INBOUND_FIREWALL_SCRIPT}" in unit
           and "WantedBy=multi-user.target" in unit)
-    check("generated() carries both, script executable",
-          dep.INBOUND_FIREWALL_SCRIPT in dep.generated() and dep.INBOUND_FIREWALL_UNIT in dep.generated()
+    check("refresh unit: oneshot, runs refresh, quiet via LogLevelMax=notice",
+          "Type=oneshot" in refresh_unit
+          and f"ExecStart={dep.INBOUND_FIREWALL_SCRIPT} refresh" in refresh_unit
+          and "SyslogLevel=notice" in refresh_unit
+          and "LogLevelMax=notice" in refresh_unit
+          and f"ConditionPathExists={dep.INBOUND_FIREWALL_SCRIPT}" in refresh_unit)
+    check("refresh timer: minute cadence, wanted by timers.target",
+          "OnActiveSec=1min" in refresh_timer
+          and "OnUnitInactiveSec=1min" in refresh_timer
+          and "WantedBy=timers.target" in refresh_timer)
+    check("generated() carries script, boot unit, refresh unit and timer; script executable",
+          dep.INBOUND_FIREWALL_SCRIPT in dep.generated()
+          and dep.INBOUND_FIREWALL_UNIT in dep.generated()
+          and dep.INBOUND_REFRESH_UNIT in dep.generated()
+          and dep.INBOUND_REFRESH_TIMER in dep.generated()
           and dep.MODES.get(dep.INBOUND_FIREWALL_SCRIPT) == 0o755)
 
     conf["firewall.open"] = ["22000/tcp", "21027/udp", 8443]
@@ -460,6 +476,337 @@ try:
           and not tcp_p["iptables"] and not tcp_p["ip6tables"],
           res.stdout.strip())
 
+    # -- stateful iptables emulator: proves zero-gap in-place refresh, silent
+    #    no-op, failed/empty-reading safety, and stand-aside no-ops -----------
+    STATEFUL_IPTABLES = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+fam = Path(sys.argv[0]).name
+state_path = Path(os.environ["FAKE_IPT_STATE"])
+ops_path = Path(os.environ["FAKE_IPT_OPS"])
+args = sys.argv[1:]
+# Strip -w <secs>
+i = 0
+clean = []
+while i < len(args):
+    if args[i] == "-w" and i + 1 < len(args):
+        i += 2
+        continue
+    clean.append(args[i])
+    i += 1
+
+data = json.loads(state_path.read_text()) if state_path.exists() else {}
+fam_state = data.setdefault(fam, {"policy": "ACCEPT", "chains": {"INPUT": []}})
+chains = fam_state["chains"]
+
+def norm_rule(tokens):
+    out = []
+    j = 0
+    while j < len(tokens):
+        t = tokens[j]
+        if t == "-p" and j + 1 < len(tokens) and tokens[j + 1] in ("tcp", "udp"):
+            proto = tokens[j + 1]
+            out.extend(["-p", proto])
+            if not (j + 3 < len(tokens) and tokens[j + 2] == "-m" and tokens[j + 3] == proto):
+                out.extend(["-m", proto])
+            j += 2
+            continue
+        if t == "--ctstate" and j + 1 < len(tokens) and tokens[j + 1] == "ESTABLISHED,RELATED":
+            out.extend(["--ctstate", "RELATED,ESTABLISHED"])
+            j += 2
+            continue
+        out.append(t)
+        j += 1
+    return " ".join(out)
+
+op = clean[0] if clean else ""
+mutated = False
+rc = 0
+if op == "-S":
+    ch = clean[1]
+    if ch not in chains:
+        sys.exit(1)
+    if ch == "INPUT":
+        print(f"-P INPUT {fam_state['policy']}")
+    else:
+        print(f"-N {ch}")
+    for r in chains[ch]:
+        print(f"-A {ch} {r}")
+elif op == "-N":
+    ch = clean[1]
+    if ch in chains:
+        sys.exit(1)
+    chains[ch] = []
+    mutated = True
+elif op == "-F":
+    ch = clean[1]
+    if ch not in chains:
+        sys.exit(1)
+    chains[ch] = []
+    mutated = True
+elif op == "-X":
+    ch = clean[1]
+    if ch not in chains or chains[ch]:
+        sys.exit(1)
+    del chains[ch]
+    mutated = True
+elif op == "-E":
+    old, new = clean[1], clean[2]
+    if old not in chains or new in chains:
+        sys.exit(1)
+    chains[new] = chains.pop(old)
+    chains["INPUT"] = [f"-j {new}" if r == f"-j {old}" else r for r in chains["INPUT"]]
+    mutated = True
+elif op == "-P":
+    fam_state["policy"] = clean[2]
+    mutated = True
+elif op == "-A":
+    ch = clean[1]
+    chains[ch].append(norm_rule(clean[2:]))
+    mutated = True
+elif op == "-I":
+    ch = clean[1]
+    if len(clean) >= 3 and clean[2].isdigit():
+        idx = int(clean[2]) - 1
+        rule = norm_rule(clean[3:])
+    else:
+        idx = 0
+        rule = norm_rule(clean[2:])
+    chains[ch].insert(idx, rule)
+    mutated = True
+elif op == "-C":
+    ch = clean[1]
+    rule = norm_rule(clean[2:])
+    rc = 0 if ch in chains and rule in chains[ch] else 1
+elif op == "-D":
+    ch = clean[1]
+    rule = norm_rule(clean[2:])
+    if ch in chains and rule in chains[ch]:
+        chains[ch].remove(rule)
+        mutated = True
+    else:
+        rc = 1
+
+if mutated:
+    state_path.write_text(json.dumps(data))
+    # Snapshot chain invariants after every mutation!
+    snap = {
+        "fam": fam,
+        "op": clean,
+        "input": list(chains.get("INPUT", [])),
+        "chains": {k: list(v) for k, v in chains.items() if k != "INPUT"},
+    }
+    with ops_path.open("a") as fh:
+        fh.write(json.dumps(snap) + "\n")
+sys.exit(rc)
+'''
+    st_tmp = Path(tempfile.mkdtemp(prefix="inbound-fw-stateful-"))
+    try:
+        st_bin = st_tmp / "bin"
+        st_bin.mkdir()
+        st_state = st_tmp / "state.json"
+        st_ops = st_tmp / "ops.jsonl"
+        for fam in ("iptables", "ip6tables"):
+            p = st_bin / fam
+            p.write_text(STATEFUL_IPTABLES)
+            p.chmod(0o755)
+        (st_bin / "ufw").write_text("#!/bin/sh\necho 'Status: inactive'\n")
+        (st_bin / "sshd").write_text("#!/bin/sh\necho 'port 2222'\n")
+        (st_bin / "ss").write_text("#!/bin/sh\nexit 0\n")
+        (st_bin / "systemctl").write_text(systemctl_show_stub(
+            show_block("ssh.socket", active="inactive", unit_file="disabled", wanted="",
+                       listens=("[::]:22 (Stream)",)) + "\n" + not_found_sshd
+        ))
+        for f in st_bin.iterdir():
+            f.chmod(0o755)
+        st_sh = st_tmp / "firewall.sh"
+        st_sh.write_text(script)
+        st_sh.chmod(0o755)
+
+        def run_st(*args: str, script_path: Path = st_sh) -> tuple[subprocess.CompletedProcess, list[dict]]:
+            st_ops.unlink(missing_ok=True)
+            env = {
+                "PATH": f"{st_bin}:/usr/sbin:/usr/bin:/sbin:/bin",
+                "FAKE_IPT_STATE": str(st_state),
+                "FAKE_IPT_OPS": str(st_ops),
+                "LOAM_INBOUND_LOCK": str(st_tmp / "fw.lock"),
+            }
+            proc = subprocess.run([str(script_path), *args], env=env, capture_output=True, text=True, timeout=15)
+            ops = [json.loads(line) for line in st_ops.read_text().splitlines()] if st_ops.exists() else []
+            return proc, ops
+
+        def st_tcp_ports(fam: str) -> list[int]:
+            d = json.loads(st_state.read_text())
+            out = []
+            for r in d[fam]["chains"].get(dep.INBOUND_CHAIN, []):
+                if r.startswith("-p tcp ") and r.endswith(" -j ACCEPT") and "--dport " in r:
+                    out.append(int(r.split("--dport ")[1].split()[0]))
+            return out
+
+        # 1. Cold start builds chain before linking in INPUT.
+        r1, ops1 = run_st()
+        check("stateful: cold apply raises IPv4 and IPv6 with 2222",
+              r1.returncode == 0 and r1.stdout.strip() == "inbound: IPv4:loam IPv6:loam"
+              and set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")) == {22, 80, 443, 2222},
+              f"rc={r1.returncode} out={r1.stdout!r}")
+        # Verify at the moment INPUT first received -j LOAM-INBOUND, LOAM-INBOUND already ended with -j DROP.
+        link_ops = [o for o in ops1 if o["op"][:2] == ["-A", "INPUT"]]
+        check("stateful: cold apply populates chain including DROP before linking INPUT",
+              len(link_ops) == 2 and all(o["chains"][dep.INBOUND_CHAIN][-1] == "-j DROP" for o in link_ops))
+
+        # 2. Steady-state refresh: 0 mutations, completely silent.
+        r2, ops2 = run_st("refresh")
+        check("stateful: steady-state refresh makes 0 iptables mutations and stays silent",
+              r2.returncode == 0 and r2.stdout == "" and r2.stderr == "" and ops2 == [],
+              f"out={r2.stdout!r} ops={len(ops2)}")
+
+        # 3. Repeated full apply when unchanged: 0 mutations!
+        r3, ops3 = run_st()
+        check("stateful: repeated full apply when unchanged makes 0 iptables mutations",
+              r3.returncode == 0 and r3.stdout.strip() == "inbound: IPv4:loam IPv6:loam" and ops3 == [],
+              f"ops={len(ops3)}")
+
+        # 4. Port changes 2222 -> 2223: zero gap at every single iptables mutation!
+        (st_bin / "sshd").write_text("#!/bin/sh\necho 'port 2223'\n")
+        (st_bin / "sshd").chmod(0o755)
+        r4, ops4 = run_st("refresh")
+        gap_free = True
+        add_before_del = True
+        for fam in ("iptables", "ip6tables"):
+            fops = [o for o in ops4 if o["fam"] == fam]
+            if not fops:
+                gap_free = False
+            saw_add = False
+            saw_del_before_add = False
+            for o in fops:
+                if o["op"][0] == "-F":
+                    gap_free = False
+                if f"-j {dep.INBOUND_CHAIN}" not in o["input"]:
+                    gap_free = False
+                ch = o["chains"].get(dep.INBOUND_CHAIN, [])
+                if not ch or ch[-1] != "-j DROP":
+                    gap_free = False
+                if "-p tcp -m tcp --dport 22 -j ACCEPT" not in ch:
+                    gap_free = False
+                if o["op"][0] == "-I" and "2223" in o["op"]:
+                    saw_add = True
+                if o["op"][0] == "-D" and "2222" in o["op"] and not saw_add:
+                    saw_del_before_add = True
+            if not saw_add or saw_del_before_add:
+                add_before_del = False
+        check("stateful: 2222->2223 refresh is gap-free, never flushes, adds 2223 before removing 2222",
+              r4.returncode == 0 and gap_free and add_before_del
+              and "+tcp:2223" in r4.stdout and "-tcp:2222" in r4.stdout
+              and set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")) == {22, 80, 443, 2223},
+              f"out={r4.stdout!r} v4={st_tcp_ports('iptables')} gap_free={gap_free} order={add_before_del}")
+
+        # 5. Next refresh is silent and 0 mutations again.
+        r5, ops5 = run_st("refresh")
+        check("stateful: post-change refresh is quiet with 0 mutations",
+              r5.returncode == 0 and r5.stdout == "" and ops5 == [])
+
+        # 6. Failed or empty readings NEVER remove port 2223.
+        # 6a. sshd -T fails (config typo)
+        (st_bin / "sshd").write_text("#!/bin/sh\necho 'bad config' >&2\nexit 255\n")
+        (st_bin / "sshd").chmod(0o755)
+        rf1, ops_f1 = run_st("refresh")
+        check("stateful: failed sshd -T never removes currently allowed port 2223",
+              rf1.returncode == 0 and rf1.stdout == "" and ops_f1 == []
+              and 2223 in st_tcp_ports("iptables") and 2223 in st_tcp_ports("ip6tables"))
+
+        # 6b. sshd -T returns empty stdout
+        (st_bin / "sshd").write_text("#!/bin/sh\nexit 0\n")
+        (st_bin / "sshd").chmod(0o755)
+        rf2, ops_f2 = run_st("refresh")
+        check("stateful: empty sshd -T never removes currently allowed port 2223",
+              rf2.returncode == 0 and rf2.stdout == "" and ops_f2 == []
+              and 2223 in st_tcp_ports("iptables"))
+
+        # 6c. Partial failure: sshd -T fails while ssh.socket adds 2224 -> 2224 added, 2223 kept!
+        (st_bin / "systemctl").write_text(systemctl_show_stub(
+            show_block("ssh.socket", active="active", unit_file="enabled",
+                       listens=("[::]:2224 (Stream)",)) + "\n" + not_found_sshd
+        ))
+        (st_bin / "systemctl").chmod(0o755)
+        rf3, ops_f3 = run_st("refresh")
+        check("stateful: partial failure still adds new port 2224 and keeps existing 2223",
+              rf3.returncode == 0 and "+tcp:2224" in rf3.stdout and "-tcp:2223" not in rf3.stdout
+              and {22, 80, 443, 2223, 2224} == set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")),
+              f"out={rf3.stdout!r} v4={st_tcp_ports('iptables')}")
+
+        # 6d. ss fails -> neither 2223 nor 2224 removed
+        (st_bin / "sshd").write_text("#!/bin/sh\necho 'port 22'\n")
+        (st_bin / "sshd").chmod(0o755)
+        (st_bin / "ss").write_text("#!/bin/sh\nexit 1\n")
+        (st_bin / "ss").chmod(0o755)
+        (st_bin / "systemctl").write_text(systemctl_show_stub(
+            show_block("ssh.socket", active="inactive", unit_file="disabled", wanted="",
+                       listens=("[::]:22 (Stream)",)) + "\n" + not_found_sshd
+        ))
+        (st_bin / "systemctl").chmod(0o755)
+        rf4, ops_f4 = run_st("refresh")
+        check("stateful: failed ss never removes currently allowed ports",
+              rf4.returncode == 0 and ops_f4 == []
+              and {2223, 2224}.issubset(set(st_tcp_ports("iptables"))))
+
+        # 6e. systemctl show fails or returns empty -> ports not removed
+        (st_bin / "ss").write_text("#!/bin/sh\nexit 0\n")
+        (st_bin / "ss").chmod(0o755)
+        (st_bin / "systemctl").write_text(systemctl_show_stub("", rc=1))
+        (st_bin / "systemctl").chmod(0o755)
+        rf5, ops_f5 = run_st("refresh")
+        (st_bin / "systemctl").write_text(systemctl_show_stub("", rc=0))
+        (st_bin / "systemctl").chmod(0o755)
+        rf6, ops_f6 = run_st("refresh")
+        check("stateful: failed or empty systemctl show never removes currently allowed ports",
+              rf5.returncode == 0 and ops_f5 == [] and rf6.returncode == 0 and ops_f6 == []
+              and {2223, 2224}.issubset(set(st_tcp_ports("iptables"))))
+
+        # 6f. Once all three readings recover cleanly (back to port 22), old ports close while 22 stays!
+        (st_bin / "systemctl").write_text(systemctl_show_stub(
+            show_block("ssh.socket", active="inactive", unit_file="disabled", wanted="",
+                       listens=("[::]:22 (Stream)",)) + "\n" + not_found_sshd
+        ))
+        (st_bin / "systemctl").chmod(0o755)
+        rf7, ops_f7 = run_st("refresh")
+        check("stateful: once readings succeed, obsolete ports close and 22 stays open",
+              rf7.returncode == 0 and "-tcp:2223" in rf7.stdout and "-tcp:2224" in rf7.stdout
+              and set(st_tcp_ports("iptables")) == set(st_tcp_ports("ip6tables")) == {22, 80, 443},
+              f"out={rf7.stdout!r} v4={st_tcp_ports('iptables')}")
+
+        # 7. MANAGE=no, ufw, firewalld, own-rules: refresh does nothing and stays silent!
+        off_sh = st_tmp / "off.sh"
+        off_sh.write_text(script.replace("MANAGE=yes", "MANAGE=no"))
+        off_sh.chmod(0o755)
+        rm_off, ops_off = run_st("refresh", script_path=off_sh)
+        check("stateful: MANAGE=no refresh is a silent no-op",
+              rm_off.returncode == 0 and rm_off.stdout == "" and ops_off == [])
+
+        # Clear chain to simulate a ufw / firewalld / own-rules host where Loam stood aside.
+        st_state.unlink(missing_ok=True)
+        (st_bin / "ufw").write_text("#!/bin/sh\necho 'Status: active'\n")
+        (st_bin / "ufw").chmod(0o755)
+        r_ufw, ops_ufw = run_st("refresh")
+        (st_bin / "ufw").write_text("#!/bin/sh\necho 'Status: inactive'\n")
+        (st_bin / "ufw").chmod(0o755)
+        (st_bin / "systemctl").write_text(systemctl_show_stub("", firewalld_active=True))
+        (st_bin / "systemctl").chmod(0o755)
+        r_fwd, ops_fwd = run_st("refresh")
+        st_state.write_text(json.dumps({
+            "iptables": {"policy": "DROP", "chains": {"INPUT": []}},
+            "ip6tables": {"policy": "DROP", "chains": {"INPUT": []}},
+        }))
+        (st_bin / "systemctl").write_text(systemctl_show_stub(not_found_sshd))
+        (st_bin / "systemctl").chmod(0o755)
+        r_own, ops_own = run_st("refresh")
+        check("stateful: ufw, firewalld, and own-rules refresh are silent no-ops",
+              r_ufw.returncode == 0 and r_ufw.stdout == "" and ops_ufw == []
+              and r_fwd.returncode == 0 and r_fwd.stdout == "" and ops_fwd == []
+              and r_own.returncode == 0 and r_own.stdout == "" and ops_own == [])
+    finally:
+        shutil.rmtree(st_tmp, ignore_errors=True)
+
     # -- real systemd (private user manager) + generated shell ---------------
     if PrivateManager is None:
         print("SKIP  real systemd: private_systemd unavailable")
@@ -516,6 +863,90 @@ try:
                   res.returncode == 0
                   and tcp_p["iptables"] == tcp_p["ip6tables"] == {22, 80, 443},
                   f"rc={res.returncode} v4={tcp_p['iptables']} v6={tcp_p['ip6tables']}")
+
+            # End-to-end real systemd timer: enable ssh.socket on 2222, start rendered
+            # refresh unit+timer (overridden to 1s cadence), change override.conf to 2225
+            # + daemon-reload, and verify the timer refreshes the stateful chain automatically.
+            sd_tmp = Path(tempfile.mkdtemp(prefix="inbound-fw-timer-"))
+            try:
+                t_bin = sd_tmp / "bin"
+                t_bin.mkdir()
+                t_state = sd_tmp / "state.json"
+                t_ops = sd_tmp / "ops.jsonl"
+                for fam in ("iptables", "ip6tables"):
+                    p = t_bin / fam
+                    p.write_text(STATEFUL_IPTABLES)
+                    p.chmod(0o755)
+                (t_bin / "ufw").write_text("#!/bin/sh\necho 'Status: inactive'\n")
+                (t_bin / "sshd").write_text("#!/bin/sh\necho 'port 22'\n")
+                (t_bin / "ss").write_text("#!/bin/sh\nexit 0\n")
+                (t_bin / "systemctl").write_text(sd_shim)
+                for f in t_bin.iterdir():
+                    f.chmod(0o755)
+                t_sh = sd_tmp / "firewall.sh"
+                t_sh.write_text(script)
+                t_sh.chmod(0o755)
+
+                (dropin / "override.conf").write_text("[Socket]\nListenStream=\nListenStream=2222\n")
+                pm.systemctl("enable", "ssh.socket")
+                pm.systemctl("daemon-reload")
+                t_env = {
+                    "PATH": f"{t_bin}:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "FAKE_IPT_STATE": str(t_state),
+                    "FAKE_IPT_OPS": str(t_ops),
+                    "LOAM_INBOUND_LOCK": str(sd_tmp / "fw.lock"),
+                }
+                init_r = subprocess.run([str(t_sh)], env=t_env, capture_output=True, text=True, timeout=15)
+                init_ok = init_r.returncode == 0 and t_state.exists()
+
+                # Install the rendered refresh unit + timer into the private manager,
+                # rewriting only the script path + env and shortening the timer to 1s.
+                svc_text = (
+                    dep.inbound_firewall_refresh_unit()
+                    .replace(str(dep.INBOUND_FIREWALL_SCRIPT), str(t_sh))
+                    .replace(
+                        "[Service]\n",
+                        "[Service]\n"
+                        f"Environment=PATH={t_env['PATH']}\n"
+                        f"Environment=FAKE_IPT_STATE={t_state}\n"
+                        f"Environment=FAKE_IPT_OPS={t_ops}\n"
+                        f"Environment=LOAM_INBOUND_LOCK={t_env['LOAM_INBOUND_LOCK']}\n",
+                    )
+                )
+                tmr_text = (
+                    dep.inbound_firewall_refresh_timer()
+                    .replace("OnActiveSec=1min", "OnActiveSec=1s")
+                    .replace("OnUnitInactiveSec=1min", "OnUnitInactiveSec=1s")
+                    .replace("AccuracySec=5s", "AccuracySec=100ms")
+                )
+                (cfg_dir / dep.INBOUND_REFRESH_SERVICE).write_text(svc_text)
+                (cfg_dir / dep.INBOUND_REFRESH_TIMER_NAME).write_text(tmr_text)
+                pm.systemctl("daemon-reload")
+                pm.systemctl("enable", "--now", dep.INBOUND_REFRESH_TIMER_NAME)
+
+                # Change ssh.socket override from 2222 -> 2225 and reload systemd.
+                (dropin / "override.conf").write_text("[Socket]\nListenStream=\nListenStream=2225\n")
+                pm.systemctl("daemon-reload")
+
+                deadline = time.monotonic() + 8.0
+                got_ports: set[int] = set()
+                while time.monotonic() < deadline:
+                    if t_state.exists():
+                        d = json.loads(t_state.read_text())
+                        got_ports = {
+                            int(r.split("--dport ")[1].split()[0])
+                            for r in d.get("iptables", {}).get("chains", {}).get(dep.INBOUND_CHAIN, [])
+                            if r.startswith("-p tcp ") and "--dport " in r
+                        }
+                        if got_ports == {22, 80, 443, 2225}:
+                            break
+                    time.sleep(0.2)
+                pm.systemctl("disable", "--now", dep.INBOUND_REFRESH_TIMER_NAME)
+                check("real systemd timer: ssh.socket override 2222->2225 auto-refreshes firewall",
+                      init_ok and got_ports == {22, 80, 443, 2225},
+                      f"init_ok={init_ok} ports={got_ports}")
+            finally:
+                shutil.rmtree(sd_tmp, ignore_errors=True)
         except PrivateManagerUnavailable as exc:
             print(f"SKIP  real systemd: {exc}")
         finally:
@@ -633,6 +1064,203 @@ try:
             res = ns(f"{sh} >/dev/null && {off} && iptables -S INPUT")
             check("live: manage = false takes it out", "IPv4:off" in res.stdout
                   and f"-j {dep.INBOUND_CHAIN}" not in res.stdout, res.stdout[-160:])
+
+            # Real sshd -T reading a real sshd_config + sshd_config.d drop-in,
+            # plus live kernel in-place refresh and failed-reading guard.
+            real_sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if Path("/usr/sbin/sshd").exists() else None)
+            if real_sshd:
+                cfg_dir_s = tmp / "sshcfg"
+                drop_dir_s = cfg_dir_s / "sshd_config.d"
+                drop_dir_s.mkdir(parents=True)
+                main_cfg = cfg_dir_s / "sshd_config"
+                main_cfg.write_text(f"Include {drop_dir_s}/*.conf\nPort 2222\n")
+                (fake / "sshd").write_text(f"#!/bin/sh\nexec {shlex.quote(real_sshd)} -f {shlex.quote(str(main_cfg))} \"$@\"\n")
+                (fake / "sshd").chmod(0o755)
+                (fake / "systemctl").write_text(systemctl_show_stub(
+                    show_block("ssh.socket", active="inactive", unit_file="disabled", wanted="",
+                               listens=("[::]:22 (Stream)",)) + "\n" + not_found_sshd
+                ))
+                (fake / "systemctl").chmod(0o755)
+                # 1. Apply on 2222, steady refresh quiet, then add drop-in Port 2229,
+                #    remove Port 2222 from main_cfg -> refresh opens 2229 & closes 2222;
+                #    corrupt config -> sshd -T fails -> 2229 stays open!
+                res = ns(
+                    f"{sh} >/dev/null"
+                    f" && OUT0=$({sh} refresh)"
+                    f" && echo \"STEADY=[$OUT0]\""
+                    f" && printf 'Include {drop_dir_s}/*.conf\\n' > {main_cfg}"
+                    f" && printf 'Port 2229\\n' > {drop_dir_s}/99-custom.conf"
+                    f" && OUT1=$({sh} refresh)"
+                    f" && echo \"CHANGE=[$OUT1]\""
+                    f" && echo '===AFTER_CHANGE==='"
+                    f" && iptables -S {dep.INBOUND_CHAIN} && ip6tables -S {dep.INBOUND_CHAIN}"
+                    f" && printf 'NotAValidDirective yes\\n' > {drop_dir_s}/99-custom.conf"
+                    f" && OUT2=$({sh} refresh)"
+                    f" && echo \"BADCFG=[$OUT2]\""
+                    f" && echo '===AFTER_BADCFG==='"
+                    f" && iptables -S {dep.INBOUND_CHAIN}"
+                )
+                after_chg = res.stdout.split("===AFTER_CHANGE===")[1].split("===AFTER_BADCFG===")[0] if "===AFTER_BADCFG===" in res.stdout else ""
+                after_bad = res.stdout.split("===AFTER_BADCFG===")[1] if "===AFTER_BADCFG===" in res.stdout else ""
+                check("live real sshd -T: drop-in 2222->2229 refreshes in-place, steady quiet, bad config preserves 2229",
+                      res.returncode == 0
+                      and "STEADY=[]" in res.stdout
+                      and "+tcp:2229" in res.stdout and "-tcp:2222" in res.stdout
+                      and after_chg.count("--dport 2229 -j ACCEPT") == 2
+                      and "--dport 2222" not in after_chg
+                      and after_chg.count("--dport 22 -j ACCEPT") == 2
+                      and "BADCFG=[]" in res.stdout
+                      and "--dport 2229 -j ACCEPT" in after_bad,
+                      res.stdout[-400:])
+
+            # Real packet-level proof in two disposable network namespaces joined by a veth pair:
+            # new SSH port gets through after refresh, established session on old port survives,
+            # old port closes to new connections, 22 stays open, unrelated port stays blocked.
+            has_ip = shutil.which("ip") or ("/usr/sbin/ip" if Path("/usr/sbin/ip").exists() else None)
+            if has_ip:
+                (fake / "sshd").write_text("#!/bin/sh\ncat \"$FAKE_SSHD_PORT\"\n")
+                (fake / "sshd").chmod(0o755)
+                (fake / "systemctl").write_text(systemctl_show_stub(
+                    show_block("ssh.socket", active="inactive", unit_file="disabled", wanted="",
+                               listens=("[::]:22 (Stream)",)) + "\n" + not_found_sshd
+                ))
+                (fake / "systemctl").chmod(0o755)
+                port_file = tmp / "sshd_port.txt"
+                port_file.write_text("port 2222\n")
+                veth_probe = tmp / "veth_probe.py"
+                veth_probe.write_text(
+                    "import os, socket, subprocess, sys, threading, time\n"
+                    "sh, port_file = sys.argv[1], sys.argv[2]\n"
+                    "def run(cmd): subprocess.run(cmd, check=True)\n"
+                    "def serve(sock):\n"
+                    "    while True:\n"
+                    "        try:\n"
+                    "            conn, _ = sock.accept()\n"
+                    "        except OSError:\n"
+                    "            break\n"
+                    "        def handle(c):\n"
+                    "            try:\n"
+                    "                while True:\n"
+                    "                    b = c.recv(64)\n"
+                    "                    if not b: break\n"
+                    "                    c.sendall(b)\n"
+                    "            except OSError:\n"
+                    "                pass\n"
+                    "            finally:\n"
+                    "                c.close()\n"
+                    "        threading.Thread(target=handle, args=(conn,), daemon=True).start()\n"
+                    "listeners = []\n"
+                    "for p in (22, 2222, 2223, 9999):\n"
+                    "    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)\n"
+                    "    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+                    "    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)\n"
+                    "    s.bind(('::', p))\n"
+                    "    s.listen(16)\n"
+                    "    listeners.append(s)\n"
+                    "    threading.Thread(target=serve, args=(s,), daemon=True).start()\n"
+                    "run([sh])\n"
+                    "# Spawn client in a separate netns connected via veth pair\n"
+                    "client_py = '''\n"
+                    "import os, socket, sys, time\n"
+                    "ctrl = sys.argv[1]\n"
+                    "def can_connect(addr, port, fam):\n"
+                    "    s = socket.socket(fam, socket.SOCK_STREAM)\n"
+                    "    s.settimeout(0.6)\n"
+                    "    try:\n"
+                    "        s.connect((addr, port))\n"
+                    "        s.sendall(b'hi')\n"
+                    "        ok = s.recv(8) == b'hi'\n"
+                    "        s.close()\n"
+                    "        return ok\n"
+                    "    except OSError:\n"
+                    "        s.close()\n"
+                    "        return False\n"
+                    "# Wait for veth IPv4/IPv6 to be configured\n"
+                    "for _ in range(50):\n"
+                    "    if can_connect('10.200.99.2', 2222, socket.AF_INET) and can_connect('fd00:200:99::2', 2222, socket.AF_INET6):\n"
+                    "        break\n"
+                    "    time.sleep(0.1)\n"
+                    "# Hold an established connection on 2222 across the port switch\n"
+                    "est = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+                    "est.settimeout(2.0)\n"
+                    "est.connect(('10.200.99.2', 2222))\n"
+                    "est.sendall(b'before')\n"
+                    "assert est.recv(16) == b'before'\n"
+                    "b_2222_v4 = can_connect('10.200.99.2', 2222, socket.AF_INET)\n"
+                    "b_2223_v4 = can_connect('10.200.99.2', 2223, socket.AF_INET)\n"
+                    "b_2223_v6 = can_connect('fd00:200:99::2', 2223, socket.AF_INET6)\n"
+                    "b_9999_v4 = can_connect('10.200.99.2', 9999, socket.AF_INET)\n"
+                    "open(ctrl + '.ready', 'w').write('1')\n"
+                    "while not os.path.exists(ctrl + '.switched'):\n"
+                    "    time.sleep(0.05)\n"
+                    "# Verify established session on 2222 STILL works\n"
+                    "est.sendall(b'after')\n"
+                    "est_ok = est.recv(16) == b'after'\n"
+                    "est.close()\n"
+                    "a_2223_v4 = can_connect('10.200.99.2', 2223, socket.AF_INET)\n"
+                    "a_2223_v6 = can_connect('fd00:200:99::2', 2223, socket.AF_INET6)\n"
+                    "a_2222_v4 = can_connect('10.200.99.2', 2222, socket.AF_INET)\n"
+                    "a_22_v4 = can_connect('10.200.99.2', 22, socket.AF_INET)\n"
+                    "a_9999_v4 = can_connect('10.200.99.2', 9999, socket.AF_INET)\n"
+                    "print(f'RESULT before=({b_2222_v4},{b_2223_v4},{b_2223_v6},{b_9999_v4}) after=({est_ok},{a_2223_v4},{a_2223_v6},{a_2222_v4},{a_22_v4},{a_9999_v4})')\n"
+                    "'''\n"
+                    "ctrl = port_file + '.ctrl'\n"
+                    "cproc = subprocess.Popen(['unshare', '-n', sys.executable, '-c', client_py, ctrl], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)\n"
+                    "# Wait until child has entered its own netns\n"
+                    "host_ns = os.readlink('/proc/self/ns/net')\n"
+                    "for _ in range(50):\n"
+                    "    try:\n"
+                    "        if os.readlink(f'/proc/{cproc.pid}/ns/net') != host_ns:\n"
+                    "            break\n"
+                    "    except OSError:\n"
+                    "        pass\n"
+                    "    time.sleep(0.05)\n"
+                    "run(['ip', 'link', 'add', 'veth-s', 'type', 'veth', 'peer', 'name', 'veth-c'])\n"
+                    "run(['ip', 'link', 'set', 'veth-c', 'netns', str(cproc.pid)])\n"
+                    "run(['ip', 'addr', 'add', '10.200.99.2/24', 'dev', 'veth-s'])\n"
+                    "run(['ip', 'addr', 'add', 'fd00:200:99::2/64', 'dev', 'veth-s', 'nodad'])\n"
+                    "run(['ip', 'link', 'set', 'veth-s', 'up'])\n"
+                    "run(['nsenter', '-t', str(cproc.pid), '-n', 'ip', 'addr', 'add', '10.200.99.1/24', 'dev', 'veth-c'])\n"
+                    "run(['nsenter', '-t', str(cproc.pid), '-n', 'ip', 'addr', 'add', 'fd00:200:99::1/64', 'dev', 'veth-c', 'nodad'])\n"
+                    "run(['nsenter', '-t', str(cproc.pid), '-n', 'ip', 'link', 'set', 'veth-c', 'up'])\n"
+                    "for _ in range(100):\n"
+                    "    if os.path.exists(ctrl + '.ready'): break\n"
+                    "    time.sleep(0.05)\n"
+                    "open(port_file, 'w').write('port 2223\\n')\n"
+                    "ref = subprocess.run([sh, 'refresh'], capture_output=True, text=True, check=True)\n"
+                    "print('REFRESH:', ref.stdout.strip())\n"
+                    "open(ctrl + '.switched', 'w').write('1')\n"
+                    "out, err = cproc.communicate(timeout=15)\n"
+                    "print(out.strip())\n"
+                    "if err.strip(): print('CLIENT_ERR:', err.strip(), file=sys.stderr)\n"
+                    "sys.exit(cproc.returncode)\n"
+                )
+                res = ns(
+                    f"FAKE_SSHD_PORT={shlex.quote(str(port_file))} "
+                    f"LOAM_INBOUND_LOCK={shlex.quote(str(tmp / 'veth.lock'))} "
+                    f"python3 {shlex.quote(str(veth_probe))} {shlex.quote(str(sh))} {shlex.quote(str(port_file))}",
+                    timeout_s=30.0,
+                )
+                check("live veth netns: 2222->2223 lets IPv4/IPv6 through, keeps established & 22, closes 2222, blocks 9999",
+                      res.returncode == 0
+                      and "RESULT before=(True,False,False,False) after=(True,True,True,False,True,False)" in res.stdout,
+                      (res.stdout + " " + res.stderr).strip()[-300:])
+
+            # Live malformed chain recovery (missing trailing DROP): swaps cleanly via -NEW with no leftover chain.
+            (fake / "sshd").write_text("#!/bin/sh\necho 'port 2222'\n")
+            (fake / "sshd").chmod(0o755)
+            res = ns(
+                f"{sh} >/dev/null"
+                f" && iptables -D {dep.INBOUND_CHAIN} -j DROP"
+                f" && {sh} refresh"
+                f" && iptables -S INPUT && iptables -S {dep.INBOUND_CHAIN}"
+                f" && (! iptables -S {dep.INBOUND_CHAIN}-NEW 2>/dev/null)"
+            )
+            check("live: malformed chain recovered cleanly with no leftover temp chain",
+                  res.returncode == 0
+                  and f"-A {dep.INBOUND_CHAIN} -j DROP" in res.stdout
+                  and res.stdout.count(f"-A INPUT -j {dep.INBOUND_CHAIN}") == 1,
+                  res.stdout[-240:])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 finally:
