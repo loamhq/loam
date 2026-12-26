@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -143,6 +144,22 @@ def events() -> list[dict]:
         except json.JSONDecodeError:
             continue
     return out
+
+
+def unrecovered_refusals() -> list[dict]:
+    """Latest refusal per agent/record with no later accepted record write.
+
+    A delete or the runtime marking a fire done cannot replace a refused
+    schedule. File bodies are not needed to match a retry to its refusal.
+    """
+    pending: dict[tuple[str, str], dict] = {}
+    for event in events():
+        kind = event.get("kind")
+        if kind == "refused":
+            pending[event["agent"], event["record"]] = event
+        elif kind == "change" and event.get("after") is not None and event.get("op") != "done":
+            pending.pop((event["agent"], event["record"]), None)
+    return [pending[key] for key in sorted(pending)]
 
 
 def header_of(text: str | None) -> dict[str, str]:
@@ -650,9 +667,38 @@ def _shown_iso(value: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 
 def reconcile(names: list[str] | None = None, now: datetime | None = None,
-              systemd: Systemd | None = None) -> list[dict]:
+              systemd: Systemd | None = None, notify: bool = False) -> list[dict]:
     with locked():
-        return _reconcile(names, now=now, systemd=systemd)
+        actions = _reconcile(names, now=now, systemd=systemd)
+        if notify:
+            _queue_refusal_notices()
+        return actions
+
+
+def _queue_refusal_notices() -> None:
+    """Retry new direct refusals until the attention queue has taken them.
+
+    Called with the schedule lock held. The refusal ID also keys the attention
+    fact, so a retried handoff does not create a second wake for that refusal.
+    """
+    import loam_attention  # noqa: PLC0415
+
+    pending: dict[str, dict] = {}
+    for event in events():
+        if event.get("kind") == "refused" and event.get("notify"):
+            pending[event["id"]] = event
+        elif event.get("kind") == "refusal-notice":
+            pending.pop(event["refusal"], None)
+    for rid, event in pending.items():
+        agent, name = event["agent"], event["record"]
+        verdict = loam_attention.tell(
+            f"Loam refused a change to your crons/{name}.md: {event['why']}",
+            by="schedules", key=rid, to=agent, target_only=True,
+            evidence=str(events_path()))
+        if verdict in ("told", "repeat"):
+            log({"kind": "refusal-notice", "agent": agent, "record": name, "refusal": rid})
+        elif verdict.startswith("failed:"):
+            print(f"schedule: could not queue refusal {rid}: {verdict}", file=sys.stderr)
 
 
 def running_lane(agent: str, now: datetime | None = None) -> str:
@@ -721,7 +767,7 @@ def _accept(agent: str, name: str, current: str | None, previous: str | None,
                      reason=reason, previous=previous, now=now)
     except Refused as exc:
         log({"kind": "refused", **base, "why": str(exc),
-             "before": previous, "after": current})
+             "before": previous, "after": current, "notify": True})
         return False
     log({"kind": "change", "op": op_of(previous, current), **base,
          "before": previous, "after": current,
