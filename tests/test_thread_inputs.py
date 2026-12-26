@@ -449,7 +449,7 @@ async def main():
     import loam_waiters  # noqa: PLC0415
     note = loam_waiters.handoff_text({"job": "j", "job_dir": "/tmp/j", "result": {
         "outcome": "completed", "stage": "done", "finished": "2026-11-19T10:00:00Z"}})
-    check("7. the note carries the finish time", "finished at Thu 2026-11-19 02:00" in note,
+    check("7. the note carries the finish time", "returned its verdict at Thu 2026-11-19 02:00" in note,
           True)
 
 

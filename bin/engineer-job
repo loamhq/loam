@@ -1241,6 +1241,7 @@ def assemble(job_id: str, meta: dict, body: str, facts: dict) -> str:
         f"# Receipt — {facts['slug'].replace('-', ' ')}\n\n"
         f"*Job `{job_id}`, briefed by {persona}, "
         f"project {meta['project'] or '—'}.*\n\n"
+        f"**Launcher's verdict:** {loam_waiters.verdict_line(facts)}\n\n"
         + body
         + LAUNCHER_HALF.format(job_id=job_id, **facts)
     )
@@ -2527,10 +2528,19 @@ def recover_interrupted(project: eng.Project, job_id: str,
         probe = None
     # A probe's record stays in its job directory, as its receipt does.
     target = None if probe else publish(project, job_id, meta, text)
+    try:
+        deployed = json.loads(loam_autodeploy.path_for(p["dir"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        deployed = None
     write_result(p, {"ok": False, "stage": "interrupted", "outcome": state,
+                     "finished": eng.iso(eng.now_utc()),
                      "vault_receipt": str(target) if target else None,
                      "receipt_text": text,
-                     "dispatched": (dispatch or {}).get("job_id")})
+                     "deploy": deployed, "deploy_brief": deploy_row(project, meta),
+                     "dispatched": (dispatch or {}).get("job_id"),
+                     **({"landing_state": "landed_earlier", "landed_sha": earlier}
+                         if earlier else {"landing_state": "read_only"} if meta["read_only"]
+                         else {"landing_state": "not_landed", "landing_reason": "interrupted"})})
     if dispatch and dispatch.get("job_id"):
         send_dispatch(project, p, dispatch, meta["max_minutes"])
     return {**entry, "state": state, "receipt": str(target) if target else None,
@@ -3336,6 +3346,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
     else:
         outcome = "completed"
 
+    session_finished = outcome == "completed"
     # Recheck cancellation before landing because the session may have finished while it
     # was being stopped.
     cancelled = read_cancelled(p) if p["cancelled"].is_file() else None
@@ -3450,6 +3461,8 @@ def run_inner(project: eng.Project, job_id: str) -> int:
         "finished": eng.iso(finished_at),
         "duration": f"{(finished_at - started_at).total_seconds() / 60:.1f} min",
         "outcome": outcome,
+        "session_finished": session_finished,
+        "read_only": meta["read_only"],
         "turns": turns,
         "cost": (codex_job.usage_text(codex_run, ran_as) if codex_run else
                  agy_job.usage_text(agy_run) if agy_run else
@@ -3491,6 +3504,7 @@ def run_inner(project: eng.Project, job_id: str) -> int:
                    + dispatch_text(dispatch),
         "deploy_at_landing": loam_autodeploy.receipt_cell(deployed, meta["deploy"]),
         "deploy": deployed,
+        "deploy_requested": meta["deploy"] or None,
         "landing_telemetry": wt.timing_cell(landing),
         "landing_timing": landing.get("timing"),
         "dispatched": (dispatch or {}).get("job_id"),

@@ -2299,10 +2299,8 @@ class Server:
                     record, loam_waiters.handoff_text(record, title))
                 if outcome == "waiting for a provider":
                     continue
-                loam_waiters.done(record, outcome)
-                if outcome in ("no thread", "thread gone", "not a member"):
-                    # Logged and removed as a thread's, then written
-                    # again as a run's.
+                if outcome in loam_waiters.THREAD_UNAVAILABLE:
+                    # Do not settle the original until the fallback is durable.
                     kicked = await asyncio.to_thread(
                         loam_results.to_headless, record, outcome)
                     if (isinstance(kicked, str) and kicked.startswith("failed:")
@@ -2325,6 +2323,8 @@ class Server:
                             detail=f"Job {record.get('job')}: {kicked}",
                         )
                     outcome = f"{outcome}; handed to a run ({kicked})"
+                else:
+                    loam_waiters.done(record, outcome)
                 if outcome == "already delivered":
                     continue  # said when it was; a record that would not go
                 print(f"deliver: job {record.get('job')} -> "

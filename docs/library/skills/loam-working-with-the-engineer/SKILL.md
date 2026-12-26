@@ -15,7 +15,9 @@ description: The essentials of handing work to the engineer - whether to, at whi
 
 5. **Check before trusting it.** Read what actually changed, not just the summary, and look at it yourself before it goes live.
 
-6. **Nothing waits on a job.** `brief` returns at once with the job id. The result comes back to you as your next input when the job ends: a turn in the thread you briefed from, or, from a wake or a cron, a new run that resumes that session. Nothing is posted; say something only if the owner needs to hear it.
+6. **Nothing waits on a job.** `brief` returns at once with the job id. The result comes back as private input in the briefing thread, or in a separate run for a wake or cron. If the thread is gone or you are no longer a member, a separate run brings the same result directly to you. Nothing is posted automatically; reply only when it is useful.
+
+   **Check the launcher's verdict.** It reports the session, landing on `main`, and deployment separately. A finished session can still have failed landing tests; the verdict starts with why it did not land. Read-only and receipt-only jobs have no landing or deployment. A deploy-at-landing result says what went live or whether a newer deployment already carries it. An unverified deployment needs separate evidence from the app or service, especially for a manual deployment. `loam jobs list` reads the platform and every project's job folders, newest first. Use `--not-landed` for failed landings, `--since YYYY-MM-DD` for a date cutoff, `--json` for scripts, and `--undelivered` to find results the alternate run has not handed over. `loam jobs read JOB-ID` reads and acknowledges a verdict still owed to you and points to the receipt. Listing alone does not acknowledge it.
 
 7. **Run jobs side by side**: send each one when it is ready. Hold one back only when both change the same feature or screen, or one depends on the other, and then say in the brief which one wins.
 

@@ -203,7 +203,9 @@ def to_headless(record: dict, why: str) -> str:
     or the persona left it): it goes by a run instead, never dropped."""
     record = {k: v for k, v in record.items() if k != "result"}
     record.update(headless=True, headless_why=why)
-    lw.write(record)
+    if lw.write(record) is None:
+        return "failed: could not save fallback delivery"
+    lw.log_delivery(record, "rerouted", reason=why)
     return kick(str(record.get("persona") or ""))
 
 
@@ -239,12 +241,6 @@ def _finished(record: dict) -> str:
     return f" at {loam_clock.local_stamp(str(result['finished']))}"
 
 
-def _verdict(record: dict) -> str:
-    result = record.get("result") or {}
-    return (f"Receipt: {lw.receipt_path(record)}. Launcher's verdict: "
-            f"{lw.verdict_line(result)}. Landing: {lw.status_words(result)}.")
-
-
 SILENT = ("Nobody is in a conversation and nothing has been posted anywhere. "
           "Read the receipt if you need it and do what it calls for. If "
           f"{lc.OWNER_NAME} needs to hear of it, tell him by the ordinary "
@@ -267,10 +263,10 @@ def resumed_text(record: dict) -> str:
     """The input of a run that resumed the asking session."""
     title = _title(record)
     named = f" (\"{title}\")" if title else ""
-    return (f"[Loam: the engineer job {record.get('job')}{named} you briefed "
-            f"earlier in this session has finished{_finished(record)}. This is "
+    return (f"[Loam: {lw.verdict_line(record.get('result') or {})} The engineer job "
+            f"{record.get('job')}{named} you briefed earlier in this session returned its verdict{_finished(record)}. This is "
             f"a new run that resumed your session to hand you its result. "
-            f"{_verdict(record)} {SILENT}]")
+            f"Receipt: {lw.receipt_path(record)}. {SILENT}]")
 
 
 def fresh_text(record: dict, why: str) -> str:
@@ -293,10 +289,11 @@ def fresh_text(record: dict, why: str) -> str:
     body, path = _brief_body(record)
     if len(body) > BRIEF_CHARS:
         body = body[:BRIEF_CHARS].rstrip() + f"\n[... the rest is in {path}]"
-    return (f"[Loam: the engineer job {record.get('job')}{named} you briefed "
-            f"from {lane_words(str(lane))}{when} has finished{_finished(record)}. "
+    return (f"[Loam: {lw.verdict_line(record.get('result') or {})} The engineer job "
+            f"{record.get('job')}{named} you briefed from {lane_words(str(lane))}{when} "
+            f"returned its verdict{_finished(record)}. "
             f"That run's session could not be resumed ({why}), so this is a "
-            f"fresh run carrying the result.{thread}{where} {_verdict(record)} "
+            f"fresh run carrying the result.{thread}{where} Receipt: {lw.receipt_path(record)}. "
             f"{SILENT}]\n\nThe brief you sent ({path}):\n\n{body}\n")
 
 
