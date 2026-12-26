@@ -100,9 +100,15 @@ def model_problem(workspace: Path) -> tuple[str, dict] | None:
     # A chat that asked for a model is a choice, not a drift. Imported
     # here rather than at module load, so the fewer modules that can fail
     # before findings() is even reached, the better.
-    from loam_broker import chosen_model  # noqa: PLC0415
+    from loam_broker import session_record  # noqa: PLC0415
+    stem = Path(seen.session).stem
+    rec = session_record(stem)
+    asked = (rec.get("model")
+             if isinstance(rec, dict) and isinstance(rec.get("model"), str) and rec.get("model")
+             else None)
+    loam_origin = sess.loam_launch_origin(workspace, stem, broker_record=rec)
     verdict, _ = sess.model_verdict(
-        configured, seen, chosen_model(Path(seen.session).stem))
+        configured, seen, asked, loam_launched=bool(loam_origin))
     if verdict != "drift":
         return None
     try:
@@ -115,20 +121,48 @@ def model_problem(workspace: Path) -> tuple[str, dict] | None:
     # Identify a mid-session fallback only when it is still the model used
     # by the latest turn. Keep the cause at the start of the finding.
     if seen.refusal and seen.refusal_to == seen.model:
-        head = (
-            f"a refusal mid-conversation moved an EARLIER session off "
-            f"`{configured}` onto `{seen.model}`; not this run, and no "
-            f"launch path chose it"
-        )
+        if sess.model_matches(configured, seen.model):
+            head = (
+                f"a refusal mid-conversation moved an EARLIER session onto "
+                f"`{seen.model}` (this agent's config names `{configured}`); "
+                f"not this run, and no launch path chose it"
+            )
+        else:
+            head = (
+                f"a refusal mid-conversation moved an EARLIER session off "
+                f"`{configured}` onto `{seen.model}`; not this run, and no "
+                f"launch path chose it"
+            )
         tail = (
             f" The cause is the CLI's `switchModelsOnFlag`, from the "
             f"session's own record: {seen.refusal}."
         )
+    elif (seen.requested
+          and not sess.model_matches(sess.chosen_name(seen.requested), seen.model)):
+        head = (
+            f"an EARLIER session on this lane requested `{seen.requested}` "
+            f"but ran on `{seen.model}` (this agent's config names `{configured}`)"
+        )
+        tail = ""
+    elif asked:
+        head = (
+            f"an EARLIER session on this lane ran on `{seen.model}` while "
+            f"the broker record asked for `{asked}` and this agent's config "
+            f"names `{configured}`"
+        )
+        tail = ""
+    elif loam_origin:
+        head = (
+            f"an EARLIER Loam-launched ({loam_origin}) session on this lane "
+            f"ran on `{seen.model}` while this agent's config names "
+            f"`{configured}`; no matching model choice is on record"
+        )
+        tail = ""
     else:
         head = (
             f"an EARLIER session on this lane ran on `{seen.model}` while "
-            f"this agent's config names `{configured}`; nothing on "
-            f"this box asked for that model"
+            f"this agent's config names `{configured}`; no matching model "
+            f"choice is on record"
         )
         tail = ""
     text = head + "." + tail + f" Session: `{seen.session}`."

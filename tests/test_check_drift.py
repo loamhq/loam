@@ -31,55 +31,190 @@ def load():
 
 def lane_checks(cd) -> None:
     import loam_engineer as eng
-    asked = []
-    eng.engineer_choice = lambda project, settings=None: {"runtime": "claude", "model": "fable"}
-    eng.platform_project = lambda: None
-    cd.sess.effective_model = lambda ws: (asked.append(ws.name) or
-                                          ("claude-fable-5-2", "s.jsonl", None))
-    cd.sess.model_verdict = lambda configured, seen, chosen: (
-        ("ok", "") if configured in seen[0] else ("drift", ""))
-    cd.brk.chosen_model = lambda stem: None
-    prov = type("P", (), {"REVIEWER_MODEL": "fable"})
-
-    cd.loam_profile.reviewer_provider = lambda: "antigravity"
-    cd.loam_profile.reviewer_choice = lambda model, *a, **k: ("gemini-4-hydrogen-high", None)
-    findings: list = []
-    notes = cd.check_lane_models(findings, [], prov)
-    check("the reviewer on Antigravity is not compared with a Claude session",
-          "reviewer" not in asked and not findings, repr((asked, findings)))
-    check("...and the note says where it runs without Claude-centric phrasing",
-          any("reviewer: on Gemini" in n and "no Claude family" not in n for n in notes),
-          repr(notes))
-
-    # Non-Claude personas name their actual provider (never hardcoded to Codex).
-    import tempfile, shutil
-    tmp_labs = Path(tempfile.mkdtemp(prefix="loam-cd-labs-"))
-    saved_labs = cd.AI_LABS
+    saved = (
+        eng.engineer_choice,
+        eng.platform_project,
+        cd.sess.effective_model,
+        cd.sess.model_verdict,
+        cd.brk.chosen_model,
+        cd.loam_profile.reviewer_provider,
+        cd.loam_profile.reviewer_choice,
+    )
     try:
-        cd.AI_LABS = tmp_labs
-        for name, prov_id in (("gem", "antigravity"), ("oc", "opencode"), ("gpt", "codex")):
-            d = tmp_labs / name
-            d.mkdir()
-            (d / "agent.json").write_text(json.dumps({"name": name, "provider": prov_id}))
-        prov_with_settings = type("P", (), {"REVIEWER_MODEL": "fable",
-                                            "settings": staticmethod(lambda _ws: {"model": "fable"})})
-        p_findings: list = []
-        p_notes = cd.check_lane_models(p_findings, ["gem", "oc", "gpt"], prov_with_settings)
-        check("check_lane_models names Gemini, OpenCode, and ChatGPT accurately",
-              any("gem: wakes and crons run on Gemini" in n for n in p_notes)
-              and any("oc: wakes and crons run on OpenCode" in n for n in p_notes)
-              and any("gpt: wakes and crons run on ChatGPT" in n for n in p_notes),
-              repr(p_notes))
+        asked = []
+        eng.engineer_choice = lambda project, settings=None: {"runtime": "claude", "model": "fable"}
+        eng.platform_project = lambda: None
+        cd.sess.effective_model = lambda ws: (asked.append(ws.name) or
+                                              ("claude-fable-5-2", "s.jsonl", None))
+        cd.sess.model_verdict = lambda configured, seen, chosen: (
+            ("ok", "") if configured in seen[0] else ("drift", ""))
+        cd.brk.chosen_model = lambda stem: None
+        prov = type("P", (), {"REVIEWER_MODEL": "fable"})
+
+        cd.loam_profile.reviewer_provider = lambda: "antigravity"
+        cd.loam_profile.reviewer_choice = lambda model, *a, **k: ("gemini-4-hydrogen-high", None)
+        findings: list = []
+        notes = cd.check_lane_models(findings, [], prov)
+        check("the reviewer on Antigravity is not compared with a Claude session",
+              "reviewer" not in asked and not findings, repr((asked, findings)))
+        check("...and the note says where it runs without Claude-centric phrasing",
+              any("reviewer: on Gemini" in n and "no Claude family" not in n for n in notes),
+              repr(notes))
+
+        # Non-Claude personas name their actual provider (never hardcoded to Codex).
+        import tempfile, shutil
+        tmp_labs = Path(tempfile.mkdtemp(prefix="loam-cd-labs-"))
+        saved_labs = cd.AI_LABS
+        try:
+            cd.AI_LABS = tmp_labs
+            for name, prov_id in (("gem", "antigravity"), ("oc", "opencode"), ("gpt", "codex")):
+                d = tmp_labs / name
+                d.mkdir()
+                (d / "agent.json").write_text(json.dumps({"name": name, "provider": prov_id}))
+            prov_with_settings = type("P", (), {"REVIEWER_MODEL": "fable",
+                                                "settings": staticmethod(lambda _ws: {"model": "fable"})})
+            p_findings: list = []
+            p_notes = cd.check_lane_models(p_findings, ["gem", "oc", "gpt"], prov_with_settings)
+            check("check_lane_models names Gemini, OpenCode, and ChatGPT accurately",
+                  any("gem: wakes and crons run on Gemini" in n for n in p_notes)
+                  and any("oc: wakes and crons run on OpenCode" in n for n in p_notes)
+                  and any("gpt: wakes and crons run on ChatGPT" in n for n in p_notes),
+                  repr(p_notes))
+        finally:
+            cd.AI_LABS = saved_labs
+            shutil.rmtree(tmp_labs, ignore_errors=True)
+
+        cd.loam_profile.reviewer_provider = lambda: "claude-code"
+        cd.loam_profile.reviewer_choice = lambda model, *a, **k: ("opus", None)
+        findings = []
+        cd.check_lane_models(findings, [], prov)
+        check("the reviewer on Claude Code still is",
+              [f[0] for f in findings] == ["reviewer effective model"], repr(findings))
+    finally:
+        (
+            eng.engineer_choice,
+            eng.platform_project,
+            cd.sess.effective_model,
+            cd.sess.model_verdict,
+            cd.brk.chosen_model,
+            cd.loam_profile.reviewer_provider,
+            cd.loam_profile.reviewer_choice,
+        ) = saved
+
+
+def lane_requested_model_checks(cd) -> None:
+    """Exercise check_lane_models with real effective_model and model_verdict."""
+    import shutil
+    import tempfile
+    import loam_engineer as eng
+
+    root = Path(tempfile.mkdtemp(prefix="loam-cd-req-"))
+    saved_labs = cd.AI_LABS
+    saved_sess_dir = cd.sess.SESSIONS_DIR
+    saved_broker_dir = cd.brk.SESSION_DIR
+    saved_logs_dir = getattr(cd.sess, "LOGS_DIR", None)
+    saved_eng_choice = eng.engineer_choice
+    saved_eng_proj = eng.platform_project
+    saved_rev_prov = cd.loam_profile.reviewer_provider
+    try:
+        labs = root / "ai-labs"
+        ws = labs / "ada"
+        ws.mkdir(parents=True)
+        (ws / "agent.json").write_text(json.dumps({"name": "ada", "model": "fable"}))
+        sessions = root / "claude-projects"
+        proj_dir = sessions / str(ws).replace("/", "-")
+        proj_dir.mkdir(parents=True)
+        broker_dir = root / "broker"
+        broker_dir.mkdir()
+        logs_dir = root / "logs"
+        logs_dir.mkdir()
+
+        cd.AI_LABS = labs
+        cd.sess.SESSIONS_DIR = sessions
+        cd.brk.SESSION_DIR = broker_dir
+        if saved_logs_dir is not None:
+            cd.sess.LOGS_DIR = logs_dir
+        eng.engineer_choice = lambda project, settings=None: {"runtime": None, "model": None}
+        eng.platform_project = lambda: None
+        cd.loam_profile.reviewer_provider = lambda: None
+        prov = type("P", (), {"REVIEWER_MODEL": "fable",
+                              "settings": staticmethod(lambda _ws: {"model": "fable"})})
+
+        def asst(model: str, ts: str, *, requested: str | None = None) -> str:
+            rec = {"type": "assistant", "timestamp": ts,
+                   "message": {"role": "assistant", "model": model, "content": []}}
+            if requested is not None:
+                rec["requestedModel"] = requested
+            return json.dumps(rec)
+
+        def run_once(filename: str, lines: list[str]):
+            for p in proj_dir.glob("*.jsonl"):
+                p.unlink()
+            (proj_dir / filename).write_text("\n".join(lines) + "\n", encoding="utf-8")
+            findings: list = []
+            notes = cd.check_lane_models(findings, ["ada"], prov)
+            return findings, notes
+
+        # 1. Explicit outside-Loam --model claude-opus-5-5 from start: no finding, noted chosen
+        f, notes = run_once("manual.jsonl", [
+            asst("claude-opus-5-5", "2026-12-25T10:00:00.000Z", requested="claude-opus-5-5"),
+        ])
+        check("check-drift: explicit outside-Loam request is not a finding",
+              f == [] and any("chosen:" in n and "claude-opus-5-5" in n for n in notes),
+              repr((f, notes)))
+
+        # 2. Refusal fallback after explicit request (even if requestedModel follows fallback): finding
+        fb = json.dumps({
+            "type": "system", "subtype": "model_refusal_fallback", "level": "warning",
+            "timestamp": "2026-12-25T10:05:00.000Z", "trigger": "refusal",
+            "direction": "retry", "scope": "session",
+            "originalModel": "claude-opus-5-5", "fallbackModel": "claude-opus-4-8",
+            "apiRefusalCategory": "cyber",
+        })
+        f, notes = run_once("fb.jsonl", [
+            asst("claude-opus-5-5", "2026-12-25T10:00:00.000Z", requested="claude-opus-5-5"),
+            fb,
+            asst("claude-opus-4-8", "2026-12-25T10:06:00.000Z", requested="claude-opus-4-8"),
+        ])
+        check("check-drift: refusal fallback after explicit request is a finding",
+              len(f) == 1 and "switchModelsOnFlag" in f[0][2] and "claude-opus-4-8" in f[0][2],
+              repr(f))
+
+        # 3. Requested model differs from actual model: finding naming both
+        f, notes = run_once("req-diff.jsonl", [
+            asst("claude-opus-4-8", "2026-12-25T10:10:00.000Z", requested="claude-opus-5-5"),
+        ])
+        check("check-drift: requested != actual is a finding naming both",
+              len(f) == 1 and "claude-opus-5-5" in f[0][2] and "claude-opus-4-8" in f[0][2],
+              repr(f))
+
+        # 4. Loam-launched broker session (model=None) on wrong model: still a finding
+        (broker_dir / "brk-def.json").write_text(json.dumps({"agent": "ada", "model": None}))
+        f, notes = run_once("brk-def.jsonl", [
+            asst("claude-opus-5-5", "2026-12-25T10:15:00.000Z", requested="claude-opus-5-5"),
+        ])
+        check("check-drift: Loam broker session (model=None) on wrong model is a finding",
+              len(f) == 1 and "claude-opus-5-5" in f[0][2], repr(f))
+        (broker_dir / "brk-def.json").unlink()
+
+        # 5. Older transcript with no requestedModel: finding stating configured, actual, session
+        f, notes = run_once("older.jsonl", [
+            asst("claude-opus-5-5", "2026-12-25T10:20:00.000Z"),
+        ])
+        check("check-drift: older transcript without requestedModel is a finding",
+              len(f) == 1 and "'fable'" in f[0][2] and "'claude-opus-5-5'" in f[0][2]
+              and "older.jsonl" in f[0][2],
+              repr(f))
     finally:
         cd.AI_LABS = saved_labs
-        shutil.rmtree(tmp_labs, ignore_errors=True)
-
-    cd.loam_profile.reviewer_provider = lambda: "claude-code"
-    cd.loam_profile.reviewer_choice = lambda model, *a, **k: ("opus", None)
-    findings = []
-    cd.check_lane_models(findings, [], prov)
-    check("the reviewer on Claude Code still is",
-          [f[0] for f in findings] == ["reviewer effective model"], repr(findings))
+        cd.sess.SESSIONS_DIR = saved_sess_dir
+        cd.brk.SESSION_DIR = saved_broker_dir
+        if saved_logs_dir is not None:
+            cd.sess.LOGS_DIR = saved_logs_dir
+        eng.engineer_choice = saved_eng_choice
+        eng.platform_project = saved_eng_proj
+        cd.loam_profile.reviewer_provider = saved_rev_prov
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def listener_checks(cd) -> None:
@@ -325,6 +460,7 @@ def listener_checks(cd) -> None:
 def main() -> int:
     cd = load()
     lane_checks(cd)
+    lane_requested_model_checks(load())
     listener_checks(cd)
 
     # Quiet mode must identify the differing item in a single line.

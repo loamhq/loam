@@ -27,11 +27,14 @@ def check(label: str, got, want) -> None:
         print(f"      wanted {want!r}")
 
 
-def assistant(model: str, ts: str) -> str:
-    return json.dumps({
+def assistant(model: str, ts: str, *, requested: str | None = None) -> str:
+    rec = {
         "type": "assistant", "timestamp": ts,
         "message": {"role": "assistant", "model": model, "content": []},
-    })
+    }
+    if requested is not None:
+        rec["requestedModel"] = requested
+    return json.dumps(rec)
 
 
 # Fields the CLI records for a session-scoped fallback after a refusal.
@@ -376,6 +379,252 @@ try:
           bool(rcp.model_problem(lane)), True)
     (lane / "agent.json").unlink()
     (ld / "u.jsonl").unlink()
+
+    # 4. Requested model in transcripts (issue #64): explicit outside-Loam
+    # requests, real fallbacks, honest wording without a request record, and
+    # Loam-launched mismatch detection.
+    saved_broker_2 = loam_broker.SESSION_DIR
+    saved_logs = getattr(loam_session, "LOGS_DIR", None)
+    loam_broker.SESSION_DIR = root / "broker2"
+    (root / "broker2").mkdir()
+    logs_dir = root / "logs2"
+    logs_dir.mkdir()
+    if saved_logs is not None:
+        loam_session.LOGS_DIR = logs_dir
+
+    def run_lane_check_json() -> list[str]:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = rcp.main(["--json", str(lane_cfg)])
+        check("lane-check --json exits 0", code, 0)
+        return json.loads(out.getvalue())["problems"]
+
+    def clear_lane_dir() -> None:
+        for p in ld.glob("*.jsonl"):
+            p.unlink()
+        shutil.rmtree(rcp.MODEL_MEMORY, ignore_errors=True)
+
+    try:
+        (lane / "agent.json").write_text(json.dumps({"name": "lane", "model": "fable"}))
+
+        # 4.1 Issue #64 fixture: agent default is Fable; outside Loam someone
+        # runs `--model claude-opus-5-5` with requestedModel == message.model
+        # from the first event and no switch.
+        clear_lane_dir()
+        (ld / "manual-opus.jsonl").write_text("\n".join([
+            assistant("claude-opus-5-5", "2026-12-25T10:00:00.000Z",
+                      requested="claude-opus-5-5"),
+            assistant("claude-opus-5-5", "2026-12-25T10:01:00.000Z",
+                      requested="claude-opus-5-5"),
+        ]) + "\n", encoding="utf-8")
+        seen = loam_session.effective_model(lane)
+        check("issue #64: positional unpacking keeps (model, session, refusal)",
+              seen[:3], ("claude-opus-5-5", "manual-opus.jsonl", ""))
+        check("issue #64: model_verdict accepts explicit start request",
+              loam_session.model_verdict("fable", seen, None)[0], "chosen")
+        check("issue #64: lane-check main() reports no problem",
+              run_lane_check_json(), [])
+
+        # 4.2 Real fallbacks are still reported:
+        # (a) refusal fallback where requestedModel follows the fallback model
+        clear_lane_dir()
+        (ld / "fb-follows.jsonl").write_text("\n".join([
+            assistant("claude-fable-5-1", "2026-12-25T11:00:00.000Z",
+                      requested="claude-fable-5-1"),
+            FALLBACK.replace("2026-09-25T18:16:34.204Z", "2026-12-25T11:00:30.000Z"),
+            assistant("claude-opus-4-8", "2026-12-25T11:01:00.000Z",
+                      requested="claude-opus-4-8"),
+        ]) + "\n", encoding="utf-8")
+        probs = run_lane_check_json()
+        check("fallback (requested follows): still reported as problem",
+              len(probs) == 1 and "refusal" in probs[0] and "claude-opus-4-8" in probs[0],
+              True)
+
+        # (b) turn-1 refusal fallback before any assistant message, requested follows
+        clear_lane_dir()
+        (ld / "fb-turn1.jsonl").write_text("\n".join([
+            FALLBACK.replace("2026-09-25T18:16:34.204Z", "2026-12-25T11:05:00.000Z"),
+            assistant("claude-opus-4-8", "2026-12-25T11:05:05.000Z",
+                      requested="claude-opus-4-8"),
+        ]) + "\n", encoding="utf-8")
+        probs = run_lane_check_json()
+        check("fallback (turn-1, requested follows): still reported",
+              len(probs) == 1 and "refusal" in probs[0], True)
+
+        # (c) later refusal fallback after an explicit --model claude-opus-5-5 request
+        clear_lane_dir()
+        explicit_fb = json.dumps({
+            "type": "system", "subtype": "model_refusal_fallback", "level": "warning",
+            "timestamp": "2026-12-25T11:10:30.000Z", "trigger": "refusal",
+            "direction": "retry", "scope": "session",
+            "originalModel": "claude-opus-5-5", "fallbackModel": "claude-opus-4-8",
+            "apiRefusalCategory": "cyber",
+        })
+        (ld / "fb-after-explicit.jsonl").write_text("\n".join([
+            assistant("claude-opus-5-5", "2026-12-25T11:10:00.000Z",
+                      requested="claude-opus-5-5"),
+            explicit_fb,
+            assistant("claude-opus-4-8", "2026-12-25T11:11:00.000Z",
+                      requested="claude-opus-4-8"),
+        ]) + "\n", encoding="utf-8")
+        probs = run_lane_check_json()
+        check("fallback after explicit request: still reported with refusal",
+              len(probs) == 1 and "refusal" in probs[0] and "claude-opus-4-8" in probs[0],
+              True)
+
+        # (c2) later refusal fallback after explicit request onto the configured family
+        clear_lane_dir()
+        explicit_fb_to_fable = json.dumps({
+            "type": "system", "subtype": "model_refusal_fallback", "level": "warning",
+            "timestamp": "2026-12-25T11:15:30.000Z", "trigger": "refusal",
+            "direction": "retry", "scope": "session",
+            "originalModel": "claude-opus-5-5", "fallbackModel": "claude-fable-5-2",
+            "apiRefusalCategory": "cyber",
+        })
+        (ld / "fb-to-configured.jsonl").write_text("\n".join([
+            assistant("claude-opus-5-5", "2026-12-25T11:15:00.000Z",
+                      requested="claude-opus-5-5"),
+            explicit_fb_to_fable,
+            assistant("claude-fable-5-2", "2026-12-25T11:16:00.000Z",
+                      requested="claude-fable-5-2"),
+        ]) + "\n", encoding="utf-8")
+        probs = run_lane_check_json()
+        check("fallback after explicit request onto configured family: still reported",
+              len(probs) == 1 and "refusal" in probs[0] and "claude-fable-5-2" in probs[0],
+              True)
+
+        # (d) requestedModel differs from actual message.model (no refusal event)
+        clear_lane_dir()
+        (ld / "req-mismatch.jsonl").write_text(
+            assistant("claude-opus-4-8", "2026-12-25T11:20:00.000Z",
+                      requested="claude-opus-5-5") + "\n",
+            encoding="utf-8",
+        )
+        probs = run_lane_check_json()
+        check("requested != actual: reported and names both models",
+              len(probs) == 1
+              and "claude-opus-5-5" in probs[0]
+              and "claude-opus-4-8" in probs[0]
+              and "nothing on this box asked" not in probs[0],
+              True)
+
+        # (d2) requestedModel differs from actual even when actual matches configured
+        clear_lane_dir()
+        (ld / "req-mismatch-cfg.jsonl").write_text(
+            assistant("claude-fable-5-2", "2026-12-25T11:25:00.000Z",
+                      requested="claude-opus-5-5") + "\n",
+            encoding="utf-8",
+        )
+        probs = run_lane_check_json()
+        check("requested != actual (actual matches config): still reported",
+              len(probs) == 1
+              and "claude-opus-5-5" in probs[0]
+              and "claude-fable-5-2" in probs[0],
+              True)
+
+        # (e) silent mid-session switch without /model (requested follows switch)
+        clear_lane_dir()
+        (ld / "mid-switch.jsonl").write_text("\n".join([
+            assistant("claude-fable-5-1", "2026-12-25T11:30:00.000Z",
+                      requested="claude-fable-5-1"),
+            assistant("claude-opus-5-5", "2026-12-25T11:31:00.000Z",
+                      requested="claude-opus-5-5"),
+        ]) + "\n", encoding="utf-8")
+        probs = run_lane_check_json()
+        check("mid-session switch without /model: still reported",
+              len(probs) == 1 and "claude-opus-5-5" in probs[0], True)
+
+        # (f) turn-scoped model_fallback event invalidates start-of-session choice
+        clear_lane_dir()
+        (ld / "turn-fallback.jsonl").write_text("\n".join([
+            json.dumps({
+                "type": "system", "subtype": "model_fallback", "level": "warning",
+                "timestamp": "2026-12-25T11:35:00.000Z", "trigger": "overloaded",
+            }),
+            assistant("claude-opus-5-5", "2026-12-25T11:35:05.000Z",
+                      requested="claude-opus-5-5"),
+        ]) + "\n", encoding="utf-8")
+        probs = run_lane_check_json()
+        check("model_fallback event: still reported",
+              len(probs) == 1 and "claude-opus-5-5" in probs[0], True)
+
+        # 4.3 Older transcript with no requestedModel: states configured, actual,
+        # and session without claiming that nobody chose it.
+        clear_lane_dir()
+        (ld / "no-request.jsonl").write_text(
+            assistant("claude-opus-5-5", "2026-12-25T12:00:00.000Z") + "\n",
+            encoding="utf-8",
+        )
+        probs = run_lane_check_json()
+        check("no request record: reported with configured, actual, session",
+              len(probs) == 1
+              and "`fable`" in probs[0]
+              and "`claude-opus-5-5`" in probs[0]
+              and "`no-request.jsonl`" in probs[0],
+              True)
+        check("no request record: does not claim nobody asked",
+              len(probs) == 1 and "nothing on this box asked" not in probs[0],
+              True)
+        # Once-per-session still holds on the updated wording
+        check("no request record: second run is silent (once per session)",
+              run_lane_check_json(), [])
+
+        # 4.4 Loam-launched sessions disagreeing with profile are STILL reported
+        # even when requestedModel == message.model from the first turn.
+        # (a) Broker session with model=None (default lane model expected)
+        clear_lane_dir()
+        (root / "broker2" / "broker-default.json").write_text(
+            json.dumps({"agent": "lane", "model": None}), encoding="utf-8",
+        )
+        (ld / "broker-default.jsonl").write_text(
+            assistant("claude-opus-5-5", "2026-12-25T12:10:00.000Z",
+                      requested="claude-opus-5-5") + "\n",
+            encoding="utf-8",
+        )
+        probs = run_lane_check_json()
+        check("Loam broker session (model=None) on wrong model: still reported",
+              len(probs) == 1 and "claude-opus-5-5" in probs[0], True)
+        (root / "broker2" / "broker-default.json").unlink()
+
+        # (b) Broker session with model="opus" that actually ran haiku
+        clear_lane_dir()
+        (root / "broker2" / "broker-wrong.json").write_text(
+            json.dumps({"agent": "lane", "model": "opus"}), encoding="utf-8",
+        )
+        (ld / "broker-wrong.jsonl").write_text(
+            assistant("claude-haiku-4-5-20251001", "2026-12-25T12:15:00.000Z",
+                      requested="claude-haiku-4-5-20251001") + "\n",
+            encoding="utf-8",
+        )
+        probs = run_lane_check_json()
+        check("Loam broker session (model='opus') ran haiku: still reported",
+              len(probs) == 1 and "claude-haiku-4-5-20251001" in probs[0], True)
+        (root / "broker2" / "broker-wrong.json").unlink()
+
+        # (c) Wake-launched session logged in logs/wake-lane.jsonl
+        clear_lane_dir()
+        (logs_dir / "wake-lane.jsonl").write_text(
+            json.dumps({"lane": "reflection", "model": "opus",
+                        "session_id": "wake-wrong", "ok": True}) + "\n",
+            encoding="utf-8",
+        )
+        (ld / "wake-wrong.jsonl").write_text(
+            assistant("claude-opus-5-5", "2026-12-25T12:20:00.000Z",
+                      requested="claude-opus-5-5") + "\n",
+            encoding="utf-8",
+        )
+        probs = run_lane_check_json()
+        check("Loam wake session on wrong model: still reported",
+              len(probs) == 1 and "claude-opus-5-5" in probs[0], True)
+        (logs_dir / "wake-lane.jsonl").unlink()
+    finally:
+        loam_broker.SESSION_DIR = saved_broker_2
+        if saved_logs is not None:
+            loam_session.LOGS_DIR = saved_logs
+        (lane / "agent.json").unlink(missing_ok=True)
+        clear_lane_dir()
 finally:
     loam_session.SESSIONS_DIR = saved
     shutil.rmtree(root, ignore_errors=True)

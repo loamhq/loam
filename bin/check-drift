@@ -1089,13 +1089,26 @@ def check_lane_models(findings: list, names: list[str], prov) -> list[str]:
             notes.append(f"  {label}: no session on disk yet")
             continue
         model, session, refusal = seen[:3]
+        refusal_to = getattr(seen, "refusal_to", None)
+        requested = getattr(seen, "requested", None)
         # A chat that asked for a model is the owner choosing, not a lane
-        # drifting -- on the broker's record, or by a `/model` in the session
-        # itself (the Claude Code app's model menu sends one). Noted, never a
-        # finding: an alarm that fires on a deliberate pick is an alarm that
-        # gets ignored. The rule is loam_session's, shared with lane-check.
-        verdict, why = sess.model_verdict(
-            configured, seen, brk.chosen_model(Path(session).stem))
+        # drifting -- on the broker's record, by a `/model` in the session
+        # itself (the Claude Code app's model menu sends one), or by an
+        # explicit start-of-session `--model` on a run outside Loam. Noted,
+        # never a finding: an alarm that fires on a deliberate pick is an
+        # alarm that gets ignored. The rule is loam_session's, shared with
+        # lane-check.
+        stem = Path(session).stem
+        asked = brk.chosen_model(stem)
+        loam_origin = (
+            "broker" if asked
+            else sess.loam_launch_origin(ws, stem, broker_record=brk.session_record(stem))
+        )
+        verdict, why = (
+            sess.model_verdict(configured, seen, asked, loam_launched=True)
+            if loam_origin
+            else sess.model_verdict(configured, seen, asked)
+        )
         if verdict == "ok":
             notes.append(f"  {label}: {model} (config {configured})")
             continue
@@ -1104,18 +1117,30 @@ def check_lane_models(findings: list, names: list[str], prov) -> list[str]:
                          f"(config {configured})")
             continue
         exact = configured.startswith("claude-")
+        req_mismatch = bool(
+            requested and not sess.model_matches(sess.chosen_name(requested), model)
+        )
+        if refusal and refusal_to == model and sess.model_matches(configured, model):
+            reason_line = "refusal fallback"
+        elif req_mismatch and sess.model_matches(configured, model):
+            reason_line = "requested/actual model mismatch"
+        else:
+            reason_line = "an explicit id must match exactly" if exact else "family mismatch"
         findings.append((
             f"{label} effective model", str(ws / ".claude" / "settings.json"),
             f"config names {configured!r}; the lane's most recent session ran "
             f"its last turn on {model!r}.\n"
             f"session: {sess.SESSIONS_DIR / str(ws).replace('/', '-') / session}\n"
-            f"{'an explicit id must match exactly' if exact else 'family mismatch'}"
+            f"{reason_line}"
+            + (f"\nrequestedModel on the last turn was {requested!r}, which differs "
+               f"from actual {model!r}." if req_mismatch else "")
+            + (f"\nlaunched by Loam ({loam_origin})" if loam_origin else "")
             + (f"\n\nCause, from the session's own record: {refusal}. That "
                f"switch is the `switchModelsOnFlag` behaviour; provision "
                f"holds it off in ~/.claude/settings.json."
-               if refusal and seen.refusal_to == model else "")
+               if refusal and refusal_to == model else "")
             + (f"\n\nThe session also carries a refusal record, but to "
-               f"another model: {refusal}." if refusal and seen.refusal_to != model
+               f"another model: {refusal}." if refusal and refusal_to != model
                else ""),
         ))
     return notes

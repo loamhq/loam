@@ -4760,3 +4760,33 @@ listener for immediate notification in an open page.
   trusting `transcript_capture.py` in throwaway Codex probes, so no session
   JSONL, model reading, Codex thread, or transcript log entry lands on any
   real persona or broker state.
+
+## 2026-12-25 — Model check reads `requestedModel` and Loam launch records
+
+- **Claude Code's top-level `requestedModel` on assistant records** (present on
+  2.1.322–2.1.358, absent on older transcripts) lets `lib/loam_session.py`
+  (`effective_model` and `model_verdict`, shared by `bin/lane-check` and
+  `bin/check-drift`) recognise an outside-Loam `--model` run without flagging
+  it as an unexplained switch. `SessionModel` appends `requested` and
+  `requested_throughout` after its six positional fields so `seen[:3]` callers
+  keep working.
+- **Unproven after a refusal fallback:** Whether Claude Code keeps the original
+  model or adopts the fallback model in `requestedModel` after
+  `model_refusal_fallback` has not been observed on disk. To stay safe under
+  either behaviour, `model_verdict` treats an active `model_refusal_fallback`
+  (`refusal_to == model`) and any `requestedModel != message.model` mismatch as
+  `drift` before checking `configured`, and `requested_throughout` is True only
+  when every non-synthetic assistant record matched the same model from the
+  first turn with no fallback event (`model_refusal_fallback`, `model_fallback`,
+  `model_consent_fallback`).
+- **Loam-launched runs still check against the profile:** `loam_launch_origin`
+  checks `loam_broker.session_record` (broker chats and adopted forks, including
+  `model: null`) and `LOGS_DIR` (`wake-<agent>.jsonl`, `reviewer.jsonl`,
+  `engineer.jsonl`). When Loam launched the session without an override, a
+  matching `requestedModel` does not excuse a profile mismatch. Residual gap:
+  an in-flight `bin/wake` run (not yet logged) or one that exited non-zero at
+  `stage: "invoke"` (no `session_id` in that log row).
+- **Wording without a request record:** `bin/lane-check` no longer claims
+  "nothing on this box asked for that model"; when no reliable request is on
+  record it states the configured model, actual model, and session with
+  "no matching model choice is on record".

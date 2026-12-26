@@ -18,28 +18,41 @@ from typing import NamedTuple
 # fixture tree and restores it.
 SESSIONS_DIR = lc.CLAUDE_HOME / "projects"
 
+# Where Loam writes run logs (`wake-<agent>.jsonl`, `reviewer.jsonl`,
+# `engineer.jsonl`). A test points this at a scratch directory and restores it.
+LOGS_DIR = lc.LOGS
+
+
+def _strip_window(value: str) -> str:
+    """Strip a trailing context-window suffix such as ``[1m]``."""
+    return re.sub(r"\[\d+m\]$", "", value.strip().lower())
+
 
 def model_family(value: str) -> str:
     """``fable`` and ``claude-fable-5-1`` are one family; ``claude-opus-4-8``
     is another. A context suffix (``fable[1m]``) names a window, not a model.
     """
-    v = re.sub(r"\[\d+m\]$", "", value.strip().lower())
-    return re.sub(r"^claude-", "", v).split("-")[0]
+    return re.sub(r"^claude-", "", _strip_window(value)).split("-")[0]
 
 
 def model_matches(configured: str, seen: str) -> bool:
     """A model family accepts its point releases. An explicit model ID must match exactly
     so a downgrade is detectable.
     """
-    if configured.startswith("claude-"):
-        return seen == configured
-    return model_family(seen) == model_family(configured)
+    cfg = _strip_window(configured)
+    if cfg.startswith("claude-"):
+        return _strip_window(seen) == cfg
+    return model_family(seen) == model_family(cfg)
 
 
 class SessionModel(NamedTuple):
     """Keep model, session and refusal as the first three fields for positional callers.
     The latest record supplies last. A model selection carries its name and time, and
-    refusal_to names the fallback target.
+    refusal_to names the fallback target. ``requested`` is the last non-synthetic
+    assistant record's top-level ``requestedModel`` (or None when absent), and
+    ``requested_throughout`` is True only when every non-synthetic assistant record in
+    the session carried a matching ``requestedModel`` for the same model from the first
+    turn, with no mid-session switch and no fallback event.
     """
     model: str
     session: str
@@ -47,6 +60,8 @@ class SessionModel(NamedTuple):
     last: str
     chosen: str | None
     refusal_to: str | None
+    requested: str | None = None
+    requested_throughout: bool = False
 
 
 # What the CLI writes when a model is set inside a session. Seen on this box
@@ -124,11 +139,19 @@ def effective_model(workspace: Path) -> SessionModel | None:
     if found is None:
         return None
     latest, last = found
-    model, refusal, refusal_to, chosen = None, "", None, None
+    model: str | None = None
+    refusal, refusal_to, chosen = "", None, None
+    requested: str | None = None
+    first_model: str | None = None
+    first_requested: str | None = None
+    consistent_request = True
+    saw_fallback = False
     try:
         with latest.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if ('"model"' not in line and "refusal" not in line
+                        and "model_fallback" not in line
+                        and "model_consent_fallback" not in line
                         and "Set model to" not in line):
                     continue
                 try:
@@ -137,15 +160,33 @@ def effective_model(workspace: Path) -> SessionModel | None:
                     continue
                 msg = rec.get("message")
                 if isinstance(msg, dict) and msg.get("model") not in (None, "", _SYNTHETIC):
-                    model = msg["model"]
+                    turn_model = msg["model"]
+                    model = turn_model
+                    raw_req = rec.get("requestedModel")
+                    turn_req = (raw_req.strip()
+                                if isinstance(raw_req, str) and raw_req.strip()
+                                else None)
+                    requested = turn_req
+                    if first_model is None:
+                        first_model = turn_model
+                        first_requested = turn_req
+                    if (
+                        not turn_req
+                        or not model_matches(chosen_name(turn_req), turn_model)
+                        or turn_model != first_model
+                        or turn_req != first_requested
+                    ):
+                        consistent_request = False
                 if rec.get("type") in ("user", "system"):
                     text = msg.get("content") if isinstance(msg, dict) else rec.get("content")
                     m = _SET_MODEL.search(text) if isinstance(text, str) else None
                     if m:
                         chosen = f"{chosen_name(m.group(1))} at {rec.get('timestamp')}"
                         refusal, refusal_to = "", None
-                if rec.get("subtype") == "model_refusal_fallback":
+                subtype = rec.get("subtype")
+                if subtype == "model_refusal_fallback":
                     chosen = None
+                    saw_fallback = True
                     refusal_to = rec.get("fallbackModel")
                     refusal = (
                         f"the CLI switched {rec.get('originalModel')} -> "
@@ -154,18 +195,73 @@ def effective_model(workspace: Path) -> SessionModel | None:
                         f"{rec.get('apiRefusalCategory')!r}, scope "
                         f"{rec.get('scope')!r})"
                     )
+                elif subtype in ("model_fallback", "model_consent_fallback"):
+                    saw_fallback = True
     except OSError:
         return None
     if not model:
         return None
-    return SessionModel(model, latest.name, refusal, last, chosen, refusal_to)
+    requested_throughout = bool(first_model and consistent_request and not saw_fallback)
+    return SessionModel(
+        model, latest.name, refusal, last, chosen, refusal_to,
+        requested, requested_throughout,
+    )
+
+
+def _log_has_session(path: Path, session_id: str) -> bool:
+    """True when a JSONL run log contains an entry for ``session_id``."""
+    if not session_id:
+        return False
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if session_id not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(rec, dict) and rec.get("session_id") == session_id:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def loam_launch_origin(workspace: Path, session_id: str,
+                       *, broker_record: dict | None = None) -> str | None:
+    """Return the Loam launch source (``'broker'``, ``'wake'``, ``'reviewer'``,
+    or ``'engineer'``) when Loam's own records show Loam launched ``session_id``,
+    or None when no Loam launch record exists (for example, a manual CLI run).
+    """
+    if broker_record is not None:
+        return "broker"
+    if _log_has_session(LOGS_DIR / f"wake-{workspace.name}.jsonl", session_id):
+        return "wake"
+    if workspace.name == "reviewer" and _log_has_session(LOGS_DIR / "reviewer.jsonl", session_id):
+        return "reviewer"
+    if workspace.name == "engineer" and _log_has_session(LOGS_DIR / "engineer.jsonl", session_id):
+        return "engineer"
+    return None
 
 
 def model_verdict(configured: str, seen: SessionModel,
-                  asked: str | None) -> tuple[str, str]:
-    """Return (status, reason), where status is ok, chosen or drift. Check both the
-    broker's requested model and an in-session selection before flagging a discrepancy.
+                  asked: str | None, *,
+                  loam_launched: bool = False) -> tuple[str, str]:
+    """Return (status, reason), where status is ok, chosen or drift.
+
+    Real fallbacks (an active ``model_refusal_fallback`` on the last turn, or a
+    ``requestedModel`` that disagrees with the actual ``message.model``) are
+    always ``drift``, even if the actual model happens to match ``configured``.
+    Otherwise, check the configured model, the broker's record, an in-session
+    ``/model`` selection, and — for sessions not launched by Loam — a consistent
+    ``requestedModel`` present from the first turn with no switch.
     """
+    if seen.refusal and seen.refusal_to == seen.model:
+        return "drift", ""
+    requested = getattr(seen, "requested", None)
+    if requested and not model_matches(chosen_name(requested), seen.model):
+        return "drift", ""
     if model_matches(configured, seen.model):
         return "ok", ""
     if asked and model_matches(chosen_name(asked), seen.model):
@@ -174,6 +270,14 @@ def model_verdict(configured: str, seen: SessionModel,
         name, _, when = seen.chosen.partition(" at ")
         if model_matches(name, seen.model):
             return "chosen", f"`/model {name}` in the session at {when}"
+    if (
+        not loam_launched
+        and not asked
+        and getattr(seen, "requested_throughout", False)
+        and requested
+        and model_matches(chosen_name(requested), seen.model)
+    ):
+        return "chosen", f"the session requested {requested!r} from its first turn"
     return "drift", ""
 
 

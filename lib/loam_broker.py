@@ -62,10 +62,10 @@ SESSION_DIR = STATE_DIR / "sessions"
 TOKEN_PATH = STATE_DIR / "token"
 
 
-def chosen_model(session_id: str) -> str | None:
-    """Return the model explicitly requested for this conversation, or None. For adopted
-    sessions, look up the transcript's CLI fork ID as well as the record ID. An
-    unreadable record cannot establish that a model discrepancy was intentional.
+def session_record(session_id: str) -> dict | None:
+    """Return the broker session record for ``session_id`` (matching either its
+    record ID or an adopted record's ``cli_session_id``), or None if no broker
+    record exists on disk for this session.
     """
     try:
         rec = json.loads(
@@ -84,7 +84,16 @@ def chosen_model(session_id: str) -> str | None:
             if isinstance(cand, dict) and cand.get("cli_session_id") == session_id:
                 rec = cand
                 break
-    if not isinstance(rec, dict):
+    return rec if isinstance(rec, dict) else None
+
+
+def chosen_model(session_id: str) -> str | None:
+    """Return the model explicitly requested for this conversation, or None. For adopted
+    sessions, look up the transcript's CLI fork ID as well as the record ID. An
+    unreadable record cannot establish that a model discrepancy was intentional.
+    """
+    rec = session_record(session_id)
+    if not rec:
         return None
     model = rec.get("model")
     return model if isinstance(model, str) and model else None
