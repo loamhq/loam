@@ -7,6 +7,10 @@ Run: python3 tests/test_swap.py
 
 from __future__ import annotations
 
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -14,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 AGENTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(AGENTS / "lib"))
@@ -278,6 +283,268 @@ try:
     )
     check("container/overlay degrades gracefully to mode=unavailable",
           (res_ov["mode"], res_ov["changed"]), ("unavailable", False))
+
+    # -- 7. Existing inactive Loam swapfile activates even when disk is full -
+    d_full = root / "full-disk"
+    d_full.mkdir()
+    sf_full = d_full / "swapfile"
+    with sf_full.open("wb") as fh:
+        fh.truncate(2048 * 1024 * 1024)
+    os.chmod(sf_full, 0o644)
+    orig_ino_full = sf_full.stat().st_ino
+    full_cmds: list[list[str]] = []
+
+    def full_disk_runner(argv, **kw):
+        full_cmds.append(list(argv))
+        if argv[0] == "modprobe":
+            return err_res(argv, "modprobe: FATAL: Module zram not found")
+        if argv[0] in ("fallocate", "dd"):
+            return err_res(argv, "No space left on device")
+        return ok_res(argv)
+
+    res_full = swap.ensure(
+        meminfo_path=mi_4g, swaps_path=sw_empty, fstab_path=fstab_2g,
+        mounts_path=mounts_2g, swapfile=sf_full, state_file=d_full / "swap.json",
+        sysctl_file=d_full / "90-loam-swap.conf", sys_block=d_full / "no-sys",
+        zram_control=d_full / "no-hot", root_free_mb=2_000, run_cmd=full_disk_runner,
+    )
+    check("existing swapfile + no zram + low disk activates without allocating",
+          (res_full["mode"], res_full["changed"],
+           res_full.get("swapfile", {}).get("size_mb") if res_full.get("swapfile") else None,
+           res_full.get("total_mb"),
+           any(c[0] == "swapon" and c[-1] == str(sf_full) for c in full_cmds),
+           any(c[0] in ("fallocate", "dd", "mkswap") for c in full_cmds),
+           sf_full.exists() and sf_full.stat().st_ino == orig_ino_full,
+           oct(sf_full.stat().st_mode & 0o777)),
+          ("loam", True, 2048, 2048, True, False, True, "0o600"))
+
+    # Header-repair retry still works on an existing swapfile when disk is low.
+    repair_cmds: list[list[str]] = []
+    swapon_tries = {"n": 0}
+
+    def repair_runner(argv, **kw):
+        repair_cmds.append(list(argv))
+        if argv[0] == "modprobe":
+            return err_res(argv, "no zram")
+        if argv[0] == "swapon":
+            swapon_tries["n"] += 1
+            if swapon_tries["n"] == 1:
+                return err_res(argv, "swapon: read swap header failed")
+        return ok_res(argv)
+
+    res_repair = swap.ensure(
+        meminfo_path=mi_4g, swaps_path=sw_empty, fstab_path=fstab_2g,
+        mounts_path=mounts_2g, swapfile=sf_full, state_file=d_full / "swap-repair.json",
+        sysctl_file=d_full / "90-loam-swap-repair.conf", sys_block=d_full / "no-sys",
+        zram_control=d_full / "no-hot", root_free_mb=2_000, run_cmd=repair_runner,
+    )
+    check("header-repair retry works on existing swapfile even on low disk",
+          (res_repair["mode"],
+           res_repair.get("swapfile", {}).get("size_mb") if res_repair.get("swapfile") else None,
+           swapon_tries["n"],
+           any(c[0] == "mkswap" for c in repair_cmds),
+           any(c[0] in ("fallocate", "dd") for c in repair_cmds),
+           sf_full.stat().st_ino == orig_ino_full),
+          ("loam", 2048, 2, True, False, True))
+
+    # Already-active Loam swapfile stays idempotent even when free disk is below reserve.
+    sw_full_active = d_full / "swaps-active"
+    sw_full_active.write_text(
+        "Filename\tType\tSize\tUsed\tPriority\n"
+        f"{sf_full}\tfile\t{2048 * 1024}\t0\t10\n"
+    )
+    full_cmds.clear()
+    res_full_idemp = swap.ensure(
+        meminfo_path=mi_4g, swaps_path=sw_full_active, fstab_path=fstab_2g,
+        mounts_path=mounts_2g, swapfile=sf_full, state_file=d_full / "swap.json",
+        sysctl_file=d_full / "90-loam-swap.conf", sys_block=d_full / "no-sys",
+        zram_control=d_full / "no-hot", root_free_mb=2_000, run_cmd=full_disk_runner,
+    )
+    check("already-active swapfile + no zram + low disk stays idempotent",
+          (res_full_idemp["mode"], res_full_idemp["changed"],
+           res_full_idemp.get("swapfile", {}).get("size_mb") if res_full_idemp.get("swapfile") else None,
+           [c[0] for c in full_cmds if c[0] in ("swapon", "fallocate", "dd", "mkswap")]),
+          ("loam", False, 2048, []))
+
+    # -- 8. Size mismatch never deletes or loses a working existing swapfile -
+    d_mis = root / "mismatch"
+    d_mis.mkdir()
+    sf_mis = d_mis / "swapfile"
+    with sf_mis.open("wb") as fh:
+        fh.truncate(2048 * 1024 * 1024)
+    orig_ino_mis = sf_mis.stat().st_ino
+    mis_cmds: list[list[str]] = []
+
+    def fail_alloc_runner(argv, **kw):
+        mis_cmds.append(list(argv))
+        if argv[0] == "modprobe":
+            return err_res(argv, "no zram")
+        if argv[0] in ("fallocate", "dd"):
+            return err_res(argv, "No space left on device")
+        return ok_res(argv)
+
+    # Plan wants 4096 MB (4 GB box, no zram), existing is 2048 MB.
+    res_grow = swap.ensure(
+        meminfo_path=mi_4g, swaps_path=sw_empty, fstab_path=fstab_2g,
+        mounts_path=mounts_2g, swapfile=sf_mis, state_file=d_mis / "swap.json",
+        sysctl_file=d_mis / "90-loam-swap.conf", sys_block=d_mis / "no-sys",
+        zram_control=d_mis / "no-hot", root_free_mb=20_000, run_cmd=fail_alloc_runner,
+    )
+    check("size mismatch (plan 4096 vs existing 2048) keeps and activates working file",
+          (res_grow["mode"],
+           res_grow.get("swapfile", {}).get("size_mb") if res_grow.get("swapfile") else None,
+           sf_mis.exists() and sf_mis.stat().st_ino == orig_ino_mis,
+           any(c[0] in ("fallocate", "dd") for c in mis_cmds)),
+          ("loam", 2048, True, False))
+
+    # Plan shrinks to 512 MB (tight disk 5700 MB, no zram), existing is 2048 MB.
+    mis_cmds.clear()
+    res_shrink = swap.ensure(
+        meminfo_path=mi_4g, swaps_path=sw_empty, fstab_path=fstab_2g,
+        mounts_path=mounts_2g, swapfile=sf_mis, state_file=d_mis / "swap2.json",
+        sysctl_file=d_mis / "90-loam-swap2.conf", sys_block=d_mis / "no-sys",
+        zram_control=d_mis / "no-hot", root_free_mb=5_700, run_cmd=fail_alloc_runner,
+    )
+    check("size mismatch (plan 512 vs existing 2048) keeps and activates working file",
+          (res_shrink["mode"],
+           res_shrink.get("swapfile", {}).get("size_mb") if res_shrink.get("swapfile") else None,
+           sf_mis.exists() and sf_mis.stat().st_ino == orig_ino_mis,
+           any(c[0] in ("fallocate", "dd") for c in mis_cmds)),
+          ("loam", 2048, True, False))
+
+    # Empty 0-byte leftover file is not mistaken for a valid swapfile, and symlinks are refused.
+    d_bad = root / "bad-existing"
+    d_bad.mkdir()
+    sf_zero = d_bad / "zero-swapfile"
+    sf_zero.write_bytes(b"")
+    zero_cmds: list[list[str]] = []
+    res_zero = swap.ensure(
+        meminfo_path=mi_4g, swaps_path=sw_empty, fstab_path=fstab_2g,
+        mounts_path=mounts_2g, swapfile=sf_zero, state_file=d_bad / "swap.json",
+        sysctl_file=d_bad / "90-loam-swap.conf", sys_block=d_bad / "no-sys",
+        zram_control=d_bad / "no-hot", root_free_mb=2_000,
+        run_cmd=lambda argv, **k: (zero_cmds.append(list(argv)), err_res(argv, "no zram"))[1],
+    )
+    check("0-byte leftover file is not reused when disk is below reserve",
+          (res_zero["mode"], any(c[0] == "swapon" for c in zero_cmds)),
+          ("unavailable", False))
+
+    sym_target = d_bad / "real-target"
+    sym_target.write_bytes(b"keep-me")
+    os.chmod(sym_target, 0o644)
+    sf_sym = d_bad / "sym-swapfile"
+    sf_sym.symlink_to(sym_target)
+    sym_cmds: list[list[str]] = []
+    res_sym = swap.ensure(
+        meminfo_path=mi_4g, swaps_path=sw_empty, fstab_path=fstab_2g,
+        mounts_path=mounts_2g, swapfile=sf_sym, state_file=d_bad / "swap-sym.json",
+        sysctl_file=d_bad / "90-loam-swap-sym.conf", sys_block=d_bad / "no-sys",
+        zram_control=d_bad / "no-hot", root_free_mb=20_000,
+        run_cmd=lambda argv, **k: (sym_cmds.append(list(argv)), err_res(argv, "no zram") if argv[0] == "modprobe" else ok_res(argv))[1],
+    )
+    check("symlink at swapfile path is refused without touching target",
+          (res_sym["mode"],
+           any("not a regular file" in n for n in res_sym.get("notes") or []),
+           oct(sym_target.stat().st_mode & 0o777),
+           any(c[0] in ("swapon", "mkswap", "fallocate", "dd") for c in sym_cmds)),
+          ("unavailable", True, "0o644", False))
+
+    # -- 9. CLI exit codes through bin/loam-swap itself ----------------------
+    loader = importlib.machinery.SourceFileLoader("loam_swap_cli", str(AGENTS / "bin" / "loam-swap"))
+    spec = importlib.util.spec_from_loader("loam_swap_cli", loader)
+    cli = importlib.util.module_from_spec(spec)
+    loader.exec_module(cli)
+
+    def run_cli(argv, *, ensure_fn=None, install_fn=None):
+        out, err = io.StringIO(), io.StringIO()
+        patches = [mock.patch.object(cli.os, "geteuid", return_value=0)]
+        if ensure_fn is not None:
+            patches.append(mock.patch.object(cli.swap, "ensure", side_effect=ensure_fn))
+        if install_fn is not None:
+            patches.append(mock.patch.object(cli.swap, "install", side_effect=install_fn))
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cli.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    real_ensure = swap.ensure
+    real_install = swap.install
+
+    def _ensure_unavail():
+        return real_ensure(
+            meminfo_path=mi_2g, swaps_path=sw_empty, fstab_path=fstab_2g,
+            mounts_path=mounts_ov, swapfile=d_ov / "cli-swapfile",
+            state_file=d_ov / "cli-swap.json", sysctl_file=d_ov / "cli-sysctl.conf",
+            sys_block=d_ov / "no-sys", zram_control=d_ov / "no-hot",
+            root_free_mb=20_000, run_cmd=lambda argv, **k: err_res(argv, "Operation not permitted"),
+        )
+
+    def _install_unavail(_root):
+        return real_install(
+            AGENTS,
+            meminfo_path=mi_2g, swaps_path=sw_empty, fstab_path=fstab_2g,
+            mounts_path=mounts_ov, swapfile=d_ov / "cli-swapfile",
+            state_file=d_ov / "cli-swap.json", sysctl_file=d_ov / "cli-sysctl.conf",
+            sys_block=d_ov / "no-sys", zram_control=d_ov / "no-hot",
+            unit_dir=d_ov / "cli-units", root_free_mb=20_000,
+            run_cmd=lambda argv, **k: err_res(argv, "Operation not permitted"),
+        )
+
+    rc_e_u, out_e_u, err_e_u = run_cli(["ensure"], ensure_fn=_ensure_unavail)
+    check("bin/loam-swap ensure exits non-zero when mode=unavailable and explains why",
+          (rc_e_u != 0, "swap could not be enabled" in (err_e_u + out_e_u)),
+          (True, True))
+
+    rc_ej_u, out_ej_u, _ = run_cli(["ensure", "--json"], ensure_fn=_ensure_unavail)
+    check("bin/loam-swap ensure --json exits non-zero with unavailable JSON on stdout",
+          (rc_ej_u != 0, json.loads(out_ej_u)["mode"]),
+          (True, "unavailable"))
+
+    rc_ij_u, out_ij_u, _ = run_cli(["install", "--json"], install_fn=_install_unavail)
+    check("bin/loam-swap install --json exits non-zero with unavailable JSON and no unit",
+          (rc_ij_u != 0, json.loads(out_ij_u)["mode"], (d_ov / "cli-units" / swap.UNIT_NAME).exists()),
+          (True, "unavailable", False))
+
+    rc_e_loam, out_e_loam, _ = run_cli(
+        ["ensure"],
+        ensure_fn=lambda: real_ensure(
+            meminfo_path=mi_4g, swaps_path=sw_empty, fstab_path=fstab_2g,
+            mounts_path=mounts_2g, swapfile=sf_full, state_file=d_full / "cli-loam.json",
+            sysctl_file=d_full / "cli-loam.conf", sys_block=d_full / "no-sys",
+            zram_control=d_full / "no-hot", root_free_mb=2_000, run_cmd=full_disk_runner,
+        ),
+    )
+    check("bin/loam-swap ensure exits 0 when mode=loam",
+          (rc_e_loam, "Loam swap active:" in out_e_loam), (0, True))
+
+    rc_e_op, out_e_op, _ = run_cli(
+        ["ensure"],
+        ensure_fn=lambda: real_ensure(
+            meminfo_path=mi_op, swaps_path=sw_op, fstab_path=fstab_op,
+            swapfile=d_op / "loam-swapfile", state_file=d_op / "swap.json",
+            sysctl_file=d_op / "90-loam-swap.conf",
+            run_cmd=lambda argv, **k: ok_res(argv),
+        ),
+    )
+    check("bin/loam-swap ensure exits 0 when mode=operator",
+          (rc_e_op, "operator swap left alone" in out_e_op), (0, True))
+
+    rc_i_op, out_i_op, _ = run_cli(
+        ["install"],
+        install_fn=lambda _root: real_install(
+            AGENTS,
+            meminfo_path=mi_op, swaps_path=sw_op, fstab_path=fstab_op,
+            swapfile=d_op / "loam-swapfile", state_file=d_op / "swap.json",
+            sysctl_file=d_op / "90-loam-swap.conf", unit_dir=d_op / "cli-units",
+            run_cmd=lambda argv, **k: ok_res(argv),
+        ),
+    )
+    check("bin/loam-swap install exits 0 when mode=operator",
+          (rc_i_op, "operator swap left alone" in out_i_op,
+           (d_op / "cli-units" / swap.UNIT_NAME).exists()),
+          (0, True, False))
 
 finally:
     shutil.rmtree(root, ignore_errors=True)

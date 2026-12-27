@@ -44,13 +44,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"loam-swap {cmd} requires root (run with sudo)", file=sys.stderr)
             return 1
         data = swap.install(ROOT) if cmd == "install" else swap.ensure()
+        unavailable = data.get("mode") == "unavailable"
         if as_json:
             print(json.dumps(data, indent=2))
         else:
-            print(data.get("message", ""))
+            print(data.get("message", ""), file=sys.stderr if unavailable else sys.stdout)
             for note in data.get("notes") or []:
                 print(f"  note: {note}", file=sys.stderr)
-        return 0
+        return 1 if unavailable else 0
     print(f"loam-swap: unknown command {cmd!r}\n\n{__doc__.strip()}", file=sys.stderr)
     return 2
 

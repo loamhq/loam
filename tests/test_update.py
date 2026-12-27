@@ -984,6 +984,67 @@ check("swap runs automatically on update when host has no swap yet",
       ("swap" in sbox.calls, any(s["name"] == "swap" and s["status"] == "done" for s in rec["steps"])),
       (True, True))
 
+# (5b) Box.swap() does not fail an update when the host cannot have swap (mode=unavailable),
+# while real execution failures (e.g. sudo denied / crash) still raise.
+swap_cmds: list[list[str]] = []
+
+
+def _fake_swap_unavail(argv, **_kw):
+    swap_cmds.append(list(argv))
+    payload = {
+        "mode": "unavailable",
+        "changed": False,
+        "notes": ["zram skipped: Operation not permitted",
+                  "swapfile skipped: filesystem 'overlay' does not support a swapfile"],
+        "message": "swap could not be enabled: zram skipped: Operation not permitted; "
+                   "swapfile skipped: filesystem 'overlay' does not support a swapfile",
+    }
+    return subprocess.CompletedProcess(argv, 1, stdout=json.dumps(payload) + "\n", stderr="")
+
+
+class SwapUnavailBox(FakeBox):
+    def swap_needed(self) -> bool:
+        return True
+
+    def swap(self) -> str:
+        with (_patch.object(up, "runtime", return_value=ROOT),
+              _patch.object(up.subprocess, "run", side_effect=_fake_swap_unavail)):
+            return up.Box.swap(self)
+
+
+install(INSTALL)
+seed_library()
+rec_unavail = up.apply(target="1.1.0", accept_library_edits=True, box=SwapUnavailBox(), tell=False)
+swap_step_unavail = next((s for s in rec_unavail["steps"] if s["name"] == "swap"), None)
+check("update succeeds when swap is unavailable on the host",
+      (rec_unavail["outcome"],
+       swap_step_unavail["status"] if swap_step_unavail else None,
+       "swap could not be enabled" in (swap_step_unavail.get("detail") or "") if swap_step_unavail else False,
+       bool(swap_cmds) and "--json" in swap_cmds[0]),
+      ("applied", "done", True, True))
+
+swap_err = None
+with (_patch.object(up, "runtime", return_value=ROOT),
+      _patch.object(up.subprocess, "run",
+                    return_value=subprocess.CompletedProcess(["sudo"], 1, stdout="", stderr="sudo: a password is required\n"))):
+    try:
+        up.Box().swap()
+    except RuntimeError as exc:
+        swap_err = str(exc)
+check("Box.swap() still raises on non-unavailable command failures",
+      bool(swap_err and "password is required" in swap_err), True)
+
+with (_patch.object(up, "runtime", return_value=ROOT),
+      _patch.object(up.subprocess, "run",
+                    return_value=subprocess.CompletedProcess(
+                        ["sudo"], 0,
+                        stdout=json.dumps({"mode": "loam", "message": "Loam swap active: zram /dev/zram0 1024 MB"}) + "\n",
+                        stderr="",
+                    ))):
+    swap_ok_msg = up.Box().swap()
+check("Box.swap() returns JSON message on exit 0",
+      swap_ok_msg, "Loam swap active: zram /dev/zram0 1024 MB")
+
 # (6) Box.packages_needed() installs missing runtime packages (e.g. librsvg2-bin) on update,
 # even when lib/loam_install.py did not change between releases, and Box.packages() is a
 # zero-subprocess no-op when the binary is already present.

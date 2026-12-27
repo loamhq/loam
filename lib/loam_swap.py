@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -44,6 +45,8 @@ SWAPFILE_PRIORITY = 10
 SWAPPINESS = 20
 PAGE_CLUSTER = 0
 MIN_FREE_AFTER_SWAP_MB = 5120  # always leave at least 5 GiB free on /
+MIN_SWAPFILE_MB = 16
+MIN_SWAPFILE_BYTES = MIN_SWAPFILE_MB * 1024 * 1024
 
 ALGO_PREFERENCE = ("zstd", "lz4", "lzo-rle", "lzo")
 UNSUPPORTED_SWAPFILE_FS = frozenset({
@@ -366,26 +369,32 @@ def _ensure_swapfile(
                 "priority": row["priority"],
             }, None, False
 
-    if swapfile_mb <= 0:
-        return None, "insufficient free disk on / for swapfile", False
-
     fs = root_fstype(swapfile, mounts_path=mounts_path)
     if fs in UNSUPPORTED_SWAPFILE_FS:
         return None, f"filesystem {fs!r} does not support a swapfile", False
 
-    swapfile.parent.mkdir(parents=True, exist_ok=True)
-    target_bytes = swapfile_mb * 1024 * 1024
     need_alloc = True
+    actual_mb = swapfile_mb
     try:
-        st = swapfile.stat()
-        if abs(st.st_size - target_bytes) <= 16 * 1024 * 1024:
-            need_alloc = False
+        st = os.lstat(swapfile)
     except FileNotFoundError:
-        pass
+        st = None
+    if st is not None:
+        if not stat.S_ISREG(st.st_mode):
+            return None, f"{swapfile} is not a regular file", False
+        if st.st_size >= MIN_SWAPFILE_BYTES:
+            # Reuse an existing, usable Loam swapfile in place without
+            # allocating new disk or risking destruction of a working file.
+            need_alloc = False
+            actual_mb = st.st_size // (1024 * 1024)
+
+    if need_alloc and swapfile_mb <= 0:
+        return None, "insufficient free disk on / for swapfile", False
 
     changed = False
     used_fallocate = False
     if need_alloc:
+        swapfile.parent.mkdir(parents=True, exist_ok=True)
         swapfile.unlink(missing_ok=True)
         if fs == "btrfs":
             # Btrfs swapfiles require NOCOW set on a zero-length file before writing.
@@ -410,7 +419,10 @@ def _ensure_swapfile(
             return None, f"mkswap {swapfile}: {(mk.stderr or mk.stdout).strip()}", False
         changed = True
     else:
-        os.chmod(swapfile, 0o600)
+        try:
+            os.chmod(swapfile, 0o600)
+        except OSError as exc:
+            return None, f"chmod {swapfile}: {exc}", False
 
     on = runner(["swapon", "-p", str(SWAPFILE_PRIORITY), str(swapfile)])
     if on.returncode != 0 and used_fallocate:
@@ -434,7 +446,7 @@ def _ensure_swapfile(
         return None, f"swapon {swapfile}: {err}", False
 
     return {
-        "path": str(swapfile), "size_mb": swapfile_mb,
+        "path": str(swapfile), "size_mb": actual_mb,
         "priority": SWAPFILE_PRIORITY,
     }, None, True
 
@@ -498,15 +510,13 @@ def ensure(
             notes.append(f"zram skipped: {zram_err}")
             target = plan(box_mb, root_free_mb=root_free_mb, zram_available=False)
 
-    file_info = None
-    if target["swapfile_mb"] > 0:
-        file_info, file_err, f_changed = _ensure_swapfile(
-            target["swapfile_mb"], active=active, swapfile=swapfile,
-            mounts_path=mounts_path, run_cmd=runner,
-        )
-        changed = changed or f_changed
-        if file_err:
-            notes.append(f"swapfile skipped: {file_err}")
+    file_info, file_err, f_changed = _ensure_swapfile(
+        target["swapfile_mb"], active=active, swapfile=swapfile,
+        mounts_path=mounts_path, run_cmd=runner,
+    )
+    changed = changed or f_changed
+    if file_err:
+        notes.append(f"swapfile skipped: {file_err}")
 
     if zram_info is None and file_info is None:
         return {

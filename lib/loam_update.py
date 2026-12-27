@@ -1941,10 +1941,32 @@ class Box:
     def swap(self) -> str:
         """Ensure swap is set up (zram + local swapfile) when the operator has
         none. On rollback to a release predating `bin/loam-swap`, leave active
-        swap alone rather than tearing it down mid-rollback."""
-        if (runtime() / "bin" / "loam-swap").is_file():
-            return self._root(self.bin("loam-swap"), "install")
-        return "this release has no swap helper; existing swap left alone"
+        swap alone rather than tearing it down mid-rollback. Hosts that cannot
+        have swap (containers, unsupported filesystems, no free disk) report
+        ``mode == "unavailable"`` and do not fail the update."""
+        if not (runtime() / "bin" / "loam-swap").is_file():
+            return "this release has no swap helper; existing swap left alone"
+        done = subprocess.run(
+            ["sudo", "-n", "env", f"PYTHONPYCACHEPREFIX={ROOT_PYCACHE}",
+             sys.executable, self.bin("loam-swap"), "install", "--json"],
+            capture_output=True, text=True, check=False, timeout=3600,
+        )
+        data = None
+        if done.stdout.strip():
+            try:
+                parsed = json.loads(done.stdout)
+                if isinstance(parsed, dict):
+                    data = parsed
+            except ValueError:
+                pass
+        if done.returncode == 0:
+            if data is not None:
+                return str(data.get("message") or "").strip()[-1500:]
+            return done.stdout.strip()[-1500:]
+        if data is not None and data.get("mode") == "unavailable":
+            return str(data.get("message") or "swap unavailable").strip()[-1500:]
+        raise RuntimeError((done.stderr or done.stdout).strip()[-1500:]
+                           or f"exit {done.returncode}")
 
     def host(self) -> str:
         """The host history's timer, as the release now in place has it; a

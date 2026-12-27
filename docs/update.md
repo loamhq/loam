@@ -224,7 +224,7 @@ commits), plus the folders listed:
 | `gateway` | `bin/plugin-gateway`, `bin/plugin-servers` | `systemd/loam-plugins-gateway.service`, `plugins/` |
 | `deploy` | `sudo bin/gen-deploy` (the web front, the login, the walls: the inbound wall reaches an install that lacks it this way) | `deploy/`, `broker/firewall.sh`, `systemd/system/loam-claim.service`, `systemd/system/loam-broker-firewall.service` |
 | `app` | `sudo bin/deploy <app> up <commit>` | `app/`, `deploy/` |
-| `swap` | `sudo bin/loam-swap install` (also runs when the host has no swap yet, outside a container; leaves operator swap alone) | `systemd/system/loam-swap.service` |
+| `swap` | `sudo bin/loam-swap install --json` (also runs when the host has no swap yet, outside a container; leaves operator swap alone, and treats hosts where swap is unavailable as non-fatal) | `systemd/system/loam-swap.service` |
 | `host` | `sudo bin/loam-host install` | `systemd/system/loam-host-history.` |
 
 - **The split session services** compare the running revision of each process

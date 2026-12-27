@@ -152,7 +152,13 @@ across reboots via `loam-swap.service`:
 - **Tier 2 — local disk swapfile (`/var/lib/loam/swapfile`, priority 10):**
   backs overflow beyond zram, or takes the full swap budget on kernels without
   `zram`. The swapfile always stays on the server's local root disk — never on
-  `--data-dir` — and leaves at least 5 GiB free on `/`.
+  `--data-dir` — and new allocations leave at least 5 GiB free on `/`; an
+  existing `/var/lib/loam/swapfile` is reactivated in place at boot without
+  reallocating, even if free disk has since dropped below that reserve. If
+  neither tier can be enabled on a Loam-managed host, `loam-swap ensure` exits
+  non-zero so `loam-swap.service` reports failure at boot (without blocking
+  `docker.service` or `loam-user-manager.service`, which are only ordered after
+  it).
 - **Sizing:** `<= 3,072 MB` usable RAM gets `1 GB zram + 1 GB swapfile` (or
   `2 GB` swapfile alone); larger boxes get `2 GB zram + 2 GB swapfile` (or
   `4 GB` swapfile alone).
