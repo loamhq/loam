@@ -613,6 +613,34 @@ class Systemd:
         assert service.endswith(".service")
         return self.run("start", "--no-block", service)
 
+    def is_in_flight(self, service: str) -> bool:
+        """True while ``service`` or its OnFailure handler is still running.
+
+        Unlinking a running oneshot's unit file before a daemon-reload drops
+        its TimeoutStartSec=infinity back to systemd's 90s default (killing
+        any run past 90s as a timeout) and drops OnFailure=loam-wake-failed@."""
+        assert service.endswith(".service")
+        base = service.removesuffix(".service")
+        shown = self.run("show", "-p", "Id,ActiveState",
+                         service, f"loam-wake-failed@{base}.service")
+        for props in _blocks(shown.stdout):
+            if props.get("ActiveState") in IN_FLIGHT:
+                return True
+        return False
+
+    def reset_failed(self, *units: str) -> None:
+        """Clear failed state for removed units so no `not-found failed`
+        tombstone remains after daemon-reload."""
+        if not units:
+            return
+        shown = self.run("show", "-p", "Id,ActiveState", *units)
+        failed = [
+            props["Id"] for props in _blocks(shown.stdout)
+            if props.get("Id") and props.get("ActiveState") == "failed"
+        ]
+        if failed:
+            self.run("reset-failed", *failed)
+
 
 IN_FLIGHT = ("activating", "active", "deactivating", "reloading")
 
@@ -796,6 +824,7 @@ def _reconcile(names: list[str] | None, now: datetime | None,
     names = names if names is not None else loam_cron.roster()
     unit_dir = systemd.unit_dir
     actions: list[dict] = []
+    removed: list[str] = []
     stale: list[tuple[str, str, str]] = []
 
     for agent in names:
@@ -823,7 +852,8 @@ def _reconcile(names: list[str] | None, now: datetime | None,
             except CronError:
                 continue
             if cron.kind == "one-off" and cron.live and \
-                    now - cron.at > ONE_OFF_STALE_AFTER:
+                    now - cron.at > ONE_OFF_STALE_AFTER and \
+                    not systemd.is_in_flight(f"{cron.unit}.service"):
                 stale.append((agent, name, cron.unit))
 
         # Orphans: a cron unit of this agent's that no accepted record wants.
@@ -836,10 +866,14 @@ def _reconcile(names: list[str] | None, now: datetime | None,
                 if owner == agent:
                     wanted[unit.name] = None
 
-        actions += _apply(agent, wanted, systemd)
+        agent_actions, agent_removed = _apply(agent, wanted, systemd)
+        actions += agent_actions
+        removed += agent_removed
 
-    if actions:
+    if actions or removed:
         systemd.reload()
+        if removed:
+            systemd.reset_failed(*removed)
         for action in actions:
             # A recut timer is moved by the reload above and nothing else.
             if action["action"] == "installed":
@@ -871,26 +905,48 @@ def _reconcile(names: list[str] | None, now: datetime | None,
 
 
 def _apply(agent: str, wanted: dict[str, str | None],
-           systemd: Systemd) -> list[dict]:
-    """Make the unit directory say what `wanted` says. Timers are disarmed
-    before their files go, because systemd reads [Install] to unlink."""
-    out = []
-    for filename, content in sorted(wanted.items()):
+           systemd: Systemd) -> tuple[list[dict], list[str]]:
+    """Make the unit directory say what `wanted` says.
+
+    Returns ``(actions, removed_units)``. Removals disarm and unlink ``.timer``
+    units BEFORE ``.service`` units so ``systemctl disable``'s implicit reload
+    never sees a running service's unit file missing. A ``.service`` whose unit
+    (or OnFailure handler) is currently in flight stays on disk until a later
+    reconcile finds it idle; writes put ``.service`` before ``.timer``."""
+    out: list[dict] = []
+    removed: list[str] = []
+
+    removals = sorted(
+        (fn for fn, content in wanted.items() if content is None),
+        key=lambda fn: (not fn.endswith(".timer"), fn),
+    )
+    for filename in removals:
+        path = systemd.unit_dir / filename
+        if read_text(path) is None:
+            continue
+        if filename.endswith(".timer"):
+            systemd.disarm(filename)
+            path.unlink(missing_ok=True)
+            removed.append(filename)
+            out.append({"kind": "timer", "agent": agent, "unit": filename,
+                        "action": "removed"})
+        else:
+            if systemd.is_in_flight(filename):
+                continue
+            path.unlink(missing_ok=True)
+            removed.append(filename)
+
+    writes = sorted(
+        ((fn, content) for fn, content in wanted.items() if content is not None),
+        key=lambda item: (item[0].endswith(".timer"), item[0]),
+    )
+    for filename, content in writes:
         path = systemd.unit_dir / filename
         live = read_text(path)
         if live == content:
             continue
-        is_timer = filename.endswith(".timer")
-        if content is None:
-            if is_timer:
-                systemd.disarm(filename)
-            path.unlink(missing_ok=True)
-            if is_timer:
-                out.append({"kind": "timer", "agent": agent, "unit": filename,
-                            "action": "removed"})
-            continue
         write_atomic(path, content)
-        if is_timer:
+        if filename.endswith(".timer"):
             out.append({"kind": "timer", "agent": agent, "unit": filename,
                         "action": "installed" if live is None else "recut"})
         else:
@@ -908,7 +964,7 @@ def _apply(agent: str, wanted: dict[str, str | None],
         if unit not in merged or not action.get("service_only"):
             merged[unit] = {k: v for k, v in action.items()
                             if k != "service_only"}
-    return list(merged.values())
+    return list(merged.values()), removed
 
 
 # Migrate legacy approvals through the normal change path.

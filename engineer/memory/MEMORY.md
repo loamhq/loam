@@ -4794,3 +4794,28 @@ listener for immediate notification in an open page.
   "nothing on this box asked for that model"; when no reliable request is on
   record it states the configured model, actual model, and session with
   "no matching model choice is on record".
+
+## 2026-12-27 — Never unlink an in-flight oneshot's `.service` before `daemon-reload`
+
+- **Unlinking a running `Type=oneshot` service's unit file resets its timeout
+  and drops `OnFailure=` on the next reload.** When systemd reloads (including
+  the implicit reload inside `systemctl --user disable --now <timer>`), an
+  in-flight service whose `.service` file is gone turns `LoadState=not-found`,
+  loses `TimeoutStartSec=infinity` back to `DefaultTimeoutStartSec` (90 s),
+  and loses `OnFailure=loam-wake-failed@%N.service`. Any run already past 90 s
+  is SIGTERMed immediately with `Result=timeout` (and one deleted/paused
+  earlier is killed when it crosses 90 s), leaving a permanent
+  `not-found failed` unit.
+- **Keep `.service` while in flight; disarm `.timer` first.** `lib/loam_schedule.py`
+  `_apply` now disarms and unlinks `.timer` units before `.service` units,
+  leaves any `.service` on disk while either the service or its
+  `loam-wake-failed@<base>.service` handler is in `IN_FLIGHT`, and lets the
+  next reconcile (such as the minute sweep) unlink the idle `.service`,
+  `daemon-reload`, and `reset-failed` any failed removed unit so no
+  `not-found failed` tombstone remains. `_reconcile` also skips marking an
+  in-flight one-off stale, and `bin/check-drift` ignores an in-flight deferred
+  `.service`.
+- **Fast faithful systemd timeout tests:** `PrivateManager` reads
+  `$XDG_CONFIG_HOME/systemd/user.conf`; setting `DefaultTimeoutStartSec=3s`
+  exercises the exact same reload-timeout kill path in ~4 s instead of >90 s
+  (`tests/test_schedule_inflight.py`).

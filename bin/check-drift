@@ -151,6 +151,18 @@ def compare(findings: list, label: str, live_path: Path, expected: str) -> None:
     findings.append((label, str(live_path), diff))
 
 
+def _service_in_flight(filename: str) -> bool:
+    """True when a paused, done or deleted schedule's .service file is still
+    held on disk because that run (or its OnFailure handler) is in flight."""
+    if not filename.endswith(".service"):
+        return False
+    base = filename.removesuffix(".service")
+    for unit in (filename, f"loam-wake-failed@{base}.service"):
+        if user_systemctl("show", "-p", "ActiveState", "--value", unit) in loam_schedule.IN_FLIGHT:
+            return True
+    return False
+
+
 def check_crons(findings: list, names: list[str]) -> list[str]:
     """The schedule records against their timers, both directions.
 
@@ -189,6 +201,8 @@ def check_crons(findings: list, names: list[str]) -> list[str]:
             live = loam_cron.UNIT_DIR / filename
             if content is None:
                 if live.exists():
+                    if _service_in_flight(filename):
+                        continue
                     findings.append((label, str(live), "the record is paused "
                                      "or done and its unit still stands"))
             else:
@@ -214,6 +228,8 @@ def check_crons(findings: list, names: list[str]) -> list[str]:
                     if loam_cron.split_unit(unit.name, names)[0] != agent:
                         continue
                 except loam_cron.CronError:
+                    continue
+                if _service_in_flight(unit.name):
                     continue
                 findings.append((f"schedule orphan {unit.name}", str(unit),
                                  "no record wants this unit"))
