@@ -415,7 +415,8 @@ def seed_dictation_terms(system: Path) -> bool:
 
 
 def seed_vault(vault: Path, folders: dict[str, str] | None = None,
-               library: Path | None = None) -> list[str]:
+               library: Path | None = None, *,
+               seed_starter_files: bool | None = None) -> list[str]:
     """The starter vault a blank install gets, at ``vault``: ``About me.md``,
     the starter pages in ``<projects>/Loam/`` (``Start here.html``,
     ``Loam becomes yours.html``, ``Inside a Loam — slides.html``, and
@@ -425,15 +426,19 @@ def seed_vault(vault: Path, folders: dict[str, str] | None = None,
     new install. Writes only what is missing (the library excepted, which is
     Loam's and installed whole), so on a vault that already exists it moves
     nothing; ``About me.md`` and the starter pages in ``<projects>/Loam/`` are
-    written only on a fresh vault (one with no visible entries yet). Returns
+    written only on a fresh vault (one with no visible entries yet) unless
+    ``seed_starter_files=True`` is requested explicitly (which still writes
+    only missing files and never overwrites anything already present). Returns
     what it made."""
     f = {**lc.VAULT_FOLDERS, **(folders or {})}
     made = []
     # A brand-new vault has no visible files or folders yet; an existing vault
-    # is never handed starter pages it did not have (or that the owner removed).
-    fresh = not vault.exists() or not any(
-        not p.name.startswith(".") for p in vault.iterdir()
-    )
+    # is never handed starter pages it did not have (or that the owner removed)
+    # unless explicitly requested for a first-time setup on an adopted disk.
+    fresh = (seed_starter_files if seed_starter_files is not None else (
+        not vault.exists() or not any(
+            not p.name.startswith(".") for p in vault.iterdir()
+        )))
     for key in ("conversations", "projects", "attachments", "boards", "system"):
         path = vault / f[key]
         if not path.is_dir():

@@ -88,9 +88,18 @@ def rendered(root: Path | None = None, *, split: bool | None = None) -> dict[str
 #   aside across a reload) and only then started;
 # - a new one is enabled and started.
 
+def _systemd_env() -> dict[str, str]:
+    env = dict(os.environ)
+    runtime_dir = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    bus = f"{runtime_dir}/bus"
+    if Path(bus).exists():
+        env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={bus}")
+    return env
+
+
 def systemctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["systemctl", "--user", *args], capture_output=True,
-                          text=True, check=False)
+                          text=True, check=False, env=_systemd_env())
 
 
 def _show(unit: str, prop: str, run=systemctl) -> str:

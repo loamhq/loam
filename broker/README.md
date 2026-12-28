@@ -4805,8 +4805,17 @@ is refused before the call.
 
 Opens a thread with the starter agent (`agents.starter` in loam.toml, default
 `iris`), titled "New agent", with one Loam line saying what happens and
-naming the thread. 201, the thread's summary (as `POST /v1/threads`). 409
-when the starter agent is not awake. The person writes first.
+naming the thread. 201, the thread's summary (as `POST /v1/threads`). The
+person writes first.
+
+When the box has **no agents at all** (neither awake nor archived), this route
+instead seeds the starter agent (coalesced in-flight so concurrent taps or
+devices create only one agent and one Hello thread, recovering from any stale
+`starter.json` or partial workspace, and arming her daily schedule) and returns
+201 with her Hello thread summary plus `"seeded_agent"` (the new agent card).
+When all existing agents are archived, it refuses with 409 telling the owner to
+restore one from Archived. When live agents exist without the starter awake, it
+refuses with 409 as before.
 
 ### Drafts
 

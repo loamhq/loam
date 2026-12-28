@@ -803,8 +803,8 @@ def _prepare_data_disk_user(cfg: dict, ans: dict) -> None:
         pw = pwd.getpwnam(user)
 
     uid, gid = pw.pw_uid, pw.pw_gid
-    if adopted:
-        if isinstance(old_uid, int) and isinstance(old_gid, int) and (old_uid, old_gid) != (uid, gid):
+    if adopted and isinstance(old_uid, int) and isinstance(old_gid, int):
+        if (old_uid, old_gid) != (uid, gid):
             with progress("Adjusting file ownership on the data disk for this server",
                           "Data disk ownership aligned."):
                 run(["chown", "-R", f"--from={old_uid}:{old_gid}", f"{uid}:{gid}", str(data_home)])
@@ -1000,12 +1000,30 @@ def step_loam(a, ans: dict) -> None:
 # 6. The starter vault
 # ---------------------------------------------------------------------------
 
+def existing_agents(cfg: dict) -> tuple[list[str], list[str]]:
+    """Return ``(every, live)`` agent ids currently on the install's workspaces
+    disk (``every`` includes archived agents)."""
+    res = as_user(
+        cfg,
+        ["python3", "-c",
+         f"import json, sys; sys.path.insert(0, {cfg['root'] + '/lib'!r}); "
+         "import loam_agents as a; ev = a.every(); "
+         "print(json.dumps({'every': ev, 'live': a.live(ev)}))"],
+    )
+    data = json.loads(res.stdout) if res.stdout.strip() else {}
+    return list(data.get("every") or []), list(data.get("live") or [])
+
+
 def step_vault(a, ans: dict) -> None:
     cfg = config_values()
     root = cfg["root"]
-    if ans.get("adopted"):
+    adopted_with_agents = bool(ans.get("adopted") and existing_agents(cfg)[0])
+    if adopted_with_agents:
         with progress("Refreshing Loam's library on your vault", "Library refreshed."):
             as_user(cfg, ["python3", f"{root}/bin/library", "install"])
+    elif ans.get("adopted"):
+        with progress("Setting up your vault without overwriting existing files", "Vault folders ready."):
+            as_user(cfg, ["python3", f"{root}/bin/library", "seed-vault", "--starter"])
     else:
         with progress("Making your vault", "Vault folders ready."):
             as_user(cfg, ["python3", f"{root}/bin/library", "seed-vault"])
@@ -1026,8 +1044,10 @@ def step_vault(a, ans: dict) -> None:
                              "import loam_install; print(loam_install.reach_text(), end='')"]).stdout
         as_user(cfg, ["mkdir", "-p", str(reach.parent)])
         as_user(cfg, ["sh", "-c", f"cat > {shlex.quote(str(reach))}"], input=text)
-    if ans.get("adopted"):
+    if adopted_with_agents:
         say(f"Kept your existing vault at {cfg['vault']} and refreshed Loam's library.", 2)
+    elif ans.get("adopted"):
+        say(f"Prepared your vault at {cfg['vault']} without overwriting any existing files.", 2)
     else:
         say(f"Made your vault at {cfg['vault']} (Conversations, Projects, "
             f"Attachments, Boards, System).", 2)
@@ -1083,28 +1103,28 @@ def step_providers(a, ans: dict) -> None:
 def step_starter(a, ans: dict) -> None:
     cfg = config_values()
     if ans.get("adopted"):
-        for option in ("--managed-settings", "--reviewer"):
-            as_user(cfg, ["python3", f"{cfg['root']}/bin/provision", option])
-        with progress("Setting up the engineer", "Engineer ready to make changes your agents ask for."):
-            res = as_user(cfg, ["python3", f"{cfg['root']}/bin/provision", "--engineer"],
-                          check=False)
-            if res.returncode != 0:
-                raise Stop("The engineer, which changes Loam itself when your agents ask, "
-                           "could not be set up.",
-                           "run the install command again; the details are at the end of "
-                           "/var/log/loam-install.log")
-        listed = as_user(cfg, ["python3", "-c",
-                               f"import json, sys; sys.path.insert(0, {cfg['root'] + '/lib'!r}); "
-                               "import loam_agents as a; print(json.dumps(a.live(a.every())))"])
-        agents = json.loads(listed.stdout) if listed.stdout.strip() else []
-        with progress("Re-provisioning your existing agents"):
-            for name in agents:
-                as_user(cfg, ["python3", f"{cfg['root']}/bin/provision", name])
-        if agents:
-            say(f"✓ Kept your existing agents ({', '.join(agents)}) and re-provisioned them for this server.", 2)
-        else:
-            say("✓ Kept your existing workspaces (no active agents to re-provision).", 2)
-        return
+        all_agents, agents = existing_agents(cfg)
+        if all_agents:
+            for option in ("--managed-settings", "--reviewer"):
+                as_user(cfg, ["python3", f"{cfg['root']}/bin/provision", option])
+            with progress("Setting up the engineer", "Engineer ready to make changes your agents ask for."):
+                res = as_user(cfg, ["python3", f"{cfg['root']}/bin/provision", "--engineer"],
+                              check=False)
+                if res.returncode != 0:
+                    raise Stop("The engineer, which changes Loam itself when your agents ask, "
+                               "could not be set up.",
+                               "run the install command again; the details are at the end of "
+                               "/var/log/loam-install.log")
+            with progress("Re-provisioning your existing agents"):
+                for name in agents:
+                    as_user(cfg, ["python3", f"{cfg['root']}/bin/provision", name])
+            if agents:
+                say(f"✓ Kept your existing agents ({', '.join(agents)}) and re-provisioned them for this server.", 2)
+            else:
+                say(f"✓ Kept your archived agents ({', '.join(all_agents)}); restore one in "
+                    "Settings › Agents › Archived when you're ready.", 2)
+            return
+        say("This data disk has no agents yet; completing first-time setup.", 2)
     with progress("Making Iris, your first agent"):
         res = as_user(cfg, ["python3", f"{cfg['root']}/bin/library", "seed-starter"],
                       check=False, timeout=3600)

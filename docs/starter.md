@@ -58,12 +58,24 @@ news, even if renamed. Older starters keep their original routing.
 Each update identifies the original Hello by its seed marker. It compares the installed greeting and workspace files with historical starter templates expanded for this install. Until the owner replies, a stock preset refreshes to the current opening when the story page it links to (`Loam becomes yours.html`) is present in this install's vault; otherwise the existing message is kept (while any legacy pre-inheritance engine override is still cleared). Each workspace file refreshes independently if its bytes still match a shipped version. The first-weeks clock starts at claim.
 
 **Once per install.** A marker, `<state>/agents/starter.json` (the agent,
-the thread, the message, when), makes every later run a no-op, so a person
-who archived Iris or deleted the thread is not handed another. And it does
-nothing at all where a workspace of the starter's id exists: an agent of
-that name is somebody's, and its soul is never written here. That is why
-running it on a box that already has an Iris, as the first install does, changes
-nothing (`tests/test_starter.py`).
+the thread, the message, when), makes every later run a no-op once an agent
+exists, so a person who archived Iris or deleted the thread is not handed
+another. And it does nothing at all where a workspace of the starter's id
+exists with an `agent.json`: an agent of that name is somebody's, and its soul
+is never written here. That is why running it on a box that already has an
+Iris, as the first install does, changes nothing (`tests/test_starter.py`).
+
+**Recovering an install with no agents.** If an install ends up with zero
+agents on disk (neither awake nor archived — for instance, after an
+interrupted first setup), `seed-starter` ignores a stale `starter.json`
+marker, sets aside any partial `iris/` directory without `agent.json`, makes
+Iris, arms her daily reflection schedule, and creates or reuses her Hello
+thread. Tapping **Settings › Agents › + New agent** (`POST /v1/agents/new`)
+on an install with no agents at all runs this same recovery (coalesced across
+double taps and multiple devices so only one agent and Hello thread are
+created) and opens her Hello conversation. If all existing agents are
+archived instead, `+ New agent` does not seed over them and tells the owner
+to restore one from **Archived**.
 
 ## A preset message
 

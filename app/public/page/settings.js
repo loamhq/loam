@@ -713,13 +713,56 @@ function settingsAgents({ back = true } = {}) {
     ] : []),
     ...(st.reviewer ? [settingsRow({ title: st.reviewer.name, sub: st.reviewer.on === false ? 'Reviews are off' : 'Reads one agent’s work and leaves a note', lead: tile(icon.clock(18)), right: providerValue(st.reviewer), onclick: () => detail('reviewer', 'reviewer') })] : []),
   ]
+  const noAgents = Boolean(host.state.agentsReady && host.state.agents.list.length === 0)
+  const openArchived = () => { host.state.sheet.archivedAgents = true; host.settingsProfiles.archived(); host.schedule() }
+  const startNewAgent = async () => {
+    if (st.directoryBusy) return
+    st.directoryBusy = true
+    st.creatingStarter = noAgents
+    st.newAgentError = ''
+    st.directoryError = ''
+    host.schedule()
+    try {
+      const thread = await host.api('POST', '/agents/new', {})
+      if (thread.seeded_agent) {
+        host.changedAgent?.(thread.seeded_agent)
+        host.loadAgents?.()
+        host.threads.load?.({ quiet: true })
+      }
+      host.closeSheet()
+      const tid = thread.id || thread.thread?.id
+      await host.threads.open(tid)
+      host.threads.agentDrafts.thread = tid
+      await host.threads.loadAgentDrafts()
+    } catch (e) {
+      st.newAgentError = e?.message || 'Could not set up your first agent. Tap Try again, or run `loam status` on your server.'
+    } finally {
+      st.directoryBusy = false
+      st.creatingStarter = false
+      host.schedule()
+    }
+  }
+  const newAgentLabel = st.directoryBusy ? (st.creatingStarter ? 'Setting up…' : 'Opening…') : 'New agent'
+  const showArchivedAction = Boolean(st.newAgentError && /\barchived\b/i.test(st.newAgentError))
   return [back ? settingsBack('Settings', 'root') : null, settingsHead('Agents'),
-    h('div', { class: 'agent-directory-actions' }, h('button', { class: 'pillbtn primary', disabled: st.directoryBusy, 'aria-label': 'New agent', onclick: async () => {
-      st.directoryBusy = true; st.directoryError = ''; host.schedule()
-      try { const thread = await host.api('POST', '/agents/new', {}); host.closeSheet(); await host.threads.open(thread.id || thread.thread?.id); host.threads.agentDrafts.thread = thread.id || thread.thread?.id; await host.threads.loadAgentDrafts() }
-      catch (e) { st.directoryError = e.message }
-      finally { st.directoryBusy = false; host.schedule() }
-    } }, icon.plus(16), st.directoryBusy ? 'Opening…' : 'New agent'), h('button', { class: 'pillbtn', text: 'Archived', onclick: () => { host.state.sheet.archivedAgents = true; host.settingsProfiles.archived(); host.schedule() } })),
+    h('div', { class: 'agent-directory-actions' },
+      h('button', { class: 'pillbtn primary', disabled: st.directoryBusy, 'aria-busy': st.directoryBusy ? 'true' : null, 'aria-label': 'New agent', onclick: startNewAgent }, icon.plus(16), newAgentLabel),
+      h('button', { class: 'pillbtn', disabled: st.directoryBusy, text: 'Archived', onclick: openArchived })),
+    st.directoryBusy && st.creatingStarter
+      ? h('p', { class: 'note agent-setup-status', role: 'status', 'aria-live': 'polite' },
+          h('span', { class: 'agent-setup-dot', 'aria-hidden': 'true' }),
+          'Setting up your first agent and opening her Hello conversation…')
+      : null,
+    st.newAgentError
+      ? h('div', { class: 'agent-setup-error' },
+          h('p', { class: 'schedule-error', role: 'alert', 'data-error-handoff': 'own', text: st.newAgentError }),
+          errorActions(
+            showArchivedAction
+              ? [h('button', { class: 'pillbtn', text: 'Open Archived', onclick: openArchived })]
+              : [h('button', { class: 'pillbtn', disabled: st.directoryBusy, text: 'Try again', onclick: startNewAgent })],
+            { message: st.newAgentError, surface: 'settings-agents', page: 'Settings › Agents', inThread: false, variant: 'pill' },
+          ))
+      : null,
     group('Agents', host.state.agents.list.length ? host.state.agents.list.map(agent => settingsRow({ key: agent.id,
       lead: blob(agentLook(agent.id, host.state.agents), { size: 40, font: 18 }), title: agent.name,
       onclick: () => detail('agent', agent.id) })) : h('p', { class: 'note profile-empty', text: host.state.agentsReady ? 'No agents are available yet.' : 'Agents could not be loaded.' })),

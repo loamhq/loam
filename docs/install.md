@@ -194,10 +194,18 @@ No `--domain`, `--owner` or `--timezone` (or `--name` on a hosted install) is ne
    re-owns `DIR/home` if those IDs collide), mounts `DIR/home` and the seven
    local overlays, and writes `/etc/fstab`.
 4. Steps 5–9 install Loam, `uv`, `mcp-venv` and pinned provider CLIs onto the
-   new server's local disk, refresh `System/Loam/` without recreating deleted
-   starter files, skip `seed-starter` and `preinstall-plugins`, re-provision
-   existing live agents, reconcile all schedules and enabled plugin servers and
-   timers, and take a fresh server host-history snapshot.
+   new server's local disk. If the disk already holds agents (awake or
+   archived), step 6 refreshes `System/Loam/` without recreating deleted
+   starter files and step 8 skips `seed-starter` and `preinstall-plugins`,
+   re-provisioning existing live agents (and keeping archived agents untouched
+   for the owner to restore). If the adopted disk has never had an agent (zero
+   awake or archived agents, such as an earlier `--data-dir` install that
+   stopped before step 8), step 6 runs `seed-vault --starter` to create any
+   missing vault folders and starter files without overwriting anything already
+   in the vault, and step 8 runs the full first-time setup (`seed-starter`,
+   `preinstall-plugins`, managed settings, reviewer and engineer). Step 9 then
+   reconciles all schedules and enabled plugin servers and timers, and takes a
+   fresh server host-history snapshot.
 5. Steps 10–11 align `DIR/login/authelia-data` ownership to `loam-authelia`,
    install the pinned Authelia binary, start `loam-authelia-redis.service` and
    `loam-authelia.service` immediately against the preserved login (skipping

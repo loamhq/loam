@@ -37,13 +37,13 @@ const agentRow = agent => agent && typeof agent === 'object' ? agent : {}
 const profileTabs = ['Threads', 'Activity', 'Schedules', 'Settings', 'Files']
 
 export function createProfiles({ api, redraw, changedAgent = () => {} }) {
-  const st = { target: null, data: null, loading: false, busy: false, error: '', edit: null, activity: false, tab: 'Threads', page: 1, soul: '', soulError: '', archived: null, directoryBusy: false,
+  const st = { target: null, data: null, loading: false, busy: false, error: '', edit: null, activity: false, tab: 'Threads', page: 1, soul: '', soulError: '', archived: null, directoryBusy: false, creatingStarter: false, newAgentError: '',
     engineers: null, reviewer: null, attention: null, attentionBusy: false, attentionError: '', directoryError: '', directoryLoading: false }
   let ticket = 0, mutation = 0
   const path = target => target.kind === 'agent' ? `/agents/${enc(target.id)}` : target.kind === 'engineer' ? `/engineers/${enc(target.id)}` : '/system/reviewer'
   async function directory() {
     if (st.directoryLoading) return
-    st.directoryLoading = true; st.directoryError = ''; redraw()
+    st.directoryLoading = true; st.directoryError = ''; st.newAgentError = ''; redraw()
     const results = await Promise.allSettled([api('GET', '/engineers'), api('GET', '/system/reviewer'), api('GET', '/system/persona')])
     if (results[0].status === 'fulfilled') st.engineers = results[0].value
     if (results[1].status === 'fulfilled') st.reviewer = results[1].value

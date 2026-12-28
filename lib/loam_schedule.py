@@ -538,9 +538,25 @@ class Systemd:
         self.runtime = RUNTIME if runtime is None else runtime
 
     def run(self, *args: str) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        runtime_dir = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        bus = f"{runtime_dir}/bus"
+        if Path(bus).exists():
+            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={bus}")
         return subprocess.run(["systemctl", "--user", *args],
                               capture_output=True, text=True, check=False,
-                              timeout=60)
+                              timeout=60, env=env)
+
+    def active(self, timer: str) -> bool | None:
+        """True when ``timer`` is active, False when explicitly inactive/failed,
+        None when systemd did not answer (e.g. test fakes or no user manager)."""
+        out = self.run("show", "-p", "ActiveState", "--value", timer)
+        if out.returncode != 0:
+            return None
+        state = (out.stdout or "").strip()
+        if not state:
+            return None
+        return state == "active"
 
     def reload(self) -> None:
         self.run("daemon-reload")
@@ -826,6 +842,7 @@ def _reconcile(names: list[str] | None, now: datetime | None,
     actions: list[dict] = []
     removed: list[str] = []
     stale: list[tuple[str, str, str]] = []
+    wanted_timers: list[tuple[str, str]] = []
 
     for agent in names:
         folder = loam_cron.AI_LABS / agent / CRON_LANE_DIR
@@ -869,6 +886,15 @@ def _reconcile(names: list[str] | None, now: datetime | None,
         agent_actions, agent_removed = _apply(agent, wanted, systemd)
         actions += agent_actions
         removed += agent_removed
+        for fn, content in sorted(wanted.items()):
+            if fn.endswith(".timer") and content is not None:
+                wanted_timers.append((agent, fn))
+
+    acted_units = {a["unit"] for a in actions}
+    for agent, timer in wanted_timers:
+        if timer not in acted_units and systemd.active(timer) is False:
+            actions.append({"kind": "timer", "agent": agent, "unit": timer,
+                            "action": "installed"})
 
     if actions or removed:
         systemd.reload()

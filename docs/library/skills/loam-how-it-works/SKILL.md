@@ -220,7 +220,14 @@ their browsers, and an agent can change it on their word with
 browsers, Return starts a new line and the Send button sends.
 When the owner asks to make an agent in Hello or any other thread, Iris
 follows `loam-making-an-agent` to agree on their character, values and name
-in conversation before drafting what was agreed.
+in conversation before drafting what was agreed. On an install that has zero
+agents at all (neither awake nor archived), **Settings › Agents › + New
+agent** seeds the starter agent (recovering from any stale marker or partial
+start), starts her daily schedule, and opens her Hello conversation; if all
+existing agents are archived instead, it leaves them intact and directs the
+owner to restore one from **Archived**. Adopting a data disk that has never
+had an agent runs the same first-time vault, starter and Garden setup without
+overwriting anything already in the vault.
 
 Iris helps with what the owner came for and
 offers an idea when it fits. She can bring over context from another AI.

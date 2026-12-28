@@ -177,28 +177,40 @@ def _set_aside(ws: Path) -> Path:
 
 def seed(*, root: Path | None = None, provision=None) -> dict:
     """Create the starter workspace and hello thread, resuming an interrupted seed.
-    A making marker identifies a workspace awaiting its thread. Set a failed
-    provision aside before retrying and leave unrelated workspaces alone."""
+    A making marker identifies a workspace awaiting its thread. When no agents
+    exist on disk at all (live or archived), a stale completed marker or partial
+    starter folder is recovered instead of leaving the install with zero agents.
+    Set a failed provision aside before retrying and leave unrelated workspaces alone."""
     import loam_threads as threads  # noqa: PLC0415
     with loam_agents.locked():
         done = status()
+        existing_agents = loam_agents.every()
+        resumed = None
         if done and done.get("state") != "making":
-            return {"skipped": f"the starter was seeded at {done.get('at')} "
-                               f"({done.get('agent')}, thread {done.get('thread')})"}
+            if existing_agents:
+                return {"skipped": f"the starter was seeded at {done.get('at')} "
+                                   f"({done.get('agent')}, thread {done.get('thread')})"}
+            resumed = (f"starter marker pointed to missing {done.get('agent')}; "
+                       "reseeding on an install with no agents")
         d = draft(root)
         agent = d["id"]
         ws = loam_agents.ai_labs() / agent
-        resumed = None
-        failed_make = (ws / "agent.json.failed").exists() and not (ws / "agent.json").exists()
+        has_card = (ws / "agent.json").is_file()
+        failed_make = (ws / "agent.json.failed").exists() and not has_card
         if ws.exists():
-            if failed_make:
-                # The failed-provision marker identifies a partial workspace even without a seed marker.
+            if not has_card and (failed_make or not existing_agents
+                                 or (done and done.get("state") == "making")):
+                # A partial or failed workspace without agent.json is set aside so the retry starts clean.
                 resumed = f"set aside a failed start at {_set_aside(ws)}"
-            elif not (done and done.get("agent") == agent and (ws / "agent.json").exists()):
+            elif not (done and done.get("state") == "making" and done.get("agent") == agent and has_card):
                 return {"skipped": f"{ws} exists: an agent named {agent} is already "
                                    f"this install's, and its files are its own"}
-        first_weeks = not done or done.get("first_weeks") is True
-        first_minute = not done or done.get("first_minute") is True
+        stale_reseed = bool(done and done.get("state") != "making" and not existing_agents)
+        first_weeks = not done or stale_reseed or done.get("first_weeks") is True
+        first_minute = not done or stale_reseed or done.get("first_minute") is True
+        kept_controls = (done.get("used_controls")
+                         if isinstance(done, dict) and isinstance(done.get("used_controls"), list)
+                         else None)
         if not ws.exists():
             wake = loam_agents.free_wake()
             loam_agents._write_json(marker_path(), {"state": "making", "agent": agent,
@@ -210,6 +222,8 @@ def seed(*, root: Path | None = None, provision=None) -> dict:
             import loam_schedule  # noqa: PLC0415
             wake = (done or {}).get("wake") or loam_schedule.wake_time(agent)
             resumed = resumed or "the agent was made by an earlier run; finishing its thread"
+            if provision is None:
+                loam_schedule.reconcile([agent])
         for name, text in own_files(root).items():
             if not (ws / name).exists():
                 (ws / name).write_text(text, encoding="utf-8")
@@ -223,7 +237,7 @@ def seed(*, root: Path | None = None, provision=None) -> dict:
         record = {"agent": agent, "thread": tid, "message": msg_id,
                   "at": loam_agents.now_iso(), "inherits_engine": True}
         if first_minute:
-            record["used_controls"] = []
+            record["used_controls"] = list(kept_controls) if kept_controls is not None else []
         if first_weeks:
             record["first_weeks"] = True
         loam_agents._write_json(marker_path(), record)

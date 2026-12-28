@@ -122,6 +122,7 @@ STATE = Path(os.environ.get("LOAM_UPDATE_STATE") or lc.STATE / "update")
 LOG = lc.LOGS / "update.jsonl"
 REMOTE = "origin"
 TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+PREVIEW_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)-preview\.(\d+)$")
 VERSION_FILE = "manifest.json"
 # Release notes, in the release's own tree: `<version>.md`. With none, the
 # annotated tag's message; with neither, the commit subjects between the two
@@ -410,11 +411,36 @@ def tag_of(version: str | None) -> str | None:
     return None
 
 
+def preview_tag_of(current: str | None) -> str | None:
+    """Newest local preview tag (``X.Y.Z-preview.N``) that is an ancestor of
+    HEAD (including HEAD itself) and targets a release newer than ``current``.
+    Lets an install installed from a preview tag stay ``stock`` until the real
+    release ships, rather than treating the preview commits as local edits."""
+    cur_vk = version_key(current)
+    done = git("tag", "--merged", "HEAD", check=False)
+    if done.returncode != 0:
+        return None
+    best: tuple[tuple[int, int, int, int], str] | None = None
+    for raw in done.stdout.splitlines():
+        name = raw.strip()
+        m = PREVIEW_TAG_RE.match(name)
+        if not m:
+            continue
+        vk = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if cur_vk and vk <= cur_vk:
+            continue
+        key = (*vk, int(m.group(4)))
+        if best is None or key > best[0]:
+            best = (key, name)
+    return best[1] if best else None
+
+
 def local_commits(current: str | None) -> list[str]:
-    """Commits HEAD holds that the running release does not: none on a
-    stock install. Measured from the running version's tag when the
-    checkout has it, else from every tag it has."""
-    base = tag_of(current)
+    """Commits HEAD holds that the running release (or an installed preview
+    tag ahead of it) does not: none on a stock install. Measured from the
+    installed preview tag when present, else the running version's tag when
+    the checkout has it, else from every tag it has."""
+    base = preview_tag_of(current) or tag_of(current)
     spec = [f"refs/tags/{base}..HEAD"] if base else ["HEAD", "--not", "--tags"]
     out = git("rev-list", "--no-merges", "--format=%h %s", *spec).stdout
     return [ln for ln in out.splitlines() if not ln.startswith("commit ")]

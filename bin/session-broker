@@ -1134,6 +1134,7 @@ class Server:
         # one off-loop build without caching past the active flight.
         self._thread_list_inflight: dict[bool, asyncio.Task] = {}
         self._plugins_list_inflight: asyncio.Task | None = None
+        self._starter_seed_inflight: asyncio.Task | None = None
 
     def _clear_thread_list_inflight(self) -> None:
         inflight = getattr(self, "_thread_list_inflight", None)
@@ -5145,6 +5146,52 @@ class Server:
             print(f"agents: could not write in {thread_id} ({exc}): {text}",
                   file=sys.stderr, flush=True)
 
+    async def _seed_first_agent(self) -> dict:
+        """Seed the starter agent and open its Hello conversation when no
+        agents exist on the box at all. Coalesced via ``_starter_seed_inflight``
+        so a double tap or two devices never create two agents or threads."""
+        import loam_starter  # noqa: PLC0415
+        say = threads_rec.display
+        starter = loam_agents.starter_agent()
+        try:
+            out = await asyncio.to_thread(loam_starter.seed)
+        except Exception as exc:  # noqa: BLE001 -- turn any provision failure into a plain error
+            print(f"agents: failed to seed starter {starter}: {exc}",
+                  file=sys.stderr, flush=True)
+            raise BrokerError(
+                500,
+                f"Could not set up {say(starter)}, your first agent. "
+                "Tap Try again, or run `loam status` on your server to see what stopped it.",
+            ) from None
+        if out.get("thread"):
+            tid = out["thread"]
+            agent = out["agent"]
+            self.threads.publish_row(tid)
+            for stid in threads_rec.ensure_standing():
+                self.threads.publish_row(stid)
+            print(f"agents: seeded starter {agent} (thread {tid}) via /agents/new",
+                  file=sys.stderr, flush=True)
+            return {**self.threads.summary(tid), "seeded_agent": cfg.agent_card(agent)}
+        # Another process (e.g. CLI) may have finished seeding while we waited on the lock.
+        starter = loam_agents.starter_agent()
+        if starter in cfg.roster():
+            status = loam_starter.status() or {}
+            tid = loam_starter._hello_thread(starter) or status.get("thread")
+            if tid:
+                try:
+                    self.threads.publish_row(tid)
+                    return {**self.threads.summary(tid), "seeded_agent": cfg.agent_card(starter)}
+                except Exception:  # noqa: BLE001 -- fall through to a plain error
+                    pass
+        why = out.get("skipped") or "the starter could not be created"
+        print(f"agents: starter seed skipped unexpectedly on empty box: {why}",
+              file=sys.stderr, flush=True)
+        raise BrokerError(
+            500,
+            f"Could not set up {say(starter)}, your first agent. "
+            "Tap Try again, or run `loam status` on your server to see what stopped it.",
+        )
+
     async def agents_route(self, method: str, tail: list[str], params: dict,
                            payload: dict, writer: asyncio.StreamWriter,
                            raw: bytes = b"", content_type: str = "") -> None:
@@ -5159,24 +5206,46 @@ class Server:
         try:
             by = author(payload) if method != "GET" else None
             if tail == ["new"] and method == "POST":
-                # Settings › Agents › New agent: a thread with the starter
-                # agent, not a form. The person writes first.
-                starter = loam_agents.starter_agent()
-                if starter not in cfg.roster():
-                    raise BrokerError(409, f"{say(starter)}, who makes new agents, is not "
-                                           f"awake on this box; ask any agent instead")
-                meta = threads_rec.create(starter, "New agent")
-                self.agents_line(meta["id"], (
-                    f"New agent. Talk with {say(starter)} about who you'd like: "
-                    f"once you agree on their character, values and name, "
-                    f"{say(starter)} writes the draft, changes it on your word, "
-                    f"and makes them only when you say yes. ({say(starter)}: "
-                    f"`settings describe agent.draft` says how; this thread is "
-                    f"`{meta['id']}`.)"))
-                if by:
-                    self.agents_line(meta["id"], f"{say(by)} started this thread")
-                self.threads.publish_row(meta["id"])
-                body, status = self.threads.summary(meta["id"]), 201
+                # Settings › Agents › New agent: when no agents exist on the box
+                # at all, seed the starter agent and open her Hello thread;
+                # otherwise open a New agent thread with the starter agent.
+                inflight = getattr(self, "_starter_seed_inflight", None)
+                if inflight is not None and not inflight.done():
+                    body, status = await asyncio.shield(inflight), 201
+                elif not loam_agents.every():
+                    task = asyncio.create_task(self._seed_first_agent())
+                    self._starter_seed_inflight = task
+
+                    def _clear(done_task: asyncio.Task) -> None:
+                        if getattr(self, "_starter_seed_inflight", None) is done_task:
+                            self._starter_seed_inflight = None
+
+                    task.add_done_callback(_clear)
+                    body, status = await asyncio.shield(task), 201
+                else:
+                    roster = cfg.roster()
+                    if not roster and loam_agents.archived():
+                        raise BrokerError(
+                            409,
+                            "All of your agents are archived. Open Archived here "
+                            "to restore one, then talk with them to make another.",
+                        )
+                    starter = loam_agents.starter_agent()
+                    if starter not in roster:
+                        raise BrokerError(409, f"{say(starter)}, who makes new agents, is not "
+                                               f"awake on this box; ask any agent instead")
+                    meta = threads_rec.create(starter, "New agent")
+                    self.agents_line(meta["id"], (
+                        f"New agent. Talk with {say(starter)} about who you'd like: "
+                        f"once you agree on their character, values and name, "
+                        f"{say(starter)} writes the draft, changes it on your word, "
+                        f"and makes them only when you say yes. ({say(starter)}: "
+                        f"`settings describe agent.draft` says how; this thread is "
+                        f"`{meta['id']}`.)"))
+                    if by:
+                        self.agents_line(meta["id"], f"{say(by)} started this thread")
+                    self.threads.publish_row(meta["id"])
+                    body, status = self.threads.summary(meta["id"]), 201
             elif tail == ["drafts"] and method == "GET":
                 body = {"drafts": await asyncio.to_thread(
                     loam_agents.drafts, params.get("thread") or None)}

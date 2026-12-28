@@ -3450,6 +3450,11 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .agent-profile .profile-actions { justify-content:flex-start; gap:8px; margin-top:0; }
 .agent-profile .profile-actions .pillbtn { padding-inline:14px; font-size:12px; }
 .agent-directory-actions,.profile-pagination { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.agent-setup-status { display:flex; align-items:center; gap:9px; margin:2px 0 0; padding:10px 12px; border:1px solid var(--paper-rule); border-radius:12px; background:var(--paper-card); color:var(--paper-ink-2); font-size:13px; line-height:1.45; }
+.agent-setup-dot { width:8px; height:8px; border-radius:50%; background:var(--paper-ink); animation:loamPulse 1.2s ease-in-out infinite; flex:none; }
+.agent-setup-error { display:flex; flex-direction:column; gap:10px; margin:2px 0 0; padding:12px 14px; border:1px solid color-mix(in srgb, var(--danger) 35%, var(--paper-rule)); border-radius:12px; background:var(--paper-card); }
+.agent-setup-error .schedule-error { margin:0; }
+@media (prefers-reduced-motion: reduce) { .agent-setup-dot { animation:none; opacity:.75; } }
 .profile-face-menu { gap:4px; }
 .popover.profile-face-menu[data-menu-layout="anchored"] { padding:var(--space-md); }
 .profile-face-preview { display:flex; justify-content:center; padding:10px 0 12px; }
