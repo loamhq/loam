@@ -1018,6 +1018,12 @@ PREVIOUS_REFLECTION_DEFAULTS = (
     "what is happening, to keep your workspace up, and to do what might need "
     "doing; or do nothing, which is a real use of it too. You have what a "
     "conversation has: the whole box, subagents and the engineer included.",
+    "This is your daily wake. Use it to keep learning from {owner}'s life and "
+    "what is happening, to keep your workspace up, and to do what might need "
+    "doing; or do nothing, which is a real use of it too. Reread the day's "
+    "conversations, ask how your answers landed, and let what you notice "
+    "change `understanding.md`. You have what a conversation has: the whole "
+    "box, subagents and the engineer included.",
 )
 
 
@@ -1048,7 +1054,7 @@ def adopt_default(agent: str, systemd: "Systemd | None" = None) -> dict | None:
     return change(agent, REFLECTION, head + target,
                   actor="loam", lane="engineer", systemd=systemd,
                   reason="the daily reflection's instruction is Loam's default "
-                         "(2026-12-05)")
+                         "(2026-12-27)")
 
 
 def migrate(names: list[str] | None = None, systemd: Systemd | None = None,

@@ -325,18 +325,60 @@ try:
           and "OnFailure=loam-wake-failed@%N.service" in service, service)
     ls.adopt_default(OTHER, systemd=SD)
     text = (LABS / OTHER / "crons" / "reflection.md").read_text()
+    expected_default = (
+        f"This is your daily reflection: time of your own to learn and improve "
+        f"yourself. Only what you write down reaches tomorrow, so that means "
+        f"your workspace: what you remember, how you understand {loam_cron.lc.OWNER_NAME}, "
+        f"what you know of your craft and the world, your skills, and the files "
+        f"where you gather, synthesize and structure what matters. Shape it so "
+        f"you are more effective, in the way that suits you, your perspective "
+        f"and your relationship with {loam_cron.lc.OWNER_NAME}. What changed in the vault "
+        f"since your last reflection is below as a place to start; go wherever "
+        f"you need to: the whole vault, earlier days, past conversations, the "
+        f"world outside. How you reflect is yours, and nothing is owed from it. "
+        f"Anything else you want to do gets a run of its own: you can schedule "
+        f"one from here or from any conversation.\n"
+    )
+    check("  reflection_default matches exact approved text",
+          loam_cron.reflection_default() == expected_default,
+          loam_cron.reflection_default())
     check("  adopt_default: the body is Loam's default, the header as it was",
           text == head + loam_cron.reflection_default(), text)
     check("  ...and a second run does nothing", ls.adopt_default(OTHER, systemd=SD) is None)
-    # Previous unmodified stock default also advances on update, while custom text stays put.
-    prev_default = ls.PREVIOUS_REFLECTION_DEFAULTS[0].format(owner=loam_cron.lc.OWNER_NAME)
-    ls.change(OTHER, "reflection", head + prev_default + "\n", actor="engineer",
-              lane="engineer", reason="seed previous stock default", systemd=SD)
-    ls.adopt_default(OTHER, systemd=SD)
-    text = (LABS / OTHER / "crons" / "reflection.md").read_text()
-    check("  adopt_default: previous stock default advances to current default",
-          text == head + loam_cron.reflection_default()
-          and "how your answers landed" in text, text)
+    # Every older stock default (pre-12-05 and 12-05), for both a named owner
+    # ("Sam") and "the owner", advances to the current default while keeping
+    # headers (time, enabled, model) byte for byte unchanged.
+    check("  PREVIOUS_REFLECTION_DEFAULTS holds both prior defaults",
+          len(ls.PREVIOUS_REFLECTION_DEFAULTS) >= 2,
+          len(ls.PREVIOUS_REFLECTION_DEFAULTS))
+    rich_head = ("---\nlane: reflection\nschedule: daily at 03:45 PT\n"
+                 "enabled: false\nmodel: claude-opus-4-6\n---\n")
+    orig_owner = loam_cron.lc.OWNER_NAME
+    try:
+        loam_cron.lc.OWNER_NAME = ls.lc.OWNER_NAME = "Sam"
+        named_expected = expected_default.replace(orig_owner, "Sam")
+        check("  reflection_default uses configured named owner in both places",
+              loam_cron.reflection_default() == named_expected
+              and named_expected.count("Sam") == 2,
+              loam_cron.reflection_default())
+        for idx, tpl in enumerate(ls.PREVIOUS_REFLECTION_DEFAULTS):
+            for owner_label in ("Sam", "the owner"):
+                prev_default = tpl.format(owner=owner_label)
+                record_file = LABS / OTHER / "crons" / "reflection.md"
+                record_file.write_text(rich_head + prev_default + "\n", encoding="utf-8")
+                ev = ls.adopt_default(OTHER, systemd=SD)
+                text = record_file.read_text(encoding="utf-8")
+                check(f"  adopt_default: prior default #{idx} ({owner_label!r}) advances with header intact",
+                      ev is not None
+                      and "2026-12-27" in (ev.get("reason") or "")
+                      and text == rich_head + named_expected,
+                      (ev and ev.get("reason"), text))
+                check(f"  ...and second run for #{idx} ({owner_label!r}) does nothing",
+                      ls.adopt_default(OTHER, systemd=SD) is None)
+    finally:
+        loam_cron.lc.OWNER_NAME = ls.lc.OWNER_NAME = orig_owner
+    # Restore head before testing custom text preservation.
+    (LABS / OTHER / "crons" / "reflection.md").write_text(head + expected_default, encoding="utf-8")
     custom = "My own nightly checklist.\n"
     ls.change(OTHER, "reflection", head + custom, actor=OTHER,
               lane="conversation", reason="personal wake note", systemd=SD)

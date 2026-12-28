@@ -242,14 +242,14 @@ for a place to try making a change, Iris can offer to change it with them.
 
 **Wakes and crons.** An agent also runs by itself on a schedule, and each
 schedule is a file under its `crons/` saying when it runs (or once, at a set
-time) and what it is told. Every agent wakes once a day by its daily wake,
-`reflection.md`: told by default to keep learning from the owner's life and
-what is happening, keep its workspace up and do what might need doing, or
-nothing, and to reread the day's conversations to see how its answers landed
-and update `understanding.md`, with what changed in the vault since its last
-wake. The agent moves
-its time and changes what it says; only the owner turns it off, and
-archiving an agent stops it. Its other schedules are crons. An enabled,
+time) and what it is told. Every agent wakes once a day for its daily
+reflection, `reflection.md`: time of its own to learn and improve itself —
+shaping its workspace, memory, understanding of the owner, craft, and skills —
+starting from what changed in the vault since its last reflection, with nothing
+owed from it. The agent moves its time and changes what it says; only the owner
+turns it off, and archiving an agent stops it. Anything else it wants to do
+gets a scheduled run of its own (recurring or one-off), created from any
+conversation or run. An enabled,
 accepted record is live until it is changed or, for a one-off, it has run.
 Use `schedule.create` or `bin/schedule set` to get the verdict in the same
 turn. The minute sweep checks direct file edits, which need a `reason:`,

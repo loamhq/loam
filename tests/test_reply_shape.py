@@ -50,8 +50,15 @@ SENTENCE_B = (
     "not a request for a small answer: answer what they would ask if they knew a "
     "little more, and when the subject has a structure, draw it."
 )
+SENTENCE_CALENDAR = (
+    "Your calendar is your own: from any conversation or run you can schedule "
+    "yourself another, once or on a rhythm, with a purpose of its own "
+    "(`loam-what-you-can-reach` says how). Nothing you say you will do later "
+    "happens unless a run does it."
+)
 check("docs/persona/loam.md carries understanding sentences verbatim", SENTENCE_A in loam_text)
 check("docs/persona/loam.md carries curiosity/structure sentence verbatim", SENTENCE_B in loam_text)
+check("docs/persona/loam.md carries calendar/scheduling paragraph verbatim", SENTENCE_CALENDAR in loam_text)
 check("docs/persona/loam.md keeps 'and no more'", "and no more." in loam_text)
 check("loam_update agents trigger watches docs/persona/",
       "docs/persona/" in update.TRIGGERS["agents"]["dirs"])
@@ -95,21 +102,21 @@ with tempfile.TemporaryDirectory(prefix="loam-reply-shape-") as td:
     claude_txt = (ws / "CLAUDE.md").read_text(encoding="utf-8")
     check("Claude lane imports docs/persona/loam.md", f"@{loading.LOAM_TEXT}" in claude_txt)
 
-    # Codex rendered instructions contain both sentences.
+    # Codex rendered instructions contain all required sentences.
     codex_txt = codex.instructions(ws)
-    check("Codex lane renders both new sentences",
-          SENTENCE_A in codex_txt and SENTENCE_B in codex_txt)
+    check("Codex lane renders reply-shape and calendar sentences",
+          SENTENCE_A in codex_txt and SENTENCE_B in codex_txt and SENTENCE_CALENDAR in codex_txt)
 
-    # Antigravity rendered rules contain both sentences.
+    # Antigravity rendered rules contain all required sentences.
     agy_parts = agy.render_rule_files(ws)
     agy_joined = "\n".join(text for _, text in agy_parts)
-    check("Antigravity lane renders both new sentences",
-          SENTENCE_A in agy_joined and SENTENCE_B in agy_joined)
+    check("Antigravity lane renders reply-shape and calendar sentences",
+          SENTENCE_A in agy_joined and SENTENCE_B in agy_joined and SENTENCE_CALENDAR in agy_joined)
 
-    # OpenCode rendered instructions contain both sentences, and config uses custom persona agent.
+    # OpenCode rendered instructions contain all required sentences, and config uses custom persona agent.
     oc_txt = opencode.instructions(ws)
-    check("OpenCode lane renders both new sentences",
-          SENTENCE_A in oc_txt and SENTENCE_B in oc_txt)
+    check("OpenCode lane renders reply-shape and calendar sentences",
+          SENTENCE_A in oc_txt and SENTENCE_B in oc_txt and SENTENCE_CALENDAR in oc_txt)
     oc_cfg = json.loads(prov.opencode_config("maren", ws))
     check("OpenCode persona config sets default_agent to loam-persona",
           oc_cfg.get("default_agent") == opencode.PERSONA_AGENT)

@@ -166,6 +166,11 @@ try:
     check("it says where the vault stood at the last wake",
           f"Your last wake saw the vault at commit {ssince[:12]} "
           f"(2026-11-17T11:00:00Z). What has changed since:" in prompt, prompt)
+    default_body = wake.loam_cron.reflection_default().strip()
+    check("reflection prompt places the default instruction above the vault changes",
+          default_body in prompt
+          and prompt.index(default_body) < prompt.index("What has changed since:"),
+          prompt)
     # No marker at all, and the marker equal to head: no changes.
     (wake.STATE_DIR / f"{AGENT}.json").unlink()
     prompt, _, _ = wake.lane_prompt(AGENT, sv, "2026-11-18T10:00:00Z", None)

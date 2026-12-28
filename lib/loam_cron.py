@@ -111,13 +111,20 @@ REFLECTION = "reflection"
 # Use the record body for the daily wake. New records and old placeholder bodies take
 # the default instruction.
 def reflection_default() -> str:
-    return (f"This is your daily wake. Use it to keep learning from "
-            f"{lc.OWNER_NAME}'s life and what is happening, to keep your "
-            f"workspace up, and to do what might need doing; or do nothing, "
-            f"which is a real use of it too. Reread the day's conversations, "
-            f"ask how your answers landed, and let what you notice change "
-            f"`understanding.md`. You have what a conversation "
-            f"has: the whole box, subagents and the engineer included.\n")
+    return (
+        f"This is your daily reflection: time of your own to learn and improve "
+        f"yourself. Only what you write down reaches tomorrow, so that means "
+        f"your workspace: what you remember, how you understand {lc.OWNER_NAME}, "
+        f"what you know of your craft and the world, your skills, and the files "
+        f"where you gather, synthesize and structure what matters. Shape it so "
+        f"you are more effective, in the way that suits you, your perspective "
+        f"and your relationship with {lc.OWNER_NAME}. What changed in the vault "
+        f"since your last reflection is below as a place to start; go wherever "
+        f"you need to: the whole vault, earlier days, past conversations, the "
+        f"world outside. How you reflect is yours, and nothing is owed from it. "
+        f"Anything else you want to do gets a run of its own: you can schedule "
+        f"one from here or from any conversation.\n"
+    )
 
 
 def reflection_instruction(text: str | None) -> str:
