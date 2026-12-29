@@ -16,6 +16,12 @@ shows the same history filters as the main Activity page, scoped to this agent.
 Schedules contains wakes/crons and Manage schedules. Settings contains execution
 defaults and enabled plugin profile contributions, including voice. Files opens
 the workspace, Soul, Config, memory files named by their loading time and Skills.
+Tapping Skills opens one grouped list inside the profile — the agent's own
+skills first, then Shared with every agent, then Loam's own — omitting empty
+groups and shadowed duplicates, with the count matching the list even when an
+agent has no skills of its own. Each skill row shows its name and one-line
+description and opens in Files; Back returns to the Skills list, and Back from
+the Skills list returns to the profile's Files tab.
 The header stays above each tab's independent scroller on phones and desktop,
 including the desktop Settings dialog.
 

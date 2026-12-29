@@ -3,6 +3,7 @@ import { emptyState } from "../empty-state.js"
 import { agentLook } from "../sessions.js"
 import { folderView, fileView } from "../files.js"
 import { renderPanel } from '../panel-items.js'
+import { historyBackButton } from '../panel-history.js'
 import { panelHeader } from "../chat-ui.js"
 
 // Mounted once. Cross-module state and operations are explicit host services.
@@ -43,11 +44,20 @@ function nav() {
 
 // ---------------------------------------------------------- agent profile
 
+function profileBackButton() {
+  const st = host.profiles?.st
+  if (st?.skillsOpen && st.target?.kind === 'agent' && st.target.id === host.state.profileAgent && Array.isArray(st.data?.files?.skills?.items)) {
+    const name = st.data?.identity?.display || 'profile'
+    return historyBackButton({ title: `Back to ${name}`, label: 'Back', go: () => host.profileUI.closeSkills() })
+  }
+  return host.backButton('main')
+}
+
 function profileScreen() {
   return h(
     'section',
     { class: 'screen profile', key: 'screen:profile' },
-    h('div', { class: 'profile-head' }, host.backButton('main')),
+    h('div', { class: 'profile-head' }, profileBackButton()),
     host.registry.draw('app.overlay', { slot: 'player' }),
     h('div', { class: 'profile-body' }, ...profileBody(host.state.profileAgent)),
   )
@@ -200,7 +210,7 @@ function mainPane() {
 }
 
 function profilePane() {
-  const back = host.backButton('main')
+  const back = profileBackButton()
   return h(
     'div',
     { class: 'pane-body', key: 'pane:profile' },

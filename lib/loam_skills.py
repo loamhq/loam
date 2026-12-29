@@ -102,6 +102,58 @@ LIBRARY = Path(__file__).resolve().parent.parent / "docs" / "library"
 PERSONAL_PREFIX = "../../skills/"
 
 NAME_RE = re.compile(r"^name:\s*['\"]?([^'\"\n]+?)['\"]?\s*$", re.M)
+_FM_KEY_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")
+
+
+def _unquote_yaml_scalar(value: str) -> str:
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        inner = text[1:-1]
+        if text[0] == "'":
+            return inner.replace("''", "'").strip()
+        return inner.replace('\\"', '"').replace("\\\\", "\\").strip()
+    return text
+
+
+def _frontmatter_fields(text: str) -> dict[str, str]:
+    """Read top-level scalar fields from YAML frontmatter (handles single-line,
+    quoted, folded/literal block scalars ``>`` / ``|``, and indented continuations)."""
+    if not text.startswith("---"):
+        return {}
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    body: list[str] = []
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        body.append(line)
+    out: dict[str, str] = {}
+    i = 0
+    while i < len(body):
+        raw = body[i]
+        m = _FM_KEY_RE.match(raw)
+        if not m:
+            i += 1
+            continue
+        key = m.group(1).strip().lower()
+        rest = m.group(2).strip()
+        i += 1
+        if rest in (">", ">-", ">+", "|", "|-", "|+"):
+            parts: list[str] = []
+            while i < len(body) and (not body[i].strip() or body[i][0] in (" ", "\t")):
+                if body[i].strip():
+                    parts.append(body[i].strip())
+                i += 1
+            out[key] = " ".join(parts).strip()
+        else:
+            parts = [rest] if rest else []
+            while i < len(body) and body[i] and body[i][0] in (" ", "\t"):
+                if body[i].strip():
+                    parts.append(body[i].strip())
+                i += 1
+            out[key] = _unquote_yaml_scalar(" ".join(parts))
+    return out
 
 
 # -- where --------------------------------------------------------------------
@@ -122,17 +174,27 @@ def shelves(vault: Path | None = None) -> list[tuple[str, Path]]:
 
 # -- what is on a shelf ---------------------------------------------------------
 
+def skill_meta(path: Path) -> tuple[str | None, str]:
+    """The frontmatter ``(name, description)`` of a skill folder or markdown file."""
+    target = path / SKILL_FILE if path.is_dir() else path
+    try:
+        head = target.read_text(encoding="utf-8")[:8192]
+    except OSError:
+        return None, ""
+    fields = _frontmatter_fields(head)
+    name = fields.get("name", "").strip() or None
+    desc = " ".join(fields.get("description", "").split())
+    return name, desc
+
+
 def skill_name(folder: Path) -> str | None:
     """The frontmatter ``name`` of a skill folder's SKILL.md, or None."""
-    try:
-        head = (folder / SKILL_FILE).read_text(encoding="utf-8")[:4000]
-    except OSError:
-        return None
-    if not head.startswith("---"):
-        return None
-    end = head.find("\n---", 3)
-    match = NAME_RE.search(head[3:end if end > 0 else len(head)])
-    return match.group(1).strip() if match else None
+    return skill_meta(folder)[0]
+
+
+def skill_description(path: Path) -> str:
+    """The cleaned single-line frontmatter ``description`` of a skill folder or file."""
+    return skill_meta(path)[1]
 
 
 def shelf_skills(shelf: Path) -> dict[str, Path]:
@@ -199,6 +261,80 @@ def seen_by(workspace: Path, vault: Path | None = None) -> dict[str, tuple[str, 
         if name not in taken and name not in out and (skill_name(folder) or name) not in taken:
             out[name] = (label, folder)
     return out
+
+
+def usable_skills(workspace: Path, vault: Path | None = None) -> list[dict]:
+    """Every skill one agent can use, in display order: personal first, then
+    shared with every agent, then Loam's own.
+
+    Follows the same shadowing rules as ``seen_by`` (personal > shared > loam,
+    by folder/stem name or frontmatter ``name``) so a shadowed shared skill is
+    never listed twice. Includes legacy single-file personal ``skills/*.md``
+    files alongside standard ``<name>/SKILL.md`` folders.
+    """
+    personal: list[dict] = []
+    taken: set[str] = set()
+    skills_dir = workspace / "skills"
+    try:
+        entries = sorted(skills_dir.iterdir())
+    except OSError:
+        entries = []
+    # Folder-form skills first so they win over a same-named legacy .md file.
+    for entry in entries:
+        if entry.name.startswith((".", "_")):
+            continue
+        if entry.is_dir() and (entry / SKILL_FILE).is_file():
+            fm_name, desc = skill_meta(entry / SKILL_FILE)
+            name = fm_name or entry.name
+            personal.append({
+                "name": name,
+                "description": desc,
+                "scope": "personal",
+                "rel": f"{entry.name}/{SKILL_FILE}",
+                "path": entry / SKILL_FILE,
+            })
+            taken.add(entry.name)
+            taken.add(name)
+    for entry in entries:
+        if entry.name.startswith((".", "_")):
+            continue
+        if entry.is_file() and entry.suffix == ".md":
+            fm_name, desc = skill_meta(entry)
+            name = fm_name or entry.stem
+            if entry.stem in taken or name in taken:
+                continue
+            personal.append({
+                "name": name,
+                "description": desc,
+                "scope": "personal",
+                "rel": entry.name,
+                "path": entry,
+            })
+            taken.add(entry.stem)
+            taken.add(name)
+    # Any non-SKILL.md personal folder still takes its folder name as taken.
+    taken |= personal_names(workspace)
+
+    shared_list: list[dict] = []
+    loam_list: list[dict] = []
+    for folder_name, (label, folder) in shared_skills(vault).items():
+        fm_name, desc = skill_meta(folder / SKILL_FILE)
+        name = fm_name or folder_name
+        if folder_name in taken or name in taken:
+            continue
+        taken.add(folder_name)
+        taken.add(name)
+        row = {
+            "name": name,
+            "description": desc,
+            "scope": label,
+            "rel": f"{folder.name}/{SKILL_FILE}",
+            "path": folder / SKILL_FILE,
+        }
+        (shared_list if label == "shared" else loam_list).append(row)
+
+    key = lambda r: r["name"].casefold()
+    return sorted(personal, key=key) + sorted(shared_list, key=key) + sorted(loam_list, key=key)
 
 
 # -- rendering ------------------------------------------------------------------

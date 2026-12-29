@@ -287,3 +287,101 @@ test('starter flag carries through createAgents and guides buildAppThread after 
   assert.equal(picked.id, 'lyra')
   assert.equal(picked.opts.promptTitle, 'Build an app with Lyra')
 })
+
+test('agent profile Skills row opens grouped list, omits empty groups, and opens skills in Files with return state', () => {
+  installDom()
+  const opened = [], replaced = []
+  const prevHistory = globalThis.history
+  globalThis.history = {
+    state: { panelIndex: 1 },
+    replaceState(next) { this.state = next; replaced.push(next) },
+  }
+  try {
+    const makeHost = (skillsData, { surface = 'page' } = {}) => {
+      const profiles = {
+        st: {
+          target: { kind: 'agent', id: 'iris' },
+          tab: 'Files',
+          skillsOpen: false,
+          page: 1,
+          data: {
+            identity: { display: 'Iris', face: null, archived: false },
+            status: {},
+            files: {
+              workspace: { root: 'spaces', path: 'iris', exists: true },
+              soul: { root: 'spaces', path: 'iris/soul.md', exists: true },
+              memory: { map: { root: 'spaces', path: 'iris/map.md', exists: true }, folder: { root: 'spaces', path: 'iris/memory', exists: true } },
+              skills: skillsData,
+            },
+            schedule: [],
+            plugins: [],
+          },
+        },
+      }
+      const host = {
+        profiles: surface === 'page' ? profiles : { st: {} },
+        profileActivity: { view: () => h('div') },
+        state: { agents: { list: [{ id: 'iris', name: 'Iris' }] }, providers: [] },
+        threads: { st: { threads: [] }, create() {}, row: () => h('div') },
+        registry: { entries: () => [] },
+        schedule() {},
+        goFiles(root, path, opts) { opened.push({ root, path, opts }) },
+      }
+      return { profiles, host, ui: mountProfile(host, { controller: profiles }) }
+    }
+
+    // 1. Agent with own + shared + Loam skills
+    const full = makeHost({
+      root: 'spaces', path: 'iris/skills', exists: true, count: 3,
+      items: [
+        { name: 'deep-research', description: 'Own research workflow.', scope: 'personal', file: { root: 'spaces', path: 'iris/skills/deep-research/SKILL.md', exists: true } },
+        { name: 'team-notes', description: 'Shared house style.', scope: 'shared', file: { root: 'vault', path: 'System/skills/team-notes/SKILL.md', exists: true } },
+        { name: 'loam-skills', description: 'How skills work in Loam.', scope: 'loam', file: { root: 'vault', path: 'System/Loam/skills/loam-skills/SKILL.md', exists: true } },
+      ],
+    })
+    let root = h('div', {}, full.ui.body('iris'))
+    const skillsRow = all(root, 'setrow').find(r => text(all(r, 'setrow-title')[0]) === 'Skills')
+    assert.equal(text(all(skillsRow, 'setrow-value')[0]), '3')
+    skillsRow.fire('click', { currentTarget: skillsRow })
+    assert.equal(full.profiles.st.skillsOpen, true)
+
+    root = h('div', {}, full.ui.body('iris'))
+    assert.deepEqual(all(root, 'kicker').map(text), ['Iris’s skills', 'Shared with every agent', 'Loam’s own'])
+    assert.deepEqual(all(root, 'setrow-title').map(text), ['deep-research', 'team-notes', 'loam-skills'])
+    assert.deepEqual(all(root, 'setrow-sub').map(text), ['Own research workflow.', 'Shared house style.', 'How skills work in Loam.'])
+
+    // Tapping a shared skill opens it in Files and remembers skills: true for Back
+    const sharedBtn = all(root, 'profile-skill-row')[1]
+    sharedBtn.fire('click', { currentTarget: sharedBtn })
+    assert.deepEqual(opened.at(-1), { root: 'vault', path: 'System/skills/team-notes/SKILL.md', opts: { isFile: true } })
+    assert.deepEqual(replaced.at(-1).profileReturn, { id: 'iris', tab: 'Files', skills: true })
+
+    // closeSkills returns to Files tab and clears skills return flag
+    full.ui.closeSkills()
+    assert.equal(full.profiles.st.skillsOpen, false)
+    assert.equal(globalThis.history.state.profileReturn.skills, false)
+
+    // 2. Agent with NO personal skills (exists: false) still shows shared skills and omits empty groups
+    const sharedOnly = makeHost({
+      root: 'spaces', path: 'iris/skills', exists: false, count: 1,
+      items: [
+        { name: 'loam-skills', description: 'How skills work in Loam.', scope: 'loam', file: { root: 'vault', path: 'System/Loam/skills/loam-skills/SKILL.md', exists: true } },
+      ],
+    }, { surface: 'settings' })
+    root = h('div', {}, sharedOnly.ui.body('iris'))
+    const row2 = all(root, 'setrow').find(r => text(all(r, 'setrow-title')[0]) === 'Skills')
+    assert.equal(text(all(row2, 'setrow-value')[0]), '1')
+    row2.fire('click', { currentTarget: row2 })
+    root = h('div', {}, sharedOnly.ui.body('iris'))
+    assert.deepEqual(all(root, 'kicker').map(text), ['Loam’s own'])
+    const loamBtn = all(root, 'profile-skill-row')[0]
+    loamBtn.fire('click', { currentTarget: loamBtn })
+    assert.deepEqual(opened.at(-1), {
+      root: 'vault',
+      path: 'System/Loam/skills/loam-skills/SKILL.md',
+      opts: { isFile: true, returnToSettings: true, returnProfile: { tab: 'Files', skills: true } },
+    })
+  } finally {
+    globalThis.history = prevHistory
+  }
+})

@@ -947,7 +947,8 @@ function goProfile(agent, { push = true, routed = false } = {}) {
   state.profileTab = 'activity'
   profileActivity.st.kind = ''; profileActivity.st.project = ''
   profileActivity.filter('agent', agent)
-  profiles.load('agent', agent, { tab: push ? undefined : restoredProfileTab(agent) })
+  const restored = push ? null : restoredProfile(agent)
+  profiles.load('agent', agent, { tab: restored?.tab, skills: Boolean(restored?.skills) })
   schedules.load(agent)
   schedule()
 }
@@ -1468,9 +1469,11 @@ function overlayBack() {
   }
   if (menuSurfaces.active()) return menuSurfaces.back
   if (state.sheet?.kind === 'market') return modules.market.backMarketOverlay
+  if (state.sheet?.kind === 'settings' && state.sheet.detail?.kind === 'agent' && settingsProfiles.st.skillsOpen && Array.isArray(settingsProfiles.st.data?.files?.skills?.items)) return () => settingsProfileUI.closeSkills()
   if (state.sheet) return () => page.closeSheet()
   const host = panels.focused() === 'side' ? sidePanel.host : page
   if (host.state.editor) return host.closeEditor
+  if (host.state.screen === 'profile' && host.profiles.st.skillsOpen && Array.isArray(host.profiles.st.data?.files?.skills?.items)) return () => { host.profiles.st.skillsOpen = false; schedule() }
   return null
 }
 
@@ -1489,7 +1492,14 @@ const appModalHistory = createAppModalHistory({ navigation: workspaceHistory, sh
     if (sheet.kind === 'market') { modules.market.openMarket({ kind: sheet.k, q: sheet.q, id: sheet.id, view: sheet.view }); if (sheet.install) modules.market.openLinkInstall({ link: sheet.install }); return }
     page.openSheet(sheet, { restoring: true })
     if (sheet.kind === 'activity') activity.load()
-    if (sheet.detail) modules.settings.goSettingsDetail(sheet.detail.kind, sheet.detail.id, { tab: restoredProfileTab(sheet.detail.id), fromReviewerPlugin: sheet.fromReviewerPlugin })
+    if (sheet.detail) {
+      const restored = restoredProfile(sheet.detail.id)
+      modules.settings.goSettingsDetail(sheet.detail.kind, sheet.detail.id, {
+        tab: sheet.profileTab ?? restored?.tab,
+        skills: Boolean(sheet.profileSkills ?? restored?.skills),
+        fromReviewerPlugin: sheet.fromReviewerPlugin,
+      })
+    }
     if (sheet.archivedAgents) settingsProfiles.archived()
     if (sheet.kind === 'settings' && sheet.page === 'plugins') {
       if (pluginSettingsUI.st.selected?.id === sheet.provider) pluginSettingsUI.opened()
@@ -1649,9 +1659,9 @@ function recoverDeletedFile(resource) {
   }
   appModalHistory.sync()
 }
-function restoredProfileTab(id) {
+function restoredProfile(id) {
   const profile = globalThis.history?.state?.profileReturn
-  return profile?.id === id ? profile.tab : undefined
+  return profile?.id === id ? profile : null
 }
 const savedLayout = readPanels()
 const panels = createPanels({ initialSide: globalThis.location?.href ? null : savedLayout.side, main: mainPanel, side: sidePanel, changed: schedule, address: recordSide,

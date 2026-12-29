@@ -37,7 +37,7 @@ const agentRow = agent => agent && typeof agent === 'object' ? agent : {}
 const profileTabs = ['Threads', 'Activity', 'Schedules', 'Settings', 'Files']
 
 export function createProfiles({ api, redraw, changedAgent = () => {} }) {
-  const st = { target: null, data: null, loading: false, busy: false, error: '', edit: null, activity: false, tab: 'Threads', page: 1, soul: '', soulError: '', archived: null, directoryBusy: false, creatingStarter: false, newAgentError: '',
+  const st = { target: null, data: null, loading: false, busy: false, error: '', edit: null, activity: false, tab: 'Threads', skillsOpen: false, page: 1, soul: '', soulError: '', archived: null, directoryBusy: false, creatingStarter: false, newAgentError: '',
     engineers: null, reviewer: null, attention: null, attentionBusy: false, attentionError: '', directoryError: '', directoryLoading: false }
   let ticket = 0, mutation = 0
   const path = target => target.kind === 'agent' ? `/agents/${enc(target.id)}` : target.kind === 'engineer' ? `/engineers/${enc(target.id)}` : '/system/reviewer'
@@ -51,9 +51,10 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
     st.directoryError = results.filter(r => r.status === 'rejected').map(r => r.reason.message).join(' ')
     st.directoryLoading = false; redraw()
   }
-  async function load(kind, id, { tab } = {}) {
+  async function load(kind, id, { tab, skills = false } = {}) {
     const current = ++ticket
-    st.lastRead = Date.now(); st.refreshing = false; st.tab = profileTabs.includes(tab) ? tab : 'Threads'; st.page = 1; st.soul = ''; st.soulError = ''; st.menu = false; st.faceMenu = false; st.confirmArchive = false; st.focusField = null; st.manageSchedules = false; st.target = { kind, id }; st.data = null; st.edit = null; st.error = ''; st.activity = false; st.busy = false; st.loading = true; redraw()
+    const openSkills = kind === 'agent' && Boolean(skills)
+    st.lastRead = Date.now(); st.refreshing = false; st.tab = profileTabs.includes(tab) ? tab : (openSkills ? 'Files' : 'Threads'); st.skillsOpen = openSkills; st.page = 1; st.soul = ''; st.soulError = ''; st.menu = false; st.faceMenu = false; st.confirmArchive = false; st.focusField = null; st.manageSchedules = false; st.target = { kind, id }; st.data = null; st.edit = null; st.error = ''; st.activity = false; st.busy = false; st.loading = true; redraw()
     try { const data = await api('GET', path(st.target)); if (current === ticket) {
       if (kind === 'agent' && data.agent?.id && data.agent.id !== id && data.identity?.former_ids?.includes(id)) {
         st.target = { kind, id: data.agent.id }
@@ -196,16 +197,33 @@ export function mountProfile(host, { controller = host.profiles, activity = host
   const prefix = surface === 'page' ? 'profile' : `${surface}-profile`
   const providerName = id => providerDisplayName(id, host.state.providers)
   const group = (title, rows, foot = null, limitNote = null) => h('section', { class: 'profile-group', 'aria-label': title }, h('h3', { class: 'kicker', text: title }), h('div', { class: 'rows' }, rows), foot ? h('p', { class: 'footnote', text: foot }) : null, limitNote ? h('p', { class: 'footnote profile-limit-note', text: limitNote }) : null)
-  const open = (ref, { folder = false } = {}) => {
+  const open = (ref, { folder = false, returnToSettings = false } = {}) => {
     if (!ref?.root || ref.exists === false) return
     if (surface === 'side' && st.target?.kind === 'agent') {
       const item = host.workspaceHistory.current('side')?.data.item
-      if (item) { item.profileTab = st.tab; host.workspaceHistory.save() }
+      if (item) { item.profileTab = st.tab; item.profileSkills = Boolean(st.skillsOpen); host.workspaceHistory.save() }
     } else if (c === host.profiles && st.target?.kind === 'agent') {
       const history = globalThis.history
-      history?.replaceState?.({ ...history.state, profileReturn: { id: st.target.id, tab: st.tab } }, '')
+      history?.replaceState?.({ ...history.state, profileReturn: { id: st.target.id, tab: st.tab, skills: Boolean(st.skillsOpen) } }, '')
     }
-    host.goFiles(ref.root, ref.path || '', folder ? { isFile: false, panelLink: true } : { isFile: true })
+    host.goFiles(ref.root, ref.path || '', folder ? { isFile: false, panelLink: true } : {
+      isFile: true,
+      ...(returnToSettings ? { returnToSettings: true, returnProfile: { tab: st.tab, skills: Boolean(st.skillsOpen) } } : {}),
+    })
+  }
+  const closeSkills = () => {
+    if (!st.skillsOpen) return
+    st.skillsOpen = false
+    if (surface === 'side' && st.target?.kind === 'agent') {
+      const item = host.workspaceHistory?.current?.('side')?.data?.item
+      if (item && item.profileSkills) { item.profileSkills = false; host.workspaceHistory.save() }
+    } else if (c === host.profiles && st.target?.kind === 'agent') {
+      const history = globalThis.history
+      if (history?.state?.profileReturn?.id === st.target.id && history.state.profileReturn.skills) {
+        history.replaceState?.({ ...history.state, profileReturn: { ...history.state.profileReturn, skills: false } }, '')
+      }
+    }
+    host.schedule()
   }
   const file = (title, ref, sub = null, right = null, { folder = false, unavailable = 'Not reachable from Files' } = {}) => ref?.root && ref.exists !== false
     ? settingsRow({ title, sub, right, lead: (folder ? icon.folder : icon.file)(18), onclick: () => open(ref, { folder }) })
@@ -414,10 +432,37 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       !st.activity ? settingsRow({ title: project ? 'All jobs' : 'All activity', onclick: () => { st.activity = true; host.schedule() } }) : null,
     ])
   }
+  function skillsView(agent, data, name) {
+    const items = Array.isArray(data.files?.skills?.items) ? data.files.skills.items : []
+    const total = data.files?.skills?.count ?? items.length
+    const groups = [
+      { scope: 'personal', title: `${name}’s skills` },
+      { scope: 'shared', title: 'Shared with every agent' },
+      { scope: 'loam', title: 'Loam’s own' },
+    ].map(({ scope, title }) => {
+      const rows = items.filter(item => item.scope === scope)
+      if (!rows.length) return null
+      return group(title, rows.map(skill => settingsRow({
+        key: `${skill.scope}:${skill.name}`,
+        title: skill.name,
+        sub: skill.description || null,
+        lead: icon.file(18),
+        onclick: () => open(skill.file, { returnToSettings: surface === 'settings' }),
+        props: { class: 'setrow profile-skill-row', type: 'button' },
+      })))
+    }).filter(Boolean)
+    return [h('div', { class: 'agent-profile profile-skills-view', key: `agent-skills:${agent}` },
+      h('header', { class: 'sheet-head profile-skills-head' },
+        h('div', { class: 'display sheet-title', role: 'heading', 'aria-level': '2', tabindex: '-1', text: 'Skills' }),
+        h('div', { class: 'note', text: `${name} · ${total} ${total === 1 ? 'skill' : 'skills'}` })),
+      h('div', { class: 'profile-skills-body' },
+        ...(groups.length ? groups : [emptyState({ object: 'folder', size: 'small', level: 'h3', title: 'No skills yet', body: `Skills ${name} can use show up here.`, props: { class: 'profile-empty' } })])))]
+  }
   function body(agent) {
     if (st.target?.kind !== 'agent' || st.target.id !== agent) return [h('p', { role: 'status', text: 'Loading profile…' })]
     if (!st.data) return loading()
     const data = st.data, look = agentLook(agent, host.state.agents), name = data.identity.display
+    if (st.skillsOpen && Array.isArray(data.files?.skills?.items)) return skillsView(agent, data, name)
     const isArchived = Boolean(data.identity.archived)
     const threads = host.threads.st.threads.filter(t => t.default === agent || t.members?.some(m => m.persona === agent))
     const pageSize = 12, pages = Math.max(1, Math.ceil(threads.length / pageSize))
@@ -426,11 +471,19 @@ export function mountProfile(host, { controller = host.profiles, activity = host
     const chooseTab = tab => { st.tab = tab; st.edit = null; st.faceMenu = false; st.menu = false; host.schedule() }
     const faceSrc = data.identity.face === null ? null : data.identity.face?.url?.replace(/^\/v1\//, '/api/') || look.imageSrc
     const upload = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, 'aria-label': 'Upload face', onchange: e => { const f = e.target.files[0]; if (f) c.face(f); e.target.value = '' } })
+    const skillsRow = Array.isArray(data.files.skills?.items)
+      ? settingsRow({
+          title: 'Skills',
+          lead: icon.folder(18),
+          right: h('span', { class: 'setrow-value', text: String(data.files.skills.count ?? data.files.skills.items.length) }),
+          onclick: () => { st.skillsOpen = true; st.edit = null; st.faceMenu = false; st.menu = false; host.schedule() },
+        })
+      : file('Skills', data.files.skills, null, h('span', { class: 'setrow-value', text: String(data.files.skills?.count ?? '') }), { folder: true })
     const files = [file('Open workspace', data.files.workspace, null, null, { folder: true }), file('Soul', data.files.soul),
       data.files.understanding && data.files.understanding.exists !== false ? file('Understanding', data.files.understanding) : null,
       data.files.config && data.files.config.exists !== false ? file('Config', data.files.config) : null,
       group('Memory', Object.entries(data.files.memory || {}).map(([key, ref]) => file(({ map: 'Every run', folder: 'Memory folder' })[key] || key, ref, null, null, { folder: key === 'folder' }))),
-      file('Skills', data.files.skills, null, h('span', { class: 'setrow-value', text: String(data.files.skills?.count ?? '') }), { folder: true })]
+      skillsRow]
     return [h('div', { class: 'agent-profile', key: `agent-profile:${agent}` },
       h('header', { class: 'profile-hero' },
         upload,
@@ -500,7 +553,7 @@ export function mountProfile(host, { controller = host.profiles, activity = host
           runs(data, 'reviewer'), group('Last run', h('p', { class: 'note profile-empty', text: when(data.last_fire, true) || 'No run yet' })), group('Instructions', reviewerDocument(data.instructions)),
         ])])]
   }
-  return { body, settingsDetail, syncFocus() {
+  return { body, settingsDetail, closeSkills, syncFocus() {
     if (!st.focusField) return
     const input = globalThis.document?.getElementById(`${prefix}-${st.focusField}`)
     if (!input) return
