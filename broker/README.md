@@ -4491,7 +4491,15 @@ relay should spell them `/^\/agents\/([^/]+)$/`, `rest === '/engineers'`,
     "memory": {"map":        {"root": "spaces", "path": "ada/map.md", "exists": true},
                "folder":     {"root": "spaces", "path": "ada/memory", "exists": true}},
     "skills": {"root": "spaces", "path": "ada/skills", "exists": true,
-               "count": 4, "names": ["essay-writing", "canvas-plans", "..."]}
+               "count": 4, "names": ["essay-writing", "canvas-plans", "..."],
+               "items": [
+                 {"name": "essay-writing", "description": "...", "scope": "personal",
+                  "file": {"root": "spaces", "path": "ada/skills/essay-writing/SKILL.md", "exists": true}},
+                 {"name": "team-notes", "description": "...", "scope": "shared",
+                  "file": {"root": "vault", "path": "System/skills/team-notes/SKILL.md", "exists": true}},
+                 {"name": "loam-skills", "description": "...", "scope": "loam",
+                  "file": {"root": "vault", "path": "System/Loam/skills/loam-skills/SKILL.md", "exists": true}}
+               ]}
   },
   "schedule": [
     {"agent": "ada", "name": "reflection", "kind": "reflection",

@@ -519,16 +519,29 @@ def _ref(root: str, path: str, host: Path) -> dict:
 
 
 def files(agent: str) -> dict:
-    """Paths of who the agent is, as Files opens them (root ``spaces``)."""
+    """Paths of who the agent is, as Files opens them (root ``spaces``, plus
+    ``vault`` for shared skills)."""
+    import loam_skills as sk  # noqa: PLC0415
+
     ws = _ai_labs() / agent
+    vault = _vault()
     skills = ws / "skills"
-    names = []
-    if skills.is_dir():
-        for entry in sorted(skills.iterdir()):
-            if entry.name.startswith((".", "_")):
-                continue
-            if entry.is_dir() or entry.suffix == ".md":
-                names.append(entry.stem if entry.is_file() else entry.name)
+    system_folder = lc.vault_folder("system").strip("/")
+    items = []
+    for row in sk.usable_skills(ws, vault=vault):
+        scope = row["scope"]
+        if scope == "personal":
+            ref = _ref("spaces", f"{agent}/skills/{row['rel']}", row["path"])
+        elif scope == "shared":
+            ref = _ref("vault", f"{system_folder}/{sk.OWN_DIR}/{row['rel']}", row["path"])
+        else:
+            ref = _ref("vault", f"{system_folder}/{sk.LOAM_DIR}/skills/{row['rel']}", row["path"])
+        items.append({
+            "name": row["name"],
+            "description": row["description"],
+            "scope": scope,
+            "file": ref,
+        })
     return {
         "workspace": _ref("spaces", agent, ws),
         "soul": _ref("spaces", f"{agent}/soul.md", ws / "soul.md"),
@@ -539,7 +552,9 @@ def files(agent: str) -> dict:
             "folder": _ref("spaces", f"{agent}/memory", ws / "memory"),
         },
         "skills": {**_ref("spaces", f"{agent}/skills", skills),
-                   "count": len(names), "names": names},
+                   "count": len(items),
+                   "names": [item["name"] for item in items],
+                   "items": items},
     }
 
 

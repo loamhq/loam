@@ -228,6 +228,49 @@ def main() -> int:
                   - {"loam-how-it-works", "loam-building-a-plugin", "loam-inline-visuals"})
                  | {"custom-visuals-dir"}))
 
+    # -- usable_skills & frontmatter metadata -------------------------------------------
+    folded = own / "folded-desc"
+    folded.mkdir(parents=True, exist_ok=True)
+    (folded / "SKILL.md").write_text(
+        "---\nname: folded-desc\ndescription: >\n  First line of description\n"
+        "  and second line.\n---\nBody.\n")
+    check("skill_meta unfolds multi-line YAML descriptions into one line",
+          sk.skill_meta(folded), ("folded-desc", "First line of description and second line."))
+    quoted = own / "quoted-desc"
+    quoted.mkdir(parents=True, exist_ok=True)
+    (quoted / "SKILL.md").write_text(
+        '---\nname: "quoted-desc"\ndescription: "A \\"quoted\\" skill"\n---\nBody.\n')
+    check("skill_meta unquotes escaped scalar descriptions",
+          sk.skill_meta(quoted), ("quoted-desc", 'A "quoted" skill'))
+
+    usable_ada = sk.usable_skills(ada)
+    ada_scopes = [item["scope"] for item in usable_ada]
+    check("usable_skills orders personal, then shared, then loam",
+          ada_scopes,
+          sorted(ada_scopes, key=lambda s: ("personal", "shared", "loam").index(s)))
+    ada_by_name = {item["name"]: item for item in usable_ada}
+    check("usable_skills keeps personal override once and hides shadowed shared/loam ones",
+          (len(usable_ada) == len(ada_by_name),
+           ada_by_name["essay"]["scope"],
+           ada_by_name["loam-how-it-works"]["scope"],
+           ada_by_name["loam-building-a-plugin"]["scope"],
+           ada_by_name["loam-skills"]["scope"],
+           ada_by_name["loam-inline-visuals"]["scope"]),
+          (True, "personal", "personal", "personal", "shared", "shared"))
+    check("usable_skills omits non-SKILL.md files like System/skills/README.md",
+          "README" not in ada_by_name and "README.md" not in ada_by_name, True)
+
+    bare = TMP / "bare-ws"
+    bare.mkdir(parents=True, exist_ok=True)
+    (bare / "agent.json").write_text('{"name": "bare"}')
+    usable_bare = sk.usable_skills(bare)
+    check("an agent with no skills/ directory still gets all shared and loam skills",
+          (any(i["scope"] == "personal" for i in usable_bare),
+           any(i["scope"] == "shared" for i in usable_bare),
+           any(i["scope"] == "loam" for i in usable_bare),
+           len(usable_bare) == len(sk.shared_skills())),
+          (False, True, True, True))
+
     # -- the view (.agents/skills) -----------------------------------------------------
     view = sk.view_dir(ada)
     view.parent.mkdir(parents=True, exist_ok=True)

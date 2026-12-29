@@ -29,9 +29,14 @@ os.environ.pop("LOAM_WAKE", None)
 for who, emoji in (("ada", "🧱"), ("iris", "🪻"), ("cleo", "🪐")):
     ws = LABS / who
     (ws / "crons").mkdir(parents=True)
-    (ws / "skills" / "a-skill").mkdir(parents=True)
-    (ws / "skills" / "notes.md").write_text("a skill\n")
-    (ws / "skills" / "_private.md").write_text("not a skill\n")
+    if who != "cleo":
+        (ws / "skills" / "a-skill").mkdir(parents=True)
+        (ws / "skills" / "a-skill" / "SKILL.md").write_text(
+            "---\nname: a-skill\ndescription: A personal folder skill.\n---\nBody.\n")
+        (ws / "skills" / "notes.md").write_text(
+            "---\nname: notes\ndescription: A single-file skill.\n---\nBody.\n")
+        (ws / "skills" / "_private.md").write_text("not a skill\n")
+        (ws / "skills" / "empty-dir").mkdir(parents=True)
     for f in ("soul.md", "config.md", "map.md"):
         (ws / f).write_text(f"{who} {f}\n")
     (ws / "agent.json").write_text(json.dumps({
@@ -89,6 +94,20 @@ cfg.memory = lambda: {"available": None, "cgroup_room": None,
                       "reserve": cfg.MEMORY_RESERVE_MB}
 cfg.AI_LABS = LABS
 cfg.VAULT = TMP / "vault"
+import loam_config as _lc_boot  # noqa: E402
+_sys_folder = _lc_boot.vault_folder("system")
+_own_shelf = TMP / "vault" / _sys_folder / "skills"
+_loam_shelf = TMP / "vault" / _sys_folder / "Loam" / "skills"
+for folder, name, desc in (
+    (_own_shelf / "team-handbook", "team-handbook", "How every agent writes notes."),
+    (_own_shelf / "a-skill", "a-skill", "Shared copy shadowed by ada's own."),
+    (_own_shelf / "loam-override", "loam-override", "Owner's version of a Loam skill."),
+    (_loam_shelf / "loam-override", "loam-override", "Built-in version hidden by shared."),
+    (_loam_shelf / "loam-skills", "loam-skills", "How skills work in Loam."),
+):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {desc}\n---\nBody.\n")
+(_own_shelf / "README.md").write_text("Not a skill.\n")
 import loam_threads as threads  # noqa: E402
 cfg.roster = threads.roster
 import loam_cron  # noqa: E402
@@ -250,9 +269,36 @@ async def main():
               f["soul"] == {"root": "spaces", "path": "ada/soul.md", "exists": True}
               and f["memory"]["map"]["path"] == "ada/map.md"
               and f["memory"]["map"]["exists"], f)
-        check("files: skills counted (a folder and a file; _ is not one)",
-              f["skills"]["count"] == 2 and f["skills"]["path"] == "ada/skills",
-              f["skills"])
+        sk_info = f["skills"]
+        sk_items = sk_info["items"]
+        check("files: skills counts own + unshadowed shared + loam, hides duplicates and empty/private entries",
+              sk_info["count"] == 5 and sk_info["path"] == "ada/skills"
+              and len(sk_items) == 5
+              and [(i["scope"], i["name"]) for i in sk_items] == [
+                  ("personal", "a-skill"),
+                  ("personal", "notes"),
+                  ("shared", "loam-override"),
+                  ("shared", "team-handbook"),
+                  ("loam", "loam-skills"),
+              ]
+              and sk_items[0]["description"] == "A personal folder skill."
+              and sk_items[0]["file"] == {"root": "spaces", "path": "ada/skills/a-skill/SKILL.md", "exists": True}
+              and sk_items[1]["file"] == {"root": "spaces", "path": "ada/skills/notes.md", "exists": True}
+              and sk_items[2]["description"] == "Owner's version of a Loam skill."
+              and sk_items[3]["file"] == {"root": "vault", "path": f"{_sys_folder}/skills/team-handbook/SKILL.md", "exists": True}
+              and sk_items[4]["file"] == {"root": "vault", "path": f"{_sys_folder}/Loam/skills/loam-skills/SKILL.md", "exists": True},
+              sk_info)
+        c_status, c_body = await http(port, "GET", "/v1/agents/cleo")
+        c_skills = c_body["files"]["skills"]
+        check("an agent with no skills/ folder still counts and lists every shared and loam skill",
+              c_status == 200 and c_skills["exists"] is False
+              and c_skills["count"] == 4
+              and [(i["scope"], i["name"]) for i in c_skills["items"]] == [
+                  ("shared", "a-skill"),
+                  ("shared", "loam-override"),
+                  ("shared", "team-handbook"),
+                  ("loam", "loam-skills"),
+              ], c_skills)
         sched = body["schedule"]
         check("schedule: the wake first, labelled, in plain words",
               [r["name"] for r in sched] == ["reflection", "infra-watch"]

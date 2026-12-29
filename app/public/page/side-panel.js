@@ -14,6 +14,7 @@ import { agentLook } from '../sessions.js'
 import { h, icon, blob } from '../ui.js'
 import { copyText } from '../clipboard.js'
 import { panelDOM } from '../panels.js'
+import { historyBackButton } from '../panel-history.js'
 import { renderPanel, itemDescriptor, itemHref } from '../panel-items.js'
 import { anchorOf } from '../markdown.js'
 
@@ -124,7 +125,7 @@ export function mountSidePanel(base, activityOptions) {
     if (item.kind === 'file') return host.goFiles(item.root, item.path, { isFile: true, row: item.row, fragment: item.fragment, mode: item.mode, push: false, routed: true })
     if (item.kind === 'profile') {
       state.screen = 'profile'; state.profileAgent = item.id
-      own.profiles.load('agent', item.id, { tab: item.profileTab })
+      own.profiles.load('agent', item.id, { tab: item.profileTab, skills: item.profileSkills })
       own.profileActivity.filter('agent', item.id); own.schedules.load(item.id)
       return
     }
@@ -164,8 +165,11 @@ export function mountSidePanel(base, activityOptions) {
     const location = customLocation ?? fallback.location
     const controls = base.panels.controls()
     const extra = Array.isArray(actions) ? actions.filter(Boolean) : [actions].filter(Boolean)
+    const back = at?.kind === 'profile' && own.profiles.st.skillsOpen && Array.isArray(own.profiles.st.data?.files?.skills?.items)
+      ? historyBackButton({ title: `Back to ${own.profiles.st.data?.identity?.display || 'profile'}`, label: 'Back', go: () => profile.closeSkills() })
+      : base.backButton('side')
     return h('header', { class: 'side-head' },
-      base.backButton('side'), h('span', { class: 'side-face', 'aria-hidden': 'true' }, icon.file(20)),
+      back, h('span', { class: 'side-face', 'aria-hidden': 'true' }, icon.file(20)),
       h('div', { class: 'side-heading' }, h('strong', { text: label }), h('span', { text: location, title: location })),
       ...extra, controls[0], controls[1], includeMenu && f ? h('button', { class: 'iconbtn ghost', title: 'Item actions', 'aria-label': 'Item actions', onclick: () => openFileMenu(host.files, f, host.filesHome(), { side: true }) }, icon.dots(18)) : null, controls[2])
   }

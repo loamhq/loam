@@ -312,10 +312,16 @@ const githubAccounts = createGithubAccounts({ state: () => host.state.github, ap
 const gitIdentity = createGitIdentity({ api: (...args) => host.api(...args), changed: () => host.schedule() })
 function settingsBody(sheet, back) {
   const page = settingsHome(sheet.page, sheet.provider)
-  if (page === 'agents' && sheet.detail) return [sheet.fromReviewerPlugin
-    ? settingsBack('The reviewer', 'plugins', { 'aria-label': 'Back to The reviewer' }, 'reviewer')
-    : settingsBack('Agents', 'agents'), ...(sheet.detail.kind === 'agent'
-    ? host.settingsProfileUI.body(sheet.detail.id) : host.settingsProfileUI.settingsDetail())]
+  if (page === 'agents' && sheet.detail) {
+    const skillsOpen = sheet.detail.kind === 'agent' && host.settingsProfiles?.st.skillsOpen && Array.isArray(host.settingsProfiles.st.data?.files?.skills?.items)
+    const agentName = host.settingsProfiles?.st.data?.identity?.display || sheet.detail.id
+    return [skillsOpen
+      ? h('button', { class: 'backbtn', 'aria-label': `Back to ${agentName}`, onclick: () => host.settingsProfileUI.closeSkills() }, icon.chevronLeft(18), agentName)
+      : sheet.fromReviewerPlugin
+        ? settingsBack('The reviewer', 'plugins', { 'aria-label': 'Back to The reviewer' }, 'reviewer')
+        : settingsBack('Agents', 'agents'), ...(sheet.detail.kind === 'agent'
+      ? host.settingsProfileUI.body(sheet.detail.id) : host.settingsProfileUI.settingsDetail())]
+  }
   if (page === 'provider') return settingsProvider(sheet.provider)
   if (page === 'integration') return settingsIntegration(sheet.provider, sheet.account)
   if (page === 'api-key') return sheet.provider ? settingsApiKey() : settingsConnections({ back })
@@ -486,6 +492,10 @@ function settingsBack(label, page, props, provider = null) {
 
 function backInSettings() {
   const sheet = host.state.sheet
+  if (sheet?.kind === 'settings' && sheet.detail?.kind === 'agent' && host.settingsProfiles?.st.skillsOpen && Array.isArray(host.settingsProfiles.st.data?.files?.skills?.items)) {
+    host.settingsProfileUI.closeSkills()
+    return true
+  }
   const parent = sheet?.kind === 'settings' && settingsParent(sheet)
   if (!parent || (host.state.wide && parent.page === 'root')) return false
   goSettings(parent.page, parent.provider)

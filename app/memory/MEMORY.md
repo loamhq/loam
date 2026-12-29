@@ -699,3 +699,18 @@ have never met.
   followed by a muted `■ Stopped` mark (`.tt-stopped`) that survives reload.
   See `test/thread-stop.test.js`, `test/thread-stop-browser.mjs`, and
   [captures](../docs/evidence/thread-stop/README.md).
+- **Agent profile Skills list (`public/agent-profile.js`, `public/page/layout.js`,
+  `public/page/side-panel.js`, `public/page/settings.js`, `public/page/files.js`,
+  `public/app.js`, `public/style.css`):** `GET /v1/agents/<id>` now includes
+  `files.skills.items` (`name`, `description`, `scope`: `personal` / `shared` /
+  `loam`, and `file` ref) with shadowing resolved (`personal > shared > loam`)
+  and `count` matching the usable list even when `skills/` does not exist.
+  Tapping the **Skills** row in the Files tab opens an in-profile Skills view
+  (`.profile-skills-view`) grouping `<Name>’s skills`, `Shared with every agent`,
+  and `Loam’s own` (omitting empty groups, single-line ellipsized descriptions,
+  plain labels with no paths). Each skill opens in Files and carries
+  `profileReturn.skills = true` (main pane), `item.profileSkills = true` (side
+  panel), or `returnModal.profileSkills = true` (Settings) so Back lands on the
+  Skills list and Back again returns to the profile's Files tab. Falls back to
+  opening the skills folder when talking to an older broker without `items`.
+  See `test/agent-profile.test.js` and `test/agent-skills-browser.mjs`.
