@@ -191,6 +191,9 @@ The handoff names the last message it covers. If a member already keeps a
 workspace summary, Loam uses that until a private handoff is ready and
 honors later edits to it.
 
+In the Claude model picker, each family (Opus, Sonnet and the rest) shows
+the version it runs on now, and moves to the next one by itself.
+
 **Branch from a message.** Choose the agent who should answer. The new
 composer opens empty with the source message attached as a quote. Write an
 opening or remove the quote to start a plain thread. A sent quote goes back

@@ -9,7 +9,7 @@ import { formatTime, formatDate } from '../public/time.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { connectedCount, providerRows, providerDetail, windowLabel, windowView, quotaRing, usageFromRateLimit, mergeUsage, loginView, defaultsOf, effortsOf, effortFits, startChoices, modelWindowOf, PROVIDER_NAMES, providerDisplayName, canWatchVideo, videoWatchers, videoAttachmentHint } from '../public/providers.js'
+import { connectedCount, providerRows, providerDetail, windowLabel, windowView, quotaRing, usageFromRateLimit, mergeUsage, loginView, defaultsOf, effortsOf, effortFits, startChoices, modelWindowOf, PROVIDER_NAMES, providerDisplayName, canWatchVideo, videoWatchers, videoAttachmentHint, modelChoicesOf } from '../public/providers.js'
 
 const NOW = Date.parse('2026-09-18T12:00:00Z')
 
@@ -534,4 +534,22 @@ test('video attachment capability and composer hint decide by capability, not pr
   ]
   assert.equal(hint(['iris'], legacyProviders), 'Iris cannot watch this video. The file stays in Files.')
   assert.equal(hint(['river'], legacyProviders), 'Ready to watch with Gemini')
+})
+
+test('Claude family choices show the version they run on now, and keep their own name when it is unknown', () => {
+  const claude = { id: 'claude-code', name: 'Claude', connected: true, models: [
+    { id: 'opus', name: 'Opus', resolves_to: 'claude-opus-5-6' },
+    { id: 'opus[1m]', name: 'Opus (1M context)', resolves_to: 'claude-opus-5-6' },
+    { id: 'sonnet', name: 'Sonnet', resolves_to: null },
+    { id: 'opusplan', name: 'Opus plan', resolves_to: 'claude-opus-5-6' },
+  ] }
+  assert.deepEqual(modelChoicesOf(claude).map((m) => [m.id, m.name]), [
+    ['opus', 'Opus 5.6'],
+    ['opus[1m]', 'Opus 5.6 (1M context)'],
+    ['sonnet', 'Sonnet'],
+    ['opusplan', 'Opus plan'],
+  ])
+  // The family moves on: the same choice names the new version, with nothing fixed to tend.
+  claude.models[0].resolves_to = 'claude-opus-5-7'
+  assert.equal(modelChoicesOf(claude)[0].name, 'Opus 5.7')
 })
