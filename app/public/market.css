@@ -474,7 +474,8 @@
 .market-touch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .market-touch { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: var(--radius-lg); background: var(--paper-raised); box-shadow: inset 0 0 0 1px var(--paper-rule); font-size: 14px; }
 .market-touch-glyph { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-top: 1px; color: var(--paper-ink-2); }
-.market-touch-out .market-touch-glyph { color: var(--paper-ink); }
+.market-touch-out .market-touch-glyph,
+.market-touch-surface .market-touch-glyph { color: var(--paper-ink); }
 .market-touch-safe .market-touch-glyph { color: var(--latte-espresso); }
 .market-touch-text { display: block; color: var(--paper-ink); font-weight: 600; }
 .market-touch-sub { display: block; margin-top: 2px; font-size: 13.5px; line-height: 1.45; color: var(--paper-ink-2); }

@@ -102,6 +102,28 @@ setting-change notices (`notices: true`). When the plugin is turned off, the
 thread's file, members, and history stay in the vault as an ordinary thread.
 See `docs/plugins.md`.
 
+**A conversation surface (`contributes['thread.surface']`).** A plugin can give
+the owner another place to talk with their agents without ever needing the
+server-wide broker token. Declare `contributes.thread.surface` (`true` or
+`{label?, why?}` — shown before install and turning on as **"Can speak to your
+agents as you"**, scoped strictly to its own conversations) and use
+`server: { always_on: true }` if the surface polls an external service or
+holds an SSE stream open for agent-initiated messages (no open-web address is
+needed for outward polling). While on, Loam hands the plugin
+`$LOAM_PLUGIN_SURFACE_URL` (`http://127.0.0.1:8933/v1/plugin-surface/<id>`)
+and `$LOAM_PLUGIN_SURFACE_TOKEN_FILE` (sent as `X-Loam-Surface-Token`) for
+`/agents`, `/events`, `/threads`, `/threads/<id>` (`?after=` polling),
+`/messages`, `/attachments` (including voice notes), `/threads/<id>/events`
+(live replies, agent-initiated posts, and plain-word failure marks such as
+capacity timeouts), `/stop`, and `/retry`. Every message must pass an explicit
+`sender`: `{"role": "owner"}` only for the verified owner (full authority) or
+`{"role": "other", "name": "..."}` for anyone else (heard, never obeyed).
+Conversations land in the same vault format (`surface: <id>`) and stay out of
+Loam's web app Chats, search, unread counts, push notifications, and Waiting
+on you; turning the plugin off revokes its token and closes its streams at
+once while keeping the records. Reference example:
+`docs/examples/plugins/surface-demo/` and `docs/plugins.md`.
+
 **Telling an agent:** call `loam tell "fact" --by <id> --evidence "<where>"` or `loam_attention.tell(...)` in Python to notify the attention agent chosen in Settings › Agents (state the fact once; the agent decides whether to alert the owner; see `docs/plugins.md`).
 
 **Where it goes.** Personal plugins live in `paths.plugins` (`bin/loam-config show`), a git repo auto-committed every 15 minutes and untouched by updates; a same-id plugin there overrides a shipped one. Enable or restart it in Settings › Plugins or via `mcp__engineer__settings` (`set plugin.on true`, `do plugin.restart`). An agent can turn on and restart a locally built plugin from any run (conversation, wake, cron, or engineer-receipt resume) on every provider; Activity records the agent's name and the owner can turn it off in one tap in Settings › Plugins. Turning a plugin off, toggling or restarting a shipped or Market/link-installed plugin, installing from a link, and removing a plugin stay conversation-only. A broken manifest lists its errors line by line without affecting anything else.

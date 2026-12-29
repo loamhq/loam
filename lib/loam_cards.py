@@ -1282,6 +1282,15 @@ def create_pending_card(payload: dict[str, Any], *,
     exp_ts = now_ts + ttl
     exp_iso = _now_iso(exp_ts)
     domain = default_apps_domain() if apps_domain is None else apps_domain
+    thread_surface: str | None = None
+    if thread_id:
+        try:
+            import loam_threads as threads_mod  # noqa: PLC0415
+            tmeta, _, _ = threads_mod.read(thread_id)
+            if not threads_mod.is_app_thread(tmeta):
+                thread_surface = tmeta.get("surface")
+        except Exception:  # noqa: BLE001
+            thread_surface = None
 
     with _locked():
         items = _read_json(_pending_path(), [])
@@ -1304,6 +1313,7 @@ def create_pending_card(payload: dict[str, Any], *,
                 "send": send,
                 "send_labels": send_labels,
                 "thread_id": thread_id if thread_id is not None else match.get("thread_id"),
+                **({"thread_surface": thread_surface} if thread_surface else {}),
                 "message_id": message_id if message_id is not None else match.get("message_id"),
                 "persona": persona if persona is not None else match.get("persona"),
                 "callback_url": callback_url if callback_url is not None else match.get("callback_url"),
@@ -1325,6 +1335,7 @@ def create_pending_card(payload: dict[str, Any], *,
                 "external_id": external_id,
                 "dedupe_key": dedupe_key,
                 "thread_id": thread_id,
+                **({"thread_surface": thread_surface} if thread_surface else {}),
                 "message_id": message_id,
                 "persona": persona,
                 "title": title,
@@ -1554,6 +1565,23 @@ def list_pending_cards(*, thread_id: str | None = None,
         inline_all = _read_json(_inline_path(), {}) if include_inline else {}
         plugin_snap = [dict(r) for r in items]
 
+    app_thread_cache: dict[str, bool] = {}
+
+    def _is_app_tid(tid: str | None) -> bool:
+        if not tid:
+            return True
+        if tid in app_thread_cache:
+            return app_thread_cache[tid]
+        try:
+            meta, _, _ = threads.read(tid)
+            res = threads.is_app_thread(meta)
+        except Exception:  # noqa: BLE001
+            # Fail closed on deleted/unreadable threads so orphaned surface
+            # cards can never leak into the app's Waiting on you queue.
+            res = False
+        app_thread_cache[tid] = res
+        return res
+
     for item in plugin_snap:
         if status != "all" and item.get("status") != status:
             continue
@@ -1561,6 +1589,12 @@ def list_pending_cards(*, thread_id: str | None = None,
             continue
         if plugin and item.get("plugin") != plugin:
             continue
+        if not thread_id and not plugin:
+            tsurf = item.get("thread_surface")
+            if tsurf and tsurf != "app":
+                continue
+            if item.get("thread_id") and not _is_app_tid(item.get("thread_id")):
+                continue
         out.append(_public_pending(item, apps_domain=domain, app_host=app_host))
 
     if include_inline and status in ("pending", "all") and not plugin:
@@ -1581,6 +1615,8 @@ def list_pending_cards(*, thread_id: str | None = None,
             except Exception:  # noqa: BLE001
                 for cid in waiting_ids:
                     stale_keys.append((tid, cid))
+                continue
+            if not thread_id and not threads.is_app_thread(meta):
                 continue
             by_id = {m.get("id"): m for m in msgs}
             for cid in waiting_ids:

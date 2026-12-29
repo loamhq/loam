@@ -35,7 +35,7 @@ import { recordFaceSlots } from './face-identity.js'
 import { modelChoicesOf, effortsOf, effortFits, defaultsOf, modelLabel, modelTooltip, listedModelName, parseModelEffort, baseModelId, isVariantModel, resolveVariantModel, splitTurnModelAndEffort, stripEffortTag, providerDisplayName, PROVIDER_CHOICE_NOTE } from './providers.js'
 import { providerMark } from './marks.js'
 import { createLink } from './link.js'
-import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, saidStepText, messageNumber, latestMessageId, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions } from './thread-record.js'
+import { applyThreadEvent, threadTurns, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, messageSegments, saidStepText, messageNumber, latestMessageId, firstMessageTitle, groupJoinNotices, withPending, withMarks, createdAgentId, placePermissions, isAppThread } from './thread-record.js'
 
 const button = (text, onclick, props = {}) => h('button', { class: 'pillbtn', type: 'button', onclick, ...props }, text)
 export function createThreads({ registry = createCoreRegistry(), linePending = () => false, updateBanner = () => null, updateMessage = () => null, waitingMessage = () => null, headerActionPending = () => false, api, redraw, agents, changedAgent = () => {}, agentsReady = () => false, loadAgents = () => {}, providers = () => [], rail, nav, enter, leave, compose, openProfile, openSettings = null, openRef, address = () => {}, viewAddress = () => {}, archiveAddress = () => false, historyButton = () => null, visitId = () => null, messageState = createMessageState(), sidebar = null, renderText = markdown, marketCards = null, fixture = false, running = null, stepUI = null, dom = document, navigate = null, side = () => null, sidePanel = false, visible = () => true, listIsMain = () => true, missing = () => {} }) {
@@ -327,6 +327,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     row.members.map((m) => [m.persona, m.engine, m.model, m.effort ?? null]).sort((a, b) => a[0].localeCompare(b[0]))])
   function updateRow(row) {
     readThreadSummary(row)
+    if (!isAppThread(row)) return
     cancelRemoval(row.id)
     const o = st.open?.thread.id === row.id ? st.open : null
     if (o?.patching) { o.streamSummary = row; o.streamIdentities?.add(identityOf(row)); return }
@@ -346,6 +347,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   // computed before a concurrent pin/archive/rename PATCH. Apply only `unread`
   // so it never reverts other thread fields or poisons `writePatch`'s stream buffer.
   function applyUnread(summary) {
+    if (!isAppThread(summary)) return
     cancelRemoval(summary.id)
     const at = st.threads.findIndex((t) => t.id === summary.id)
     if (at >= 0) st.threads[at] = { ...st.threads[at], unread: summary.unread }

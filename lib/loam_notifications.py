@@ -979,6 +979,20 @@ def send(
     if thread_id:
         try:
             meta, _, _ = threads_mod.read(thread_id)
+            if not threads_mod.is_app_thread(meta):
+                if source == "auto":
+                    return {
+                        "ok": True,
+                        "delivered": 0,
+                        "suppressed_visible": 0,
+                        "removed_expired": [],
+                        "skipped": "surface_thread",
+                    }
+                raise NotificationError(
+                    400,
+                    "That conversation belongs to another surface and has no app "
+                    "notification target; post in the conversation instead.",
+                )
             thread_title = str(meta.get("title") or "").strip() or None
         except threads_mod.ThreadError as exc:
             raise NotificationError(exc.status, exc.message) from None
@@ -1103,6 +1117,11 @@ def notify_thread_message(
     author = str(msg.get("author") or "").strip().lower()
     if not author or author == "system" or threads_mod.is_owner(author) or author not in threads_mod.roster():
         return {"ok": True, "delivered": 0, "skipped": "not_agent"}
+    try:
+        if not threads_mod.is_app_thread(threads_mod.read(thread_id)[0]):
+            return {"ok": True, "delivered": 0, "skipped": "surface_thread"}
+    except (threads_mod.ThreadError, OSError):
+        return {"ok": True, "delivered": 0, "skipped": "not_found"}
 
     path = state_path()
     with _file_lock(path.with_name(".state.lock")):

@@ -44,6 +44,7 @@ GOOD = {
     "thread.standing": [{"id": "team-room", "title": "Team room", "all_agents": True,
                          "pinned": "always", "pin_first": True,
                          "locked": ["rename", "delete"], "notices": True}],
+    "thread.surface": {"label": "Hello Surface", "why": "holds demo conversations"},
     "engineer.job": [{"run": "python3 job.py", "projects": ["acme"]}],
     "web.door": [{"why": "visitors by a link reach one doc"}],
     "web.inbound": [{"why": "receives pushed notes from a phone"}],
@@ -132,7 +133,8 @@ check("the declaration says what it adds, computed",
       and t["open_web"] == "visitors by a link reach one doc"
       and t["web_inbound"] == "receives pushed notes from a phone"
       and t["share_target"] == ["application/epub+zip, .epub, .pdf"]
-      and t["shortcuts"] == ["فکر سریع"], t)
+      and t["shortcuts"] == ["فکر سریع"]
+      and t["surface"] == "holds demo conversations", t)
 check("a shortcut is kept as written",
       got["web.shortcut"] == [{"id": "capture", "name": "فکر سریع", "short_name": "فکر",
                                "description": "A quick thought, into the Inbox"}], got["web.shortcut"])

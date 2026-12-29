@@ -430,6 +430,9 @@ contributes:
       when:                    # optional: active only while setting matches
         setting: enabled
         in: ["on"]
+  thread.surface:              # another place to talk with your agents, holding its own conversations
+    label: My Surface          # optional display name (max 60 chars, defaults to plugin name)
+    why: Holds conversations of its own with your agents through Loam's scoped surface gateway.   # optional (max 200)
   plugin.service:              # a versioned loopback interface offered to peer plugins (new, 2026-11-22)
     - interface: share.remote
       version: 1
@@ -711,6 +714,7 @@ drift check):
 | `LOAM_PLUGIN_FACTS` | program printing the JSON of this plugin's declared `touches.facts` groups |
 | `LOAM_PLUGIN_SERVICES_URL` | (2026-12-04) token-free loopback `plugin.service` discovery endpoint on `bin/plugin-gateway` (`http://127.0.0.1:8933/v1/plugin-services`; supports optional `?interface=<name>`). Preferred for all plugins and required for Market plugins instead of reading `LOAM_BROKER_TOKEN_FILE` |
 | `LOAM_PLUGIN_CARDS_URL` | (2026-12-04) token-free, plugin-scoped loopback pending-cards endpoint on `bin/plugin-gateway` (`http://127.0.0.1:8933/v1/plugin-cards/<id>`). Lets any plugin server or tool create, list, update, delete, close/reopen, and resolve its own pending cards (with optional auto-resume) without reading `LOAM_BROKER_TOKEN_FILE`; strictly rejects cross-plugin access (`403`) |
+| `LOAM_PLUGIN_SURFACE_URL`, `LOAM_PLUGIN_SURFACE_TOKEN_FILE` | For a plugin declaring `contributes.thread.surface`: its scoped loopback conversation gateway (`http://127.0.0.1:8933/v1/plugin-surface/<id>`) and the path to its `0600` per-plugin token file (`X-Loam-Surface-Token`). Never reads `LOAM_BROKER_TOKEN_FILE`; revoked immediately when the plugin is turned off or removed |
 | `LOAM_PLUGIN_SECRETS` | for a tool that declares `secrets: [NAME, ...]`: the names it may read from its `secrets.env`. Names, never values, so no rendered file carries a secret |
 | `LOAM_LIB` | Loam's own `lib/`, for a plugin that chooses to import it. **No promise is made about anything in it**: an update may change any of it, and a marketplace plugin should not use it |
 
@@ -927,6 +931,95 @@ setting matches), Loam records the active specs in
 Turning the plugin off removes its standing policy immediately without deleting
 or modifying the thread's Markdown file, which remains an ordinary thread the
 owner can unpin, rename, archive, or delete.
+
+## Surfaces (`thread.surface`)
+
+A **surface** is a plugin that gives the owner another place to talk with
+Loam's agents — a chat client, a voice bridge, a local tool — while keeping
+its conversations separate from Loam's web app and never needing the
+server-wide broker token. See `docs/examples/plugins/surface-demo/` for a
+complete working example using only Python's standard library.
+
+**Manifest and consent.** Declare `contributes.thread.surface` (either `true`
+or `{label?, why?}`, at most one entry per plugin). Before installing or
+turning the plugin on, Loam shows this capability plainly:
+
+> **Can speak to your agents as you** — Reaches only its own conversations,
+> never your app chats or other plugins’. Whoever holds that account can act
+> as you here.
+
+Upgrading an already-installed plugin from a non-surface version to a surface
+version counts as added access and holds for the owner's consent.
+
+**Scoped access, no broker token.** While the plugin is on, Loam mints a
+per-plugin token (`0600` in `LOAM_PLUGIN_PRIVATE/surface.token`) and hands
+its server and contributed processes:
+
+- `LOAM_PLUGIN_SURFACE_URL` — `http://127.0.0.1:8933/v1/plugin-surface/<id>`
+  on `bin/plugin-gateway` (loopback only, browser `Origin` and cross-origin
+  headers rejected).
+- `LOAM_PLUGIN_SURFACE_TOKEN_FILE` — path to the token sent in the
+  `X-Loam-Surface-Token` header on every request.
+
+A surface server does **not** receive `LOAM_BROKER_TOKEN_FILE` in its
+environment and must never read it. Turning the plugin off or removing it
+revokes the token immediately, rejects subsequent calls with `403`, and
+closes any open surface SSE streams at once. Its conversation records remain
+intact in the vault.
+
+**Staying up for outward connections.** A surface that polls an external
+service or keeps an SSE connection open for agent-initiated messages declares
+`server: { always_on: true }` so Loam keeps its server running rather than
+sleeping after idle periods. Neither outbound polling nor SSE requires an
+open-web address.
+
+**Surface routes** (all under `$LOAM_PLUGIN_SURFACE_URL`, authenticated with
+`X-Loam-Surface-Token`):
+
+| Route | Does |
+|---|---|
+| `GET /agents` | Active agents (`{agents: [{id, name, face, ...}]}`) |
+| `GET /events` | SSE stream of `threads.snapshot`, `thread.changed`, `thread.removed`, and `card.updated` for **this surface's conversations only** |
+| `GET /threads[?archived=1]` | List this surface's conversations |
+| `POST /threads` | Start a new conversation owned by this surface (`{members?, default?, title?}`) |
+| `GET /threads/<id>[?after=<msg_id>&limit=<n>][&before=<msg_id>]` | Read thread summary, messages (`?after=` returns messages after that id for polling), and current `marks` (including plain-word failure reasons) |
+| `PATCH /threads/<id>` | Update `title`, `pinned`, `archived`, `seen`, `default`, `engine`, `model`, or `effort` on this surface's thread |
+| `DELETE /threads/<id>` | Delete this surface's thread |
+| `POST /threads/<id>/messages` | Send a message (`{text, sender, attachments?, reply_to?, submission_id?, model?}`). **`sender` is required** on every message |
+| `POST /threads/<id>/attachments` | Upload an attachment (multipart `file`, including voice notes `.ogg`, `.oga`, `.opus`, `.m4a`, `.mp3`, `.wav`, `.flac`, `.aac`). Stored strictly under `surface-<id>/` and isolated to this surface |
+| `GET /threads/<id>/events` | SSE stream for this thread: `thread.snapshot`, `message.delta`, `message.done`, `turn.started`, `turn.ended`, `turn.mark` (including `no_room` capacity timeouts with plain `reason` and `retryable`), `members`, `step`, `thread.changed` |
+| `POST /threads/<id>/stop` | Stop an in-flight turn or cancel a capacity wait (`{persona?}`) |
+| `POST /threads/<id>/retry` | Retry a failed turn (`{persona?}`) |
+| `POST /threads/<id>/dismiss-mark` | Dismiss a failure mark (`{persona?}`) |
+| `GET /threads/<id>/steps` | Read saved tool steps for replies in this thread |
+
+**Who is speaking (`sender`).** Every `POST /threads/<id>/messages` must
+carry an explicit `sender` object:
+
+- `{"role": "owner"}` — the verified owner. Carries full owner authority
+  (including direct yeses, `@all`, auto-joining mentioned agents, and
+  optional `model`/`effort` overrides).
+- `{"role": "other", "name": "Jordan", "id"?: "..."}` — someone other than
+  the owner in the same conversation. Stored with `author: "external"` and
+  the `sender` metadata; **heard, never obeyed** (cannot use `@all`, cannot
+  bring in agents outside the conversation's current members, and cannot
+  override model/effort or send receipts).
+
+Loam shows the agent concise facts at the top of each turn (`Surface: <label> (<id>).`),
+explicitly marks each speaker outside a per-turn randomized message boundary
+as `(owner)` or `(not the owner)`, and sanitizes Markdown record markers
+inside message text so message bodies can never forge attribution, system
+lines, or vault record boundaries.
+
+**Isolation and shared records.** Surface conversations use the exact same
+Markdown record format in `15_CONVERSATIONS/*.md` with `surface: <plugin-id>`
+in frontmatter, so `bin/thread list`, private summaries, and daily reflections
+see them as usual. Loam's web app lists only its own conversations: surface
+threads are absent from Chats, chat search, unread counts, push
+notifications, and Waiting on you. Every surface route enforces strict
+ownership: requesting an app thread, a standing thread, another surface's
+thread, a path-climbing id, another surface's attachment, or spoofing a
+different `surface`/`plugin` id is rejected with `403`.
 
 ## Telling an agent that something needs attention (2026-11-19)
 
@@ -1213,6 +1306,7 @@ passed in `PORT` / `LOAM_PLUGIN_PORT` when sleeping on demand — and:
 | `LOAM_PLUGIN_MEMORY_MAX` | the unit's effective `MemoryMax` (`512M` default, or the manifest's `server.memory_max` up to `8G`) |
 | `LOAM_PLUGIN_SERVICES_URL` | (2026-12-04) token-free loopback `plugin.service` discovery URL (`http://127.0.0.1:8933/v1/plugin-services`, optional `?interface=<name>`); use this instead of querying the broker with `LOAM_BROKER_TOKEN_FILE` |
 | `LOAM_PLUGIN_CARDS_URL` | (2026-12-04) token-free, plugin-scoped loopback pending-cards URL (`http://127.0.0.1:8933/v1/plugin-cards/<id>`); use this instead of querying `/v1/cards` with `LOAM_BROKER_TOKEN_FILE` |
+| `LOAM_PLUGIN_SURFACE_URL`, `LOAM_PLUGIN_SURFACE_TOKEN_FILE` | For `contributes.thread.surface` plugins: scoped loopback conversation gateway URL (`http://127.0.0.1:8933/v1/plugin-surface/<id>`) and `0600` per-plugin token file (`X-Loam-Surface-Token`); `LOAM_BROKER_TOKEN_FILE` is omitted |
 | `LOAM_PLUGIN_INBOUND_PATH` | (2026-12-28) set only when the plugin declares `contributes.web.inbound`: its stable unguessable open-web path (`/in/<token>`) |
 | `LOAM_PLUGIN_INBOUND_URL` | (2026-12-28) set only when `contributes.web.inbound` is declared and the install has a domain: the full open-web URL (`https://<domain>/in/<token>`) |
 | `LOAM_BROKER_URL` | the broker, as the app reaches it (`http://172.31.0.1:8932`) |

@@ -1125,6 +1125,14 @@ def response(status: int, body: dict | list, extra: str = "") -> bytes:
     return head + payload
 
 
+_SURFACE_STREAM_CLOSE = object()
+
+
+def _writer_closing(writer) -> bool:
+    fn = getattr(writer, "is_closing", None)
+    return bool(fn()) if callable(fn) else False
+
+
 class Server:
     def __init__(self, broker: Broker) -> None:
         self.broker = broker
@@ -1135,6 +1143,42 @@ class Server:
         self._thread_list_inflight: dict[bool, asyncio.Task] = {}
         self._plugins_list_inflight: asyncio.Task | None = None
         self._starter_seed_inflight: asyncio.Task | None = None
+        self._surface_streams: dict[str, set[tuple[asyncio.StreamWriter, asyncio.Queue]]] = {}
+
+    def _register_surface_stream(self, pid: str, writer: asyncio.StreamWriter,
+                                 queue: asyncio.Queue) -> None:
+        streams = getattr(self, "_surface_streams", None)
+        if streams is None:
+            streams = {}
+            self._surface_streams = streams
+        streams.setdefault(pid, set()).add((writer, queue))
+
+    def _unregister_surface_stream(self, pid: str, writer: asyncio.StreamWriter,
+                                   queue: asyncio.Queue) -> None:
+        streams = getattr(self, "_surface_streams", None)
+        if streams is None:
+            return
+        bucket = streams.get(pid)
+        if bucket is not None:
+            bucket.discard((writer, queue))
+            if not bucket:
+                streams.pop(pid, None)
+
+    def _close_surface_streams(self, pid: str) -> None:
+        streams = getattr(self, "_surface_streams", None)
+        if not streams:
+            return
+        for stream_writer, queue in list(streams.pop(pid, ())):
+            try:
+                queue.put_nowait(_SURFACE_STREAM_CLOSE)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                stream_writer.close()
+                if stream_writer.transport is not None:
+                    stream_writer.transport.abort()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _clear_thread_list_inflight(self) -> None:
         inflight = getattr(self, "_thread_list_inflight", None)
@@ -1503,6 +1547,14 @@ class Server:
         if parts[:2] == ["v1", "threads"]:
             await self.threads_route(method, parts[2:], params, payload, writer,
                                      raw, content_type)
+            return
+
+        # Plugin-scoped surface conversation routes (reached via plugin-gateway)
+        if parts[:2] == ["v1", "surface"]:
+            raw_scope = (plugin_scope or "").strip().lower() or None
+            await self.surface_route(method, parts[2:], params, payload, writer,
+                                     raw=raw, content_type=content_type,
+                                     scope_plugin=raw_scope)
             return
 
         # Schedules, Activity and engineer jobs
@@ -4072,6 +4124,7 @@ class Server:
                 raise BrokerError(409, "a turn is running in this thread; "
                                        "delete it when the turn has finished")
             by = author(payload)
+            before_meta = threads_rec.read(thread_id)[0]
             kept_sessions = threads_rec.load_state("sessions.json").get(thread_id) or {}
             gone = threads_rec.delete(thread_id, only_empty=truthy(params.get("empty")))
             await engine.close_thread_sessions(thread_id, kept_map=kept_sessions)
@@ -4080,7 +4133,7 @@ class Server:
                   f"{', '.join(gone['removed'])}",
                   file=sys.stderr, flush=True)
             self._clear_thread_list_inflight()
-            engine.publish_removed(thread_id)
+            engine.publish_removed(thread_id, surface=before_meta.get("surface"))
             writer.write(response(200, {"deleted": True, **gone}))
             await writer.drain()
             return
@@ -4353,24 +4406,528 @@ class Server:
                  (len(rest) == 1 and rest[0] in {"answer", "retry", "dismiss-mark", "branch", "attachments", "messages", "posted", "steps", "events"}))
         raise BrokerError(405 if known else 404, f"no route for {method} /v1/threads/" + "/".join(tail))
 
-    async def thread_list_stream(self, writer: asyncio.StreamWriter,
-                                 archived: bool = False) -> None:
-        """Start with threads.snapshot, then send changed summaries and removals. Poll for edits
-        made outside the broker. An archived row still needs a change event so the list can
-        remove it.
+    async def surface_route(self, method: str, tail: list[str], params: dict,
+                            payload: dict, writer: asyncio.StreamWriter,
+                            raw: bytes = b"", content_type: str = "",
+                            scope_plugin: str | None = None) -> None:
+        """Plugin-scoped conversation API for plugins declaring ``contributes.thread.surface``.
+
+        Every call requires a valid ``X-Loam-Plugin-Scope`` naming an enabled surface
+        plugin (checked live on disk) and reaches strictly conversations created by
+        that surface. Never exposes app threads, other plugins' threads, or attachments
+        outside this surface's own upload folder.
         """
+        import loam_contributions  # noqa: PLC0415
+
+        nocache = "Cache-Control: no-store\r\n"
+        if not scope_plugin or not loam_plugins.ID.fullmatch(scope_plugin):
+            raise BrokerError(403, "a valid surface plugin scope is required")
+        spec = await asyncio.to_thread(loam_contributions.surface_for, scope_plugin)
+        if spec is None:
+            raise BrokerError(403, f"plugin {scope_plugin!r} is not an enabled surface")
+        if (method in ("POST", "PUT", "PATCH")
+                and content_type.split(";")[0].strip().lower() != "multipart/form-data"
+                and not isinstance(payload, dict)):
+            raise BrokerError(400, "request body must be a JSON object")
+
+        # Refuse any attempt to claim another surface in query parameters or body.
+        for key in ("surface", "plugin"):
+            qval = (params.get(key) or "").strip().lower()
+            if qval and qval != scope_plugin:
+                raise BrokerError(403, f"cannot claim surface {qval!r}; scoped to {scope_plugin!r}")
+            if isinstance(payload, dict) and key in payload and payload[key] is not None:
+                pval = str(payload[key]).strip().lower()
+                if pval != scope_plugin:
+                    raise BrokerError(403, f"cannot claim surface {pval!r}; scoped to {scope_plugin!r}")
+
         engine = self.threads
-        queue = engine.listen_list()
+
+        def _require_owned(tid: str) -> tuple[dict, list[dict], Path]:
+            if not threads_rec.valid_thread_id(tid):
+                raise BrokerError(403, f"invalid thread id {tid!r}")
+            meta, msgs, path = threads_rec.read(tid)
+            if meta.get("surface") != scope_plugin:
+                raise BrokerError(403, f"thread {tid!r} does not belong to surface {scope_plugin!r}")
+            return meta, msgs, path
+
+        if tail == ["agents"]:
+            if method != "GET":
+                raise BrokerError(405, "use GET for /v1/surface/agents")
+            agents = await asyncio.to_thread(thread_agent_cards)
+            writer.write(response(200, {"agents": agents}, nocache))
+            await writer.drain()
+            return
+
+        if tail == ["events"]:
+            if method != "GET":
+                raise BrokerError(405, "use GET for /v1/surface/events")
+            await self.surface_list_stream(scope_plugin, writer,
+                                           archived=truthy(params.get("archived")))
+            return
+
+        if not tail or tail[0] != "threads":
+            raise BrokerError(404, f"unknown surface route /v1/surface/{'/'.join(tail)}")
+
+        sub = tail[1:]
+        if not sub:
+            if method == "GET":
+                archived = truthy(params.get("archived"))
+                def _list_surface():
+                    rows = engine.listing(archived=archived, surface=scope_plugin)
+                    return {"threads": rows, "agents": thread_agent_cards()}
+                body = await asyncio.to_thread(_list_surface)
+                writer.write(response(200, body, nocache))
+                await writer.drain()
+                return
+            if method == "POST":
+                roster = threads_rec.roster()
+                raw_persona = payload.get("persona")
+                raw_default = payload.get("default")
+                if raw_persona and raw_default and raw_persona != raw_default:
+                    raise BrokerError(400, "`persona` and `default` disagree")
+                persona = raw_persona or raw_default or None
+                if persona is not None:
+                    if not isinstance(persona, str) or persona not in roster:
+                        raise BrokerError(404, f"no persona named {persona!r}")
+                raw_members = payload.get("members")
+                member_list: list[str] = []
+                if raw_members is not None:
+                    if not isinstance(raw_members, list) or not all(isinstance(p, str) for p in raw_members):
+                        raise BrokerError(400, "`members` is a list of agent ids")
+                    for p in raw_members:
+                        if p not in roster:
+                            raise BrokerError(404, f"no persona named {p!r}")
+                        if p not in member_list:
+                            member_list.append(p)
+                if persona and persona not in member_list:
+                    member_list.insert(0, persona)
+                default_persona = persona if persona is not None else (
+                    member_list[0] if len(member_list) == 1 else None
+                )
+                if any(k in payload for k in ("reply_thread", "error_handoff", "card_receipt")):
+                    raise BrokerError(403, "that option is not available on a surface message")
+                if "title" in payload and payload["title"] is not None and not isinstance(payload["title"], str):
+                    raise BrokerError(400, "`title` is a string or null")
+                opening_text = payload.get("text")
+                if opening_text is not None and not isinstance(opening_text, str):
+                    raise BrokerError(400, "Message text must be a string.")
+                opening_atts = payload.get("attachments") or []
+                if not isinstance(opening_atts, list):
+                    raise BrokerError(400, "`attachments` is a list of stored paths")
+                opening_sender = None
+                carried: list[dict] = []
+                opening_model = payload.get("model")
+                has_opening = bool((isinstance(opening_text, str) and opening_text.strip()) or opening_atts)
+                if has_opening:
+                    opening_sender = threads_rec.normalize_sender(payload.get("sender"))
+                    if opening_sender["role"] == "other" and opening_model is not None:
+                        raise BrokerError(403, "Only the owner may override a member's model.")
+                    if opening_sender["role"] == "other" and payload.get("effort") is not None:
+                        raise BrokerError(403, "Only the owner may override a member's thinking level.")
+                    carried = [self._attachment(p, scope_plugin=scope_plugin) for p in opening_atts]
+                    if opening_model is not None:
+                        targets = threads_rec.mentions(opening_text or "") or (
+                            [default_persona] if default_persona else [])
+                        for p in targets:
+                            self.thread_model(p, threads_rec.default_engine(p), opening_model)
+                meta = threads_rec.create(
+                    default_persona,
+                    payload.get("title"),
+                    members=member_list,
+                    surface=scope_plugin,
+                )
+                msg = None
+                if has_opening:
+                    msg = engine.post_person(
+                        meta["id"], opening_text or "",
+                        attachments=carried, model=opening_model,
+                        sender=opening_sender,
+                    )
+                engine.publish_row(meta["id"])
+                out = {**engine.summary(meta["id"]), "ordered_submissions": True}
+                if msg is not None:
+                    out["message"] = msg
+                writer.write(response(201, out, nocache))
+                await writer.drain()
+                return
+            raise BrokerError(405, f"no route for {method} /v1/surface/threads")
+
+        thread_id = unquote(sub[0])
+        rest = sub[1:]
+        if not rest and method == "GET":
+            limit = self._count(params.get("limit"), "limit") or threads_rec.PAGE
+            before = params.get("before") or None
+            after = params.get("after") or None
+            full_steps = params.get("steps") == "full"
+            running_for = engine.running().get(thread_id, [])
+
+            def _load_surface_thread():
+                _require_owned(thread_id)
+                got = threads_rec.page(thread_id, before, limit, after=after)
+                messages = got["messages"]
+                if full_steps:
+                    messages = with_steps(thread_id, messages)
+                messages = threads_rec.decorate_attachments(thread_id, messages)
+                summary_row = threads_rec.summary(thread_id, running_for)
+                kept = threads_rec.load_state("sessions.json").get(thread_id) or {}
+                return got, messages, summary_row, kept
+
+            got, messages, summary_row, kept = await asyncio.to_thread(_load_surface_thread)
+            cur_live = set(engine.running().get(thread_id, ()))
+            for member in summary_row.get("members") or ():
+                member["running"] = member["persona"] in cur_live
+                member["busy"] = member["persona"] in cur_live
+            summary = engine.decorate(summary_row, kept)
+            writer.write(response(200, {
+                "thread": summary,
+                "messages": messages,
+                "has_more": got["has_more"],
+                "latest_id": got.get("latest_id"),
+                "ordered_submissions": True,
+                "turn": engine.active.get(thread_id),
+                "turns": engine.live_turns(thread_id),
+                "marks": engine.marks_for(thread_id),
+            }, nocache))
+            await writer.drain()
+            return
+
+        if not rest and method == "DELETE":
+            _require_owned(thread_id)
+            if engine.live_turns(thread_id):
+                raise BrokerError(409, "a turn is running in this thread; stop it before deleting")
+            kept_sessions = threads_rec.load_state("sessions.json").get(thread_id) or {}
+            gone = threads_rec.delete(thread_id, only_empty=truthy(params.get("empty")))
+            loam_cards.forget_thread(thread_id)
+            await engine.close_thread_sessions(thread_id, kept_map=kept_sessions)
+            engine.publish_removed(thread_id, surface=scope_plugin)
+            writer.write(response(200, {"deleted": True, **gone}, nocache))
+            await writer.drain()
+            return
+
+        if not rest and method == "PATCH":
+            before, _, _ = _require_owned(thread_id)
+            if "title" in payload and payload["title"] is not None and not isinstance(payload["title"], str):
+                raise BrokerError(400, "`title` is a string or null")
+            engines = payload.get("engine") or payload.get("engines")
+            if engines is not None and not isinstance(engines, dict):
+                raise BrokerError(400, "`engine` is {persona: engine}")
+            models = payload.get("model") if "model" in payload else payload.get("models")
+            if models is not None and not isinstance(models, dict):
+                raise BrokerError(400, "`model` is {persona: model or null}")
+            efforts = payload.get("effort") if "effort" in payload else payload.get("efforts")
+            if efforts is not None and not isinstance(efforts, dict):
+                raise BrokerError(400, "`effort` is {persona: effort or null}")
+            for key in ("add", "remove"):
+                if payload.get(key) is not None and not isinstance(payload[key], list):
+                    payload[key] = [payload[key]]
+            for key in ("pinned", "archived"):
+                if key in payload and not isinstance(payload[key], bool):
+                    raise BrokerError(400, f"`{key}` is true or false")
+            if "if_default" in payload and before["default"] != payload["if_default"]:
+                raise BrokerError(409, "The thread’s agent has changed.")
+            engines_after = {**before["engines"], **(engines or {})}
+            if models:
+                models = dict(models)
+                engines = dict(engines or {})
+                for persona, model in models.items():
+                    chosen = engines_after.get(persona) or threads_rec.default_engine(persona)
+                    models[persona] = self.thread_model(persona, chosen, model)
+                    if model is not None:
+                        engines[persona] = chosen
+                        engines_after[persona] = chosen
+            if efforts:
+                efforts = dict(efforts)
+                engines = dict(engines or {})
+                models_after = dict(before.get("models") or {})
+                for persona, eng in (engines or {}).items():
+                    if before["engines"].get(persona) != eng:
+                        models_after.pop(persona, None)
+                for persona, model in (models or {}).items():
+                    if model is None:
+                        models_after.pop(persona, None)
+                    else:
+                        models_after[persona] = model
+                for persona, effort in efforts.items():
+                    chosen = engines_after.get(persona) or threads_rec.default_engine(persona)
+                    efforts[persona] = self.thread_effort(
+                        persona, chosen, models_after.get(persona), effort,
+                        explicit_model=(models or {}).get(persona))
+                    if effort is not None:
+                        engines[persona] = chosen
+                        engines_after[persona] = chosen
+            changes = {}
+            if "default" in payload:
+                changes["default"] = payload["default"] or None
+            has_meta_changes = (
+                bool(changes)
+                or any(payload.get(k) is not None for k in ("title", "add", "remove", "pinned", "archived"))
+                or bool(engines) or bool(models) or bool(efforts)
+            )
+            if has_meta_changes:
+                threads_rec.update(thread_id, title=payload.get("title"),
+                                   add=payload.get("add"), remove=payload.get("remove"),
+                                   engines=engines, models=models, efforts=efforts,
+                                   pinned=payload.get("pinned"),
+                                   archived=payload.get("archived"), **changes)
+                after = threads_rec.read(thread_id)[0]
+            else:
+                after = before
+            for persona in before["members"]:
+                if (after["engines"].get(persona) != before["engines"].get(persona)
+                        or (after.get("archived") and not before.get("archived"))):
+                    engine.handoffs.expedite((thread_id, persona))
+            removed_members = [p for p in before["members"] if p not in after["members"]]
+            if removed_members:
+                await engine.close_thread_sessions(thread_id, personas=removed_members)
+            who = lc.OWNER_NAME
+            if after["default"] != before["default"]:
+                said = (f"{who} made {threads_rec.display(after['default'])} "
+                        f"the default" if after["default"] else
+                        f"{who} set no default: untagged messages are kept "
+                        "and nobody answers them")
+                line = threads_rec.append(thread_id, "system", said, kind="system")
+                engine.publish(thread_id, {"type": "message.done", "message": line})
+            for persona in payload.get("add") or []:
+                if persona not in before["members"]:
+                    line = threads_rec.append(
+                        thread_id, "system",
+                        f"{who} brought in {threads_rec.display(persona)}",
+                        kind="system")
+                    engine.publish(thread_id, {"type": "member.joined",
+                                               "persona": persona,
+                                               "engine": threads_rec.member_engine(after, persona),
+                                               "by": lc.OWNER_ID})
+                    engine.publish(thread_id, {"type": "message.done", "message": line})
+            if payload.get("seen"):
+                latest = threads_rec.latest_id(threads_rec.read(thread_id)[1])
+                if latest:
+                    threads_rec.mark_seen(thread_id, latest, advance_only=True)
+            summary = engine.summary(thread_id)
+            engine.publish(thread_id, {"type": "thread.changed", "summary": summary})
+            writer.write(response(200, summary, nocache))
+            await writer.drain()
+            return
+
+        if rest == ["attachments"] and method == "POST":
+            _require_owned(thread_id)
+            if not content_type.split(";")[0].strip().lower() == "multipart/form-data":
+                raise BrokerError(415, "send the file as multipart/form-data in a `file` part")
+            files = [p for p in parse_multipart(content_type, raw)
+                     if p["field"] in (None, "file", "files", "files[]")]
+            if not files:
+                raise BrokerError(400, "no `file` part in the upload")
+            stored = [self._store(f, f"surface-{scope_plugin}") for f in files]
+            writer.write(response(201, {"attachments": stored}, nocache))
+            await writer.drain()
+            return
+
+        if rest == ["messages"] and method in ("POST", "PUT"):
+            meta, msgs, _ = _require_owned(thread_id)
+            if any(k in payload for k in ("reply_thread", "error_handoff", "card_receipt")):
+                raise BrokerError(403, "that option is not available on a surface message")
+            sender = threads_rec.normalize_sender(payload.get("sender"))
+            is_other = sender["role"] == "other"
+            attachments = payload.get("attachments") or []
+            if not isinstance(attachments, list):
+                raise BrokerError(400, "`attachments` is a list of paths")
+            text = payload.get("text") or ""
+            if not isinstance(text, str):
+                raise BrokerError(400, "Message text must be a string.")
+            model = payload.get("model")
+            if is_other and model is not None:
+                raise BrokerError(403, "Only the owner may override a member's model.")
+            if is_other and payload.get("effort") is not None:
+                raise BrokerError(403, "Only the owner may override a member's thinking level.")
+            reply_to = payload.get("reply_to") or None
+            key = signature = None
+            if method == "PUT" or payload.get("submission_id") is not None:
+                key = payload.get("submission_id")
+                if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", key):
+                    raise BrokerError(400, "A stable submission_id is required.")
+                signature = engine.submission_hash(
+                    text, attachments, reply_to, model, None, None,
+                    sender if is_other else None,
+                )
+                engine.finish_pending_submission(thread_id)
+                prior = engine.accepted_submission(
+                    threads_rec.read(thread_id)[1], key, signature,
+                    author=threads_rec.EXTERNAL_AUTHOR if is_other else None,
+                )
+                if prior:
+                    writer.write(response(200, {"accepted": True, "message": prior}, nocache))
+                    await writer.drain()
+                    return
+            carried = [self._attachment(p, scope_plugin=scope_plugin) for p in attachments]
+            if model is not None:
+                for p in threads_rec.mentions(text) or ([meta["default"]] if meta.get("default") else []):
+                    self.thread_model(p, threads_rec.member_engine(meta, p), model)
+            msg = engine.post_person(
+                thread_id, text,
+                attachments=carried, model=model,
+                reply_to=reply_to, submission_id=key, signature=signature,
+                sender=sender,
+            )
+            writer.write(response(200, {"accepted": True, "message": msg}, nocache))
+            await writer.drain()
+            return
+
+        if rest == ["stop"] and method == "POST":
+            _require_owned(thread_id)
+            persona = payload.get("persona")
+            if persona is not None and (not isinstance(persona, str) or not persona.strip()):
+                raise BrokerError(400, "`persona` is a string or null")
+            stopped = await engine.stop_turn(
+                thread_id, persona=persona.strip().lower() if isinstance(persona, str) else None)
+            writer.write(response(200, {"stopped": stopped}, nocache))
+            await writer.drain()
+            return
+
+        if rest == ["retry"] and method == "POST":
+            _require_owned(thread_id)
+            summary = engine.retry_turn(thread_id, payload.get("persona"), payload.get("message"))
+            writer.write(response(200, summary, nocache))
+            await writer.drain()
+            return
+
+        if rest == ["dismiss-mark"] and method == "POST":
+            _require_owned(thread_id)
+            try:
+                body = engine.dismiss_mark(thread_id, payload.get("persona"))
+            except threads_rec.ThreadError as exc:
+                raise BrokerError(exc.status, str(exc))
+            writer.write(response(200, body, nocache))
+            await writer.drain()
+            return
+
+        if rest == ["steps"] and method == "GET":
+            msg_id = params.get("message") or None
+            def _load_surface_steps():
+                _require_owned(thread_id)
+                return thread_steps.read(thread_id, msg_id)
+            entries = await asyncio.to_thread(_load_surface_steps)
+            if msg_id and not entries:
+                raise BrokerError(404, f"no full record for {msg_id}")
+            writer.write(response(200, {"thread": thread_id,
+                                        "steps": list(entries.values())}, nocache))
+            await writer.drain()
+            return
+
+        if rest == ["events"] and method == "GET":
+            _require_owned(thread_id)
+            await self.thread_stream(thread_id, params.get("after"), writer,
+                                     full=params.get("steps") == "full",
+                                     surface_scope=scope_plugin)
+            return
+
+        known = (not rest or (len(rest) == 1 and rest[0] in {
+            "attachments", "messages", "stop", "retry", "dismiss-mark", "steps", "events"}))
+        raise BrokerError(405 if known else 404,
+                          f"no route for {method} /v1/surface/{'/'.join(tail)}")
+
+    async def surface_list_stream(self, surface_id: str, writer: asyncio.StreamWriter,
+                                  archived: bool = False) -> None:
+        """Live list stream strictly for one surface plugin's own conversations.
+        Terminates immediately if the plugin is disabled."""
+        import loam_contributions  # noqa: PLC0415
+
+        engine = self.threads
+        queue = engine.listen_surface_list(surface_id)
+        self._register_surface_stream(surface_id, writer, queue)
         self._open_stream(writer)
 
         def stamps() -> dict:
             out = {}
             for tid, name in threads_rec.index().items():
                 try:
-                    st = (threads_rec.VAULT / threads_rec.CONVERSATIONS / name).stat()
-                    out[tid] = (st.st_mtime_ns, st.st_size)
-                except OSError:
+                    path = threads_rec.VAULT / threads_rec.CONVERSATIONS / name
+                    st = path.stat()
+                    meta = threads_rec.read(tid)[0]
+                    if meta.get("surface") == surface_id:
+                        out[tid] = (st.st_mtime_ns, st.st_size)
+                except (OSError, threads_rec.ThreadError):
                     continue
+            return out
+
+        try:
+            seen = await asyncio.to_thread(stamps)
+            body = await asyncio.to_thread(
+                lambda: {"threads": engine.listing(archived=archived, surface=surface_id),
+                         "agents": thread_agent_cards()})
+            quiet = 0.0
+            await self._send_event(writer, {
+                "type": "threads.snapshot",
+                "threads": body["threads"],
+                "agents": body["agents"]})
+            while True:
+                if _writer_closing(writer) or await asyncio.to_thread(loam_contributions.surface_for, surface_id) is None:
+                    return
+                try:
+                    async with asyncio.timeout(2):
+                        event = await queue.get()
+                except TimeoutError:
+                    event = None
+                if event is _SURFACE_STREAM_CLOSE:
+                    return
+                if event is not None:
+                    if _writer_closing(writer) or await asyncio.to_thread(loam_contributions.surface_for, surface_id) is None:
+                        return
+                    quiet = 0.0
+                    await self._send_event(writer, event)
+                    continue
+                quiet += 2
+                now = await asyncio.to_thread(stamps)
+                for tid in now:
+                    if now[tid] != seen.get(tid):
+                        try:
+                            await self._send_event(writer, {
+                                "type": "thread.changed", "thread": tid,
+                                "summary": engine.summary(tid)})
+                        except threads_rec.ThreadError:
+                            pass
+                for tid in set(seen) - set(now):
+                    await self._send_event(writer, {"type": "thread.removed", "thread": tid})
+                seen = now
+                if quiet >= KEEPALIVE_S:
+                    quiet = 0.0
+                    await self._ping(writer)
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+        finally:
+            self._unregister_surface_stream(surface_id, writer, queue)
+            engine.unlisten_surface_list(surface_id, queue)
+
+    async def thread_list_stream(self, writer: asyncio.StreamWriter,
+                                 archived: bool = False) -> None:
+        """Start with threads.snapshot, then send changed summaries and removals. Poll for edits
+        made outside the broker. Only app conversations appear on this stream; plugin surface
+        conversations stay on their own surface stream.
+        """
+        engine = self.threads
+        queue = engine.listen_list()
+        self._open_stream(writer)
+        stamp_kind: dict[str, tuple[tuple[int, int], bool]] = {}
+
+        def stamps() -> dict:
+            out = {}
+            idx = threads_rec.index()
+            for tid, name in idx.items():
+                try:
+                    st = (threads_rec.VAULT / threads_rec.CONVERSATIONS / name).stat()
+                    sig = (st.st_mtime_ns, st.st_size)
+                    cached = stamp_kind.get(tid)
+                    if cached and cached[0] == sig:
+                        is_app = cached[1]
+                    else:
+                        meta = threads_rec.read(tid)[0]
+                        is_app = threads_rec.is_app_thread(meta)
+                        stamp_kind[tid] = (sig, is_app)
+                    if is_app:
+                        out[tid] = sig
+                except (OSError, threads_rec.ThreadError):
+                    continue
+            for tid in list(stamp_kind):
+                if tid not in idx:
+                    stamp_kind.pop(tid, None)
             return out
 
         try:
@@ -4414,10 +4971,15 @@ class Server:
             engine.unlisten_list(queue)
 
     async def thread_stream(self, thread_id: str, after: str | None,
-                            writer: asyncio.StreamWriter, full: bool = False) -> None:
+                            writer: asyncio.StreamWriter, full: bool = False,
+                            *, surface_scope: str | None = None) -> None:
         """A thread's live events. The engine publishes its own; a post made
         by ``bin/thread`` (an agent's wake) is seen by watching the record every two seconds."""
+        import loam_contributions  # noqa: PLC0415
+
         meta, msgs, path = threads_rec.read(thread_id)
+        if surface_scope and meta.get("surface") != surface_scope:
+            raise BrokerError(403, f"thread {thread_id!r} does not belong to surface {surface_scope!r}")
 
         def number(message):
             return threads_rec._num(message["id"])
@@ -4433,6 +4995,8 @@ class Server:
 
         record_at = None
         queue = self.threads.listen(thread_id)
+        if surface_scope:
+            self._register_surface_stream(surface_scope, writer, queue)
         self._open_stream(writer)
         try:
             async def send(event: dict) -> None:
@@ -4452,34 +5016,42 @@ class Server:
                     who = message.get("author")
                     if (message.get("kind") in ("message", "bulletin")
                             and isinstance(who, str) and who
-                            and who != "system" and not threads_rec.is_owner(who)):
+                            and who != "system" and not threads_rec.is_owner(who)
+                            and not threads_rec.is_external(message)):
                         self.threads._clear_stale_mark_for_post(thread_id, who, message)
                     await send({"type": "message.done", "thread": thread_id,
                                 "message": message})
                     sent = number(message)
 
-            await self._send_event(writer, {"type": "thread.snapshot",
-                                            "thread": thread_id,
-                                            "turn": self.threads.active.get(thread_id),
-                                            "turns": self.threads.live_turns(thread_id),
-                                            "marks": self.threads.marks_for(thread_id),
-                                            "undelivered": threads_rec.undelivered_for(thread_id),
-                                            "pending": self.threads.pending(thread_id),
-                                            "card_states": loam_cards.thread_card_states(thread_id),
-                                            "pending_cards": loam_cards.list_pending_cards(
-                                                thread_id=thread_id, include_inline=False),
-                                            "members": self.threads.summary(
-                                                thread_id)["members"]})
+            snap = {"type": "thread.snapshot",
+                    "thread": thread_id,
+                    "turn": self.threads.active.get(thread_id),
+                    "turns": self.threads.live_turns(thread_id),
+                    "marks": self.threads.marks_for(thread_id),
+                    "undelivered": threads_rec.undelivered_for(thread_id),
+                    "pending": self.threads.pending(thread_id),
+                    "members": self.threads.summary(thread_id)["members"]}
+            if not surface_scope:
+                snap["card_states"] = loam_cards.thread_card_states(thread_id)
+                snap["pending_cards"] = loam_cards.list_pending_cards(
+                    thread_id=thread_id, include_inline=False)
+            await self._send_event(writer, snap)
             if after:
                 await catch_up(msgs)
             quiet = 0.0
             while True:
+                if _writer_closing(writer) or (surface_scope and await asyncio.to_thread(loam_contributions.surface_for, surface_scope) is None):
+                    return
                 try:
                     async with asyncio.timeout(2):
                         event = await queue.get()
                 except TimeoutError:
                     event = None
+                if event is _SURFACE_STREAM_CLOSE:
+                    return
                 if event is not None:
+                    if _writer_closing(writer) or (surface_scope and await asyncio.to_thread(loam_contributions.surface_for, surface_scope) is None):
+                        return
                     quiet = 0.0
                     if event.get("type") == "message.done":
                         n = number(event["message"])
@@ -4506,6 +5078,8 @@ class Server:
         except (ConnectionResetError, BrokenPipeError):
             pass
         finally:
+            if surface_scope:
+                self._unregister_surface_stream(surface_scope, writer, queue)
             self.threads.unlisten(thread_id, queue)
 
     async def github(self, method: str, tail: list[str], params: dict,
@@ -5678,6 +6252,8 @@ class Server:
                         except loam_plugins.PluginError:
                             was_on = None
                         body = await asyncio.to_thread(loam_plugins.set_on, pid, fields["on"], by)
+                        if not fields["on"]:
+                            self._close_surface_streams(pid)
                         self._clear_plugins_list_inflight()
                         self._sync_standing_rows(before_standing)
                         self._clear_thread_list_inflight()
@@ -5701,6 +6277,7 @@ class Server:
                     by = author(payload)
                     before_standing = set(threads_rec.standing_specs())
                     body = await asyncio.to_thread(loam_plugins.remove, pid, by)
+                    self._close_surface_streams(pid)
                     self._clear_plugins_list_inflight()
                     self._sync_standing_rows(before_standing)
                     self._clear_thread_list_inflight()
@@ -5893,41 +6470,48 @@ class Server:
             ) if loam_keys.secret_for("images", key, [plugin])), None)
         return {"providers": provider_defaults.native_image_providers(), "backend": backend}
 
-    def _attachment(self, raw) -> dict:
+    def _attachment(self, raw, *, scope_plugin: str | None = None) -> dict:
         """A stored path a client sent back, checked before it is read.
 
         Only a path this interface itself wrote: inside the attachments
         directory or Large files root, resolved (so a symlink or a `..` cannot
-        point out of it) and present on disk. A client cannot use a message to
-        make a persona read an arbitrary file on the box -- that is a
-        capability the app has never had and must not gain through here.
+        point out of it) and present on disk. When ``scope_plugin`` is set,
+        only attachments uploaded by that surface plugin itself are accepted.
         """
-        if not isinstance(raw, str) or not raw.strip():
+        if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
             raise BrokerError(400, "`attachments` is a list of stored paths")
         candidate = Path(raw.strip())
         if not candidate.is_absolute():
             candidate = cfg.VAULT / candidate
         try:
             resolved = candidate.resolve()
-        except OSError:
+        except (OSError, ValueError):
             raise BrokerError(
                 400, f"{raw} is not a stored attachment; upload it to "
                      f"POST /v1/sessions/<id>/attachments first") from None
         large_rel: list[str] | None = None
-        try:
-            resolved.relative_to(cfg.ATTACHMENT_ROOT.resolve())
-        except ValueError:
+        if scope_plugin:
+            surface_root = (cfg.ATTACHMENT_ROOT / cfg.sanitise_name(f"surface-{scope_plugin}")).resolve()
             try:
-                rel = resolved.relative_to(cfg.LARGE_FILES_ROOT.resolve())
-                rel_parts = list(rel.parts)
-                if not rel_parts:
-                    raise ValueError("root itself")
-                files_api.check_visible("large", rel_parts)
-                large_rel = rel_parts
-            except (ValueError, files_api.FilesError):
+                resolved.relative_to(surface_root)
+            except ValueError:
                 raise BrokerError(
-                    400, f"{raw} is not a stored attachment; upload it to "
-                         f"POST /v1/sessions/<id>/attachments first") from None
+                    403, f"{raw} is not an attachment uploaded by surface {scope_plugin!r}") from None
+        else:
+            try:
+                resolved.relative_to(cfg.ATTACHMENT_ROOT.resolve())
+            except ValueError:
+                try:
+                    rel = resolved.relative_to(cfg.LARGE_FILES_ROOT.resolve())
+                    rel_parts = list(rel.parts)
+                    if not rel_parts:
+                        raise ValueError("root itself")
+                    files_api.check_visible("large", rel_parts)
+                    large_rel = rel_parts
+                except (ValueError, files_api.FilesError):
+                    raise BrokerError(
+                        400, f"{raw} is not a stored attachment; upload it to "
+                             f"POST /v1/sessions/<id>/attachments first") from None
         if not resolved.is_file():
             raise BrokerError(404, f"no attachment at {raw}")
         out = {"path": str(resolved), "name": resolved.name,

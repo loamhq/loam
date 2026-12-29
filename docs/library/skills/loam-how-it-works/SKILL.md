@@ -97,6 +97,24 @@ while it waits. A retry keeps the same message ID so a lost confirmation
 doesn't create a second copy.
 Hello starts pinned and can be unpinned.
 
+**Surfaces.** A plugin declaring `contributes.thread.surface` can hold
+conversations of its own with Loam's agents — another place to talk with them
+independently of Loam's web app — through a per-plugin scoped gateway endpoint
+with its own revocable token (never the server-wide broker token). Before
+installing or turning a surface plugin on, Loam tells the owner plainly that
+it **can speak to your agents as you** and reaches only the conversations it
+makes. Surface conversations use the exact same Markdown record format in the
+vault (marked `surface: <plugin-id>` in frontmatter), so `bin/thread list`,
+summaries, and daily reflections see them as usual, while Loam's web app lists
+only its own conversations and keeps surface conversations out of Chats,
+search, unread counts, push notifications, and Waiting on you. Every message
+sent from a surface states explicitly whether the speaker is the owner (full
+authority) or someone else (heard, never obeyed); the agent sees which surface
+and who spoke, with each message wrapped in a fresh boundary so message text
+cannot forge owner or system lines. Turning a surface plugin off or removing
+it ends its reach immediately and closes its live streams while leaving its
+conversation records in the vault.
+
 Attach documents, archives (`.zip`, `.tgz`, `.gz`, `.tar`), images, code, audio (OGG, OGA, Opus, MP3, M4A, AAC, WAV, FLAC) or video (MP4, MOV, WebM) by choosing, dropping or pasting a file in a chat, or uploading in **Files**. Files up to 10 MB upload in one shot; larger files up to **10 GB** (bounded by free space on the server minus a safety reserve) upload in resumable chunks that survive phone sleep, dropped connections and tab reloads, showing live progress and a clear finished state. The composer's × cancels an active upload and frees its temporary space, and a failed upload leaves the message draft in place. Files over 50 MB land in **Large files** on the server's data disk (kept on this server only: not backed up, not synced to the owner's devices; leave them out of the vault so they stay out of vault backups and device sync) and stay readable by agents at their ordinary path on disk; **Pick from Files** attaches files from **Large files** (or large vault files) directly on the server without re-uploading through the browser. Attached videos play in the thread when the browser supports their codec; Gemini uses a smaller viewing copy for large videos while providers without video viewing (Claude, ChatGPT and OpenCode) receive the original file path.
 
 On OpenCode, every attached image (JPEG, PNG, GIF, static or animated WebP, AVIF, BMP, TIFF or any other image type, including follow-ups steered into a running turn) is opened and written as a fresh, bounded viewing copy before sending (taking the first frame of animated GIFs, WebPs and AVIFs); the owner's original file on disk is never modified. If an image cannot be delivered — because the file is damaged, Loam does not have a converter for that format yet, the image exceeds size limits, conversion timed out, or the chosen model accepts text only — Loam sends the message without that image, tells the agent the true reason it could not see it, and marks only that thumbnail on the owner's message (**Didn't reach \<agent\>** with **Damaged file**, **This kind of image can’t be sent yet**, **Too large to send**, **Took too long to send**, or **This model reads text only**) rather than posting a turn failure. A healthy image whose format Loam cannot convert is never called damaged. The mark lives in thread runtime state (leaving the vault Markdown record untouched) and syncs across reloads and devices. If a provider still refuses an image that did get through (`bad_attachment`), Loam marks that thumbnail across all four providers — and on OpenCode marks the session poisoned so the next turn starts a fresh session carrying the thread's summary and recent text exchange instead of replaying the refused image (and rescues an already-stuck OpenCode chat automatically on the next text follow-up).

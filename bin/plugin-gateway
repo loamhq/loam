@@ -497,6 +497,26 @@ CARDS_PATH_RE = re.compile(
     r"^/v1/plugin-cards/([a-z][a-z0-9-]{0,63})(?:/([A-Za-z0-9_.:-]{1,80})(?:/(resolve|close|reopen))?)?$"
 )
 CARDS_BODY_MAX = 512 * 1024
+SURFACE_JSON_BODY_MAX = 4 * 1024 * 1024
+SURFACE_ATTACH_BODY_MAX = servers.cfg.ATTACHMENT_MAX_BYTES + 8 * 1024
+SURFACE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+SURFACE_ROUTES = (
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/agents$"), {"GET"}, False),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/events$"), {"GET"}, True),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/threads$"), {"GET", "POST"}, False),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/threads/([A-Za-z0-9][A-Za-z0-9._-]{0,79})$"),
+     {"GET", "PATCH", "DELETE"}, False),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/threads/([A-Za-z0-9][A-Za-z0-9._-]{0,79})/(messages)$"),
+     {"POST", "PUT"}, False),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/threads/([A-Za-z0-9][A-Za-z0-9._-]{0,79})/(attachments)$"),
+     {"POST"}, False),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/threads/([A-Za-z0-9][A-Za-z0-9._-]{0,79})/(events)$"),
+     {"GET"}, True),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/threads/([A-Za-z0-9][A-Za-z0-9._-]{0,79})/(stop|retry|dismiss-mark)$"),
+     {"POST"}, False),
+    (re.compile(r"^/v1/plugin-surface/([a-z][a-z0-9-]{0,63})/threads/([A-Za-z0-9][A-Za-z0-9._-]{0,79})/(steps)$"),
+     {"GET"}, False),
+)
 
 
 def json_answer(status: int, reason: str, payload: dict, extra: str = "") -> bytes:
@@ -583,20 +603,27 @@ async def _read_bounded_body(reader: asyncio.StreamReader, lines: list[str], lim
         return None, "truncated request body"
 
 
+def _broker_endpoint() -> tuple[str, int, str | None]:
+    broker_url = os.environ.get("LOAM_BROKER_URL") or f"http://{servers.cfg.BIND_ADDR}:{servers.cfg.PORT}"
+    token_file = Path(os.environ.get("LOAM_BROKER_TOKEN_FILE") or str(servers.cfg.TOKEN_PATH))
+    u = urlsplit(broker_url)
+    host = u.hostname or servers.cfg.BIND_ADDR
+    port = u.port or servers.cfg.PORT
+    try:
+        token = token_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = None
+    return host, port, token
+
+
 def _broker_cards_request(method: str, pid: str, card_id: str | None,
                           action: str | None, query_str: str,
                           body: bytes) -> tuple[int, str, bytes]:
     """Forward a plugin-scoped cards request to the local session broker using
     the gateway's broker bearer token and ``X-Loam-Plugin-Scope``."""
-    broker_url = os.environ.get("LOAM_BROKER_URL") or f"http://{servers.cfg.BIND_ADDR}:{servers.cfg.PORT}"
-    token_file = Path(os.environ.get("LOAM_BROKER_TOKEN_FILE") or str(servers.cfg.TOKEN_PATH))
-    try:
-        token = token_file.read_text(encoding="utf-8").strip()
-    except OSError:
+    host, port, token = _broker_endpoint()
+    if not token:
         return 503, "Service Unavailable", json.dumps({"error": "broker token unavailable"}).encode("utf-8")
-    u = urlsplit(broker_url)
-    host = u.hostname or servers.cfg.BIND_ADDR
-    port = u.port or servers.cfg.PORT
     path = "/v1/cards"
     if card_id:
         path += f"/{card_id}"
@@ -617,10 +644,111 @@ def _broker_cards_request(method: str, pid: str, card_id: str | None,
         resp = conn.getresponse()
         raw = resp.read(512 * 1024)
         return int(resp.status), resp.reason or "OK", raw
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return 502, "Bad Gateway", json.dumps({"error": f"broker unavailable: {exc}"}).encode("utf-8")
     finally:
         conn.close()
+
+
+def _match_surface_route(path_only: str) -> tuple[str, str, set[str], bool] | None:
+    """Match a validated ``/v1/plugin-surface/<pid>/...`` path into
+    ``(pid, broker_path, allowed_methods, is_sse)``, or None if unmatched."""
+    for pat, methods, is_sse in SURFACE_ROUTES:
+        m = pat.fullmatch(path_only)
+        if not m:
+            continue
+        pid = m.group(1)
+        if len(m.groups()) >= 2:
+            tid = m.group(2)
+            if not SURFACE_THREAD_ID_RE.fullmatch(tid) or ".." in tid:
+                return None
+        sub = path_only[len(f"{servers.SURFACE_PATH}/{pid}"):]
+        return pid, f"/v1/surface{sub}", methods, is_sse
+    return None
+
+
+def _broker_surface_request(method: str, pid: str, broker_path: str,
+                            query_str: str, body: bytes,
+                            content_type: str = "") -> tuple[int, str, bytes]:
+    """Forward a plugin-scoped surface request to the local session broker using
+    the gateway's broker bearer token and ``X-Loam-Plugin-Scope``."""
+    host, port, token = _broker_endpoint()
+    if not token:
+        return 503, "Service Unavailable", json.dumps({"error": "broker token unavailable"}).encode("utf-8")
+    path = f"{broker_path}?{query_str}" if query_str else broker_path
+    req_headers = {
+        "Authorization": f"Bearer {token}",
+        "X-Loam-Plugin-Scope": pid,
+        "Connection": "close",
+    }
+    if body:
+        req_headers["Content-Type"] = content_type or "application/json"
+    elif content_type:
+        req_headers["Content-Type"] = content_type
+    conn = http.client.HTTPConnection(host, port, timeout=60)
+    try:
+        conn.request(method, path, body=body if body else None, headers=req_headers)
+        resp = conn.getresponse()
+        raw = resp.read(SURFACE_JSON_BODY_MAX)
+        return int(resp.status), resp.reason or "OK", raw
+    except (OSError, ValueError) as exc:
+        return 502, "Bad Gateway", json.dumps({"error": f"broker unavailable: {exc}"}).encode("utf-8")
+    finally:
+        conn.close()
+
+
+async def _stream_broker_surface(pid: str, broker_path: str, query_str: str,
+                                 client_reader: asyncio.StreamReader,
+                                 writer: asyncio.StreamWriter) -> None:
+    """Pipe a scoped surface SSE stream from the session broker to the plugin."""
+    host, port, token = _broker_endpoint()
+    if not token:
+        writer.write(json_answer(503, "Service Unavailable", {"error": "broker token unavailable"}))
+        return
+    target = f"{broker_path}?{query_str}" if query_str else broker_path
+    up_writer: asyncio.StreamWriter | None = None
+    try:
+        up_reader, up_writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=10.0,
+        )
+        req = (
+            f"GET {target} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Authorization: Bearer {token}\r\n"
+            f"X-Loam-Plugin-Scope: {pid}\r\n"
+            f"Accept: text/event-stream\r\n"
+            f"Connection: close\r\n\r\n"
+        )
+        up_writer.write(req.encode("latin-1"))
+        await up_writer.drain()
+
+        async def _watch_client_eof() -> None:
+            try:
+                while await client_reader.read(1024):
+                    pass
+            except (ConnectionError, asyncio.CancelledError):
+                pass
+
+        down = asyncio.create_task(pipe(up_reader, writer))
+        watch = asyncio.create_task(_watch_client_eof())
+        done, pending = await asyncio.wait(
+            {down, watch}, return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+    except (OSError, asyncio.TimeoutError) as exc:
+        writer.write(json_answer(502, "Bad Gateway", {"error": f"broker unavailable: {exc}"}))
+    finally:
+        if up_writer is not None:
+            try:
+                up_writer.close()
+            except Exception:
+                pass
 
 
 def _service_request_allowed(lines: list[str]) -> bool:
@@ -640,7 +768,7 @@ def _service_request_allowed(lines: list[str]) -> bool:
             return False
         elif low == "sec-fetch-site" and val.lower() not in ("", "none"):
             return False
-    return True
+    return hosts == 1
 
 
 async def pipe(
@@ -1146,6 +1274,62 @@ async def handle(
                     return
             status, reason, resp_body = await asyncio.to_thread(
                 _broker_cards_request, method, cpid, card_id, action, query_str, req_body
+            )
+            writer.write(_raw_json_answer(status, reason, resp_body))
+            return
+        if path_only == servers.SURFACE_PATH or path_only.startswith(servers.SURFACE_PATH + "/"):
+            if not _service_request_allowed(lines[1:]):
+                writer.write(json_answer(403, "Forbidden",
+                                         {"error": "loopback client request required"}))
+                return
+            if any(ord(c) <= 32 or ord(c) == 127 for c in target):
+                writer.write(json_answer(403, "Forbidden",
+                                         {"error": "invalid characters in surface request"}))
+                return
+            low_path = path_only.lower()
+            if (".." in path_only or "\\" in path_only or "//" in path_only
+                    or any(tok in low_path for tok in ("%2e", "%2f", "%5c", "%00"))):
+                writer.write(json_answer(403, "Forbidden",
+                                         {"error": "invalid path in surface request"}))
+                return
+            matched = _match_surface_route(path_only)
+            if matched is None:
+                writer.write(json_answer(404, "Not Found",
+                                         {"error": "unknown surface route"}))
+                return
+            spid, broker_path, allowed_methods, is_sse = matched
+            if method not in allowed_methods:
+                allow_hdr = ", ".join(sorted(allowed_methods))
+                writer.write(json_answer(405, "Method Not Allowed",
+                                         {"error": f"method {method} not allowed on surface route"},
+                                         f"Allow: {allow_hdr}\r\n"))
+                return
+            got_tok = _header_value(lines[1:], "x-loam-surface-token").strip()
+            expected_tok = await asyncio.to_thread(servers.read_surface_token, spid)
+            if not expected_tok or not got_tok or not hmac.compare_digest(got_tok, expected_tok):
+                writer.write(json_answer(403, "Forbidden",
+                                         {"error": "surface access denied for this plugin"}))
+                return
+            if is_sse:
+                await _stream_broker_surface(spid, broker_path, query_str, reader, writer)
+                return
+            req_body = b""
+            ctype = _header_value(lines[1:], "content-type")
+            if any(ord(c) < 32 or ord(c) == 127 for c in ctype):
+                writer.write(json_answer(400, "Bad Request",
+                                         {"error": "invalid Content-Type header"}))
+                return
+            if method in ("POST", "PUT", "PATCH"):
+                body_cap = (SURFACE_ATTACH_BODY_MAX
+                            if broker_path.endswith("/attachments")
+                            else SURFACE_JSON_BODY_MAX)
+                req_body, err = await _read_bounded_body(reader, lines[1:], body_cap)
+                if err is not None:
+                    code, rsn = (413, "Payload Too Large") if "large" in err else (400, "Bad Request")
+                    writer.write(json_answer(code, rsn, {"error": err}))
+                    return
+            status, reason, resp_body = await asyncio.to_thread(
+                _broker_surface_request, method, spid, broker_path, query_str, req_body, ctype
             )
             writer.write(_raw_json_answer(status, reason, resp_body))
             return

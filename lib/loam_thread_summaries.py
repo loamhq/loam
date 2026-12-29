@@ -34,10 +34,12 @@ def prompt_for(key, meta, messages, previous, through):
     for message in reversed(messages):
         if message.get("id") == through or remaining <= 0:
             break
-        line = f"{message['author']} ({message['id']}): {threads._said(message)}"
+        line = f"{threads.display_author(message)} ({message['id']}): {threads._said(message)}"
         newest.append(line[:remaining])
         remaining -= len(line)
-    return (f"This is private thread housekeeping for {key[1]} in {meta['title']}. "
+    surface_note = (f" (surface: {meta['surface']})"
+                    if not threads.is_app_thread(meta) else "")
+    return (f"This is private thread housekeeping for {key[1]} in {meta['title']}{surface_note}. "
             "Return only a short handoff for your own next session, in your own voice. "
             "Preserve the purpose, decisions, reasons, unfinished work and details "
             "worth remembering. Use the supplied history as material. Respond with "

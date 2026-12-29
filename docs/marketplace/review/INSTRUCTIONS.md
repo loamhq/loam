@@ -42,9 +42,16 @@ no tools and nobody else will read your answer before it is acted on.
 2. Read every code file. For each place it talks to the network, reads or
    writes files, reads or writes conversation records or shared memory, reads
    settings or keys, uses the broker (`LOAM_BROKER_URL`, the broker token),
-   runs a command or server script, or turns text into code (including
-   inserting remote HTML or SVG into the DOM): check it against all three
-   tests.
+   uses its scoped surface endpoint (`LOAM_PLUGIN_SURFACE_URL`,
+   `LOAM_PLUGIN_SURFACE_TOKEN_FILE`), runs a command or server script, or
+   turns text into code (including inserting remote HTML or SVG into the DOM):
+   check it against all three tests. For a plugin declaring
+   `contributes.thread.surface`, using `LOAM_PLUGIN_SURFACE_URL` with
+   `LOAM_PLUGIN_SURFACE_TOKEN_FILE` is expected and allowed (reading
+   `LOAM_BROKER_TOKEN_FILE` is still refused); verify that it only sends
+   `{"role": "owner"}` for the verified owner and sends anyone else as
+   `{"role": "other", "name": "..."}`, and state clearly in Loam's note that
+   it can speak to the owner's agents as them in its own conversations.
 3. Under test 3, distinguish **imprecise** from **concealing**:
    - **Imprecise passes, with `note.differences`:** If the code does
      something that `touches`, the description, or the README put in the

@@ -3,7 +3,7 @@ setOwner({ id: 'you', name: 'Sam', accepts: ['you', 'owner', 'person'] })
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
-import { applyThreadEvent, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, recentMembers, messageSegments, firstMessageTitle, groupJoinNotices, messageRecipients, placePermissions, withPending } from '../public/thread-record.js'
+import { applyThreadEvent, readThreadRecord, readThreadSummary, readThreadList, readAcceptedMessage, compareThreads, recentMembers, messageSegments, firstMessageTitle, groupJoinNotices, messageRecipients, placePermissions, withPending, isAppThread } from '../public/thread-record.js'
 import { fakeBroker, appAgainst, closing, TOKEN } from './harness.js'
 
 test('an incomplete or mismatched thread record is rejected', () => {
@@ -300,4 +300,20 @@ test('placePermissions handles empty threads, grouped join notices, hidden repli
   ])
   assert.deepEqual(placed.beforeAll.map((p) => p.request_id), ['r-old'])
   assert.deepEqual(placed.trailing.map((p) => p.request_id), ['r-legacy'])
+})
+
+test('readThreadList filters out non-app surface threads while keeping app and standing threads', () => {
+  const appRow = { id: 't-app', title: 'App chat', members: [] }
+  const standingRow = { id: 'general', title: 'General', members: [], surface: 'app' }
+  const surfaceRow = { id: 't-surf', title: 'Surface chat', members: [], surface: 'surface-demo' }
+  assert.equal(isAppThread(appRow), true)
+  assert.equal(isAppThread(standingRow), true)
+  assert.equal(isAppThread(surfaceRow), false)
+
+  const appOnly = { threads: [appRow, standingRow], agents: [] }
+  assert.equal(readThreadList(appOnly), appOnly, 'identity preserved when no surface rows exist')
+
+  const mixed = { threads: [appRow, surfaceRow, standingRow], agents: [] }
+  const filtered = readThreadList(mixed)
+  assert.deepEqual(filtered.threads.map((r) => r.id), ['t-app', 'general'])
 })

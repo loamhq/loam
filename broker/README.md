@@ -6001,3 +6001,49 @@ subagent's tool call; every state on the thread's record through the
 broker's route with a real run lock held; another thread's job, a cron's and
 one finished 20 minutes ago absent; `bin/settings get thread.jobs`; the
 outcome words.
+
+### Surfaces (`/v1/surface/*`)
+
+A plugin declaring `contributes.thread.surface` talks to Loam's agents through
+its scoped loopback endpoint on `bin/plugin-gateway`
+(`$LOAM_PLUGIN_SURFACE_URL` = `http://127.0.0.1:8933/v1/plugin-surface/<id>`),
+authenticated with its `0600` per-plugin token in `X-Loam-Surface-Token`
+(`$LOAM_PLUGIN_SURFACE_TOKEN_FILE`). The gateway verifies the token in constant
+time, rejects non-loopback hosts, browser `Origin` / cross-origin headers, and
+path-traversal segments, and forwards to the broker's `/v1/surface/*` routes
+with `X-Loam-Plugin-Scope: <id>` overwritten unconditionally.
+
+- **Same record format, tagged by surface.** Conversations started on a
+  surface are written as ordinary `15_CONVERSATIONS/*.md` records with
+  `surface: <plugin-id>` in frontmatter. Existing threads without `surface:`
+  belong to the web app. `bin/thread list` (`all_surfaces=True`), thread
+  summaries, and reflection wakes read both.
+- **App isolation.** `GET /v1/threads`, `/v1/threads/events`,
+  `mark_all_seen()`, push notifications (`lib/loam_notifications.py`), and the
+  app's unified Waiting on you queue (`list_pending_cards()` / `publish_card`)
+  include only app threads (`loam_threads.is_app_thread`).
+- **Surface isolation.** Every `/v1/surface/*` route performs a live check
+  that the scoped plugin is currently enabled and declares `thread.surface`,
+  rejects spoofed `surface`/`plugin` fields, enforces `valid_thread_id` and
+  `meta.get("surface") == scope_plugin` (`403` on app threads, standing
+  threads, or another plugin's threads), and isolates attachments under
+  `ATTACHMENT_ROOT / surface-<id>/`. Turning the plugin off or removing it
+  revokes its token immediately and closes active surface SSE streams
+  (`_close_surface_streams`).
+- **Explicit sender and anti-forgery.** `POST /v1/surface/threads/<id>/messages`
+  requires an explicit `sender` object: `{"role": "owner"}` (full owner
+  authority) or `{"role": "other", "name": "...", "id"?: "..."}` (stored as
+  `author: "external"`, cannot use `@all`, auto-join outside `members`, or
+  override model/effort). Record rendering neutralizes `<!-- loam ... -->`
+  markers inside message text, and surface turn prompts state the surface fact
+  (`Surface: <label> (<id>).`) and wrap every message inside a per-turn random
+  `<<<msg-<nonce>>>> ... <<<end-msg-<nonce>>>>` boundary with the speaker's
+  role outside the boundary.
+- **Failures and stops.** Capacity timeouts (`NoSeat`) and provider errors
+  surface on `turn.mark` SSE events and `GET .../threads/<id>` `marks` with
+  plain-word `reason`, `summary`, `text`, and `retryable`; `POST .../stop`
+  cancels both active turns and seat waits; `POST .../retry` retries failed
+  turns.
+
+Proved by `tests/test_surfaces.py` and the reference plugin in
+`docs/examples/plugins/surface-demo/`.

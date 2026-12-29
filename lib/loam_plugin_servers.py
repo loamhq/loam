@@ -34,6 +34,7 @@ INBOUND_PREFIX = "/in"
 INBOUND_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
 SERVICES_PATH = "/v1/plugin-services"  # token-free loopback plugin.service discovery (2026-12-04)
 CARDS_PATH = "/v1/plugin-cards"        # token-free plugin-scoped cards proxy (2026-12-04)
+SURFACE_PATH = "/v1/plugin-surface"    # plugin-scoped surface conversations proxy (2026-12-28)
 APP_ALIAS_TLS_PATH = "/internal/app-alias-tls"  # Caddy on_demand_tls ask endpoint for app-<id>.<domain>
 APP_ALIAS_PREFIX = "app-"
 
@@ -46,6 +47,85 @@ def services_url(port: int = GATEWAY_PORT) -> str:
 def cards_url(pid: str, port: int = GATEWAY_PORT) -> str:
     """Loopback plugin-gateway URL for token-free, plugin-scoped pending cards."""
     return f"http://127.0.0.1:{port}{CARDS_PATH}/{pid}"
+
+
+def surface_url(pid: str, port: int = GATEWAY_PORT) -> str:
+    """Loopback plugin-gateway URL for a surface plugin's own conversations."""
+    return f"http://127.0.0.1:{port}{SURFACE_PATH}/{pid}"
+
+
+def surface_token_path(pid: str) -> Path:
+    """Per-plugin scoped surface token file (0600, outside the plugin folder)."""
+    return state_dir() / "private" / pid / "surface.token"
+
+
+def ensure_surface_token(pid: str) -> Path:
+    """Ensure a valid 0600 per-plugin surface token exists and return its path."""
+    if not isinstance(pid, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", pid):
+        raise ServerError(f"invalid surface plugin id: {pid!r}")
+    private = state_dir() / "private" / pid
+    private.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(private, 0o700)
+    except OSError:
+        pass
+    path = private / "surface.token"
+    if read_surface_token(pid):
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return path
+    token = secrets.token_hex(32)
+    tmp = private / f".surface.token.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (token + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    return path
+
+
+def read_surface_token(pid: str) -> str | None:
+    """Read a plugin's scoped surface token, or None when absent/invalid."""
+    if not isinstance(pid, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", pid):
+        return None
+    path = surface_token_path(pid)
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        tok = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return tok if len(tok) >= 32 and tok.isascii() and not any(c.isspace() for c in tok) else None
+
+
+def revoke_surface_token(pid: str) -> None:
+    """Revoke a plugin's scoped surface token immediately."""
+    if not isinstance(pid, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", pid):
+        return
+    try:
+        surface_token_path(pid).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def sync_surface_tokens(active_ids: set[str]) -> None:
+    """Ensure every active surface plugin has a token and revoke any others."""
+    for pid in sorted(active_ids):
+        try:
+            ensure_surface_token(pid)
+        except OSError:
+            pass
+    priv_root = state_dir() / "private"
+    try:
+        if priv_root.is_dir():
+            for child in priv_root.iterdir():
+                if child.is_dir() and child.name not in active_ids:
+                    (child / "surface.token").unlink(missing_ok=True)
+    except OSError:
+        pass
 # Files whose content determines what the running plugin-gateway executes or reads.
 GATEWAY_CODE_FILES = (
     "bin/plugin-gateway",
@@ -187,6 +267,7 @@ def write_gateway_state(
     door_owner: str | None,
     services: list[dict] | None = None,
     app_aliases: dict | None = None,
+    surfaces: list[str] | None = None,
     inbound: dict[str, str] | None = None,
 ) -> dict:
     """Persist lightweight gateway routing/wake/discovery state so bin/plugin-gateway
@@ -196,6 +277,8 @@ def write_gateway_state(
     doc: dict = {"wanted": want, "door_owner": door_owner}
     if services is not None:
         doc["services"] = list(services)
+    if surfaces is not None:
+        doc["surfaces"] = sorted(surfaces)
     if inbound is not None:
         doc["inbound"] = dict(inbound)
     aliases = app_aliases if app_aliases is not None else _app_aliases_meta()
@@ -399,10 +482,16 @@ def refresh_gateway_state() -> dict:
     except Exception:
         services = []
     try:
+        active_surfaces = sorted(loam_contributions.surfaces())
+        sync_surface_tokens(set(active_surfaces))
+    except Exception:
+        active_surfaces = []
+    try:
         inbound = inbound_routes_for(want)
     except Exception:
         inbound = {}
-    return write_gateway_state(want, owner, services=services, inbound=inbound)
+    return write_gateway_state(want, owner, services=services,
+                               surfaces=active_surfaces, inbound=inbound)
 
 
 def notify_gateway() -> None:
@@ -676,6 +765,13 @@ def environment(pid: str, want: dict, port: int) -> dict[str, str]:
         "PYTHONUNBUFFERED": "1",
         "PYTHONPYCACHEPREFIX": str(lc.PYCACHE),
     }
+    if want.get("is_surface"):
+        tok = ensure_surface_token(pid)
+        env["LOAM_PLUGIN_SURFACE_URL"] = surface_url(pid)
+        env["LOAM_PLUGIN_SURFACE_TOKEN_FILE"] = str(tok)
+        # A surface plugin talks only through its scoped gateway endpoint and
+        # never receives the server-wide broker token in its environment.
+        env.pop("LOAM_BROKER_TOKEN_FILE", None)
     if want.get("web_inbound"):
         info = inbound_info(pid)
         env["LOAM_PLUGIN_INBOUND_PATH"] = info["path"]
@@ -1129,9 +1225,12 @@ def reconcile() -> dict:
         stop(pid)
         stopped.append(pid)
     services: list[dict] | None = None
+    active_surfaces: list[str] | None = None
     try:
         import loam_contributions  # noqa: PLC0415
         services = loam_contributions.services_for()
+        active_surfaces = sorted(loam_contributions.surfaces())
+        sync_surface_tokens(set(active_surfaces))
     except Exception:  # noqa: BLE001
         pass
     inbound: dict[str, str] = {}
@@ -1140,7 +1239,8 @@ def reconcile() -> dict:
     except Exception:  # noqa: BLE001
         pass
     try:
-        write_gateway_state(want, door_owner, services=services, inbound=inbound)
+        write_gateway_state(want, door_owner, services=services,
+                            surfaces=active_surfaces, inbound=inbound)
     except OSError:
         pass
     notify_gateway()

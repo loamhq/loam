@@ -120,9 +120,10 @@ def main() -> int:
         threads.ensure_standing()
         if args.action == "list":
             rows = [{"id": r["id"], "title": r["title"],
+                     "surface": r.get("surface") or "app",
                      "members": [m["persona"] for m in r["members"]],
                      "files": threads.thread_files.locations(r)}
-                    for r in threads.listing()]
+                    for r in threads.listing(all_surfaces=True)]
             print(json.dumps({"ok": True, "threads": rows}))
             return 0
         by = (args.by or "").strip().lower()

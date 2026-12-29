@@ -161,6 +161,14 @@ class NoSeat(Exception):
     sentence the thread posts."""
 
 
+class _TurnStopped(Exception):
+    """The turn was explicitly stopped while waiting for a seat."""
+
+    def __init__(self, by: str) -> None:
+        super().__init__(f"stopped by {by}")
+        self.by = by
+
+
 def step_label(block: dict) -> str:
     name = block.get("name") or "tool"
     args = block.get("input") if isinstance(block.get("input"), dict) else {}
@@ -1011,6 +1019,7 @@ class ThreadEngine:
         # `read_through` is what a steer moves on.
         self.turn_live: dict[tuple[str, str], Turn] = {}
         self.list_listeners: set[asyncio.Queue] = set()
+        self.surface_list_listeners: dict[str, set[asyncio.Queue]] = {}
         # (thread id, persona) -> the watch kept on that member's session
         # after its turn's `result` (2026-11-10): {"task", "queue", "session"}.
         self.tails: dict[tuple[str, str], dict] = {}
@@ -1027,8 +1036,9 @@ class ThreadEngine:
         self.steer_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self.steer_tasks: set[asyncio.Task] = set()
         # (thread id, persona) -> wake event interrupting a quiet retry backoff
-        # immediately if the owner stops the turn.
+        # or seat wait immediately if the owner/surface stops the turn.
         self._retry_wake: dict[tuple[str, str], asyncio.Event] = {}
+        self._wait_wake: dict[tuple[str, str], asyncio.Event] = {}
 
     # -- the turns in flight ---------------------------------------------------
 
@@ -1075,10 +1085,12 @@ class ThreadEngine:
         return self.decorate(threads.summary(thread_id,
                                              self.running().get(thread_id, [])))
 
-    def listing(self, archived: bool = False) -> list[dict]:
+    def listing(self, archived: bool = False, *, surface: str | None = None,
+                all_surfaces: bool = False) -> list[dict]:
         kept = threads.load_state("sessions.json")
         return [self.decorate(row, kept.get(row["id"]) or {})
-                for row in threads.listing(self.running(), archived=archived)]
+                for row in threads.listing(self.running(), archived=archived,
+                                           surface=surface, all_surfaces=all_surfaces)]
 
     # -- who is working, and on what (2026-11-10) -----------------------------
 
@@ -1221,31 +1233,74 @@ class ThreadEngine:
     def unlisten_list(self, queue: asyncio.Queue) -> None:
         self.list_listeners.discard(queue)
 
+    def listen_surface_list(self, surface: str) -> asyncio.Queue:
+        queue: asyncio.Queue = asyncio.Queue()
+        self.surface_list_listeners.setdefault(surface, set()).add(queue)
+        return queue
+
+    def unlisten_surface_list(self, surface: str, queue: asyncio.Queue) -> None:
+        bucket = self.surface_list_listeners.get(surface)
+        if bucket is not None:
+            bucket.discard(queue)
+            if not bucket:
+                self.surface_list_listeners.pop(surface, None)
+
     def publish_row(self, thread_id: str) -> None:
-        """The thread's row, to every open list: ``thread.changed`` with
-        ``summary``. Nothing is read when no list is open."""
-        if not self.list_listeners:
+        """The thread's row, to open listeners of its own surface only:
+        app threads go to ``list_listeners``; plugin surface threads go only
+        to that plugin's ``surface_list_listeners``."""
+        try:
+            meta, _, _ = threads.read(thread_id)
+        except (threads.ThreadError, OSError, KeyError):
+            return
+        if threads.is_app_thread(meta):
+            targets = list(getattr(self, "list_listeners", None) or ())
+        else:
+            surf = meta.get("surface")
+            targets = list((getattr(self, "surface_list_listeners", None) or {}).get(surf, ()))
+        if not targets:
             return
         try:
             event = {"type": "thread.changed", "thread": thread_id,
                      "summary": self.summary(thread_id)}
         except (threads.ThreadError, OSError, KeyError):
             return
-        for queue in list(getattr(self, "list_listeners", None) or ()):
+        for queue in targets:
             queue.put_nowait(event)
 
-    def publish_removed(self, thread_id: str) -> None:
-        for queue in list(self.list_listeners):
+    def publish_removed(self, thread_id: str, *, surface: str | None = None) -> None:
+        if surface and surface != "app":
+            targets = list((getattr(self, "surface_list_listeners", None) or {}).get(surface, ()))
+        else:
+            targets = list(getattr(self, "list_listeners", None) or ())
+        for queue in targets:
             queue.put_nowait({"type": "thread.removed", "thread": thread_id})
 
     def publish_card(self, thread_id: str | None, detail: dict | None = None) -> None:
-        """Broadcast a card state change to both the open thread stream and
-        global list stream so threads and Settings stay synced live."""
+        """Broadcast a card state change to the open thread stream and the
+        owning surface's list stream so threads and Waiting on you stay synced."""
         event = {"type": "card.updated", **(detail or {})}
+        surface: str | None = None
         if thread_id:
             event["thread"] = thread_id
             self.publish(thread_id, event)
-        for queue in list(getattr(self, "list_listeners", None) or ()):
+            card_obj = (detail or {}).get("card") if isinstance(detail, dict) else None
+            if isinstance(card_obj, dict) and card_obj.get("thread_surface") not in (None, "", "app"):
+                surface = card_obj["thread_surface"]
+            else:
+                try:
+                    meta, _, _ = threads.read(thread_id)
+                    if not threads.is_app_thread(meta):
+                        surface = meta.get("surface")
+                except Exception:  # noqa: BLE001
+                    # Deleted or unreadable thread: do not broadcast orphaned
+                    # card updates to app list listeners.
+                    return
+        if surface:
+            targets = list((getattr(self, "surface_list_listeners", None) or {}).get(surface, ()))
+        else:
+            targets = list(getattr(self, "list_listeners", None) or ())
+        for queue in targets:
             queue.put_nowait(event)
 
     def publish_whats_new(self, detail: dict | None = None) -> None:
@@ -1320,10 +1375,19 @@ class ThreadEngine:
                     card_data: object = None,
                     has_card_data: bool = False,
                     card_note: str | None = None,
-                    target_persona: str | None = None) -> dict:
+                    target_persona: str | None = None,
+                    sender: dict | None = None) -> dict:
         """Store the message and attachments before scheduling its recipients. Mentions
         take precedence over the default member. A thread with neither retains the
         message for future turns. A per-message model overrides the member choice."""
+        norm_sender = threads.normalize_sender(sender) if sender is not None else None
+        is_other = bool(norm_sender and norm_sender.get("role") == "other")
+        if is_other:
+            if model is not None:
+                raise threads.ThreadError(403, "Only the owner may override a member's model.")
+            if (error_handoff is not None or card_receipt is not None
+                    or reply_thread is not None or has_card_data or card_note is not None):
+                raise threads.ThreadError(403, "Only the owner may use that option.")
         raw_handoff = error_handoff
         handoff = (threads.normalize_error_handoff(error_handoff)
                    if error_handoff is not None else None)
@@ -1343,6 +1407,12 @@ class ThreadEngine:
             named = []
             fanout = False
             recipients = [target]
+        elif is_other:
+            # A non-owner can address only existing members of this conversation,
+            # never pull arbitrary agents in or trigger @all fan-out.
+            named = [p for p in threads.mentions(text) if p in meta["members"]]
+            recipients = named or ([meta["default"]] if meta.get("default") else [])
+            fanout = False
         else:
             named = threads.mentions(text) if handoff is None else []
             recipients = named or ([target] if target else ([meta["default"]] if meta.get("default") else []))
@@ -1365,30 +1435,33 @@ class ThreadEngine:
                 text = f"You asked {label} about an error"
         owner_before = sum(1 for m in msgs if threads.is_owner(m.get("author")))
         auto_title_for = None
-        if owner_before == 1 and recipients and threads.can_auto_title(thread_id, meta):
+        if not is_other and owner_before == 1 and recipients and threads.can_auto_title(thread_id, meta):
             default = meta.get("default")
             auto_title_for = default if default in recipients else recipients[0]
-        join_members = named if handoff is None else [p for p in recipients if p in awake]
+        join_members = [] if is_other else (named if handoff is None else [p for p in recipients if p in awake])
         if card_receipt is not None and target and target not in meta["members"]:
             join_members = [target]
         request = {"thread": thread_id, "text": text, "model": model, "reply_to": reply_to,
                    "attachments": attachments, "submission_id": submission_id, "named": join_members,
                    "recipients": recipients, "fanout": fanout,
-                   "first": owner_before == 0,
+                   "first": (not is_other) and (owner_before == 0),
+                   **({"sender": norm_sender} if is_other else {}),
                    **({"error_handoff": handoff} if handoff is not None else {}),
                    **({"card_receipt": card_receipt} if card_receipt else {}),
                    **({"card_data": card_data, "has_card_data": True} if has_card_data else {}),
                    **({"card_note": card_note.strip()} if isinstance(card_note, str) and card_note.strip() else {}),
                    **({"auto_title_for": auto_title_for} if auto_title_for else {})}
-        if handoff is None and not meta.get("default") and named and not any(m.get("first_tag") for m in msgs):
+        if not is_other and handoff is None and not meta.get("default") and named and not any(m.get("first_tag") for m in msgs):
             request["first_tag"] = named[0]
         if not recipients and not fanout:
             request["unaddressed"] = True
         if submission_id:
             request["submission_hash"] = signature or self.submission_hash(
                 text, [f["path"] for f in attachments], reply_to, model, reply_thread,
-                raw_handoff)
-            prior = self.accepted_submission(msgs, submission_id, request["submission_hash"])
+                raw_handoff, norm_sender if is_other else None)
+            prior = self.accepted_submission(
+                msgs, submission_id, request["submission_hash"],
+                author=threads.EXTERNAL_AUTHOR if is_other else None)
             if prior:
                 return prior
             if request["first"] and meta["title"] == "New thread" and text.startswith("@"):
@@ -1419,23 +1492,31 @@ class ThreadEngine:
 
     @staticmethod
     def submission_hash(text, paths, reply_to, model, reply_thread=None,
-                        error_handoff=None):
+                        error_handoff=None, sender=None):
         fields = [text.strip(), paths, reply_to or None, model]
-        if reply_thread is not None or error_handoff is not None:
+        if reply_thread is not None or error_handoff is not None or sender is not None:
             fields.append(reply_thread)
-        if error_handoff is not None:
+        if error_handoff is not None or sender is not None:
             fields.append(error_handoff)
+        if sender is not None:
+            fields.append(sender)
         data = json.dumps(fields, separators=(",", ":"), ensure_ascii=False,
-                          sort_keys=(error_handoff is not None))
+                          sort_keys=(error_handoff is not None or sender is not None))
         return hashlib.sha256(data.encode()).hexdigest()
 
     @staticmethod
-    def accepted_submission(messages, key, signature):
+    def accepted_submission(messages, key, signature, *, author=None):
         for msg in messages:
-            if msg.get("submission_id") == key and threads.is_owner(msg.get("author")):
-                if msg.get("submission_hash") != signature:
-                    raise threads.ThreadError(409, "This message ID was used for different input.")
-                return msg
+            if msg.get("submission_id") != key:
+                continue
+            if author is None:
+                if not threads.is_owner(msg.get("author")):
+                    continue
+            elif msg.get("author") != author:
+                continue
+            if msg.get("submission_hash") != signature:
+                raise threads.ThreadError(409, "This message ID was used for different input.")
+            return msg
         return None
 
     def answer_note(self, thread_id, message_id, persona):
@@ -1490,6 +1571,7 @@ class ThreadEngine:
         reason = f"retry:{target['id']}"
         ask_title = (
             threads.can_auto_title(thread_id, meta)
+            and any(threads.is_owner(m.get("author")) for m in msgs)
             and not any(m.get("kind") != "system" and m.get("author") == persona for m in msgs)
         )
         turn = Turn(
@@ -1533,9 +1615,18 @@ class ThreadEngine:
             extra["error_handoff"] = request["error_handoff"]
         if request.get("card_receipt"):
             extra["card_receipt"] = request["card_receipt"]
+        req_sender = request.get("sender")
+        is_other = isinstance(req_sender, dict) and req_sender.get("role") == "other"
+        if is_other:
+            extra["sender"] = req_sender
         if key:
             extra.update(submission_id=key, submission_hash=request["submission_hash"])
-        msg = threads.append(thread_id, threads.OWNER, text, **extra)
+        msg = threads.append(
+            thread_id,
+            threads.EXTERNAL_AUTHOR if is_other else threads.OWNER,
+            text,
+            **extra,
+        )
         if request.get("has_card_data"):
             import loam_cards  # noqa: PLC0415
             cid = str((request.get("card_receipt") or {}).get("card_id") or "")
@@ -2215,6 +2306,10 @@ class ThreadEngine:
                         legacy_text=legacy,
                     )
                     self.mark(thread_id, turn.persona, failure["text"], **failure["extra"])
+            elif isinstance(exc, _TurnStopped):
+                turn.completed = True
+                line = self.ended_line(thread_id, turn.persona, exc.by)
+                self.publish(thread_id, {"type": "message.done", "message": line})
             elif isinstance(exc, NoSeat):
                 active_turn = self.turns.get(key) or {}
                 active_engine = active_turn.get("engine")
@@ -2294,10 +2389,40 @@ class ThreadEngine:
         if key is None:
             return None
         self.turns[key]["ended_by"] = by
-        wake = self._retry_wake.get(key)
-        if wake is not None:
-            wake.set()
+        for wake_map in (self._retry_wake, self._wait_wake):
+            wake = wake_map.get(key)
+            if wake is not None:
+                wake.set()
         return key[0]
+
+    async def stop_turn(self, thread_id: str, persona: str | None = None,
+                        by: str = threads.OWNER) -> list[str]:
+        """Stop active/waiting/retrying turn(s) scoped strictly to ``thread_id``."""
+        keys = [
+            key for key in list(self.turns)
+            if key[0] == thread_id and (persona is None or key[1] == persona)
+        ]
+        stopped: list[str] = []
+        for key in keys:
+            active = self.turns.get(key)
+            if active is None:
+                continue
+            active["ended_by"] = by
+            for wake_map in (self._retry_wake, self._wait_wake):
+                wake = wake_map.get(key)
+                if wake is not None:
+                    wake.set()
+            session = self.turn_sessions.get(key)
+            if session is not None:
+                self.handoffs.expedite(key)
+                stop = getattr(session, "stop", None)
+                if callable(stop):
+                    try:
+                        await stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+            stopped.append(key[1])
+        return stopped
 
     def ended_line(self, thread_id: str, persona: str, by: str) -> dict:
         return threads.append(
@@ -2574,7 +2699,22 @@ class ThreadEngine:
                             self.publish(turn.thread_id, {
                                 "type": "turn.waiting", "persona": turn.persona,
                                 "text": text})
-                        await asyncio.sleep(CAP_RETRY_S)
+                        wake = asyncio.Event()
+                        self._wait_wake[turn.key] = wake
+                        try:
+                            ended = (self.turns.get(turn.key) or {}).get("ended_by")
+                            if ended:
+                                raise _TurnStopped(ended)
+                            try:
+                                await asyncio.wait_for(wake.wait(), timeout=CAP_RETRY_S)
+                            except TimeoutError:
+                                pass
+                        finally:
+                            if self._wait_wake.get(turn.key) is wake:
+                                self._wait_wake.pop(turn.key, None)
+                        ended = (self.turns.get(turn.key) or {}).get("ended_by")
+                        if ended:
+                            raise _TurnStopped(ended)
                         continue
                     if resume and status in (404, 409):
                         resume = False
@@ -4821,6 +4961,11 @@ class ThreadEngine:
 
         if not isinstance(msg, dict) or msg.get("preset") or msg.get("kind") == "system":
             return False
+        try:
+            if not threads.is_app_thread(threads.read(thread_id)[0]):
+                return False
+        except (threads.ThreadError, OSError):
+            return False
         author = str(msg.get("author") or "").strip().lower()
         if not author or author == "system" or threads.is_owner(author):
             return False
@@ -4874,6 +5019,12 @@ class ThreadEngine:
         message when level is `everything`, never blocking or failing the
         thread-message write path."""
         import loam_notifications  # noqa: PLC0415
+
+        try:
+            if not threads.is_app_thread(threads.read(thread_id)[0]):
+                return
+        except (threads.ThreadError, OSError):
+            return
 
         broker = getattr(self, "broker", None)
         presence = getattr(broker, "notification_presence", None)

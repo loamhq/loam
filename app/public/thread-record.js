@@ -7,10 +7,12 @@ export function readThreadSummary(row) {
   if (typeof row?.id !== 'string' || !Array.isArray(row.members)) throw new Error('The runtime did not identify the thread in a format this page can read.')
   return row
 }
+export const isAppThread = (row) => !row?.surface || row.surface === 'app'
 export function readThreadList(body) {
   if (!Array.isArray(body?.threads) || !Array.isArray(body.agents)) throw new Error('Threads are not available in a format this page can read.')
   body.threads.forEach(readThreadSummary)
-  return body
+  const appThreads = body.threads.filter(isAppThread)
+  return appThreads.length === body.threads.length ? body : { ...body, threads: appThreads }
 }
 // The thread list's order: pinned first, then newest activity. Among pinned
 // threads, any standing thread with `pin_first: true` leads. An unpinned

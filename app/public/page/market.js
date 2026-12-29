@@ -672,7 +672,8 @@ export function mount(host) {
     if (!note?.summary) return null
     const touches = declaration?.touches
     const network = touches?.network?.length || touches?.open_web || touches?.web_inbound
-    const access = network && touches.server ? 'Network and server access'
+    const access = touches?.surface ? 'Can speak to your agents as you'
+      : network && touches.server ? 'Network and server access'
       : network ? 'Network access' : touches?.server ? 'Runs on your server' : null
     const appearance = kindOf(entry) === 'theme' && declaration && !declaration.page_code
     const excerpt = note.changed?.[0] || note.differences?.[0] || access || (appearance ? reachOf(declaration, 'theme').text : note.summary)
@@ -784,7 +785,7 @@ export function mount(host) {
       h('p', { class: 'market-readme-src', id: 'market-readme-title' }, icon.file(14), body.readme ? 'From the maker’s README' : 'In its maker’s words'),
       h('div', { class: 'md market-readme-body' }, ...nodes))
   }
-  const GLYPH = { out: icon.external, server: icon.code, page: icon.apps, record: icon.chat, memory: icon.brief, tool: icon.puzzle, key: icon.key, clock: icon.clock, safe: icon.check }
+  const GLYPH = { out: icon.external, surface: icon.chat, server: icon.code, page: icon.apps, record: icon.chat, memory: icon.brief, tool: icon.puzzle, key: icon.key, clock: icon.clock, safe: icon.check }
   const touchList = lines => h('ul', { class: 'market-touch-list' }, ...lines.map((l, i) => h('li', { key: `t:${i}`, class: `market-touch market-touch-${l.glyph}` },
     h('span', { class: 'market-touch-glyph', 'aria-hidden': 'true' }, (GLYPH[l.glyph] ?? icon.check)(15)),
     h('span', {}, h('span', { class: 'market-touch-text', text: l.text }), l.sub ? h('span', { class: 'market-touch-sub', text: l.sub }) : null))))

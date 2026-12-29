@@ -75,7 +75,9 @@ PLACES = (
     # First release L9 (2026-11-14): a key the person pastes; a vault folder.
     "settings.secret", "vault.folder",
     # First release L6 (2026-11-14): a command run at an engineer job's launch.
-    "engineer.job")
+    "engineer.job",
+    # 2026-12-28: a conversation surface plugin.
+    "thread.surface")
 FIELDS = ("id", "name", "version", "author", "api", "kind", "places",
           "overrides", "touches", "settings", "forked_from", "options",
           "image", "image_position", "image_dark", "image_position_dark",
@@ -2231,6 +2233,7 @@ def wanted_servers() -> dict[str, dict]:
                               "settings": row.get("settings"),
                               "name": row.get("name"),
                               "is_app": "app" in (row.get("kind") or []),
+                              "is_surface": bool((row.get("contributes") or {}).get("thread.surface")),
                               "web_inbound": bool((row.get("contributes") or {}).get("web.inbound"))}
     return out
 
@@ -2271,10 +2274,13 @@ def _servers_follow(pid: str, restart: bool = False) -> dict | None:
         srv = _servers()
         owner = None
         services = None
+        active_surfaces: list[str] | None = None
         try:
             import loam_contributions  # noqa: PLC0415
             owner = loam_contributions.door_owner()
             services = loam_contributions.services_for()
+            active_surfaces = sorted(loam_contributions.surfaces())
+            srv.sync_surface_tokens(set(active_surfaces))
         except Exception:  # noqa: BLE001
             pass
         had_port = pid in srv.read_ports()
@@ -2284,7 +2290,8 @@ def _servers_follow(pid: str, restart: bool = False) -> dict | None:
         except Exception:  # noqa: BLE001
             inbound = {}
         try:
-            srv.write_gateway_state(want_all, owner, services=services, inbound=inbound)
+            srv.write_gateway_state(want_all, owner, services=services,
+                                    surfaces=active_surfaces, inbound=inbound)
         except OSError:
             pass
         if want is None:
@@ -2300,6 +2307,7 @@ def _servers_follow(pid: str, restart: bool = False) -> dict | None:
                 import loam_contributions  # noqa: PLC0415
                 srv.write_gateway_state(want_all, owner,
                                         services=loam_contributions.services_for(),
+                                        surfaces=active_surfaces,
                                         inbound=inbound)
             except Exception:  # noqa: BLE001
                 pass
@@ -2359,6 +2367,10 @@ def set_on(pid: str, on, by: str | None = None) -> dict:
         data = load_list()
         data["on"][pid] = on
         _save_list(data)
+    if not on:
+        _servers().revoke_surface_token(pid)
+    elif (row.get("contributes") or {}).get("thread.surface"):
+        _servers().ensure_surface_token(pid)
     _servers_follow(pid)
     if row.get("contributes"):
         _contributions_follow(f"{pid} turned {'on' if on else 'off'}")
@@ -2388,6 +2400,7 @@ def remove(pid: str, by: str | None = None, *, retiring_source: dict | None = No
                     or yours.get("personal") or os.path.lexists(copy_folder(pid))):
                 raise PluginError("Your copy changed and was kept.", 409)
         # Its server stops before its folder goes (2026-11-13).
+        _servers().revoke_surface_token(pid)
         _servers().stop(pid)
         if folder.exists() or folder.is_symlink():
             trash = Path(tempfile.mkdtemp(prefix="remove-", dir=_staging()))

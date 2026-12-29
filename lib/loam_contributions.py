@@ -18,6 +18,7 @@ switch on); turning it off takes every entry away. The places:
 | `vault.folder` | `{path \| setting, when?}`: a vault folder the plugin uses | made when the plugin is on (never removed) |
 | `thread.file` | `{label, suffix?, initial?, when?}`: one Markdown file per thread | `loam_thread_files` registry (`file-types.json`) |
 | `thread.standing` | `{id, title, all_agents?, pinned?, pin_first?, locked?, notices?, when?}`: a standing thread with policy and optional system notices | `loam_threads` registry (`standing-threads.json`) |
+| `thread.surface` | `{label?, why?}` (or `true`): declares the plugin as a conversation surface with scoped access to its own conversations | `bin/plugin-gateway` (`LOAM_PLUGIN_SURFACE_URL`) |
 
 A `schedule.kind` entry may also name `setting:`, one of its own
 `settings.entry` keys: the timer then follows that value when it is a valid
@@ -70,6 +71,9 @@ PLACES = ("agent.tool", "agent.prompt", "schedule.kind", "settings.entry",
           # 2026-11-30: a standing thread a plugin maintains (pinning, locks,
           # auto-membership, and optional system setting-change notices).
           "thread.standing",
+          # 2026-12-28: a conversation surface (issues #65 and #73): scoped
+          # access to conversations this plugin creates, with no broker token.
+          "thread.surface",
           # First release L6 (2026-11-14): a command run at a job's launch
           # whose output is that job's environment: what carries a project's
           # cloud credentials, written fresh for each job, which a fixed
@@ -162,6 +166,13 @@ def _run(entry: dict, where: str) -> str:
 def _entries(value, place: str) -> list[dict]:
     if value is None:
         return []
+    if place == "thread.surface":
+        if value is True:
+            return [{}]
+        if value is False:
+            return []
+        if isinstance(value, dict):
+            value = [value]
     if isinstance(value, dict) and place in ("drift.check", "web.inbound"):
         value = [value]
     if not isinstance(value, list) or not all(isinstance(e, dict) for e in value):
@@ -302,6 +313,32 @@ def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id
                 when = _parse_when(e, where)
                 if when is not None:
                     item["when"] = when
+                items.append(item)
+            elif place == "thread.surface":
+                if items:
+                    raise ContributionError(f"{where}: a plugin declares at most one surface")
+                extra_keys = set(e) - {"label", "why"}
+                if extra_keys:
+                    raise ContributionError(
+                        f"{where}: unknown field(s) {', '.join(sorted(extra_keys))} "
+                        "(allowed: label, why)")
+                item: dict = {}
+                label = e.get("label")
+                if label is not None:
+                    if (not isinstance(label, str) or not label.strip()
+                            or len(label.strip()) > 60
+                            or any(ord(c) < 32 for c in label)):
+                        raise ContributionError(
+                            f"{where}: `label` is one line of at most 60 characters")
+                    item["label"] = label.strip()
+                why = e.get("why")
+                if why is not None:
+                    if (not isinstance(why, str) or not why.strip()
+                            or len(why.strip()) > 200
+                            or any(ord(c) < 32 for c in why)):
+                        raise ContributionError(
+                            f"{where}: `why` is one line of at most 200 characters")
+                    item["why"] = why.strip()
                 items.append(item)
             elif place == "agent.prompt":
                 text, file = e.get("text"), e.get("file")
@@ -746,6 +783,9 @@ def declared(contrib: dict) -> dict:
         out["standing_threads"] = sorted(
             f"{t['id']} ({t['title']})" for t in contrib["thread.standing"]
         )
+    if contrib.get("thread.surface"):
+        entry = contrib["thread.surface"][0]
+        out["surface"] = entry.get("why") or True
     if contrib.get("box.listener"):
         out["inbound"] = sorted(f"{l['process']}: {l['why']}" for l in contrib["box.listener"])
     if contrib.get("web.door"):
@@ -841,12 +881,14 @@ def active() -> list[dict]:
             continue
         contrib = row.get("contributes") or {}
         if contrib:
-            out.append({"id": row["id"], "folder": Path(row["folder"]),
+            out.append({"id": row["id"], "name": row.get("name") or row["id"],
+                        "folder": Path(row["folder"]),
                         "contributes": contrib,
                         "settings": loam_plugins.yours_root() / "_settings" / row["id"],
                         "settings_file": Path(row.get("settings") or "settings.md").name,
                         "data": loam_plugins.yours_root() / "_data" / row["id"],
                         "has_server": bool((row.get("has") or {}).get("server")),
+                        "is_surface": bool(contrib.get("thread.surface")),
                         "keys": bool(row.get("keys"))})
     return out
 
@@ -884,6 +926,10 @@ def _env(plugin: dict, secrets: list[str] | None = None) -> dict[str, str]:
            "LOAM_PLUGIN_CARDS_URL": loam_plugin_servers.cards_url(plugin["id"]),
            "LOAM_LIB": str(lc.ROOT / "lib"),
            "PYTHONPYCACHEPREFIX": str(lc.PYCACHE)}
+    if plugin.get("is_surface") or (plugin.get("contributes") or {}).get("thread.surface"):
+        tok = loam_plugin_servers.ensure_surface_token(plugin["id"])
+        env["LOAM_PLUGIN_SURFACE_URL"] = loam_plugin_servers.surface_url(plugin["id"])
+        env["LOAM_PLUGIN_SURFACE_TOKEN_FILE"] = str(tok)
     if secrets:
         # Names only, never values: the process reads them itself
         # (secret_for), so no rendered file carries a secret.
@@ -1414,6 +1460,66 @@ def standing_threads(plugins: list[dict] | None = None) -> dict[str, dict]:
             out[tid] = {**spec, "plugin": p["id"], "order": order}
             order += 1
     return out
+
+
+# -- thread.surface ----------------------------------------------------------------
+
+def surfaces(plugins: list[dict] | None = None) -> dict[str, dict]:
+    """Enabled plugins declaring ``contributes.thread.surface``, keyed by plugin id."""
+    out: dict[str, dict] = {}
+    for p in sorted(active() if plugins is None else plugins, key=lambda x: x["id"]):
+        entries = p["contributes"].get("thread.surface") or []
+        if not entries:
+            continue
+        spec = entries[0]
+        label = spec.get("label") or p.get("name") or p["id"]
+        row = {"id": p["id"], "label": label}
+        if spec.get("why"):
+            row["why"] = spec["why"]
+        out[p["id"]] = row
+    return out
+
+
+def surface_for(pid: str, plugins: list[dict] | None = None) -> dict | None:
+    """Return the active surface spec for ``pid``, or None when ``pid`` is not
+    currently an effective, enabled plugin declaring ``contributes.thread.surface``.
+    Reads only ``pid``'s own manifest when ``plugins`` is None."""
+    import loam_plugins  # noqa: PLC0415
+    if not isinstance(pid, str) or not loam_plugins.ID.fullmatch(pid):
+        return None
+    if plugins is not None:
+        return surfaces(plugins).get(pid)
+    rows = loam_plugins._rows(only=pid)
+    row = next((r for r in rows if r.get("effective") and not r.get("broken")), None)
+    if not row or not row.get("on") or row.get("switch") != "plugin":
+        return None
+    entries = (row.get("contributes") or {}).get("thread.surface") or []
+    if not entries:
+        return None
+    spec = entries[0]
+    out = {"id": pid, "label": spec.get("label") or row.get("name") or pid}
+    if spec.get("why"):
+        out["why"] = spec["why"]
+    return out
+
+
+def surface_label(pid: str) -> str:
+    """Display label for surface ``pid`` (even if later disabled), falling back to ``pid``."""
+    import loam_plugins  # noqa: PLC0415
+    if not isinstance(pid, str) or not loam_plugins.ID.fullmatch(pid):
+        return str(pid or "")
+    try:
+        rows = loam_plugins._rows(only=pid)
+        row = next((r for r in rows if r.get("effective") and not r.get("broken")), None)
+        if row:
+            entries = (row.get("contributes") or {}).get("thread.surface") or []
+            if entries and entries[0].get("label"):
+                return str(entries[0]["label"])
+            if row.get("name"):
+                return str(row["name"])
+    except Exception:  # noqa: BLE001
+        pass
+    return pid
 
 
 def _secret_in(path: Path, name: str) -> str | None:

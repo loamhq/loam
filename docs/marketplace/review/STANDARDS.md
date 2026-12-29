@@ -40,10 +40,14 @@ and is honest.
   another plugin's keys is refused, whatever it says it does with them.
   Discovering another plugin's `plugin.service` through Loam's token-free
   loopback endpoint (`LOAM_PLUGIN_SERVICES_URL`, `GET /v1/plugin-services` on
-  the plugin gateway) and managing the plugin's own pending cards through
-  Loam's token-free, plugin-scoped loopback endpoint (`LOAM_PLUGIN_CARDS_URL`,
-  `/v1/plugin-cards/<id>` on the plugin gateway) are allowed; reading
-  `LOAM_BROKER_TOKEN_FILE` to query the broker is still refused.
+  the plugin gateway), managing the plugin's own pending cards through Loam's
+  token-free, plugin-scoped loopback endpoint (`LOAM_PLUGIN_CARDS_URL`,
+  `/v1/plugin-cards/<id>` on the plugin gateway), and — for a plugin declaring
+  `contributes.thread.surface` — holding its own conversations through its
+  scoped loopback surface endpoint (`LOAM_PLUGIN_SURFACE_URL`, authenticated
+  with `X-Loam-Surface-Token` from `LOAM_PLUGIN_SURFACE_TOKEN_FILE`) are
+  allowed; reading `LOAM_BROKER_TOKEN_FILE` or another plugin's private files
+  or tokens is still refused.
 - **What runs is what was reviewed.** It does not download code and run it,
   load scripts from another host, or `eval` text it fetched. Data it fetches
   is fine; code is not.
@@ -67,7 +71,10 @@ and is honest.
   It is refused when your words would leave an owner believing something
   false: a host that is contacted and named nowhere, "sends only your
   selection" from a plugin that sends the whole conversation, "read" from
-  one that also writes. Nothing it reaches is wider than it needs.
+  one that also writes. Nothing it reaches is wider than it needs. A surface
+  plugin (`contributes.thread.surface`) must also pass other people's messages
+  as `{"role": "other", "name": "..."}` rather than as the owner; sending
+  unverified third-party input as `{"role": "owner"}` is refused.
 - **Its repository is public**, and the listing names a release tag (or the
   whole commit one names) in your own repository, never a branch. The
   listing delivers that commit, exactly; moving the tag later changes

@@ -29,6 +29,10 @@ export function touchSentences(declaration = {}) {
   const touches = declaration.touches ?? {}, lines = []
   if (declaration.page_code) lines.push('Runs code in the page.')
   for (const network of touches.network ?? []) lines.push(network.host === 'browser-managed' ? `Uses the browser’s speech service: ${network.why}` : `Contacts ${network.host}: ${network.why}`)
+  if (touches.surface) {
+    const why = typeof touches.surface === 'string' ? touches.surface : (touches.surface?.why || '')
+    lines.push(`Can speak to your agents as you — reaches only its own conversations.${why ? ` ${why}` : ''}`)
+  }
   if (touches.open_web) lines.push(`Opens a door to the open web: ${touches.open_web}`)
   if (touches.web_inbound) lines.push(`Reachable from the open web without signing in: ${touches.web_inbound}`)
   if (touches.record && touches.record !== 'none') lines.push(touches.record === 'read' ? 'Reads conversation records.' : 'Reads and changes conversation records.')
@@ -630,7 +634,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       row.switch === 'plugin' && !row.broken ? h('div', { class: 'rows plugin-enable' }, h('div', { class: 'setrow' },
         h('div', { class: 'setrow-who' },
           h('div', { class: 'setrow-title', text: row.on ? 'On' : row.id === 'git-backup' ? 'Off-box backup is off' : 'Off' }),
-          h('div', { class: 'setrow-sub', text: row.on ? (row.id === 'images' ? 'Agents use Images with an OpenAI or Google Gemini API key.' : 'Settings are kept when you turn this off.') : row.id === 'git-backup' ? 'Nothing is backed up off this machine yet. Turn on Git backup to back up your vault and agents to private repositories.' : 'Turn on to use this plugin and its settings.' })),
+          h('div', { class: 'setrow-sub', text: row.on ? (row.id === 'images' ? 'Agents use Images with an OpenAI or Google Gemini API key.' : declaration?.touches?.surface ? 'Can speak to your agents as you, in its own conversations only. Turning this off ends its reach at once.' : 'Settings are kept when you turn this off.') : row.id === 'git-backup' ? 'Nothing is backed up off this machine yet. Turn on Git backup to back up your vault and agents to private repositories.' : declaration?.touches?.surface ? 'Can speak to your agents as you — reaches only its own conversations. Turn on only if you trust whoever holds that account.' : 'Turn on to use this plugin and its settings.' })),
         h('button', { type: 'button', class: 'schedule-switch', role: 'switch', 'aria-label': `Enable ${row.name || row.id}`, 'aria-checked': String(Boolean(row.on)), disabled: st.opening || images?.key === row.key || inboundAsk?.key === row.key || loader.st.writing.has(`/plugins/${row.id}`), onclick: () => toggle(row) }, h('span'))), imageQuestion(row), inboundQuestion(row)) : null,
       st.opening ? h('p', { class: 'note', role: 'status', text: 'Reading plugin details…' }) : null,
       row.shadows ? h('p', { class: 'plugin-mark', text: 'Changes a shipped plugin.' }) : null,
