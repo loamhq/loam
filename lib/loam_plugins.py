@@ -1507,6 +1507,8 @@ def read_folder(folder: Path, name: str | None = None) -> dict:
         warnings.append("its kind is skill but it has no SKILL.md")
     if has["page"] and not has["page_main"]:
         warnings.append("it has page/ but no page/main.js for the page to import")
+    if (manifest.get("contributes") or {}).get("web.inbound") and not has["server"]:
+        warnings.append("it declares contributes.web.inbound but has no server/ to answer it")
     return {"manifest": manifest, "format": fmt, "guide": body,
             "has": has, "warnings": warnings}
 
@@ -2171,7 +2173,18 @@ def one(pid: str) -> dict:
                 encoding="utf-8"))[1]
         except (OSError, ManifestError, UnicodeDecodeError):
             guide = None
-    return {"plugin": {**best, "guide": guide}, "rows": rows}
+    detail = {**best, "guide": guide}
+    if (best["effective"] and best.get("on") and best.get("switch") == "plugin"
+            and (best.get("contributes") or {}).get("web.inbound") and server_spec(best)):
+        try:
+            info = _servers().inbound_info(best["id"])
+            detail["inbound"] = {
+                **info,
+                "why": best["contributes"]["web.inbound"][0]["why"],
+            }
+        except Exception:  # noqa: BLE001
+            pass
+    return {"plugin": detail, "rows": rows}
 
 
 def themes() -> list[str]:
@@ -2217,7 +2230,8 @@ def wanted_servers() -> dict[str, dict]:
             out[row["id"]] = {**spec, "folder": row["folder"],
                               "settings": row.get("settings"),
                               "name": row.get("name"),
-                              "is_app": "app" in (row.get("kind") or [])}
+                              "is_app": "app" in (row.get("kind") or []),
+                              "web_inbound": bool((row.get("contributes") or {}).get("web.inbound"))}
     return out
 
 
@@ -2264,12 +2278,19 @@ def _servers_follow(pid: str, restart: bool = False) -> dict | None:
         except Exception:  # noqa: BLE001
             pass
         had_port = pid in srv.read_ports()
+        inbound = None
         try:
-            srv.write_gateway_state(want_all, owner, services=services)
+            inbound = srv.inbound_routes_for(want_all)
+        except Exception:  # noqa: BLE001
+            inbound = {}
+        try:
+            srv.write_gateway_state(want_all, owner, services=services, inbound=inbound)
         except OSError:
             pass
         if want is None:
-            return srv.stop(pid)
+            res = srv.stop(pid)
+            srv.notify_gateway()
+            return res
         if want.get("always_on"):
             res = srv.start(pid, want, fresh=restart)
         else:
@@ -2278,7 +2299,8 @@ def _servers_follow(pid: str, restart: bool = False) -> dict | None:
             try:
                 import loam_contributions  # noqa: PLC0415
                 srv.write_gateway_state(want_all, owner,
-                                        services=loam_contributions.services_for())
+                                        services=loam_contributions.services_for(),
+                                        inbound=inbound)
             except Exception:  # noqa: BLE001
                 pass
         return res
@@ -2392,6 +2414,10 @@ def remove(pid: str, by: str | None = None, *, retiring_source: dict | None = No
         stays = kept_original or any(r["layer"] == "shipped" and not r["broken"] for r in rows)
         if not stays:
             data["on"].pop(pid, None)
+            try:
+                _servers().forget_inbound_token(pid)
+            except Exception:  # noqa: BLE001
+                pass
         _save_list(data)
         reset = []
         if not stays and yours.get("in_use"):

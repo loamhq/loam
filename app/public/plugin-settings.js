@@ -29,6 +29,8 @@ export function touchSentences(declaration = {}) {
   const touches = declaration.touches ?? {}, lines = []
   if (declaration.page_code) lines.push('Runs code in the page.')
   for (const network of touches.network ?? []) lines.push(network.host === 'browser-managed' ? `Uses the browser’s speech service: ${network.why}` : `Contacts ${network.host}: ${network.why}`)
+  if (touches.open_web) lines.push(`Opens a door to the open web: ${touches.open_web}`)
+  if (touches.web_inbound) lines.push(`Reachable from the open web without signing in: ${touches.web_inbound}`)
   if (touches.record && touches.record !== 'none') lines.push(touches.record === 'read' ? 'Reads conversation records.' : 'Reads and changes conversation records.')
   if (touches.memory && touches.memory !== 'none') lines.push(touches.memory === 'read' ? 'Reads shared memory.' : 'Reads and changes shared memory.')
   const facts = { agents: 'agent names and workspace file counts', projects: 'project folders and their file counts', files: 'the number of personal files', chats: 'chat titles, dates and lengths', apps: 'apps made here and their recent opens', 'local-plugins': 'plugins made here', installation: 'the starter date', 'public-work': 'public Market listings, reports and merged contributions for your chosen GitHub account' }
@@ -68,6 +70,7 @@ const external = source => { try { const u = new URL(source?.url); return u.prot
 export function createPluginSettings({ loader, theme, host, changed = () => {} }) {
   const st = { keys: null, how: {}, selected: null, detail: null, detailError: '', opening: false, remove: false, error: '', done: '', guide: false, focusDetail: false, restarting: null, serviceError: null, logs: new Set(), advanced: null }
   let images = null, focusImagesSwitch = false
+  let inboundAsk = null, focusInboundSwitch = null
   let hostSettings = null, secretSettings = null, reviewer = null, reviewerRequest = null
   const showcase = createThemeShowcase({ schedule: () => changed(), mode: () => theme.current === 'dark' ? 'dark' : 'light' })
   const failedShots = new Set()
@@ -256,13 +259,13 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
   }
   function clear() {
     st.selected = null; st.detail = null; st.error = ''; updateError = null
-    images = null
+    images = null; inboundAsk = null
     changed()
   }
   const select = row => host.appModalHistory ? host.goSettings('plugins', row.id) : open(row)
   async function open(row) {
     hostSettings = null; secretSettings = null; reviewAnswer = null; updateError = null; savingEntries.clear()
-    images = null
+    images = null; inboundAsk = null
     reviewer = null; reviewerRequest = null
     st.selected = row; st.detail = null; st.detailError = ''; st.opening = true; st.guide = false; st.remove = false; st.error = ''; st.focusDetail = true; changed()
     opened()
@@ -306,6 +309,15 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     changed()
   }
   async function toggle(row) {
+    if (!row.on) {
+      const inboundWhy = row.declaration?.touches?.web_inbound || row.touches?.web_inbound
+      if (inboundWhy) {
+        if (inboundAsk?.key === row.key) return
+        inboundAsk = { key: row.key, id: row.id, name: row.name || row.id, why: inboundWhy, focus: true }
+        st.error = ''; changed()
+        return
+      }
+    }
     if (row.id !== 'images' || row.on) return writeToggle(row, !row.on)
     if (images) return
     const request = { key: row.key }
@@ -342,6 +354,20 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
         images = null
         await writeToggle(row, true)
         focusImagesSwitch = true; changed()
+      }, 'pillbtn primary'))
+  }
+  function inboundQuestion(row) {
+    if (row.on || inboundAsk?.key !== row.key) return null
+    const titleId = `inbound-ask-title-${row.id}`, reasonId = `inbound-ask-reason-${row.id}`
+    return h('div', { class: 'plugin-enable-question', role: 'group', 'aria-labelledby': titleId },
+      h('p', { id: titleId, text: 'This plugin asks for an inbound address reachable from the open web without signing in.' }),
+      h('p', { id: reasonId, text: `Reason: ${inboundAsk.why} Turning it off closes the address immediately.` }),
+      button('Keep off', () => { const name = row.name || row.id; inboundAsk = null; focusInboundSwitch = name; changed() }, 'pillbtn content-mark', { 'aria-describedby': `${titleId} ${reasonId}` }),
+      button('Turn on', async () => {
+        const name = row.name || row.id
+        inboundAsk = null
+        await writeToggle(row, true)
+        focusInboundSwitch = name; changed()
       }, 'pillbtn primary'))
   }
   async function remove(row) {
@@ -392,7 +418,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       onerror: event => { if (event.currentTarget.isConnected) { failedIcons.add(src); changed() } } })
   }
   const pluginSwitch = row => row.switch === 'plugin' && !row.broken
-    ? h('button', { type: 'button', class: 'schedule-switch plugin-switch', role: 'switch', 'aria-checked': String(Boolean(row.on)), 'aria-label': `Enable ${row.name || row.id}`, disabled: images?.key === row.key || loader.st.writing.has(`/plugins/${row.id}`), onclick: () => toggle(row) }, h('span', { 'aria-hidden': 'true' }))
+    ? h('button', { type: 'button', class: 'schedule-switch plugin-switch', role: 'switch', 'aria-checked': String(Boolean(row.on)), 'aria-label': `Enable ${row.name || row.id}`, disabled: images?.key === row.key || inboundAsk?.key === row.key || loader.st.writing.has(`/plugins/${row.id}`), onclick: () => toggle(row) }, h('span', { 'aria-hidden': 'true' }))
     : null
   function rowNotices(row) {
     const overrides = [...new Set([...(row.overrides ?? []), ...(host.registry?.overrides(row.id) ?? [])])]
@@ -417,7 +443,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
           unreviewed ? h('div', { class: 'plugin-row-origin', text: UNREVIEWED }) : null,
           rowNotices(row)),
         icon.chevronRight(12)), control),
-      imageQuestion(row), row.on && row.service && !serviceHealthy(row.service.state) ? serviceView(row) : null)
+      imageQuestion(row), inboundQuestion(row), row.on && row.service && !serviceHealthy(row.service.state) ? serviceView(row) : null)
   }
   const failedCovers = new Set()
   function themeCover(row) {
@@ -441,6 +467,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
         inUse ? h('span', { class: 'plugin-theme-state' }, icon.check(12), state) : null,
         rowNotices(row)),
       pluginSwitch(row),
+      inboundQuestion(row),
       row.on && row.service && !serviceHealthy(row.service.state) ? serviceView(row) : null)
   }
   // Each `settings.entry` of a plugin that is on: a switch, a choice menu, or
@@ -524,6 +551,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
       ? (builtIn ? (!serviceHealthy(row.service.state) ? (BUILTIN_DOWN[row.service.state] ?? 'Not running') : null)
         : (SERVICE[row.service.state] ?? row.service.state))
       : null
+    const inboundAddr = row.on ? (st.detail?.plugin?.inbound?.url || st.detail?.plugin?.inbound?.path || row.inbound?.url || row.inbound?.path) : null
     return h('section', { class: 'plugin-details', 'aria-labelledby': `plugin-details-${row.id}` },
       h('h3', { class: 'kicker plugin-details-title', id: `plugin-details-${row.id}`, text: 'Details' }),
       builtIn ? null : declarations(declaration),
@@ -531,6 +559,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
         fact('Version', row.version || 'Unknown'),
         !builtIn && origin !== 'market' ? fact('Made by', who) : null,
         fact('Its server', serverState),
+        fact('Inbound address', inboundAddr ? h('code', { class: 'plugin-inbound-url', text: inboundAddr }) : null),
         !builtIn && url ? fact('Source', h('a', { class: 'quietlink plugin-source', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View source', icon.external(12))) : null),
       technical ? h('details', { class: 'plugin-guide', open: st.guide, ontoggle: event => { st.guide = event.currentTarget.open } }, h('summary', { text: 'Technical details' }),
         h('div', { class: 'md' }, ...[host.markdown?.(technical, { soft: true }) ?? h('p', { text: technical })].flat())) : null)
@@ -602,7 +631,7 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
         h('div', { class: 'setrow-who' },
           h('div', { class: 'setrow-title', text: row.on ? 'On' : row.id === 'git-backup' ? 'Off-box backup is off' : 'Off' }),
           h('div', { class: 'setrow-sub', text: row.on ? (row.id === 'images' ? 'Agents use Images with an OpenAI or Google Gemini API key.' : 'Settings are kept when you turn this off.') : row.id === 'git-backup' ? 'Nothing is backed up off this machine yet. Turn on Git backup to back up your vault and agents to private repositories.' : 'Turn on to use this plugin and its settings.' })),
-        h('button', { type: 'button', class: 'schedule-switch', role: 'switch', 'aria-label': `Enable ${row.name || row.id}`, 'aria-checked': String(Boolean(row.on)), disabled: st.opening || images?.key === row.key || loader.st.writing.has(`/plugins/${row.id}`), onclick: () => toggle(row) }, h('span'))), imageQuestion(row)) : null,
+        h('button', { type: 'button', class: 'schedule-switch', role: 'switch', 'aria-label': `Enable ${row.name || row.id}`, 'aria-checked': String(Boolean(row.on)), disabled: st.opening || images?.key === row.key || inboundAsk?.key === row.key || loader.st.writing.has(`/plugins/${row.id}`), onclick: () => toggle(row) }, h('span'))), imageQuestion(row), inboundQuestion(row)) : null,
       st.opening ? h('p', { class: 'note', role: 'status', text: 'Reading plugin details…' }) : null,
       row.shadows ? h('p', { class: 'plugin-mark', text: 'Changes a shipped plugin.' }) : null,
       updateControls(row),
@@ -667,6 +696,16 @@ export function createPluginSettings({ loader, theme, host, changed = () => {} }
     if (images?.focus) {
       const keep = document.querySelector('.settings .plugin-enable-question button')
       if (keep) { images.focus = false; keep.focus() }
+    }
+    if (inboundAsk?.focus) {
+      const keep = document.querySelector('.settings .plugin-enable-question button')
+      if (keep) { inboundAsk.focus = false; keep.focus() }
+    }
+    if (focusInboundSwitch) {
+      const label = `Enable ${focusInboundSwitch}`
+      focusInboundSwitch = null
+      const sw = [...document.querySelectorAll('.settings [role="switch"]')].find(el => el.getAttribute('aria-label') === label)
+      sw?.focus({ preventScroll: true })
     }
     if (focusImagesSwitch) {
       focusImagesSwitch = false

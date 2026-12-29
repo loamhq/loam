@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -28,7 +29,9 @@ import loam_plugin_env as plugin_env
 UNIT_PREFIX = "loam-plugin-"
 GATEWAY_UNIT = "loam-plugins-gateway.service"
 GATEWAY_PORT = 8933                 # bin/plugin-gateway, on 127.0.0.1
-DOOR_PORT = 8936                    # its share door, /s/*, without the login (2026-11-16)
+DOOR_PORT = 8936                    # its share door (/s/*) & inbound (/in/*), without the login
+INBOUND_PREFIX = "/in"
+INBOUND_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
 SERVICES_PATH = "/v1/plugin-services"  # token-free loopback plugin.service discovery (2026-12-04)
 CARDS_PATH = "/v1/plugin-cards"        # token-free plugin-scoped cards proxy (2026-12-04)
 APP_ALIAS_TLS_PATH = "/internal/app-alias-tls"  # Caddy on_demand_tls ask endpoint for app-<id>.<domain>
@@ -107,6 +110,10 @@ def ports_path() -> Path:
     return state_dir() / "ports.json"
 
 
+def inbound_path() -> Path:
+    return state_dir() / "inbound.json"
+
+
 def gateway_pid_path() -> Path:
     return state_dir() / "gateway.pid"
 
@@ -180,6 +187,7 @@ def write_gateway_state(
     door_owner: str | None,
     services: list[dict] | None = None,
     app_aliases: dict | None = None,
+    inbound: dict[str, str] | None = None,
 ) -> dict:
     """Persist lightweight gateway routing/wake/discovery state so bin/plugin-gateway
     never needs to import PyYAML or loam_plugins into its resident heap."""
@@ -188,12 +196,23 @@ def write_gateway_state(
     doc: dict = {"wanted": want, "door_owner": door_owner}
     if services is not None:
         doc["services"] = list(services)
+    if inbound is not None:
+        doc["inbound"] = dict(inbound)
     aliases = app_aliases if app_aliases is not None else _app_aliases_meta()
     if isinstance(aliases, dict) and aliases.get("domain"):
         doc["app_aliases"] = aliases
     tmp = gateway_state_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc, indent=2, sort_keys=True, default=str) + "\n",
-                   encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, indent=2, sort_keys=True, default=str) + "\n")
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     os.replace(tmp, gateway_state_path())
     return doc
 
@@ -223,13 +242,13 @@ def gateway_state_stale() -> bool:
     yours = _yours_root()
     shipped_roots = _shipped_roots_for_stale()
     sources = [
-        ports_path(), yours, yours / "installed.json", *shipped_roots,
+        ports_path(), inbound_path(), yours, yours / "installed.json", *shipped_roots,
         lc.ROOT / "bin" / "plugin-servers",
         lc.ROOT / "lib" / "loam_plugin_servers.py",
         lc.ROOT / "lib" / "loam_plugins.py",
         lc.ROOT / "lib" / "loam_contributions.py",
     ]
-    for folder in (yours, *shipped_roots):
+    for folder in (yours, yours / "_copies", *shipped_roots):
         try:
             if folder.is_dir():
                 for child in folder.iterdir():
@@ -379,7 +398,11 @@ def refresh_gateway_state() -> dict:
         services = loam_contributions.services_for()
     except Exception:
         services = []
-    return write_gateway_state(want, owner, services=services)
+    try:
+        inbound = inbound_routes_for(want)
+    except Exception:
+        inbound = {}
+    return write_gateway_state(want, owner, services=services, inbound=inbound)
 
 
 def notify_gateway() -> None:
@@ -433,6 +456,98 @@ def read_backend_ports() -> dict[str, int]:
     ports = _read_ports_doc().get("backend_ports")
     return {k: v for k, v in (ports or {}).items()
             if isinstance(k, str) and isinstance(v, int)}
+
+
+def _read_inbound_tokens() -> dict[str, str]:
+    try:
+        data = json.loads(inbound_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    raw = data.get("tokens") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        k: v for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, str) and INBOUND_TOKEN_RE.fullmatch(v)
+    }
+
+
+def _write_inbound_tokens(tokens: dict[str, str]) -> None:
+    d = state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    path = inbound_path()
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"tokens": tokens}, indent=2, sort_keys=True) + "\n")
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+
+
+def inbound_token_for(pid: str) -> str:
+    """Return the stable, unguessable inbound token for plugin ``pid``, minting
+    and persisting one (mode 0600) on first allocation."""
+    with _locked():
+        tokens = _read_inbound_tokens()
+        existing = tokens.get(pid)
+        if existing and INBOUND_TOKEN_RE.fullmatch(existing):
+            return existing
+        used = set(tokens.values())
+        for _ in range(16):
+            tok = secrets.token_urlsafe(32)
+            if INBOUND_TOKEN_RE.fullmatch(tok) and tok not in used:
+                tokens[pid] = tok
+                _write_inbound_tokens(tokens)
+                return tok
+    raise ServerError(f"could not allocate inbound token for {pid}")
+
+
+def forget_inbound_token(pid: str) -> bool:
+    """Remove plugin ``pid``'s persisted inbound token (called on plugin removal)."""
+    with _locked():
+        tokens = _read_inbound_tokens()
+        if pid not in tokens:
+            return False
+        del tokens[pid]
+        _write_inbound_tokens(tokens)
+        return True
+
+
+def inbound_info(pid: str) -> dict[str, str | None]:
+    """Return ``{"path": "/in/<token>", "url": "https://<domain>/in/<token>" | None}``."""
+    tok = inbound_token_for(pid)
+    path = f"{INBOUND_PREFIX}/{tok}"
+    dom = None
+    try:
+        import loam_deploy as dep  # noqa: PLC0415
+        dom = dep.domain()
+    except Exception:  # noqa: BLE001
+        dom = None
+    url = f"https://{dom}{path}" if isinstance(dom, str) and dom.strip() else None
+    return {"path": path, "url": url}
+
+
+def inbound_routes_for(want: dict[str, dict] | None = None) -> dict[str, str]:
+    """Active ``{token: pid}`` map for enabled server plugins declaring
+    ``contributes.web.inbound``. Disabled, removed, or non-declaring plugins
+    never appear here."""
+    if want is None:
+        import loam_plugins as plugins  # noqa: PLC0415
+        want = plugins.wanted_servers()
+    routes: dict[str, str] = {}
+    for pid in sorted(want):
+        spec = want[pid]
+        if isinstance(spec, dict) and spec.get("web_inbound"):
+            tok = inbound_token_for(pid)
+            routes[tok] = pid
+    return routes
 
 
 def _free(port: int) -> bool:
@@ -527,7 +642,7 @@ def environment(pid: str, want: dict, port: int) -> dict[str, str]:
     private = state_dir() / "private" / pid
     private.mkdir(parents=True, exist_ok=True, mode=0o700)
     name = Path(want.get("settings") or "settings.md").name
-    return {
+    env = {
         "PORT": str(port), "LOAM_PLUGIN_PORT": str(port),
         "LOAM_PLUGIN_ID": pid, "LOAM_PLUGIN_DIR": str(want["folder"]),
         "LOAM_PLUGIN_BASE": f"/x/{pid}/",
@@ -561,6 +676,12 @@ def environment(pid: str, want: dict, port: int) -> dict[str, str]:
         "PYTHONUNBUFFERED": "1",
         "PYTHONPYCACHEPREFIX": str(lc.PYCACHE),
     }
+    if want.get("web_inbound"):
+        info = inbound_info(pid)
+        env["LOAM_PLUGIN_INBOUND_PATH"] = info["path"]
+        if info.get("url"):
+            env["LOAM_PLUGIN_INBOUND_URL"] = info["url"]
+    return env
 
 
 def vault_data(pid: str) -> str:
@@ -1013,8 +1134,13 @@ def reconcile() -> dict:
         services = loam_contributions.services_for()
     except Exception:  # noqa: BLE001
         pass
+    inbound: dict[str, str] = {}
     try:
-        write_gateway_state(want, door_owner, services=services)
+        inbound = inbound_routes_for(want)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        write_gateway_state(want, door_owner, services=services, inbound=inbound)
     except OSError:
         pass
     notify_gateway()

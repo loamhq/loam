@@ -132,4 +132,42 @@ test('built-in plugin detail keeps On/Off above How it works, uses a link row fo
   assert.match(personalDetails, /What it touches/)
   assert.match(personalDetails, /Made by.*Ada Park/)
   assert.match(personalDetails, /Its server.*Running/)
+
+  // Turning on a plugin declaring web_inbound asks with its plain-English reason first.
+  const toggled = []
+  const inboundRow = makeRow({
+    id: 'phone-relay', key: 'yours:phone-relay', name: 'Phone relay', author: 'Ada Park',
+    layer: 'yours', source: { kind: 'built' }, folder: '/home/loam/plugins/phone-relay',
+    on: false,
+    touches: { server: true, web_inbound: 'Receives forwarded notes from your phone.' },
+    declaration: { touches: { server: true, web_inbound: 'Receives forwarded notes from your phone.' }, overrides: [], page_code: false },
+  })
+  const inboundLoader = {
+    st: { loaded: true, rows: [inboundRow], failures: new Map(), writing: new Set() },
+    toggle: async (id, on) => { toggled.push([id, on]); inboundRow.on = on },
+    refresh: async () => {},
+  }
+  const inboundUI = createPluginSettings({
+    loader: inboundLoader,
+    theme: { value: { theme: 'latte' }, current: 'light' },
+    host: {
+      settingsHead: title => h('h2', { text: title }),
+      settingsBack: label => h('button', { type: 'button', text: label }),
+      api: async () => ({ plugin: { ...inboundRow, guide: 'Phone relay guide.' } }),
+    },
+  })
+  await inboundUI.open(inboundRow)
+  const beforeSwitch = h('div', {}, inboundUI.view())
+  assert.match(text(find(beforeSwitch, 'plugin-details')), /Reachable from the open web without signing in: Receives forwarded notes from your phone\./)
+  const sw = find(beforeSwitch, 'schedule-switch')
+  sw.fire('click')
+  assert.deepEqual(toggled, [], 'switch does not enable immediately before owner confirms')
+  const asked = h('div', {}, inboundUI.view())
+  const q = find(asked, 'plugin-enable-question')
+  assert.ok(q, 'shows inline open-web confirmation question')
+  assert.match(text(q), /reachable from the open web without signing in/i)
+  assert.match(text(q), /Receives forwarded notes from your phone\./)
+  const turnOnBtn = all(q, 'pillbtn').find(b => text(b) === 'Turn on')
+  await turnOnBtn.fire('click')
+  assert.deepEqual(toggled, [['phone-relay', true]], 'enables after explicit Turn on')
 })

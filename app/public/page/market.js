@@ -671,7 +671,7 @@ export function mount(host) {
     const note = entry.review?.note
     if (!note?.summary) return null
     const touches = declaration?.touches
-    const network = touches?.network?.length || touches?.open_web
+    const network = touches?.network?.length || touches?.open_web || touches?.web_inbound
     const access = network && touches.server ? 'Network and server access'
       : network ? 'Network access' : touches?.server ? 'Runs on your server' : null
     const appearance = kindOf(entry) === 'theme' && declaration && !declaration.page_code

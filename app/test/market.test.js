@@ -105,6 +105,10 @@ test('what a plugin touches, in plain words', () => {
   assert.deepEqual(plainTouches({ touches: { record: 'write' } }, 'extension', true).map(l => l.text), ['Reads and changes your threads'])
   assert.equal(reachOf(LISTINGS[0].declaration).text, 'Talks to one service')
   assert.equal(reachOf({ touches: { server: true } }).text, 'Stays on your server')
+  const withInbound = plainTouches({ touches: { server: true, web_inbound: 'Receives forwarded notes from your phone.' }, overrides: [], page_code: false }, 'extension')
+  assert.ok(withInbound.some(l => l.text === 'Reachable from the open web without signing in' && l.sub === 'Receives forwarded notes from your phone.'))
+  assert.ok(!withInbound.some(l => l.text === 'Sends nothing off your Loam'))
+  assert.equal(reachOf({ touches: { server: true, web_inbound: 'Receives forwarded notes from your phone.' } }).text, 'Reachable from the open web')
 })
 
 test('a listed theme’s CSS is held to an installed theme’s rules before the page wears it', async () => {

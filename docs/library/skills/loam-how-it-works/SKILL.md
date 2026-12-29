@@ -428,7 +428,13 @@ manifest so Android **Share → Loam** routes shared files or links straight to
 the matching plugin (or shows a chooser if more than one accepts the type). A plugin
 that declares `contributes.web.shortcut` adds an app shortcut (a long-press on
 the installed app's icon). It can open the plugin's own page directly under
-`/x/<id>/`; otherwise it opens Loam at `/?shortcut=<plugin>.<id>`.
+`/x/<id>/`; otherwise it opens Loam at `/?shortcut=<plugin>.<id>`. A server
+plugin that must receive pushes from outside Loam (a phone, a webhook) declares
+`contributes.web.inbound` with a one-line reason shown to the owner before
+installing or turning it on; Loam gives each enabled plugin a stable,
+unguessable `/in/<token>` address of its own (separate from Sharing's `/s/<token>`
+links) that carries no owner login, wakes the plugin on demand, and closes
+immediately with plain 404 when the plugin is turned off.
 
 **History and backup.** Every fifteen minutes Your files (the vault) and Agent
 files (the workspaces) are each committed to their own git history on the

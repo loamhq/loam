@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hmac
 import html
 import http.client
 import json
@@ -42,15 +43,42 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 import loam_plugin_servers as servers  # noqa: E402
 
 _PLUGIN_SERVERS_BIN = Path(__file__).resolve().parent / "plugin-servers"
-_state_cache: dict = {"mtime_ns": None, "doc": None}
+_state_cache: dict = {"stat_key": None, "doc": None}
 _state_lock = threading.Lock()
+
+
+def _stat_key(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_ino, st.st_size)
+    except OSError:
+        return None
+
+
+def _load_gateway_state_fast() -> dict | None:
+    """Hot-path reader for gateway.json: a single stat() check with zero
+    directory walks and zero subprocess spawning, so unauthenticated door
+    requests never block the event loop."""
+    with _state_lock:
+        path = servers.gateway_state_path()
+        key = _stat_key(path)
+        if key is None:
+            return None
+        if _state_cache["stat_key"] == key and isinstance(_state_cache["doc"], dict):
+            return _state_cache["doc"]
+        doc = servers.read_gateway_state()
+        if isinstance(doc, dict):
+            _state_cache["stat_key"] = _stat_key(path)
+            _state_cache["doc"] = doc
+            return doc
+        return None
 
 
 def _load_gateway_state(*, force_refresh: bool = False) -> dict:
@@ -60,11 +88,10 @@ def _load_gateway_state(*, force_refresh: bool = False) -> dict:
         path = servers.gateway_state_path()
         stale = force_refresh or servers.gateway_state_stale()
         if not stale:
-            try:
-                mt = path.stat().st_mtime_ns
-                if _state_cache["mtime_ns"] == mt and isinstance(_state_cache["doc"], dict):
-                    return _state_cache["doc"]
-            except OSError:
+            key = _stat_key(path)
+            if key is not None and _state_cache["stat_key"] == key and isinstance(_state_cache["doc"], dict):
+                return _state_cache["doc"]
+            if key is None:
                 stale = True
         if stale:
             try:
@@ -75,19 +102,19 @@ def _load_gateway_state(*, force_refresh: bool = False) -> dict:
                 if done.returncode == 0 and done.stdout.strip():
                     doc = json.loads(done.stdout)
                     if isinstance(doc, dict):
-                        try:
-                            _state_cache["mtime_ns"] = path.stat().st_mtime_ns
-                        except OSError:
-                            _state_cache["mtime_ns"] = None
+                        _state_cache["stat_key"] = _stat_key(path)
                         _state_cache["doc"] = doc
                         return doc
             except Exception as exc:  # noqa: BLE001
                 print(f"plugin-gateway refresh state: {exc!r}", file=sys.stderr, flush=True)
-        doc = servers.read_gateway_state() or {"wanted": {}, "door_owner": None}
-        try:
-            _state_cache["mtime_ns"] = path.stat().st_mtime_ns
-        except OSError:
-            _state_cache["mtime_ns"] = None
+            # Fail closed on stale refresh failure so a disabled plugin's inbound
+            # address cannot remain reachable from an outdated gateway.json.
+            fallback = servers.read_gateway_state() or {"wanted": {}, "door_owner": None}
+            fallback = dict(fallback)
+            fallback["inbound"] = {}
+            return fallback
+        doc = servers.read_gateway_state() or {"wanted": {}, "door_owner": None, "inbound": {}}
+        _state_cache["stat_key"] = _stat_key(path)
         _state_cache["doc"] = doc
         return doc
 
@@ -168,6 +195,33 @@ DOOR_HEADERS = {"host", "content-type", "content-length", "accept", "accept-lang
                 "user-agent", "x-loam-share", "x-loam-agent-name", "x-forwarded-for",
                 "origin", "range"}
 DOOR_BODY_MAX = 2 * 1024 * 1024
+INBOUND_PATH = re.compile(r"^/in/([A-Za-z0-9_-]{32,64})(/[^?#]*)?(\?[^#]*)?$")
+INBOUND_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
+INBOUND_HEADERS = {
+    "host", "content-type", "content-length", "content-encoding",
+    "accept", "accept-language", "user-agent", "origin", "range",
+    "x-forwarded-for", "authorization", "idempotency-key",
+    "x-request-id", "x-signature", "x-signature-256",
+    "x-webhook-signature", "x-webhook-id", "x-webhook-timestamp",
+    "x-hub-signature", "x-hub-signature-256",
+}
+INBOUND_BODY_MAX = DOOR_BODY_MAX
+DOOR_HEAD_TIMEOUT_S = float(os.environ.get("LOAM_DOOR_HEAD_TIMEOUT_S") or 10.0)
+DOOR_BODY_TIMEOUT_S = float(os.environ.get("LOAM_DOOR_BODY_TIMEOUT_S") or 30.0)
+DOOR_UPSTREAM_TIMEOUT_S = float(os.environ.get("LOAM_DOOR_UPSTREAM_TIMEOUT_S") or 60.0)
+DOOR_RATE_PER_S = float(os.environ.get("LOAM_DOOR_RATE_PER_S") or 2.0)
+DOOR_RATE_BURST = int(os.environ.get("LOAM_DOOR_RATE_BURST") or 60)
+INBOUND_PLUGIN_RATE_PER_S = float(os.environ.get("LOAM_INBOUND_PLUGIN_RATE_PER_S") or 5.0)
+INBOUND_PLUGIN_RATE_BURST = int(os.environ.get("LOAM_INBOUND_PLUGIN_RATE_BURST") or 120)
+DOOR_SHARE_MAX_CONCURRENT = int(os.environ.get("LOAM_DOOR_SHARE_MAX_CONCURRENT") or 64)
+DOOR_INBOUND_MAX_CONCURRENT = int(os.environ.get("LOAM_DOOR_INBOUND_MAX_CONCURRENT") or 64)
+DOOR_IP_MAX_CONCURRENT = int(os.environ.get("LOAM_DOOR_IP_MAX_CONCURRENT") or 8)
+INBOUND_PLUGIN_MAX_CONCURRENT = int(os.environ.get("LOAM_INBOUND_PLUGIN_MAX_CONCURRENT") or 32)
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_CHUNK_SIZE_RE = re.compile(rb"^[0-9A-Fa-f]{1,8}$")
+_CHUNK_MAX_COUNT = 8192
+_TRAILER_MAX_LINES = 32
+_TRAILER_MAX_BYTES = 16 * 1024
 _owner_cache = {"at": 0.0, "pid": None}
 
 HEAD_MAX = 64 * 1024
@@ -175,7 +229,7 @@ HTML_INJECT_MAX = 512 * 1024
 PATH = re.compile(r"^/x/([a-z][a-z0-9-]*)(/[^?#]*)?(\?.*)?$")
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 HOP = {"connection", "keep-alive", "proxy-connection", "te", "trailer",
-       "x-forwarded-prefix", "x-loam-door"}
+       "x-forwarded-prefix", "x-loam-door", "x-loam-inbound"}
 
 _MANIFEST_LINK_RE = re.compile(
     r"""<link\b(?=(?:[^>"']|"[^"]*"|'[^']*')*\brel\s*=\s*(?:"[^"]*\bmanifest\b[^"]*"|'[^']*\bmanifest\b[^']*'|manifest(?:\s|>|/)))[^>]*>""",
@@ -471,34 +525,46 @@ async def _read_bounded_body(reader: asyncio.StreamReader, lines: list[str], lim
         low = name.strip().lower()
         val = value.strip()
         if low == "content-length":
-            if not val.isdigit():
+            if not (val.isascii() and val.isdigit()):
                 return None, "invalid Content-Length"
             length = int(val)
         elif low == "transfer-encoding" and "chunked" in val.lower():
             chunked = True
     if chunked:
-        chunks: list[bytes] = []
-        total = 0
+        buf = bytearray()
+        chunk_count = 0
         while True:
             try:
                 size_line = await reader.readline()
             except asyncio.LimitOverrunError:
                 return None, "chunk header too large"
-            if not size_line:
-                return None, "unexpected EOF in chunked body"
-            size_hex = size_line.split(b";", 1)[0].strip()
-            try:
-                size = int(size_hex, 16)
-            except ValueError:
+            if not size_line or not size_line.endswith(b"\r\n"):
+                return None, "malformed chunk header"
+            size_hex = size_line[:-2].split(b";", 1)[0].strip()
+            if not _CHUNK_SIZE_RE.fullmatch(size_hex):
                 return None, "invalid chunk size"
-            if size < 0 or total + size > limit:
-                return None, "body too large"
+            size = int(size_hex, 16)
             if size == 0:
+                trailer_lines = 0
+                trailer_bytes = 0
                 while True:
-                    trailer = await reader.readline()
-                    if trailer in (b"\r\n", b"\n", b""):
-                        break
-                return b"".join(chunks), None
+                    try:
+                        trailer = await reader.readline()
+                    except asyncio.LimitOverrunError:
+                        return None, "chunk trailer too large"
+                    if not trailer or not trailer.endswith(b"\r\n"):
+                        return None, "malformed chunk trailer"
+                    if trailer == b"\r\n":
+                        return bytes(buf), None
+                    trailer_lines += 1
+                    trailer_bytes += len(trailer)
+                    if trailer_lines > _TRAILER_MAX_LINES or trailer_bytes > _TRAILER_MAX_BYTES:
+                        return None, "chunk trailer too large"
+            chunk_count += 1
+            if chunk_count > _CHUNK_MAX_COUNT:
+                return None, "too many chunks"
+            if len(buf) + size > limit:
+                return None, "body too large"
             try:
                 data = await reader.readexactly(size)
                 crlf = await reader.readexactly(2)
@@ -506,8 +572,7 @@ async def _read_bounded_body(reader: asyncio.StreamReader, lines: list[str], lim
                 return None, "truncated chunk"
             if crlf != b"\r\n":
                 return None, "malformed chunk terminator"
-            chunks.append(data)
-            total += size
+            buf.extend(data)
     if length is None or length == 0:
         return b"", None
     if length > limit:
@@ -1194,21 +1259,188 @@ def door_owner() -> str | None:
     return _owner_cache["pid"]
 
 
+def inbound_owner(token: str) -> str | None:
+    """Resolve an active per-plugin inbound token from gateway.json using
+    constant-time comparison. Reads gateway.json via a single stat() check
+    without walking plugin directories or spawning subprocesses on the hot path."""
+    try:
+        doc = _load_gateway_state_fast()
+        if doc is None:
+            doc = _load_gateway_state()
+        routes = doc.get("inbound")
+        if not isinstance(routes, dict) or not routes:
+            return None
+        matched: str | None = None
+        for tok, pid in routes.items():
+            if isinstance(tok, str) and isinstance(pid, str) and hmac.compare_digest(tok, token):
+                matched = pid
+        return matched
+    except Exception as exc:  # noqa: BLE001 -- error fails closed
+        print(f"plugin-gateway: inbound owner: {exc!r}", file=sys.stderr, flush=True)
+        return None
+
+
+_BAD_INBOUND_ENC = re.compile(r"%(?:00|25|2e|2f|5c)", re.IGNORECASE)
+
+
+def _safe_inbound_rest(rest: str) -> bool:
+    """Reject path traversal, single- or multi-encoded dots/slashes/backslashes,
+    double slashes, or control characters before forwarding to `/inbound<rest>`."""
+    if not rest or not rest.startswith("/") or len(rest) > 2048:
+        return False
+    cur = rest
+    for _ in range(4):
+        if "\\" in cur or "//" in cur or _BAD_INBOUND_ENC.search(cur):
+            return False
+        if any(ord(c) < 32 or ord(c) == 127 for c in cur):
+            return False
+        if any(seg in (".", "..") for seg in cur.split("/")):
+            return False
+        nxt = unquote(cur)
+        if nxt == cur:
+            return True
+        cur = nxt
+    return False
+
+
+def _clean_query(query: str) -> bool:
+    if not query:
+        return True
+    return not any(ord(c) <= 32 or ord(c) == 127 for c in query)
+
+
+class _DoorLimiter:
+    """Bounded-memory token-bucket rate limiter and separated concurrency gates
+    for the open-web door port (/s/* and /in/*)."""
+
+    def __init__(self, *, max_keys: int = 4096) -> None:
+        self.max_keys = max_keys
+        self._ip_buckets: dict[str, tuple[float, float]] = {}
+        self._plugin_buckets: dict[str, tuple[float, float]] = {}
+        self._ip_active: dict[str, int] = {}
+        self._pool_active: dict[str, int] = {"share": 0, "inbound": 0}
+        self._plugin_active: dict[str, int] = {}
+
+    def _take(self, buckets: dict[str, tuple[float, float]], key: str,
+              rate: float, burst: int) -> bool:
+        if rate <= 0 or burst <= 0:
+            return True
+        now = time.monotonic()
+        if key not in buckets and len(buckets) >= self.max_keys:
+            # Evict oldest idle entries first so random-IP floods cannot grow memory.
+            oldest = sorted(buckets.items(), key=lambda kv: kv[1][1])[: max(1, self.max_keys // 8)]
+            for k, _ in oldest:
+                buckets.pop(k, None)
+        tokens, last = buckets.get(key, (float(burst), now))
+        tokens = min(float(burst), tokens + max(0.0, now - last) * rate)
+        if tokens < 1.0:
+            buckets[key] = (tokens, now)
+            return False
+        buckets[key] = (tokens - 1.0, now)
+        return True
+
+    def allow_ip(self, ip: str) -> bool:
+        return self._take(self._ip_buckets, ip, DOOR_RATE_PER_S, DOOR_RATE_BURST)
+
+    def allow_plugin(self, pid: str) -> bool:
+        return self._take(self._plugin_buckets, pid, INBOUND_PLUGIN_RATE_PER_S, INBOUND_PLUGIN_RATE_BURST)
+
+    def acquire_ip(self, ip: str) -> bool:
+        cur = self._ip_active.get(ip, 0)
+        if cur >= DOOR_IP_MAX_CONCURRENT:
+            return False
+        self._ip_active[ip] = cur + 1
+        return True
+
+    def release_ip(self, ip: str) -> None:
+        cur = self._ip_active.get(ip, 0)
+        if cur <= 1:
+            self._ip_active.pop(ip, None)
+        else:
+            self._ip_active[ip] = cur - 1
+
+    def acquire_pool(self, pool: str) -> bool:
+        cap = DOOR_SHARE_MAX_CONCURRENT if pool == "share" else DOOR_INBOUND_MAX_CONCURRENT
+        cur = self._pool_active.get(pool, 0)
+        if cur >= cap:
+            return False
+        self._pool_active[pool] = cur + 1
+        return True
+
+    def release_pool(self, pool: str) -> None:
+        self._pool_active[pool] = max(0, self._pool_active.get(pool, 0) - 1)
+
+    def acquire_plugin(self, pid: str) -> bool:
+        cur = self._plugin_active.get(pid, 0)
+        if cur >= INBOUND_PLUGIN_MAX_CONCURRENT:
+            return False
+        self._plugin_active[pid] = cur + 1
+        return True
+
+    def release_plugin(self, pid: str) -> None:
+        cur = self._plugin_active.get(pid, 0)
+        if cur <= 1:
+            self._plugin_active.pop(pid, None)
+        else:
+            self._plugin_active[pid] = cur - 1
+
+
+_DOOR_LIMITER = _DoorLimiter()
+
+
+def _door_client_ip(lines: list[str], writer: asyncio.StreamWriter) -> str:
+    peer = writer.get_extra_info("peername")
+    peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else "unknown"
+    if peer_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        last_real_ip = ""
+        last_xff = ""
+        for line in lines:
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            low = k.strip().lower()
+            val = v.strip()
+            if low == "x-real-ip" and val:
+                last_real_ip = val
+            elif low == "x-forwarded-for" and val:
+                parts = [p.strip() for p in val.split(",") if p.strip()]
+                if parts:
+                    last_xff = parts[-1]
+        if last_real_ip:
+            return last_real_ip
+        if last_xff:
+            return last_xff
+    return peer_ip
+
+
+def _clean_header_value(val: str) -> bool:
+    return all(c == "\t" or (ord(c) >= 32 and ord(c) != 127) for c in val)
+
+
 def door_headers(lines: list[str]) -> list[str] | None:
     """The browser's headers that may pass the door, or None to refuse."""
     out = []
+    seen_cl = False
     for line in lines:
-        if not line or ":" not in line:
+        if not line:
             continue
+        if ":" not in line or "\r" in line or "\n" in line:
+            return None
         name, value = line.split(":", 1)
-        low = name.strip().lower()
+        if not _HEADER_NAME_RE.fullmatch(name):
+            return None
+        low = name.lower()
         value = value.strip()
+        if not _clean_header_value(value):
+            return None
         if low in ("upgrade", "transfer-encoding"):
             return None
-        if low == "content-length" and (not value.isdigit() or int(value) > DOOR_BODY_MAX):
-            return None
+        if low == "content-length":
+            if seen_cl or not (value.isascii() and value.isdigit()) or int(value) > DOOR_BODY_MAX:
+                return None
+            seen_cl = True
         if low in DOOR_HEADERS:
-            out.append(f"{name.strip()}: {value}")
+            out.append(f"{name}: {value}")
         elif low == "cookie":
             keep = [c.strip() for c in value.split(";") if c.strip().startswith("loam_share=")]
             if keep:
@@ -1218,64 +1450,240 @@ def door_headers(lines: list[str]) -> list[str] | None:
     return out
 
 
+def inbound_headers(lines: list[str]) -> tuple[list[str] | None, int, str, int | None, bool]:
+    """Filter headers for `/in/<token>` strictly by allowlist and RFC 9112 syntax.
+
+    Returns ``(headers, status, reason, content_length, is_chunked)``.
+    When ``headers`` is None, ``status`` and ``reason`` are the rejection.
+    """
+    out: list[str] = []
+    cl: int | None = None
+    chunked = False
+    hosts = 0
+    for line in lines:
+        if not line:
+            continue
+        if ":" not in line or "\r" in line or "\n" in line:
+            return None, 400, "Bad Request", None, False
+        name, value = line.split(":", 1)
+        if not _HEADER_NAME_RE.fullmatch(name):
+            return None, 400, "Bad Request", None, False
+        low = name.lower()
+        val = value.strip()
+        if not _clean_header_value(val):
+            return None, 400, "Bad Request", None, False
+        if low == "upgrade":
+            return None, 400, "Bad Request", None, False
+        if low == "host":
+            hosts += 1
+            if hosts > 1:
+                return None, 400, "Bad Request", None, False
+        if low == "content-length":
+            if cl is not None or not (val.isascii() and val.isdigit()):
+                return None, 400, "Bad Request", None, False
+            cl = int(val)
+            if cl > INBOUND_BODY_MAX:
+                return None, 413, "Payload Too Large", None, False
+            continue
+        if low == "transfer-encoding":
+            if chunked or val.lower() != "chunked":
+                return None, 400, "Bad Request", None, False
+            chunked = True
+            continue
+        if low in INBOUND_HEADERS:
+            out.append(f"{name}: {val}")
+    if chunked and cl is not None:
+        return None, 400, "Bad Request", None, False
+    if cl is not None:
+        out.append(f"Content-Length: {cl}")
+    return out, 200, "OK", cl, chunked
+
+
 async def door(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     *,
     supervisor: GatewaySupervisor | None = None,
 ) -> None:
-    """The share door's port: `/s/<token>…` to the door's plugin, nothing else."""
+    """The open-web door port: `/s/<token>…` (Sharing) and `/in/<token>…`
+    (per-plugin inbound addresses), nothing else."""
     sup = supervisor or _SUPERVISOR
     slot: _Slot | None = None
     up_writer: asyncio.StreamWriter | None = None
+    acquired_ip: str | None = None
+    acquired_pool: str | None = None
+    acquired_plugin: str | None = None
     try:
         try:
-            head = await reader.readuntil(b"\r\n\r\n")
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=DOOR_HEAD_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            writer.write(answer(408, "Request Timeout", "request timed out", "X-Robots-Tag: noindex\r\n"))
+            return
         except asyncio.LimitOverrunError:
-            writer.write(answer(431, "Request Header Fields Too Large", "headers too large"))
+            writer.write(answer(431, "Request Header Fields Too Large", "headers too large",
+                                "X-Robots-Tag: noindex\r\n"))
             return
         except asyncio.IncompleteReadError:
             return
-        lines = head.decode("latin-1").split("\r\n")
-        try:
-            method, target, version = lines[0].split(" ", 2)
-        except ValueError:
-            writer.write(answer(400, "Bad Request", "not an HTTP request"))
+        raw_head_text = head[:-4].decode("latin-1")
+        lines = raw_head_text.split("\r\n")
+        if any("\r" in ln or "\n" in ln for ln in lines):
+            writer.write(answer(400, "Bad Request", "malformed HTTP request", "X-Robots-Tag: noindex\r\n"))
             return
-        m = DOOR_PATH.match(target)
-        if not m or method not in DOOR_METHODS:
+        req_parts = lines[0].split(" ")
+        if len(req_parts) != 3:
+            writer.write(answer(400, "Bad Request", "not an HTTP request", "X-Robots-Tag: noindex\r\n"))
+            return
+        method, target, version = req_parts
+        if version not in ("HTTP/1.1", "HTTP/1.0") or any(ord(c) <= 32 or ord(c) == 127 for c in method + target):
+            writer.write(answer(400, "Bad Request", "not an HTTP request", "X-Robots-Tag: noindex\r\n"))
+            return
+
+        client_ip = _door_client_ip(lines[1:], writer)
+        if not _DOOR_LIMITER.allow_ip(client_ip) or not _DOOR_LIMITER.acquire_ip(client_ip):
+            writer.write(answer(429, "Too Many Requests", "too many requests",
+                                "Retry-After: 1\r\nX-Robots-Tag: noindex\r\n"))
+            return
+        acquired_ip = client_ip
+
+        m_share = DOOR_PATH.match(target)
+        if m_share:
+            if not _DOOR_LIMITER.acquire_pool("share"):
+                writer.write(answer(429, "Too Many Requests", "too many requests",
+                                    "Retry-After: 1\r\nX-Robots-Tag: noindex\r\n"))
+                return
+            acquired_pool = "share"
+            if method not in DOOR_METHODS:
+                writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
+                return
+            headers = door_headers(lines[1:])
+            if headers is None:
+                writer.write(answer(413, "Payload Too Large", "that request is not taken here",
+                                    "X-Robots-Tag: noindex\r\n"))
+                return
+            pid = await asyncio.to_thread(door_owner)
+            if not pid:
+                writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
+                return
+            token, rest, query = m_share.group(1), m_share.group(2) or "/", m_share.group(3) or ""
+            length = next((int(h.split(":", 1)[1]) for h in headers if h.lower().startswith("content-length:")), 0)
+            headers += ["X-Loam-Door: 1", f"X-Forwarded-Prefix: /s/{token}", "Connection: close"]
+            up_head = f"{method} /door/{token}{rest}{query} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+            try:
+                body = (await asyncio.wait_for(reader.readexactly(length), timeout=DOOR_BODY_TIMEOUT_S)
+                        if length else b"")
+            except asyncio.TimeoutError:
+                writer.write(answer(408, "Request Timeout", "request body timed out",
+                                    "X-Robots-Tag: noindex\r\n"))
+                return
+            except asyncio.IncompleteReadError:
+                writer.write(answer(400, "Bad Request", "truncated request body",
+                                    "X-Robots-Tag: noindex\r\n"))
+                return
+            try:
+                slot, up_reader, up_writer = await sup.connect(pid)
+            except LookupError:
+                writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
+                return
+            except (OSError, asyncio.TimeoutError, TimeoutError, ConnectionError, servers.ServerError):
+                writer.write(answer(502, "Bad Gateway", "this page is not answering just now",
+                                    "X-Robots-Tag: noindex\r\n"))
+                return
+            up_writer.write(up_head.encode("latin-1") + body)
+            touch = lambda: sup.touch(slot)  # noqa: E731
+            try:
+                await asyncio.wait_for(up_writer.drain(), timeout=DOOR_UPSTREAM_TIMEOUT_S)
+                await asyncio.wait_for(pipe(up_reader, writer, on_activity=touch), timeout=DOOR_UPSTREAM_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                pass
+            return
+
+        m_in = INBOUND_PATH.match(target)
+        if not m_in or method not in INBOUND_METHODS:
             writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
             return
-        pid = door_owner()
+        token, rest, query = m_in.group(1), m_in.group(2) or "/", m_in.group(3) or ""
+        if not _safe_inbound_rest(rest) or not _clean_query(query):
+            writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
+            return
+        # Validate headers BEFORE token lookup so malformed/oversized requests
+        # cannot act as a token-existence oracle (400/413 vs 404).
+        headers, st_code, st_reason, cl, chunked = inbound_headers(lines[1:])
+        if headers is None:
+            writer.write(answer(st_code, st_reason, "that request is not taken here",
+                                "X-Robots-Tag: noindex\r\n"))
+            return
+        if not _DOOR_LIMITER.acquire_pool("inbound"):
+            writer.write(answer(429, "Too Many Requests", "too many requests",
+                                "Retry-After: 1\r\nX-Robots-Tag: noindex\r\n"))
+            return
+        acquired_pool = "inbound"
+        pid = await asyncio.to_thread(inbound_owner, token)
         if not pid:
             writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
             return
-        headers = door_headers(lines[1:])
-        if headers is None:
-            writer.write(answer(413, "Payload Too Large", "that request is not taken here",
-                                "X-Robots-Tag: noindex\r\n"))
+        if not _DOOR_LIMITER.allow_plugin(pid) or not _DOOR_LIMITER.acquire_plugin(pid):
+            writer.write(answer(429, "Too Many Requests", "too many requests",
+                                "Retry-After: 1\r\nX-Robots-Tag: noindex\r\n"))
             return
-        token, rest, query = m.group(1), m.group(2) or "/", m.group(3) or ""
-        length = next((int(h.split(":", 1)[1]) for h in headers if h.lower().startswith("content-length:")), 0)
-        headers += ["X-Loam-Door: 1", f"X-Forwarded-Prefix: /s/{token}", "Connection: close"]
-        up_head = f"{method} /door/{token}{rest}{query} {version}\r\n" + "\r\n".join(headers) + "\r\n\r\n"
-        body = await reader.readexactly(length) if length else b""
+        acquired_plugin = pid
+
+        if chunked:
+            try:
+                body, err = await asyncio.wait_for(
+                    _read_bounded_body(reader, lines[1:], INBOUND_BODY_MAX),
+                    timeout=DOOR_BODY_TIMEOUT_S,
+                )
+            except asyncio.TimeoutError:
+                writer.write(answer(408, "Request Timeout", "request body timed out",
+                                    "X-Robots-Tag: noindex\r\n"))
+                return
+            if err is not None or body is None:
+                code, rsn = (413, "Payload Too Large") if (err and "large" in err) else (400, "Bad Request")
+                writer.write(answer(code, rsn, err or "bad request body", "X-Robots-Tag: noindex\r\n"))
+                return
+            headers.append(f"Content-Length: {len(body)}")
+        elif cl:
+            try:
+                body = await asyncio.wait_for(reader.readexactly(cl), timeout=DOOR_BODY_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                writer.write(answer(408, "Request Timeout", "request body timed out",
+                                    "X-Robots-Tag: noindex\r\n"))
+                return
+            except asyncio.IncompleteReadError:
+                writer.write(answer(400, "Bad Request", "truncated request body",
+                                    "X-Robots-Tag: noindex\r\n"))
+                return
+        else:
+            body = b""
+
+        headers += ["X-Loam-Inbound: 1", f"X-Forwarded-Prefix: /in/{token}", "Connection: close"]
+        up_head = f"{method} /inbound{rest}{query} HTTP/1.1\r\n" + "\r\n".join(headers) + "\r\n\r\n"
         try:
             slot, up_reader, up_writer = await sup.connect(pid)
         except LookupError:
             writer.write(answer(404, "Not Found", "not found", "X-Robots-Tag: noindex\r\n"))
             return
         except (OSError, asyncio.TimeoutError, TimeoutError, ConnectionError, servers.ServerError):
-            writer.write(answer(502, "Bad Gateway", "this page is not answering just now",
+            writer.write(answer(502, "Bad Gateway", "this address is not answering just now",
                                 "X-Robots-Tag: noindex\r\n"))
             return
         up_writer.write(up_head.encode("latin-1") + body)
-        await up_writer.drain()
         touch = lambda: sup.touch(slot)  # noqa: E731
-        await pipe(up_reader, writer, on_activity=touch)
+        try:
+            await asyncio.wait_for(up_writer.drain(), timeout=DOOR_UPSTREAM_TIMEOUT_S)
+            await asyncio.wait_for(pipe(up_reader, writer, on_activity=touch), timeout=DOOR_UPSTREAM_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            pass
     except Exception as exc:  # noqa: BLE001 -- one request never takes the gateway
         print(f"plugin-gateway door: {exc!r}", file=sys.stderr, flush=True)
     finally:
+        if acquired_plugin is not None:
+            _DOOR_LIMITER.release_plugin(acquired_plugin)
+        if acquired_pool is not None:
+            _DOOR_LIMITER.release_pool(acquired_pool)
+        if acquired_ip is not None:
+            _DOOR_LIMITER.release_ip(acquired_ip)
         if up_writer is not None:
             try:
                 up_writer.close()

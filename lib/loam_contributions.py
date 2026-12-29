@@ -79,6 +79,10 @@ PLACES = ("agent.tool", "agent.prompt", "schedule.kind", "settings.entry",
           # reaches a plugin without the owner's login (docs/plugins.md, "The
           # share door").
           "web.door",
+          # 2026-12-28 (issue #66): a per-plugin unguessable open-web inbound
+          # address (/in/<token>) that closes immediately when the plugin is
+          # turned off (docs/plugins.md, "Inbound addresses").
+          "web.inbound",
           # 2026-11-22: a named loopback HTTP service a server plugin offers
           # to other enabled plugins via GET /v1/plugins/services (docs/plugins.md).
           "plugin.service",
@@ -158,7 +162,7 @@ def _run(entry: dict, where: str) -> str:
 def _entries(value, place: str) -> list[dict]:
     if value is None:
         return []
-    if isinstance(value, dict) and place == "drift.check":
+    if isinstance(value, dict) and place in ("drift.check", "web.inbound"):
         value = [value]
     if not isinstance(value, list) or not all(isinstance(e, dict) for e in value):
         raise ContributionError(f"contributes.{place} is a list of entries")
@@ -503,6 +507,17 @@ def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id
                 if items:
                     raise ContributionError(f"{where}: a plugin has one door")
                 items.append({"why": why.strip()})
+            elif place == "web.inbound":
+                why = e.get("why")
+                if (not isinstance(why, str) or not why.strip()
+                        or len(why.strip()) > 240
+                        or any(ord(c) < 32 or ord(c) == 127 for c in why)):
+                    raise ContributionError(
+                        f"{where}: `why` is a one-line reason (at most 240 characters) "
+                        f"saying what reaches this plugin from the open web")
+                if items:
+                    raise ContributionError(f"{where}: a plugin has one inbound address")
+                items.append({"why": why.strip()})
             elif place == "plugin.service":
                 iface = e.get("interface")
                 if not isinstance(iface, str) or not INTERFACE.match(iface) or len(iface) > 64:
@@ -735,6 +750,8 @@ def declared(contrib: dict) -> dict:
         out["inbound"] = sorted(f"{l['process']}: {l['why']}" for l in contrib["box.listener"])
     if contrib.get("web.door"):
         out["open_web"] = contrib["web.door"][0]["why"]
+    if contrib.get("web.inbound"):
+        out["web_inbound"] = contrib["web.inbound"][0]["why"]
     if contrib.get("plugin.service"):
         out["services"] = sorted(f"{s['interface']} (v{s['version']})"
                                  for s in contrib["plugin.service"])
@@ -762,6 +779,19 @@ def door_owner(plugins: list[dict] | None = None) -> str | None:
     if "sharing" in held:
         return "sharing"
     return held[0] if held else None
+
+
+def inbound_holders(plugins: list[dict] | None = None) -> dict[str, str]:
+    """Enabled plugins declaring ``contributes.web.inbound``, mapping plugin id
+    to its declared one-line reason. Core learns no plugin's name."""
+    out: dict[str, str] = {}
+    for p in sorted(active() if plugins is None else plugins, key=lambda p: p["id"]):
+        if p.get("on") is False or p.get("effective") is False:
+            continue
+        entries = (p.get("contributes") or {}).get("web.inbound") or []
+        if entries:
+            out[p["id"]] = entries[0]["why"]
+    return out
 
 
 def services_for(interface: str | None = None, *, plugins: list[dict] | None = None,

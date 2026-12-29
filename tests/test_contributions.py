@@ -46,6 +46,7 @@ GOOD = {
                          "locked": ["rename", "delete"], "notices": True}],
     "engineer.job": [{"run": "python3 job.py", "projects": ["acme"]}],
     "web.door": [{"why": "visitors by a link reach one doc"}],
+    "web.inbound": [{"why": "receives pushed notes from a phone"}],
     "plugin.service": [{"interface": "hello.rpc", "version": 1, "mount": "/rpc"}],
     "web.share_target": [{"label": "Hello Books",
                           "description": "Add an EPUB or PDF",
@@ -129,6 +130,7 @@ check("the declaration says what it adds, computed",
       and t["vault"] == ["(its greeting setting)", "Manages a Markdown file for each thread"]
       and t["engineer_job"] == ["python3 job.py (acme)"]
       and t["open_web"] == "visitors by a link reach one doc"
+      and t["web_inbound"] == "receives pushed notes from a phone"
       and t["share_target"] == ["application/epub+zip, .epub, .pdf"]
       and t["shortcuts"] == ["فکر سریع"], t)
 check("a shortcut is kept as written",

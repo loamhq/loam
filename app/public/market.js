@@ -270,6 +270,7 @@ export function plainTouches(declaration, kind = null, additionsOnly = false) {
   const network = t.network ?? []
   for (const n of network) out.push({ glyph: 'out', text: n.host === 'browser-managed' ? 'Uses your browser’s own speech service' : `Talks to ${n.host}`, sub: n.why || '' })
   if (t.open_web) out.push({ glyph: 'out', text: 'Opens a door to the open web', sub: t.open_web })
+  if (t.web_inbound) out.push({ glyph: 'out', text: 'Reachable from the open web without signing in', sub: t.web_inbound })
   if (t.server) out.push({ glyph: 'server', text: 'Runs a small program on your server', sub: 'Started and watched by Loam; if it stops, only it stops.' })
   if (d.page_code) out.push({ glyph: 'page', text: 'Runs in this page', sub: 'Its code runs in your browser, beside Loam’s own.' })
   if (t.record === 'read') out.push({ glyph: 'record', text: 'Reads your threads', sub: '' })
@@ -291,7 +292,7 @@ export function plainTouches(declaration, kind = null, additionsOnly = false) {
   if (t.share_target?.length) out.push({ glyph: 'page', text: 'Receives shared files or links from your device', sub: t.share_target.join(', ') })
   if (t.engineer_env?.length || t.engineer_job?.length) out.push({ glyph: 'tool', text: 'Changes how your engineers work', sub: [...(t.engineer_env ?? []), ...(t.engineer_job ?? [])].join(', ') })
   for (const id of d.overrides ?? []) out.push({ glyph: 'page', text: `Replaces ${PLACE[id] ?? id}`, sub: '' })
-  if (!additionsOnly && !network.length && !t.open_web && !t.server && !t.inbound?.length) {
+  if (!additionsOnly && !network.length && !t.open_web && !t.web_inbound && !t.server && !t.inbound?.length) {
     out.unshift(kind === 'theme' && !d.page_code
       ? { glyph: 'safe', text: 'Only colours and type', sub: 'No code, so it cannot change how anything works.' }
       : { glyph: 'safe', text: 'Sends nothing off your Loam', sub: '' })
@@ -303,7 +304,8 @@ export function plainTouches(declaration, kind = null, additionsOnly = false) {
 export function reachOf(declaration, kind = null) {
   const t = declaration?.touches ?? {}
   const n = (t.network ?? []).length
-  if (n || t.open_web) return { tone: 'out', text: n > 1 ? `Talks to ${n} services` : 'Talks to one service' }
+  if (n) return { tone: 'out', text: n > 1 ? `Talks to ${n} services` : 'Talks to one service' }
+  if (t.open_web || t.web_inbound) return { tone: 'out', text: 'Reachable from the open web' }
   if (t.server) return { tone: 'server', text: 'Stays on your server' }
   return { tone: 'safe', text: kind === 'theme' ? 'Only colours and type' : 'Stays on your Loam' }
 }

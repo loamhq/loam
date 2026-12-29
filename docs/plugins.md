@@ -454,6 +454,8 @@ contributes:
       when:                    # optional: gate on a declared settings.entry value
         setting: mode
         in: ["both", "capture"]
+  web.inbound:                 # an unguessable open-web inbound address (/in/<token>) (new, 2026-12-28)
+    - why: "Receives forwarded notes pushed from your phone."  # required one-line reason (max 240 chars)
 ```
 
 **`web.shortcut`** *(new, 2026-12-13; expanded 2026-12-16)* adds app shortcuts
@@ -1175,7 +1177,7 @@ between.
 
 | When | What happens to its unit |
 |---|---|
-| it is on and has `server/` (default: on-demand) | ports allocated (`ports.json`); stays `asleep` until the first request on `/x/<id>/`, `/s/<token>`, or `LOAM_PLUGIN_URL`, then wakes transparently and sleeps after 10 quiet minutes with no active connection or stream |
+| it is on and has `server/` (default: on-demand) | ports allocated (`ports.json`); stays `asleep` until the first request on `/x/<id>/`, `/s/<token>`, `/in/<token>`, or `LOAM_PLUGIN_URL`, then wakes transparently and sleeps after 10 quiet minutes with no active connection or stream |
 | it is on and declares `server.always_on: true` (or `contributes.box.listener`) | started immediately and kept running |
 | turned off | stopped |
 | removed | stopped before its folder goes |
@@ -1211,6 +1213,8 @@ passed in `PORT` / `LOAM_PLUGIN_PORT` when sleeping on demand — and:
 | `LOAM_PLUGIN_MEMORY_MAX` | the unit's effective `MemoryMax` (`512M` default, or the manifest's `server.memory_max` up to `8G`) |
 | `LOAM_PLUGIN_SERVICES_URL` | (2026-12-04) token-free loopback `plugin.service` discovery URL (`http://127.0.0.1:8933/v1/plugin-services`, optional `?interface=<name>`); use this instead of querying the broker with `LOAM_BROKER_TOKEN_FILE` |
 | `LOAM_PLUGIN_CARDS_URL` | (2026-12-04) token-free, plugin-scoped loopback pending-cards URL (`http://127.0.0.1:8933/v1/plugin-cards/<id>`); use this instead of querying `/v1/cards` with `LOAM_BROKER_TOKEN_FILE` |
+| `LOAM_PLUGIN_INBOUND_PATH` | (2026-12-28) set only when the plugin declares `contributes.web.inbound`: its stable unguessable open-web path (`/in/<token>`) |
+| `LOAM_PLUGIN_INBOUND_URL` | (2026-12-28) set only when `contributes.web.inbound` is declared and the install has a domain: the full open-web URL (`https://<domain>/in/<token>`) |
 | `LOAM_BROKER_URL` | the broker, as the app reaches it (`http://172.31.0.1:8932`) |
 | `LOAM_BROKER_TOKEN_FILE` | the file holding the broker's bearer token: a path, so the token is never a unit property `systemctl show` prints (built-in plugins only; Market plugins must not read it) |
 | `LOAM_API` | the plugin interface version |
@@ -1710,6 +1714,65 @@ answers 404 for everything; to take the path itself away, drop the
 `app_shell` block that writes `handle /s/*` in `caddy_host_block` and run
 `sudo bin/gen-deploy` (it rewrites /etc/caddy/Caddyfile and reloads Caddy;
 **it has no `--help`: any run is live**).
+
+## Inbound addresses (`contributes.web.inbound`, 2026-12-28)
+
+For plugins that must be pushed to from outside Loam (a phone-forwarding
+shortcut, a webhook, a device) without interfering with Sharing's `/s/<token>`
+links (issue #66, thanks to @kpasargad):
+
+- **Opt-in with a one-line reason.** Declare `contributes.web.inbound: [{why: "…"}]`
+  (single line, at most 240 characters; a plugin has at most one inbound
+  address and needs `server/` to answer it). The owner sees that the plugin is
+  reachable from the open web without signing in, together with its reason, in
+  plain words on the before-install sheet (`web_inbound`) and before turning on
+  a locally built or off plugin in Settings › Plugins. Adding `web.inbound` or
+  changing its reason in an update holds automatic updates for the owner's yes.
+  Without the declaration a plugin has no open-web address.
+- **One stable, unguessable address per plugin.** Loam mints a 256-bit random
+  URL-safe token per plugin (43 characters, stored in `state/plugins/inbound.json`,
+  mode `0600`) and gives that plugin `/in/<token>`. Several inbound plugins and
+  Sharing work at the same time; core never hardcodes any plugin's name.
+  The token stays stable across restarts, updates, and off/on toggles (removed
+  when the plugin is uninstalled). Turning a plugin off removes its token from
+  `gateway.json` (`0600`) and closes `/in/<token>` at once with the same plain
+  `404 Not Found` (`X-Robots-Tag: noindex`) as an address that never existed;
+  turning it on again restores the exact same address.
+- **How requests arrive.** Caddy routes `/in/*` on `app_shell` hosts without
+  the login to `PLUGIN_DOOR_PORT` (8936). The gateway validates the path
+  (rejecting traversal, encoded dots/slashes/backslashes, double slashes and
+  control characters), matches `<token>` in constant time against active
+  plugins, wakes the plugin transparently if asleep, and forwards
+  `/in/<token><rest>` to `/inbound<rest>` (default `/inbound/`) on that plugin's
+  port with `X-Loam-Inbound: 1`, `X-Forwarded-Prefix: /in/<token>`, and
+  `Connection: close`. On the authenticated `/x/<id>/` port, `X-Loam-Inbound`
+  is stripped so only the door port can set it.
+- **What the plugin receives.** `LOAM_PLUGIN_INBOUND_PATH` (`/in/<token>`) and
+  `LOAM_PLUGIN_INBOUND_URL` (`https://<domain>/in/<token>`) in its server
+  environment (and shown in Settings › Plugins › Details while on). Incoming
+  requests carry no owner login, no cookies, no `Remote-User` / `X-Forwarded-User`
+  headers, no broker token, and no reach into other plugins. Allowed headers are
+  strictly allowlisted (`Host`, `Content-Type`, `Content-Length`,
+  `Content-Encoding`, `Accept`, `Accept-Language`, `User-Agent`, `Origin`,
+  `Range`, `X-Forwarded-For`, `Authorization`, `Idempotency-Key`,
+  `X-Request-Id`, `X-Signature`, `X-Signature-256`, `X-Webhook-Signature`,
+  `X-Webhook-Id`, `X-Webhook-Timestamp`, `X-Hub-Signature`,
+  `X-Hub-Signature-256`); methods are `GET`, `HEAD`, `POST`, `PUT`, `PATCH`,
+  `DELETE`. Plugins must treat `X-Loam-Inbound: 1` requests as untrusted and
+  handle them only under `/inbound/`.
+- **Size, timeout, and flood limits.** Headers are capped at 64 KiB (`431`,
+  10 s timeout); bodies are capped at 2 MiB (`413`, 30 s timeout; bounded
+  chunked bodies are decoded into a single buffer with strict hex sizes and
+  chunk/trailer caps and forwarded with `Content-Length`; upgrades, duplicate
+  `Content-Length`, bare CR/LF, and `Content-Length` + `Transfer-Encoding` are
+  rejected with `400`, before token lookup so invalid requests cannot oracle
+  valid tokens). Upstream responses are bounded at 60 s. The door port applies
+  a bounded-memory token-bucket rate limiter (default 2 req/s, burst 60 per
+  client IP via Caddy's `X-Real-IP` before token lookup; 5 req/s, burst 120 per
+  plugin) and separated concurrency caps (8 per client IP, 64 for `/in/*`
+  independent of `/s/*`'s 64, and 32 per plugin), returning `429 Too Many
+  Requests` with `Retry-After: 1`. Caddy access logs redact `/in/<token>` to
+  `/in/redacted`.
 
 ## The marketplace (2026-11-17)
 

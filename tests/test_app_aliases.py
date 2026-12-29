@@ -147,6 +147,7 @@ def test_deploy_and_collisions() -> None:
               and f"reverse_proxy /x/* 127.0.0.1:{dep.PLUGIN_GATEWAY_PORT}" in body
               and "reverse_proxy 127.0.0.1:8081" in body
               and "/s/*" not in body
+              and "/in/*" not in body
               and "/robots.txt" not in body
               and dep.PASSKEYS_PATH not in body
               and dep.RELAY_PATH not in body)

@@ -1576,6 +1576,7 @@ ACCESS_LOG_SNIPPET = f"""\
 			fields {{
 				request>uri multi_regexp {{
 					regexp ^/content/[^/?]* /content/redacted
+					regexp ^/in/[^/?]* /in/redacted
 					regexp \\?.* ?redacted
 				}}
 				request>headers>Cookie delete
@@ -1715,14 +1716,23 @@ def caddy_host_block(app: App, public: bool, today: dt.date,
         ]
     if app.app_shell:
         # Ahead of everything else on these hosts (a `handle /path` is ordered
-        # before every `handle @named`): the one path of the app's host that
-        # does not meet the login. The gateway's door port answers only share
-        # links, and only for the plugin holding the door; see deploy/README.md,
+        # before every `handle @named`): the open-web paths of the app's host
+        # that do not meet the login — Sharing's share door (/s/*) and per-plugin
+        # inbound addresses (/in/*). The gateway's door port answers only those
+        # routes for enabled plugins that declared them; see deploy/README.md,
         # "The share door". robots.txt says no to every crawler on every path.
         lines += [
-            "\t# The share door: /s/* passes the login to the plugin gateway's door only.",
+            "\t# The share door (/s/*) and per-plugin inbound addresses (/in/*) pass",
+            "\t# the login to the plugin gateway's door port only.",
             "\thandle /s/* {",
-            f"\t\treverse_proxy 127.0.0.1:{PLUGIN_DOOR_PORT}",
+            f"\t\treverse_proxy 127.0.0.1:{PLUGIN_DOOR_PORT} {{",
+            "\t\t\theader_up X-Real-IP {remote_host}",
+            "\t\t}",
+            "\t}",
+            "\thandle /in/* {",
+            f"\t\treverse_proxy 127.0.0.1:{PLUGIN_DOOR_PORT} {{",
+            "\t\t\theader_up X-Real-IP {remote_host}",
+            "\t\t}",
             "\t}",
             "\thandle /robots.txt {",
             "\t\theader Content-Type \"text/plain; charset=utf-8\"",

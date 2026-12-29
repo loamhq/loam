@@ -213,7 +213,10 @@ def test_gateway_wake_sleep() -> None:
         status_fn=fleet.status,
     )
     orig_owner = gw.door_owner
+    orig_in_owner = gw.inbound_owner
     gw.door_owner = lambda: "sharing"
+    in_tok = "B" * 43
+    gw.inbound_owner = lambda tok: "demo" if tok == in_tok else None
 
     stop_ev_holder: list[asyncio.Event] = []
     loop_holder: list[asyncio.AbstractEventLoop] = []
@@ -333,8 +336,21 @@ def test_gateway_wake_sleep() -> None:
               and data_d["collab"]["plugin"] == "comments"
               and fleet.starts.get("sharing") == 1 and fleet.starts.get("comments") == 1,
               (st_d, data_d, fleet.starts))
+
+        # 8. Unauthenticated inbound address (/in/<token>) wakes sleeping demo
+        starts_before_in = fleet.starts.get("demo", 0)
+        deadline = time.monotonic() + 3.0
+        while "demo" in fleet.running and time.monotonic() < deadline:
+            time.sleep(0.05)
+        st_in, body_in = http_get(dport, f"/in/{in_tok}/push")
+        data_in = json.loads(body_in)
+        check("unauthenticated /in/<token> wakes sleeping plugin and routes to /inbound/",
+              st_in == 200 and data_in["plugin"] == "demo" and data_in["path"] == "/inbound/push"
+              and fleet.starts.get("demo", 0) == starts_before_in + 1,
+              (st_in, data_in, fleet.starts))
     finally:
         gw.door_owner = orig_owner
+        gw.inbound_owner = orig_in_owner
         loop_holder[0].call_soon_threadsafe(stop_ev_holder[0].set)
         th.join(timeout=5)
         fleet.stop_all()
