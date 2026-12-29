@@ -647,17 +647,24 @@ async def pipe(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     on_activity: Callable[[], None] | None = None,
+    idle_timeout_s: float | None = None,
 ) -> None:
     try:
         while True:
-            chunk = await reader.read(65536)
+            if idle_timeout_s is not None:
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=idle_timeout_s)
+            else:
+                chunk = await reader.read(65536)
             if not chunk:
                 break
             if on_activity is not None:
                 on_activity()
             writer.write(chunk)
-            await writer.drain()
-    except (ConnectionError, asyncio.IncompleteReadError, asyncio.CancelledError):
+            if idle_timeout_s is not None:
+                await asyncio.wait_for(writer.drain(), timeout=idle_timeout_s)
+            else:
+                await writer.drain()
+    except (ConnectionError, asyncio.IncompleteReadError, asyncio.CancelledError, asyncio.TimeoutError):
         pass
     finally:
         try:
@@ -1539,13 +1546,6 @@ async def door(
             writer.write(answer(400, "Bad Request", "not an HTTP request", "X-Robots-Tag: noindex\r\n"))
             return
 
-        client_ip = _door_client_ip(lines[1:], writer)
-        if not _DOOR_LIMITER.allow_ip(client_ip) or not _DOOR_LIMITER.acquire_ip(client_ip):
-            writer.write(answer(429, "Too Many Requests", "too many requests",
-                                "Retry-After: 1\r\nX-Robots-Tag: noindex\r\n"))
-            return
-        acquired_ip = client_ip
-
         m_share = DOOR_PATH.match(target)
         if m_share:
             if not _DOOR_LIMITER.acquire_pool("share"):
@@ -1593,10 +1593,20 @@ async def door(
             touch = lambda: sup.touch(slot)  # noqa: E731
             try:
                 await asyncio.wait_for(up_writer.drain(), timeout=DOOR_UPSTREAM_TIMEOUT_S)
-                await asyncio.wait_for(pipe(up_reader, writer, on_activity=touch), timeout=DOOR_UPSTREAM_TIMEOUT_S)
+                # Use an idle timeout (not a total wall-clock cap) on /s/* so large
+                # shared downloads/media over slow links are never truncated mid-stream.
+                await pipe(up_reader, writer, on_activity=touch, idle_timeout_s=DOOR_UPSTREAM_TIMEOUT_S)
             except asyncio.TimeoutError:
                 pass
             return
+
+        if target.startswith("/in/"):
+            client_ip = _door_client_ip(lines[1:], writer)
+            if not _DOOR_LIMITER.allow_ip(client_ip) or not _DOOR_LIMITER.acquire_ip(client_ip):
+                writer.write(answer(429, "Too Many Requests", "too many requests",
+                                    "Retry-After: 1\r\nX-Robots-Tag: noindex\r\n"))
+                return
+            acquired_ip = client_ip
 
         m_in = INBOUND_PATH.match(target)
         if not m_in or method not in INBOUND_METHODS:

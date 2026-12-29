@@ -1766,13 +1766,15 @@ links (issue #66, thanks to @kpasargad):
   chunk/trailer caps and forwarded with `Content-Length`; upgrades, duplicate
   `Content-Length`, bare CR/LF, and `Content-Length` + `Transfer-Encoding` are
   rejected with `400`, before token lookup so invalid requests cannot oracle
-  valid tokens). Upstream responses are bounded at 60 s. The door port applies
-  a bounded-memory token-bucket rate limiter (default 2 req/s, burst 60 per
-  client IP via Caddy's `X-Real-IP` before token lookup; 5 req/s, burst 120 per
-  plugin) and separated concurrency caps (8 per client IP, 64 for `/in/*`
-  independent of `/s/*`'s 64, and 32 per plugin), returning `429 Too Many
-  Requests` with `Retry-After: 1`. Caddy access logs redact `/in/<token>` to
-  `/in/redacted`.
+  valid tokens). Upstream responses on `/in/*` are bounded at 60 s (while
+  `/s/*` uses a 60 s idle timeout so large shared file downloads over slow
+  links are not cut off mid-stream). On `/in/*` (and not `/s/*`, so groups
+  behind a shared network address can open share links freely), the door port
+  applies a bounded-memory token-bucket rate limiter (default 2 req/s, burst 60
+  per client IP via Caddy's `X-Real-IP` before token lookup; 5 req/s, burst 120
+  per plugin) and concurrency caps (8 per client IP, 64 for `/in/*` independent
+  of `/s/*`'s 64, and 32 per plugin), returning `429 Too Many Requests` with
+  `Retry-After: 1`. Caddy access logs redact `/in/<token>` to `/in/redacted`.
 
 ## The marketplace (2026-11-17)
 

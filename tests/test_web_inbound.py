@@ -9,6 +9,7 @@ Run: python3 tests/test_web_inbound.py
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import datetime as dt
 import http.client
@@ -81,6 +82,8 @@ class Backend(BaseHTTPRequestHandler):
     def any(self):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
+        if self.path.endswith("/slow"):
+            time.sleep(0.25)
         rec = {
             "who": self.server.who,
             "method": self.command,
@@ -578,8 +581,38 @@ def main() -> int:
                         proc.kill()
                         proc.communicate()
 
-            # -- 6. Rate limiting against flooding ----------------------------
-            # Send burst past default per-IP burst (60) from a single client IP.
+            # -- 6. Sharing has no per-IP concurrency or rate cap; /in/* does -
+            def hit_many_concurrent(path: str, ip: str, count: int = 16) -> list[int]:
+                with ThreadPoolExecutor(max_workers=count) as pool:
+                    futs = [
+                        pool.submit(ask, dport, "GET", path, H, {"X-Real-IP": ip})
+                        for _ in range(count)
+                    ]
+                    return [f.result()[0] for f in futs]
+
+            share_conc = hit_many_concurrent(f"/s/{share_tok}/slow", "203.0.113.77", 16)
+            check("Sharing: 16 simultaneous requests from one shared IP all return 200",
+                  (share_conc.count(200), share_conc.count(429)), (16, 0))
+
+            share_burst = [
+                ask(dport, "GET", f"/s/{share_tok}/", H, {"X-Real-IP": "203.0.113.78"})[0]
+                for _ in range(75)
+            ]
+            check("Sharing: 75 rapid requests from one shared IP all return 200",
+                  (share_burst.count(200), share_burst.count(429)), (75, 0))
+
+            in_conc = hit_many_concurrent(f"/in/{tok_a}/slow", "203.0.113.79", 16)
+            check("Inbound /in/*: 16 simultaneous requests from one IP hit per-IP concurrency 429",
+                  200 in in_conc and 429 in in_conc, True)
+
+            in_burst = [
+                ask(dport, "GET", f"/in/{tok_a}/ping", H, {"X-Real-IP": "203.0.113.80"})[0]
+                for _ in range(75)
+            ]
+            check("Inbound /in/*: 75 rapid requests from one IP hit per-IP rate limit 429",
+                  in_burst[0] == 200 and 429 in in_burst, True)
+
+            # Send burst past default per-IP burst (60) from a single client IP to a guessed token.
             codes = []
             for _ in range(75):
                 sc, _, _, _ = ask(dport, "GET", f"/in/{wrong_tok}/flood", H,
