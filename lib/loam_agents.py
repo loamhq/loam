@@ -36,7 +36,7 @@ FACE_VARIANT_COUNT = 8
 RESERVED_IDS = frozenset({
     "commons", "_shared", "shared", "drafts", "archived", "new", "all",
     "everyone", "system", "loam", "engineer", "engineers", "reviewer",
-    "owner", "me", "you", lc.OWNER_ID, *lc.LEGACY_OWNER_IDS})
+    "owner", "me", "you", "external", lc.OWNER_ID, *lc.LEGACY_OWNER_IDS})
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 TEXT_MAX = 64 * 1024            # a soul or an understanding page, in bytes
 LAYER_MAX = 64 * 1024

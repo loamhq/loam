@@ -5,7 +5,7 @@ version: 1.0.0
 author: Loam
 api: 0
 kind: [extension]
-description: Example surface plugin showing how a plugin holds its own conversations with your agents without a broker token.
+description: A small example of a plugin that holds its own conversations with your agents, separate from the ones in Loam's app.
 server:
   run: python3 server/main.py
   always_on: true
