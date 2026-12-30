@@ -2010,7 +2010,7 @@ class Server:
         if (len(parts) == 3 and parts[:2] == ["v1", "agents"]) or \
                 parts[:2] == ["v1", "engineers"] or \
                 parts == ["v1", "system", "reviewer"]:
-            await self.profile_route(method, parts[1:], payload, writer)
+            await self.profile_route(method, parts[1:], payload, writer, params=params)
             return
 
         if parts == ["v1", "agents"] and method == "GET":
@@ -5634,9 +5634,11 @@ class Server:
                             "since": turn.get("started_at")})
         slots = (box or {}).get("slots") or []
         # The jobs it briefed, by the one job-state reader (loam_activity
-        # job_rows, broker/README.md "A thread's engineer jobs").
+        # job_rows, broker/README.md "A thread's engineer jobs"). Only active
+        # rows are needed here, so historical finished jobs are not scanned.
         try:
-            rows = activity.job_rows(live=box) if box is not None else []
+            rows = (activity.job_rows(live=box, include_finished=False)
+                    if box is not None else [])
         except Exception:  # noqa: BLE001 -- no reading is no jobs, said by box_read
             rows = []
         keep = ("job", "title", "project", "thread", "state", "phase", "since")
@@ -5651,20 +5653,11 @@ class Server:
         return {"threads": threads, "jobs": jobs, "queued": queued, "run": run,
                 "next_wake": next_wake, "box_read": box is not None}
 
-    def profile(self, agent: str) -> dict:
-        """``GET /v1/agents/<agent>``: everything the profile page draws."""
+    def profile_core(self, agent: str) -> dict:
+        """``GET /v1/agents/<agent>?part=core``: the fast parts the profile
+        header, Settings and Files tabs need without waiting for systemd
+        timers or live job status."""
         config = loam_profile.read_agent(agent)
-        try:
-            schedule = loam_profile.schedule(agent)
-        except Exception as exc:  # noqa: BLE001 -- the rest of the page stands
-            schedule, schedule_error = [], str(exc)
-        else:
-            schedule_error = None
-        try:
-            box = activity.live_jobs()
-        except Exception:  # noqa: BLE001 -- no launcher reading is no jobs, said
-            box = None
-        wake = next((r for r in schedule if r.get("kind") == "reflection"), None)
         try:
             plugins = loam_plugins.profile_rows(agent)
         except Exception:  # noqa: BLE001
@@ -5675,11 +5668,51 @@ class Server:
             "defaults": loam_profile.defaults(agent, config, loam_profile.WAKE_MODEL_DEFAULT,
                                               cfg.persona_model),
             "files": loam_profile.files(agent),
+            "plugins": plugins,
+        }
+
+    def profile_schedule(self, agent: str) -> dict:
+        """``GET /v1/agents/<agent>?part=schedule``: the agent's schedule rows
+        alone."""
+        loam_profile.read_agent(agent)
+        try:
+            schedule = loam_profile.schedule(agent)
+        except Exception as exc:  # noqa: BLE001 -- the rest of the page stands
+            schedule, schedule_error = [], str(exc)
+        else:
+            schedule_error = None
+        return {
+            "agent": cfg.agent_card(agent),
             "schedule": schedule,
             **({"schedule_error": schedule_error} if schedule_error else {}),
-            "status": self.agent_status(agent, box,
-                                        wake.get("next_fire") if wake else None),
-            "plugins": plugins,
+        }
+
+    def profile_status(self, agent: str, next_wake=None) -> dict:
+        """``GET /v1/agents/<agent>?part=status``: the agent's live threads,
+        running/queued jobs and wake status without waiting for schedules."""
+        loam_profile.read_agent(agent)
+        try:
+            box = activity.live_jobs()
+        except Exception:  # noqa: BLE001 -- no launcher reading is no jobs, said
+            box = None
+        return {
+            "agent": cfg.agent_card(agent),
+            "status": self.agent_status(agent, box, next_wake),
+        }
+
+    def profile(self, agent: str) -> dict:
+        """``GET /v1/agents/<agent>``: everything the profile page draws."""
+        core = self.profile_core(agent)
+        sched = self.profile_schedule(agent)
+        schedule = sched["schedule"]
+        wake = next((r for r in schedule if r.get("kind") == "reflection"), None)
+        status = self.profile_status(agent, wake.get("next_fire") if wake else None)
+        return {
+            **core,
+            "schedule": schedule,
+            **({"schedule_error": sched["schedule_error"]}
+               if sched.get("schedule_error") else {}),
+            "status": status["status"],
         }
 
     def agent_busy(self, agent: str) -> str | None:
@@ -5949,7 +5982,8 @@ class Server:
         return out
 
     async def profile_route(self, method: str, tail: list[str], payload: dict,
-                            writer: asyncio.StreamWriter) -> None:
+                            writer: asyncio.StreamWriter,
+                            params: dict | None = None) -> None:
         nocache = "Cache-Control: no-store\r\n"
         from urllib.parse import unquote  # noqa: PLC0415
         tail = [unquote(p) for p in tail]
@@ -5957,8 +5991,18 @@ class Server:
             if tail[0] == "agents":
                 agent = tail[1]
                 if method == "GET":
+                    part = ((params or {}).get("part") or "").strip()
+                    if part not in ("", "core", "schedule", "status"):
+                        raise BrokerError(
+                            400, f"unknown profile part {part!r}; use core, schedule, or status")
                     canonical = await asyncio.to_thread(loam_agents.resolve_id, agent, cfg.AI_LABS)
-                    body = await asyncio.to_thread(self.profile, canonical)
+                    reader = {
+                        "": self.profile,
+                        "core": self.profile_core,
+                        "schedule": self.profile_schedule,
+                        "status": self.profile_status,
+                    }[part]
+                    body = await asyncio.to_thread(reader, canonical)
                 elif method == "PATCH":
                     import loam_rename  # noqa: PLC0415
                     by = author(payload)

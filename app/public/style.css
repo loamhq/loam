@@ -3442,6 +3442,11 @@ button.fs-uploadbanner:active { background: var(--paper-hover); }
 .agent-profile .profile-face .blob { width:64px; height:64px; }
 .agent-profile .profile-name { font-size:28px; text-align:left; overflow-wrap:anywhere; }
 .agent-profile .profile-status { text-align:left; font-size:12px; line-height:1.4; }
+.profile-status-error { color:var(--danger); }
+.profile-status-retry { display:inline-flex; align-items:center; padding:1px 0; margin-left:6px; font:inherit; font-weight:600; color:var(--paper-ink); text-decoration:underline; text-underline-offset:3px; text-decoration-thickness:1px; background:transparent; border:0; border-radius:4px; cursor:pointer; white-space:nowrap; vertical-align:baseline; }
+.profile-status-retry:focus-visible { outline:2px solid var(--signal-crema); outline-offset:2px; }
+.profile-part-error { padding:12px; }
+.profile-part-error .schedule-error { margin:0; }
 .profile-soul { margin:0; padding:0 0 0 14px; border-left:2px solid var(--paper-rule); font-size:14px; line-height:1.55; color:var(--paper-ink-2); }
 .profile-soul p { margin:0; }
 .profile-soul p::before { content:'“'; }

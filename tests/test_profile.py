@@ -845,6 +845,89 @@ async def main():
               {"agent.display", "agent.provider", "engineer.deploy_on_land",
                "reviewer.schedule", "plugin.agent"} <= keys
               and "persona.provider" not in keys)
+
+        # -- progressive profile parts (?part=core|schedule|status) -----------
+        orig_schedule = profile.schedule
+        orig_live_jobs = activity.live_jobs
+        orig_finished_jobs = activity.finished_jobs
+        calls = {"schedule": 0, "live_jobs": 0, "finished_jobs": 0}
+
+        def tracked_schedule(who):
+            calls["schedule"] += 1
+            return orig_schedule(who)
+
+        def tracked_live_jobs():
+            calls["live_jobs"] += 1
+            return orig_live_jobs()
+
+        def tracked_finished_jobs():
+            calls["finished_jobs"] += 1
+            return orig_finished_jobs()
+
+        profile.schedule = tracked_schedule
+        activity.live_jobs = tracked_live_jobs
+        activity.finished_jobs = tracked_finished_jobs
+        try:
+            st_core, b_core = await http(port, "GET", "/v1/agents/ada?part=core")
+            check("GET /v1/agents/ada?part=core returns fast fields without schedule or jobs",
+                  st_core == 200
+                  and set(b_core) == {"agent", "identity", "defaults", "files", "plugins"}
+                  and calls == {"schedule": 0, "live_jobs": 0, "finished_jobs": 0},
+                  (st_core, sorted(b_core), calls))
+
+            st_sched, b_sched = await http(port, "GET", "/v1/agents/ada?part=schedule")
+            check("GET /v1/agents/ada?part=schedule reads schedules only",
+                  st_sched == 200
+                  and "schedule" in b_sched and "status" not in b_sched
+                  and len(b_sched["schedule"]) >= 1
+                  and calls == {"schedule": 1, "live_jobs": 0, "finished_jobs": 0},
+                  (st_sched, sorted(b_sched), calls))
+
+            st_stat, b_stat = await http(port, "GET", "/v1/agents/ada?part=status")
+            check("GET /v1/agents/ada?part=status reads live status without schedules or finished_jobs",
+                  st_stat == 200
+                  and "status" in b_stat and "schedule" not in b_stat
+                  and b_stat["status"]["box_read"] is True
+                  and b_stat["status"]["next_wake"] is None
+                  and calls == {"schedule": 1, "live_jobs": 1, "finished_jobs": 0},
+                  (st_stat, b_stat, calls))
+
+            st_full, b_full = await http(port, "GET", "/v1/agents/ada")
+            check("GET /v1/agents/ada (default) still returns every field and skips finished_jobs",
+                  st_full == 200
+                  and {"agent", "identity", "defaults", "files", "schedule", "status", "plugins"} <= set(b_full)
+                  and b_full["status"]["next_wake"] is not None
+                  and calls == {"schedule": 2, "live_jobs": 2, "finished_jobs": 0},
+                  (st_full, sorted(b_full), calls))
+
+            # Unknown part is 400; missing agent is 404 on every part.
+            st_bad, b_bad = await http(port, "GET", "/v1/agents/ada?part=bogus")
+            check("GET /v1/agents/ada?part=bogus returns 400", st_bad == 400, b_bad)
+            for part in ("core", "schedule", "status"):
+                st_404, _ = await http(port, "GET", f"/v1/agents/nobody?part={part}")
+                check(f"GET /v1/agents/nobody?part={part} returns 404", st_404 == 404, st_404)
+
+            # Former id resolves on every part (ada was renamed to clayton earlier? check alias)
+            st_alias_c, b_alias_c = await http(port, "GET", "/v1/agents/clayton?part=core")
+            st_alias_s, b_alias_s = await http(port, "GET", "/v1/agents/clayton?part=schedule")
+            st_alias_t, b_alias_t = await http(port, "GET", "/v1/agents/clayton?part=status")
+            check("former id resolves cleanly on all three parts",
+                  st_alias_c == 200 and b_alias_c["agent"]["id"] == "ada"
+                  and st_alias_s == 200 and b_alias_s["agent"]["id"] == "ada"
+                  and st_alias_t == 200 and b_alias_t["agent"]["id"] == "ada",
+                  (st_alias_c, st_alias_s, st_alias_t))
+
+            # Schedule error returns cleanly in ?part=schedule without breaking core/status.
+            profile.schedule = lambda who: (_ for _ in ()).throw(RuntimeError("systemd unavailable"))
+            st_serr, b_serr = await http(port, "GET", "/v1/agents/ada?part=schedule")
+            check("?part=schedule surfaces schedule_error cleanly",
+                  st_serr == 200 and b_serr["schedule"] == []
+                  and "systemd unavailable" in b_serr.get("schedule_error", ""),
+                  (st_serr, b_serr))
+        finally:
+            profile.schedule = orig_schedule
+            activity.live_jobs = orig_live_jobs
+            activity.finished_jobs = orig_finished_jobs
     finally:
         tcp.close()
         await tcp.wait_closed()

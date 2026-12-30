@@ -509,7 +509,7 @@ test('Settings > Agents (agent profile, engineer + tiers, reviewer) separate Gem
     instructions: { exists: false },
   }
   const api = async (method, route, body) => {
-    if (method === 'GET' && route === '/agents/cleo') return structuredClone(agentState)
+    if (method === 'GET' && route.split('?')[0] === '/agents/cleo') return structuredClone(agentState)
     if (method === 'GET' && route === '/engineers/Loam') return structuredClone({ ...engineerState.engineers[0], applies: engineerState.applies })
     if (method === 'GET' && route === '/system/reviewer') return structuredClone(reviewerState)
     if (method === 'PATCH') {

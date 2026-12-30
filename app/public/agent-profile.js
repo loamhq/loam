@@ -17,7 +17,7 @@ export function soulExcerpt(text = '') {
   return parts.slice(0, 2).join('').trim()
 }
 const when = (value, dated = false) => value ? formatDate(value, { weekday: 'short', ...(dated ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' }) : null
-export function profileStatus(status = {}) {
+export function profileStatus(status = {}, { scheduleLoading = false } = {}) {
   const parts = []
   if (status.threads?.length) parts.push(`Working in ${status.threads.length} ${status.threads.length === 1 ? 'thread' : 'threads'}`)
   if (status.box_read === false) parts.push('Jobs unavailable')
@@ -25,6 +25,7 @@ export function profileStatus(status = {}) {
   if (status.queued?.length) parts.push(`${status.queued.length} queued`)
   if (status.run) parts.push(`${status.run.name || 'Wake'} running`)
   if (status.next_wake) parts.push(`Next wake ${when(status.next_wake)}`)
+  else if (scheduleLoading) parts.push(parts.length ? 'Checking next wake…' : 'Checking status…')
   return parts.join(' · ') || 'Ready for a new thread'
 }
 
@@ -38,9 +39,41 @@ const profileTabs = ['Threads', 'Activity', 'Schedules', 'Settings', 'Files']
 
 export function createProfiles({ api, redraw, changedAgent = () => {} }) {
   const st = { target: null, data: null, loading: false, busy: false, error: '', edit: null, activity: false, tab: 'Threads', skillsOpen: false, page: 1, soul: '', soulError: '', archived: null, directoryBusy: false, creatingStarter: false, newAgentError: '',
+    scheduleLoading: false, scheduleError: '', scheduleReady: false, statusLoading: false, statusError: '', statusReady: false,
     engineers: null, reviewer: null, attention: null, attentionBusy: false, attentionError: '', directoryError: '', directoryLoading: false }
-  let ticket = 0, mutation = 0
+  let ticket = 0, mutation = 0, scheduleSeq = 0, statusSeq = 0
   const path = target => target.kind === 'agent' ? `/agents/${enc(target.id)}` : target.kind === 'engineer' ? `/engineers/${enc(target.id)}` : '/system/reviewer'
+  function applySchedule(res) {
+    const hasList = Array.isArray(res?.schedule)
+    const rows = hasList ? res.schedule : []
+    const err = typeof res?.schedule_error === 'string' ? res.schedule_error : ''
+    if (st.data) {
+      st.data.schedule = rows
+      if (err) st.data.schedule_error = err
+      else delete st.data.schedule_error
+    }
+    st.scheduleError = err
+    st.scheduleReady = !err
+    st.scheduleLoading = false
+    if (st.data?.status) {
+      const wake = rows.find(r => r.kind === 'reflection' || r.name === 'reflection')
+      if (wake && 'next_fire' in wake) st.data.status.next_wake = wake.next_fire ?? null
+      else if (!err && hasList) st.data.status.next_wake = null
+    }
+  }
+  function applyStatus(res) {
+    const status = res?.status && typeof res.status === 'object' ? { ...res.status } : {}
+    if (st.data) {
+      st.data.status = status
+      if (Array.isArray(st.data.schedule)) {
+        const wake = st.data.schedule.find(r => r.kind === 'reflection' || r.name === 'reflection')
+        if (wake && 'next_fire' in wake) st.data.status.next_wake = wake.next_fire ?? null
+      }
+    }
+    st.statusError = ''
+    st.statusReady = true
+    st.statusLoading = false
+  }
   async function directory() {
     if (st.directoryLoading) return
     st.directoryLoading = true; st.directoryError = ''; st.newAgentError = ''; redraw()
@@ -53,21 +86,105 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
   }
   async function load(kind, id, { tab, skills = false } = {}) {
     const current = ++ticket
+    const sSeq = ++scheduleSeq, stSeq = ++statusSeq
     const openSkills = kind === 'agent' && Boolean(skills)
-    st.lastRead = Date.now(); st.refreshing = false; st.tab = profileTabs.includes(tab) ? tab : (openSkills ? 'Files' : 'Threads'); st.skillsOpen = openSkills; st.page = 1; st.soul = ''; st.soulError = ''; st.menu = false; st.faceMenu = false; st.confirmArchive = false; st.focusField = null; st.manageSchedules = false; st.target = { kind, id }; st.data = null; st.edit = null; st.error = ''; st.activity = false; st.busy = false; st.loading = true; redraw()
-    try { const data = await api('GET', path(st.target)); if (current === ticket) {
-      if (kind === 'agent' && data.agent?.id && data.agent.id !== id && data.identity?.former_ids?.includes(id)) {
+    st.lastRead = Date.now(); st.refreshing = false; st.tab = profileTabs.includes(tab) ? tab : (openSkills ? 'Files' : 'Threads'); st.skillsOpen = openSkills; st.page = 1; st.soul = ''; st.soulError = ''; st.menu = false; st.faceMenu = false; st.confirmArchive = false; st.focusField = null; st.manageSchedules = false; st.target = { kind, id }; st.data = null; st.edit = null; st.error = ''; st.activity = false; st.busy = false; st.loading = true
+    st.scheduleLoading = kind === 'agent'; st.scheduleError = ''; st.scheduleReady = false
+    st.statusLoading = kind === 'agent'; st.statusError = ''; st.statusReady = false
+    redraw()
+    if (kind !== 'agent') {
+      try {
+        const data = await api('GET', path(st.target))
+        if (current === ticket) st.data = kind === 'engineer' ? { ...data, applies: data.applies || st.engineers?.applies } : data
+      } catch (e) { if (current === ticket) st.error = e.message }
+      finally { if (current === ticket) { st.loading = false; redraw() } }
+      return
+    }
+    const base = path(st.target)
+    let coreDone = false, pendingSchedule = null, pendingStatus = null
+    api('GET', `${base}?part=schedule`).then(res => {
+      if (current !== ticket || sSeq !== scheduleSeq) return
+      if (!coreDone) { pendingSchedule = { ok: true, res }; return }
+      if (!st.data) return
+      applySchedule(res); redraw()
+    }, e => {
+      if (current !== ticket || sSeq !== scheduleSeq) return
+      if (!coreDone) { pendingSchedule = { ok: false, error: e }; return }
+      if (!st.data) return
+      st.scheduleLoading = false; st.scheduleError = e.message; redraw()
+    })
+    api('GET', `${base}?part=status`).then(res => {
+      if (current !== ticket || stSeq !== statusSeq) return
+      if (!coreDone) { pendingStatus = { ok: true, res }; return }
+      if (!st.data) return
+      applyStatus(res); redraw()
+    }, e => {
+      if (current !== ticket || stSeq !== statusSeq) return
+      if (!coreDone) { pendingStatus = { ok: false, error: e }; return }
+      if (!st.data) return
+      st.statusLoading = false; st.statusError = e.message; redraw()
+    })
+    try {
+      const data = await api('GET', `${base}?part=core`)
+      if (current !== ticket) return
+      coreDone = true
+      if (data.agent?.id && data.agent.id !== id && data.identity?.former_ids?.includes(id)) {
         st.target = { kind, id: data.agent.id }
         changedAgent(data.agent, { previousId: id })
       }
-      st.data = kind === 'engineer' ? { ...data, applies: data.applies || st.engineers?.applies } : data
-      if (kind === 'agent' && data.files?.soul?.root && data.files.soul.exists !== false) {
+      st.data = {
+        ...data,
+        schedule: Array.isArray(data.schedule) ? data.schedule : [],
+        status: data.status && typeof data.status === 'object' ? { ...data.status } : null,
+      }
+      if (pendingSchedule) {
+        if (pendingSchedule.ok) applySchedule(pendingSchedule.res)
+        else { st.scheduleLoading = false; st.scheduleError = pendingSchedule.error.message }
+      }
+      if (pendingStatus) {
+        if (pendingStatus.ok) applyStatus(pendingStatus.res)
+        else { st.statusLoading = false; st.statusError = pendingStatus.error.message }
+      }
+      if (data.files?.soul?.root && data.files.soul.exists !== false) {
         const ref = data.files.soul
         api('GET', `/files/read?${new URLSearchParams({ root: ref.root, path: ref.path })}`).then(file => { if (current === ticket) { st.soul = soulExcerpt(file.text); redraw() } }).catch(e => { if (current === ticket) { st.soulError = e.message; redraw() } })
       }
-    } }
-    catch (e) { if (current === ticket) st.error = e.message }
-    finally { if (current === ticket) { st.loading = false; redraw() } }
+    } catch (e) {
+      if (current === ticket) {
+        coreDone = true; st.error = e.message
+        st.scheduleLoading = false; st.statusLoading = false
+      }
+    } finally { if (current === ticket) { st.loading = false; redraw() } }
+  }
+  async function retrySchedule() {
+    if (!st.target || st.target.kind !== 'agent' || st.scheduleLoading) return
+    const current = ticket, seq = ++scheduleSeq
+    st.scheduleLoading = true; st.scheduleError = ''; redraw()
+    try {
+      const res = await api('GET', `${path(st.target)}?part=schedule`)
+      if (current !== ticket || seq !== scheduleSeq || !st.data) return
+      applySchedule(res)
+    } catch (e) {
+      if (current !== ticket || seq !== scheduleSeq) return
+      st.scheduleLoading = false; st.scheduleError = e.message
+    } finally {
+      if (current === ticket && seq === scheduleSeq) redraw()
+    }
+  }
+  async function retryStatus() {
+    if (!st.target || st.target.kind !== 'agent' || st.statusLoading) return
+    const current = ticket, seq = ++statusSeq
+    st.statusLoading = true; st.statusError = ''; redraw()
+    try {
+      const res = await api('GET', `${path(st.target)}?part=status`)
+      if (current !== ticket || seq !== statusSeq || !st.data) return
+      applyStatus(res)
+    } catch (e) {
+      if (current !== ticket || seq !== statusSeq) return
+      st.statusLoading = false; st.statusError = e.message
+    } finally {
+      if (current === ticket && seq === statusSeq) redraw()
+    }
   }
   async function patch(body, customPath = null) {
     if (st.busy || !st.target) return false
@@ -89,7 +206,12 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
       if (current !== ticket) return true
       if (customPath) {
         if (customPath.startsWith('/plugins/')) st.data.plugins = st.data.plugins.map(p => p.id === result.plugin ? { ...p, values: result.values } : p)
-        else {
+        else if (target.kind === 'agent' && customPath.startsWith('/schedules/')) {
+          const seq = ++scheduleSeq
+          const updated = await api('GET', `${path(st.target)}?part=schedule`)
+          if (current !== ticket || seq !== scheduleSeq) return true
+          applySchedule(updated)
+        } else {
           const updated = await api('GET', path(st.target))
           if (current !== ticket) return true
           st.data = updated
@@ -97,6 +219,16 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
       } else if (target.kind === 'engineer') {
         st.engineers = result
         st.data = target.id === 'default' ? { project: 'default', ...result.default, applies: result.applies } : { ...result.engineers.find(r => r.project === target.id), applies: result.applies }
+      } else if (target.kind === 'agent') {
+        const prev = st.data || {}
+        st.data = {
+          ...prev,
+          ...result,
+          schedule: Array.isArray(result.schedule) ? result.schedule : (prev.schedule || []),
+          status: result.status && typeof result.status === 'object' ? { ...result.status } : (prev.status ?? null),
+        }
+        if (Array.isArray(result.schedule)) { scheduleSeq++; applySchedule(result) }
+        if (result.status && typeof result.status === 'object') { statusSeq++; applyStatus(result) }
       } else { st.data = result; if (target.kind === 'reviewer') st.reviewer = result }
       st.edit = null
       return true
@@ -112,18 +244,42 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
     finally { reading.loading = false; if (st.edit === reading) redraw() }
   }
   async function refresh() {
-    if (!st.data || st.loading || st.busy || st.edit || st.refreshing || Date.now() - st.lastRead < 15000) return
+    if (!st.data || st.loading || st.busy || st.edit || st.refreshing || st.scheduleLoading || st.statusLoading || Date.now() - st.lastRead < 15000) return
     const current = ticket, version = mutation, target = st.target
     st.refreshing = true; st.lastRead = Date.now()
+    if (target.kind === 'agent') {
+      const base = path(target)
+      try {
+        const [coreRes, schedRes, statusRes] = await Promise.allSettled([
+          api('GET', `${base}?part=core`),
+          api('GET', `${base}?part=schedule`),
+          api('GET', `${base}?part=status`),
+        ])
+        if (current === ticket && version === mutation && !st.busy && !st.edit) {
+          if (coreRes.status === 'fulfilled') {
+            const data = coreRes.value
+            const redirected = data.agent?.id && data.agent.id !== target.id
+              && data.identity?.former_ids?.includes(target.id)
+            if (redirected) st.target = { ...target, id: data.agent.id }
+            if (redirected || JSON.stringify(data.agent) !== JSON.stringify(st.data.agent)) {
+              changedAgent(data.agent, redirected ? { previousId: target.id } : undefined)
+            }
+            st.data = { ...st.data, ...data, schedule: st.data.schedule, status: st.data.status }
+            st.error = ''
+          } else {
+            st.error = coreRes.reason.message
+          }
+          if (schedRes.status === 'fulfilled') applySchedule(schedRes.value)
+          else { st.scheduleError = schedRes.reason.message; st.scheduleLoading = false }
+          if (statusRes.status === 'fulfilled') applyStatus(statusRes.value)
+          else { st.statusError = statusRes.reason.message; st.statusLoading = false }
+        }
+      } finally { if (current === ticket) { st.refreshing = false; redraw() } }
+      return
+    }
     try {
       const data = await api('GET', path(target))
       if (current === ticket && version === mutation && !st.busy && !st.edit) {
-        const redirected = target.kind === 'agent' && data.agent?.id && data.agent.id !== target.id
-          && data.identity?.former_ids?.includes(target.id)
-        if (redirected) st.target = { ...target, id: data.agent.id }
-        if (target.kind === 'agent' && (redirected || JSON.stringify(data.agent) !== JSON.stringify(st.data.agent))) {
-          changedAgent(data.agent, redirected ? { previousId: target.id } : undefined)
-        }
         st.data = data
       }
     } catch (e) { if (current === ticket && version === mutation) st.error = e.message }
@@ -138,8 +294,11 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
       const form = new FormData(); if (file) form.append('file', file, file.name)
       const response = await fetch(`/api/agents/${enc(target.id)}/face`, { method: file ? 'PUT' : 'DELETE', ...(file ? { body: form } : {}) })
       const body = await response.json(); if (!response.ok) throw new Error(body.error)
-      const data = await api('GET', path(target)); changedAgent(data.agent)
-      if (current === ticket) { st.data = data; st.edit = null; st.faceMenu = false }
+      const data = await api('GET', `${path(target)}?part=core`); changedAgent(data.agent)
+      if (current === ticket) {
+        st.data = { ...(st.data || {}), ...data, schedule: st.data?.schedule || [], status: st.data?.status ?? null }
+        st.edit = null; st.faceMenu = false
+      }
     } catch (e) { if (current === ticket) st.error = e.message }
     finally { if (current === ticket) { st.busy = false; redraw() } }
   }
@@ -173,7 +332,7 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
       const restored = agentId(result.agent) ?? id
       // The answer names the agent by id only; Chats needs its name and face back.
       let row = agentRow(result.agent)
-      if (!row.name) { try { row = (await api('GET', `/agents/${enc(restored)}`)).agent ?? {} } catch { row = {} } }
+      if (!row.name) { try { row = (await api('GET', `/agents/${enc(restored)}?part=core`)).agent ?? {} } catch { row = {} } }
       changedAgent({ ...row, id: restored, archived: null }); await archived()
     }
     catch (e) { st.directoryError = e.message }
@@ -188,7 +347,7 @@ export function createProfiles({ api, redraw, changedAgent = () => {} }) {
     catch (e) { st.attentionError = e.message }
     finally { st.attentionBusy = false; redraw() }
   }
-  return { st, load, directory, patch, refresh, reviewerInstructions, face, archive, archived, restore, hears }
+  return { st, load, retrySchedule, retryStatus, directory, patch, refresh, reviewerInstructions, face, archive, archived, restore, hears }
 }
 
 export function mountProfile(host, { controller = host.profiles, activity = host.profileActivity } = {}) {
@@ -464,7 +623,11 @@ export function mountProfile(host, { controller = host.profiles, activity = host
     const data = st.data, look = agentLook(agent, host.state.agents), name = data.identity.display
     if (st.skillsOpen && Array.isArray(data.files?.skills?.items)) return skillsView(agent, data, name)
     const isArchived = Boolean(data.identity.archived)
-    const threads = host.threads.st.threads.filter(t => t.default === agent || t.members?.some(m => m.persona === agent))
+    const threadSource = host.profileThreads || host.threads
+    const threadsSt = threadSource.st || {}
+    const threads = (threadsSt.threads || []).filter(t => t.default === agent || t.members?.some(m => m.persona === agent))
+    const threadsPending = !threads.length && (Boolean(threadsSt.loading) || threadsSt.checked === false)
+    const threadsFailed = !threads.length && !threadsPending && Boolean(threadsSt.error) && !threadsSt.available
     const pageSize = 12, pages = Math.max(1, Math.ceil(threads.length / pageSize))
     st.page = Math.min(st.page, pages)
     const tabs = profileTabs
@@ -484,13 +647,29 @@ export function mountProfile(host, { controller = host.profiles, activity = host
       data.files.config && data.files.config.exists !== false ? file('Config', data.files.config) : null,
       group('Memory', Object.entries(data.files.memory || {}).map(([key, ref]) => file(({ map: 'Every run', folder: 'Memory folder' })[key] || key, ref, null, null, { folder: key === 'folder' }))),
       skillsRow]
+    const statusLine = () => {
+      if (isArchived) return h('p', { class: 'profile-status note', text: 'Archived' })
+      if (st.statusLoading) return h('p', { class: 'profile-status note', role: 'status', text: 'Checking status…' })
+      if (st.statusError) {
+        return h('p', { class: 'profile-status note profile-status-error', role: 'alert', 'data-error-handoff': 'own' },
+          st.statusError,
+          h('button', { class: 'profile-status-retry', type: 'button', text: 'Try again', onclick: () => c.retryStatus?.() }))
+      }
+      const statusText = profileStatus(data.status || {}, { scheduleLoading: Boolean(st.scheduleLoading) })
+      if (data.status?.box_read === false) {
+        return h('p', { class: 'profile-status note' },
+          statusText,
+          h('button', { class: 'profile-status-retry', type: 'button', text: 'Try again', onclick: () => c.retryStatus?.() }))
+      }
+      return h('p', { class: 'profile-status note', role: st.scheduleLoading ? 'status' : null, text: statusText })
+    }
     return [h('div', { class: 'agent-profile', key: `agent-profile:${agent}` },
       h('header', { class: 'profile-hero' },
         upload,
         h('div', { class: 'profile-identity' },
           h('button', { class: 'profile-face', disabled: st.busy, 'data-profile-face': surface, 'aria-label': `Change ${name}’s face`, 'aria-haspopup': 'dialog', 'aria-expanded': String(Boolean(st.faceMenu)), onclick: () => { st.menu = false; st.faceMenu = !st.faceMenu; host.schedule() } }, blob({ ...look, imageSrc: faceSrc }, { size: 64, font: 28 })),
           h('div', {}, st.edit?.field === 'display' ? editor('display', name, value => c.patch({ display: value }), { label: 'Display name' }) : h('button', { class: 'profile-name display', disabled: st.busy, 'aria-label': `Rename ${name}`, text: name, onclick: () => edit('display', name) }),
-            h('p', { class: 'profile-status note', text: isArchived ? 'Archived' : profileStatus(data.status) })),
+            statusLine()),
           h('button', { class: 'iconbtn profile-menu-button', 'data-profile-actions': surface, 'aria-label': 'Agent actions', 'aria-haspopup': 'menu', 'aria-expanded': String(Boolean(st.menu)), onclick: () => { st.faceMenu = false; st.menu = !st.menu; host.schedule() } }, icon.dots(20))),
         st.menu ? menuSurface(h('div', { class: 'popover profile-actions-menu', role: 'menu', key: 'profile-menu' },
           settingsRow({ title: 'Archive agent', onclick: () => { st.menu = false; st.confirmArchive = true; host.schedule() }, props: { role: 'menuitem', disabled: st.busy || isArchived } })),
@@ -515,12 +694,32 @@ export function mountProfile(host, { controller = host.profiles, activity = host
           h('div', { class: 'profile-actions' }, h('button', { class: 'pillbtn danger', disabled: st.busy, text: st.busy ? 'Archiving…' : 'Archive', onclick: async () => { const target = st.target; if (await c.archive() && st.target === target && (c === host.profiles ? host.state.screen === 'profile' && host.state.profileAgent === agent : host.state.sheet?.detail?.id === agent)) { host.state.sheet = null; host.goHome() } } }), h('button', { class: 'pillbtn', disabled: st.busy, text: 'Cancel', onclick: () => { st.confirmArchive = false; host.schedule() } }))) : null),
       h('div', { class: 'profile-tabs', role: 'tablist', 'aria-label': `${name} profile` }, tabs.map(tab => h('button', { class: 'profile-tab', role: 'tab', id: `${prefix}-tab-${tab}`, 'aria-selected': String(st.tab === tab), 'aria-controls': `${prefix}-content`, tabindex: st.tab === tab ? '0' : '-1', text: tab, onclick: () => chooseTab(tab), onkeydown: e => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) { e.preventDefault(); const at = tabs.indexOf(tab); const next = e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1) : tabs[(at + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length]; chooseTab(next); queueMicrotask(() => document.getElementById(`${prefix}-tab-${next}`)?.focus()) } } }))),
       h('div', { class: 'profile-tab-content', key: st.tab, role: 'tabpanel', id: `${prefix}-content`, 'aria-labelledby': `${prefix}-tab-${st.tab}`, tabindex: '0' },
-        st.tab === 'Threads' ? [threads.length ? h('div', { class: 'rows profile-threads' }, threads.slice((st.page - 1) * pageSize, st.page * pageSize).map(t => host.threads.row(t))) : emptyState({ object: 'speech', size: 'small', level: 'h3', title: 'No threads yet', body: `Threads with ${name} show up here.`, props: { class: 'profile-empty' } }),
+        st.tab === 'Threads' ? [
+          threads.length
+            ? h('div', { class: 'rows profile-threads' }, threads.slice((st.page - 1) * pageSize, st.page * pageSize).map(t => host.threads.row(t)))
+            : threadsPending
+              ? h('p', { class: 'note profile-empty', role: 'status', text: 'Loading threads…' })
+              : threadsFailed
+                ? h('div', { class: 'profile-part-error' },
+                    h('p', { class: 'schedule-error', role: 'alert', 'data-error-handoff': 'own', text: threadsSt.error }),
+                    errorActions([h('button', { class: 'pillbtn', type: 'button', text: 'Try again', onclick: () => threadSource.load?.() })],
+                      { message: threadsSt.error, surface: 'agent-profile-threads', page: 'Agent profile', inThread: false, variant: 'pill' }))
+                : emptyState({ object: 'speech', size: 'small', level: 'h3', title: 'No threads yet', body: `Threads with ${name} show up here.`, props: { class: 'profile-empty' } }),
           pages > 1 ? h('nav', { class: 'profile-pagination', 'aria-label': 'Thread pages' }, h('button', { class: 'pillbtn', disabled: st.page === 1, text: 'Previous', onclick: () => { st.page--; host.schedule() } }), h('span', { text: `${st.page} / ${pages}` }), h('button', { class: 'pillbtn', disabled: st.page === pages, text: 'Next', onclick: () => { st.page++; host.schedule() } })) : null]
         : st.tab === 'Activity' ? activity.view({ embedded: true })
         : st.tab === 'Schedules' ? (() => {
           const scheduleProvider = host.state.providers?.find(p => p.id === data.defaults?.effective?.provider) ?? null
-          return [group('Schedules', [data.schedule.length ? scheduleRows(data.schedule, scheduleProvider) : h('p', { class: 'note profile-empty', text: 'No schedules yet.' }), settingsRow({ title: 'Manage schedules', onclick: () => { host.schedules.load(agent, { seen: true }); st.manageSchedules = true; host.schedule() } })]), st.manageSchedules ? host.schedulePanel(host.schedules, name, scheduleProvider) : null]
+          const scheduleBody = st.scheduleLoading
+            ? h('p', { class: 'note profile-empty', role: 'status', text: 'Loading schedules…' })
+            : st.scheduleError
+              ? h('div', { class: 'profile-part-error' },
+                  h('p', { class: 'schedule-error', role: 'alert', 'data-error-handoff': 'own', text: st.scheduleError }),
+                  errorActions([h('button', { class: 'pillbtn', type: 'button', text: 'Try again', onclick: () => c.retrySchedule?.() })],
+                    { message: st.scheduleError, surface: 'agent-profile-schedules', page: 'Agent profile', inThread: false, variant: 'pill' }))
+              : data.schedule.length
+                ? scheduleRows(data.schedule, scheduleProvider)
+                : h('p', { class: 'note profile-empty', text: 'No schedules yet.' })
+          return [group('Schedules', [scheduleBody, settingsRow({ title: 'Manage schedules', onclick: () => { host.schedules.load(agent, { seen: true }); st.manageSchedules = true; host.schedule() } })]), st.manageSchedules ? host.schedulePanel(host.schedules, name, scheduleProvider) : null]
         })()
         : st.tab === 'Settings' ? [runs(data, 'agent'), ...data.plugins.filter(p => p.on && p.fields?.length && host.pluginLoader?.st.rows.find(row => row.effective && row.id === p.id)?.on !== false).flatMap(p => {
           const custom = host.registry.entries('agent.profile').filter(entry => entry.owner === p.id)

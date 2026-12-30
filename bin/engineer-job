@@ -1871,7 +1871,8 @@ def chain_root(project: eng.Project, job_id: str, depth: int = 20) -> str:
     return seen
 
 
-def job_label(project: eng.Project | None, job_id: str) -> dict:
+def job_label(project: eng.Project | None, job_id: str, *,
+              with_title: bool = True) -> dict:
     """Describe the job, caller and launch settings for status and Activity."""
     title, briefed_by = "—", "unknown"
     out = {"engine": None, "model": None, "caller": None,
@@ -1893,7 +1894,8 @@ def job_label(project: eng.Project | None, job_id: str) -> dict:
         except (eng.BriefError, OSError, KeyError):
             pass
         out.update(job_engine(p))
-        out["thread_title"] = thread_title(out["thread"])
+        if with_title:
+            out["thread_title"] = thread_title(out["thread"])
     # Keep app-scoped jobs under the platform engineer and expose their scope separately.
     return {"job": job_id,
             "project": (project.lane_of or project.name) if project else "?",

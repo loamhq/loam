@@ -211,7 +211,7 @@ test('archive and restore tell Chats by id when the host answers the agent as a 
   const changed = [], calls = []
   const api = async (method, path) => {
     calls.push([method, path])
-    if (method === 'GET' && path === '/agents/juniper') return { identity: {}, agent: { id: 'juniper', name: 'Juniper', emoji: '🌿' } }
+    if (method === 'GET' && path.split('?')[0] === '/agents/juniper') return { identity: {}, agent: { id: 'juniper', name: 'Juniper', emoji: '🌿' } }
     if (path.endsWith('/archive')) return { agent: 'juniper', archived: { at: 'now', by: 'owner' } }
     if (path.endsWith('/restore')) return { agent: 'juniper', event: { kind: 'restored' } }
     if (path === '/agents?archived=1') return { agents: [] }

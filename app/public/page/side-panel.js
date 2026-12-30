@@ -93,6 +93,7 @@ export function mountSidePanel(base, activityOptions) {
     newThread: () => buildAppThread(base.threads, base.state.agents.list), copy: copyText, leave: () => base.panels.close(), navigate: item => base.panels.openSide(item), side: () => base.panels,
   })
   own.profiles = createProfiles({ api: base.api, redraw: base.schedule, changedAgent: base.changedAgent })
+  own.profileThreads = base.threads
   own.profileActivity = createActivity({ ...activityOptions, scoped: true,
     openChat: row => own.threads.open(row.id), openThread: id => own.threads.open(id),
     openRef: ref => host.openFileRef(ref) })
@@ -126,7 +127,7 @@ export function mountSidePanel(base, activityOptions) {
     if (item.kind === 'profile') {
       state.screen = 'profile'; state.profileAgent = item.id
       own.profiles.load('agent', item.id, { tab: item.profileTab, skills: item.profileSkills })
-      own.profileActivity.filter('agent', item.id); own.schedules.load(item.id)
+      own.profileActivity.filter('agent', item.id)
       return
     }
     state.screen = item.kind === 'app' ? 'apps' : 'item'
@@ -242,7 +243,7 @@ export function mountSidePanel(base, activityOptions) {
         own.profiles.st.target = { ...own.profiles.st.target, id: nextId }
       }
       own.profileActivity.filter('agent', nextId)
-      own.schedules.load(nextId)
+      if (own.profiles.st.manageSchedules || own.schedules.st.agent === prevId) own.schedules.load(nextId)
     }
   }
   return { host, threads: own.threads, setView: own.threads.setView, item, open, clear, guard, transfer, view, afterRender, onAgentRenamed,

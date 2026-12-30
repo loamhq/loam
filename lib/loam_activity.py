@@ -355,7 +355,7 @@ def finished_jobs() -> list[dict]:
                 except (OSError, ValueError):
                     continue
                 job_id = path.parent.name
-                label = job.job_label(project, job_id)
+                label = job.job_label(project, job_id, with_title=False)
                 fail = result.get("failure") if isinstance(result.get("failure"), dict) else None
                 why = (fail.get("summary")
                        if (fail and not result.get("ok")) else None)
@@ -493,16 +493,31 @@ def _job_row(label: dict, state: str, now: datetime, **extra) -> dict:
     return row
 
 
+def _has_verdict(job_id: str | None) -> bool:
+    if not job_id:
+        return False
+    project = eng.locate_job(job_id)
+    if project is None:
+        return False
+    try:
+        return (eng.job_dir(project, job_id) / "result.json").is_file()
+    except (OSError, eng.BriefError):
+        return False
+
+
 def job_rows(recent: int = RECENT_SECONDS, now: datetime | None = None,
              live: dict | None = None, finished: list[dict] | None = None,
-             fresh: bool = False) -> list[dict]:
+             fresh: bool = False, *, include_finished: bool = True) -> list[dict]:
     """Every engineer job queued, running, landing, or finished in the last
     ``recent`` seconds, one shape for all (the contract is in
     broker/README.md, "A thread's engineer jobs"). Active first, oldest first; then the
     finished, newest first. A job with a verdict is finished even if its
     admission has not been let go yet. Cached for ROWS_TTL seconds unless
-    the sources are passed in or ``fresh``."""
-    use_cache = live is None and finished is None and now is None and not fresh
+    the sources are passed in or ``fresh``. With ``include_finished=False``,
+    only active jobs are returned without scanning historical ``result.json``
+    files across every project."""
+    use_cache = (include_finished and live is None and finished is None
+                 and now is None and not fresh)
     clock = datetime.now(timezone.utc)
     if use_cache and _ROWS.get("at") and \
             (clock - _ROWS["at"]).total_seconds() < ROWS_TTL \
@@ -510,23 +525,32 @@ def job_rows(recent: int = RECENT_SECONDS, now: datetime | None = None,
         return [dict(r) for r in _ROWS["rows"]]
     now = now or clock
     live = live_jobs() if live is None else live
-    finished = finished_jobs() if finished is None else finished
     done: dict[str, dict] = {}
-    for item in finished:
-        ended = _parse(item.get("ts"))
-        if ended is None or (now - ended).total_seconds() > recent:
-            continue
-        job_id = item.get("job")
-        done[job_id] = _job_row(
-            item | {"job": job_id}, "finished", now,
-            since=item.get("ts"), started=item.get("started"),
-            finished=item.get("ts"), outcome=outcome_word(item),
-            outcome_detail=item.get("outcome") or item.get("stage"),
-            ok=item.get("ok"), receipt=_vault_path(item.get("receipt")),
-            **({"why": item["why"]} if item.get("why") else {}),
-            **({"failure": item["failure"]} if item.get("failure") else {}))
+    if include_finished:
+        finished = finished_jobs() if finished is None else finished
+        for item in finished:
+            ended = _parse(item.get("ts"))
+            if ended is None or (now - ended).total_seconds() > recent:
+                continue
+            job_id = item.get("job")
+            done[job_id] = _job_row(
+                item | {"job": job_id}, "finished", now,
+                since=item.get("ts"), started=item.get("started"),
+                finished=item.get("ts"), outcome=outcome_word(item),
+                outcome_detail=item.get("outcome") or item.get("stage"),
+                ok=item.get("ok"), receipt=_vault_path(item.get("receipt")),
+                **({"why": item["why"]} if item.get("why") else {}),
+                **({"failure": item["failure"]} if item.get("failure") else {}))
     active: list[dict] = []
     seen: set[str] = set(done)
+    if not include_finished:
+        for entry in (*(s for s in (live.get("slots") or [])
+                        if s.get("kind") == "engineer job"),
+                      *(live.get("landing") or []),
+                      *(live.get("queue") or [])):
+            jid = entry.get("job")
+            if jid and _has_verdict(jid):
+                seen.add(jid)
     for slot in live.get("slots") or []:
         if slot.get("kind") != "engineer job" or slot.get("job") in seen:
             continue

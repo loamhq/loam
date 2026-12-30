@@ -666,12 +666,12 @@ const changedAgent = (agent, info = {}) => {
         }
       }
       profileActivity.filter('agent', agent.id)
-      schedules.load(agent.id)
+      if (profiles.st.manageSchedules || schedules.st.agent === prevId) schedules.load(agent.id)
     }
     if (state.sheet?.detail?.kind === 'agent' && state.sheet.detail.id === prevId) {
       state.sheet = { ...state.sheet, detail: { ...state.sheet.detail, id: agent.id } }
       engineerActivity.filter('agent', agent.id)
-      schedules.load(agent.id)
+      if (settingsProfiles.st.manageSchedules || schedules.st.agent === prevId) schedules.load(agent.id)
     }
     sidePanel.onAgentRenamed?.(prevId, agent.id)
     threads.load({ quiet: true })
@@ -949,7 +949,6 @@ function goProfile(agent, { push = true, routed = false } = {}) {
   profileActivity.filter('agent', agent)
   const restored = push ? null : restoredProfile(agent)
   profiles.load('agent', agent, { tab: restored?.tab, skills: Boolean(restored?.skills) })
-  schedules.load(agent)
   schedule()
 }
 
@@ -2238,6 +2237,13 @@ else if (initialShortcut) {
     }
   } else {
     listing.catch(() => {})
+  }
+} else if (landingItem?.kind === 'profile') {
+  threads.load()
+  loadProviders()
+  if (globalThis.location?.href) {
+    showList({ focus: false, load: false })
+    if (workspaceHistory.current('main')) restoreSurface('main')
   }
 } else {
   const listing = threads.load()

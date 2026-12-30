@@ -5,15 +5,33 @@ first, projects by name, then Every other project), and System (Nightly reviewer
 with its schedule). The existing Chats face menu opens the same agent profile.
 Names have no descriptive subtitle; Soul carries that information.
 
-The profile reads the host's `GET /api/agents/<id>` record. Its fixed header
-keeps the face, editable name, current status, quoted first two soul sentences,
+The profile reads the host's `GET /api/agents/<id>` record in three parallel
+parts so the header and Threads tab open without waiting for schedules or live
+job status: `?part=core` carries identity, execution defaults, files/skills and
+plugin rows; `?part=schedule` carries schedule rows (and supplies the wake's
+`next_fire`); `?part=status` carries active thread turns, running/queued jobs
+and active wake/cron runs. Calling `GET /api/agents/<id>` with no `part`
+continues to return the complete profile. While `?part=status` or
+`?part=schedule` is still in flight, the status line says `Checking status…`
+(or `Checking next wake…` after active work) and the Schedules tab says
+`Loading schedules…` — never claiming an idle status or `No schedules yet.`
+before the answer arrives. If one late part fails, only that part shows the
+error and a `Try again` button that retries that part alone while the rest of
+the page stands. If the chat list itself has not finished loading yet, the
+Threads tab shows `Loading threads…` (or its error and `Try again` if the list
+failed) rather than `No threads yet`. When late parts arrive, the layout stays
+steady and any open edit, chosen tab and focus survive; switching to another
+agent ignores any late answers from the previous one. Its fixed header keeps
+the face, editable name, current status, quoted first two soul sentences,
 Read soul, Change by talking and primary New thread above the tabs. Threads
 opens first and pages all matching thread summaries twelve at a time. The host
 currently supplies the complete summary list; this is display pagination, not
 conversation-history paging. Threads in archives remain readable. Activity
 shows the same history filters as the main Activity page, scoped to this agent.
 
-Schedules contains wakes/crons and Manage schedules. Settings contains execution
+Schedules contains wakes/crons and Manage schedules (which loads
+`/api/schedules?agent=<id>` on demand when opened rather than duplicating the
+schedules read on every profile open). Settings contains execution
 defaults and enabled plugin profile contributions, including voice. Files opens
 the workspace, Soul, Config, memory files named by their loading time and Skills.
 Tapping Skills opens one grouped list inside the profile — the agent's own

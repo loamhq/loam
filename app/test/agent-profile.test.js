@@ -77,7 +77,7 @@ test('late profile loads and writes never replace a newly opened profile; confli
   let answerLoad,answerWrite,fail=false
   const changes=[]
   const api=async(method,path)=>{
-    if(method==='GET'&&path==='/agents/first') return new Promise(resolve=>answerLoad=resolve)
+    if(method==='GET'&&path==='/agents/first?part=core') return new Promise(resolve=>answerLoad=resolve)
     if(method==='PATCH') {
       if(fail) throw Object.assign(new Error('That name belongs to another agent.'),{status:409})
       return new Promise(resolve=>answerWrite=resolve)
@@ -95,18 +95,20 @@ test('late profile loads and writes never replace a newly opened profile; confli
 })
 
 test('a schedule refresh that settles after navigation cannot overwrite the new profile', async () => {
-  let finishRefresh, reads = 0
+  let finishRefresh, schedReads = 0
   const c = createProfiles({ redraw() {}, api: async (method, path) => {
     if (method === 'PATCH') return { schedule: {} }
-    if (path === '/agents/first' && ++reads === 2) return new Promise(resolve => { finishRefresh = resolve })
-    return { agent: { id: path.split('/').at(-1) } }
+    if (path === '/agents/first?part=schedule' && ++schedReads === 2) return new Promise(resolve => { finishRefresh = resolve })
+    const id = path.split('?')[0].split('/').at(-1)
+    return { agent: { id }, schedule: [] }
   } })
   await c.load('agent', 'first')
   const pending = c.patch({ enabled: false }, '/schedules/first/reflection')
   await new Promise(resolve => setImmediate(resolve))
   await c.load('agent', 'second')
-  finishRefresh({ agent: { id: 'first' } }); await pending
+  finishRefresh({ agent: { id: 'first' }, schedule: [{ name: 'stale' }] }); await pending
   assert.equal(c.st.data.agent.id, 'second')
+  assert.deepEqual(c.st.data.schedule, [])
   assert.equal(c.st.busy, false)
 })
 
@@ -241,20 +243,23 @@ test('renaming an agent updates profile target id and reports previousId to chan
     redraw() {},
     changedAgent(agent, info) { seen.push({ agent, info }) },
     api: async (method, path) => {
-      if (method === 'GET' && path === '/agents/ines') {
-        return { agent: { id: 'ines', name: 'Ines' }, identity: { id: 'ines', display: 'Ines' } }
+      const base = path.split('?')[0]
+      if (method === 'GET' && base === '/agents/ines') {
+        return { agent: { id: 'ines', name: 'Ines' }, identity: { id: 'ines', display: 'Ines' }, schedule: [], status: {} }
       }
-      if (method === 'PATCH' && path === '/agents/ines') {
+      if (method === 'PATCH' && base === '/agents/ines') {
         return {
           agent: { id: 'astrid', name: 'Astrid' },
           identity: { id: 'astrid', display: 'Astrid', former_ids: ['ines'] },
           renamed_from: 'ines',
         }
       }
-      if (method === 'GET' && path === '/agents/old-alias') {
+      if (method === 'GET' && base === '/agents/old-alias') {
         return {
           agent: { id: 'astrid', name: 'Astrid' },
           identity: { id: 'astrid', display: 'Astrid', former_ids: ['ines', 'old-alias'] },
+          schedule: [],
+          status: {},
         }
       }
       throw new Error(`unexpected ${method} ${path}`)
@@ -384,4 +389,247 @@ test('agent profile Skills row opens grouped list, omits empty groups, and opens
   } finally {
     globalThis.history = prevHistory
   }
+})
+
+test('agent profile relay forwards ?part= on GET /api/agents/<id>', async t => {
+  const broker = await fakeBroker({
+    'GET /v1/agents/ada': (req, res, url) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ part: url.searchParams.get('part') }))
+    },
+  })
+  const app = await appAgainst(broker)
+  t.after(closing(app, broker))
+  for (const part of [null, 'core', 'schedule', 'status']) {
+    const res = await fetch(`${app.url}/api/agents/ada${part ? `?part=${part}` : ''}`)
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { part })
+    const seen = broker.seen.at(-1)
+    assert.equal(seen.path, '/v1/agents/ada')
+    assert.equal(seen.search, part ? `?part=${part}` : '')
+  }
+})
+
+test('agent profile renders header and Threads while schedule and status are held open, then lands them cleanly', async () => {
+  installDom()
+  const ref = (path, exists = true) => ({ root: 'spaces', path, exists })
+  let releaseSchedule, releaseStatus
+  const corePayload = {
+    agent: { id: 'iris', name: 'Iris', face: null },
+    identity: { id: 'iris', display: 'Iris', face: null, archived: null },
+    defaults: { provider: null, model: null, effort: null, effective: { provider: 'claude-code', model: 'fable', effort: null }, not_honoured: [] },
+    files: { workspace: ref('iris'), soul: ref('iris/soul.md', false), memory: { map: ref('iris/map.md'), folder: ref('iris/memory') }, skills: { ...ref('iris/skills'), count: 0, items: [] } },
+    plugins: [],
+  }
+  const api = (method, path) => {
+    if (path === '/agents/iris?part=core') return Promise.resolve(corePayload)
+    if (path === '/agents/iris?part=schedule') return new Promise(resolve => { releaseSchedule = resolve })
+    if (path === '/agents/iris?part=status') return new Promise(resolve => { releaseStatus = resolve })
+    throw new Error(`unexpected ${method} ${path}`)
+  }
+  const c = createProfiles({ api, redraw() {} })
+  const host = {
+    profiles: c,
+    profileActivity: { view: () => h('div') },
+    state: { agents: { list: [{ id: 'iris', name: 'Iris' }] }, providers: [] },
+    threads: { st: { threads: [{ id: 't-1', default: 'iris', title: 'Morning walk', members: [{ persona: 'iris' }] }], checked: true, loading: false }, create() {}, row: t => h('button', { class: 'srow tt-row', text: t.title }) },
+    registry: { entries: () => [] },
+    schedule() {},
+    goFiles() {},
+  }
+  const ui = mountProfile(host)
+
+  await c.load('agent', 'iris')
+  assert.equal(c.st.loading, false)
+  assert.equal(c.st.scheduleLoading, true)
+  assert.equal(c.st.statusLoading, true)
+
+  // Header and Threads tab render immediately; status line is honest, never idle.
+  let root = h('div', {}, ui.body('iris'))
+  assert.equal(text(all(root, 'profile-name')[0]), 'Iris')
+  assert.equal(text(all(root, 'profile-status')[0]), 'Checking status…')
+  assert.doesNotMatch(text(root), /Ready for a new thread/)
+  assert.match(text(all(root, 'profile-threads')[0]), /Morning walk/)
+
+  // Schedules tab says Loading schedules… and never claims No schedules yet.
+  c.st.tab = 'Schedules'
+  root = h('div', {}, ui.body('iris'))
+  assert.match(text(root), /Loading schedules…/)
+  assert.doesNotMatch(text(root), /No schedules yet/)
+
+  // Status arrives idle while schedule is still pending -> still not "Ready for a new thread".
+  releaseStatus({ agent: corePayload.agent, status: { threads: [], jobs: [], queued: [], run: null, next_wake: null, box_read: true } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(c.st.statusLoading, false)
+  assert.equal(c.st.scheduleLoading, true)
+  root = h('div', {}, ui.body('iris'))
+  assert.equal(text(all(root, 'profile-status')[0]), 'Checking status…')
+  assert.doesNotMatch(text(root), /Ready for a new thread/)
+
+  // Schedule arrives -> next_wake lands in status line and rows land in Schedules tab; chosen tab survives.
+  releaseSchedule({
+    agent: corePayload.agent,
+    schedule: [{ agent: 'iris', name: 'reflection', kind: 'reflection', label: 'Nightly wake', plain: 'Every day at 3:20 AM', schedule: 'daily at 03:20 PT', enabled: true, next_fire: '2026-11-14T11:20:00Z' }],
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(c.st.scheduleLoading, false)
+  assert.equal(c.st.tab, 'Schedules')
+  root = h('div', {}, ui.body('iris'))
+  assert.match(text(all(root, 'profile-status')[0]), /Next wake/)
+  assert.match(text(root), /Nightly wake/)
+})
+
+test('Threads tab waits honestly when chat list is not loaded yet and retries on chat list failure', () => {
+  installDom()
+  const ref = (path, exists = true) => ({ root: 'spaces', path, exists })
+  let loaded = 0
+  const makeRoot = (threadsSt) => {
+    const c = {
+      st: {
+        target: { kind: 'agent', id: 'iris' }, tab: 'Threads', page: 1,
+        scheduleLoading: false, statusLoading: false,
+        data: {
+          identity: { display: 'Iris', face: null, archived: false },
+          status: { threads: [], jobs: [], queued: [], run: null, next_wake: null, box_read: true },
+          files: { workspace: ref('iris'), soul: ref('iris/soul.md'), memory: { map: ref('iris/map.md'), folder: ref('iris/memory') }, skills: { ...ref('iris/skills'), count: 0, items: [] } },
+          schedule: [], plugins: [],
+        },
+      },
+    }
+    const host = {
+      profiles: c,
+      profileActivity: { view: () => h('div') },
+      state: { agents: { list: [{ id: 'iris', name: 'Iris' }] }, providers: [] },
+      threads: { st: threadsSt, load() { loaded++ }, create() {}, row: () => h('div') },
+      registry: { entries: () => [] },
+      schedule() {}, goFiles() {},
+    }
+    return h('div', {}, mountProfile(host).body('iris'))
+  }
+  const waiting = makeRoot({ threads: [], checked: false, loading: true, available: false, error: '' })
+  assert.match(text(waiting), /Loading threads…/)
+  assert.doesNotMatch(text(waiting), /No threads yet/)
+
+  const failed = makeRoot({ threads: [], checked: true, loading: false, available: false, error: 'Could not reach threads.' })
+  assert.match(text(failed), /Could not reach threads\./)
+  assert.doesNotMatch(text(failed), /No threads yet/)
+  const retryBtn = all(failed, 'pillbtn').find(b => text(b) === 'Try again')
+  assert.ok(retryBtn)
+  retryBtn.fire('click', { currentTarget: retryBtn })
+  assert.equal(loaded, 1)
+
+  const empty = makeRoot({ threads: [], checked: true, loading: false, available: true, error: '' })
+  assert.match(text(empty), /No threads yet/)
+})
+
+test('one failing late read only errors that part, offers retry, and leaves the rest standing', async () => {
+  installDom()
+  const ref = (path, exists = true) => ({ root: 'spaces', path, exists })
+  let failSchedule = true, failStatus = false
+  const calls = []
+  const corePayload = {
+    agent: { id: 'iris', name: 'Iris', face: null },
+    identity: { id: 'iris', display: 'Iris', face: null, archived: null },
+    defaults: { provider: null, model: null, effort: null, effective: { provider: 'claude-code', model: 'fable', effort: null }, not_honoured: [] },
+    files: { workspace: ref('iris'), soul: ref('iris/soul.md', false), memory: { map: ref('iris/map.md'), folder: ref('iris/memory') }, skills: { ...ref('iris/skills'), count: 0, items: [] } },
+    plugins: [],
+  }
+  const api = async (method, path) => {
+    calls.push(path)
+    if (path === '/agents/iris?part=core') return corePayload
+    if (path === '/agents/iris?part=schedule') {
+      if (failSchedule) throw new Error('Timers timed out.')
+      return { agent: corePayload.agent, schedule: [{ agent: 'iris', name: 'reflection', kind: 'reflection', label: 'Nightly wake', plain: 'Every day at 3:20 AM', schedule: 'daily at 03:20 PT', enabled: true, next_fire: '2026-11-14T11:20:00Z' }] }
+    }
+    if (path === '/agents/iris?part=status') {
+      if (failStatus) throw new Error('Job status unavailable.')
+      return { agent: corePayload.agent, status: { threads: [{ thread: 't-1' }], jobs: [], queued: [], run: null, next_wake: null, box_read: true } }
+    }
+    throw new Error(`unexpected ${method} ${path}`)
+  }
+  const c = createProfiles({ api, redraw() {} })
+  const host = {
+    profiles: c,
+    profileActivity: { view: () => h('div') },
+    state: { agents: { list: [{ id: 'iris', name: 'Iris' }] }, providers: [] },
+    threads: { st: { threads: [{ id: 't-1', default: 'iris', title: 'Keep working', members: [{ persona: 'iris' }] }], checked: true, loading: false }, create() {}, row: t => h('button', { class: 'srow tt-row', text: t.title }) },
+    registry: { entries: () => [] },
+    schedule() {}, goFiles() {},
+  }
+  const ui = mountProfile(host)
+  await c.load('agent', 'iris')
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Schedule failed, status succeeded: Threads and status still stand.
+  let root = h('div', {}, ui.body('iris'))
+  assert.match(text(all(root, 'profile-status')[0]), /Working in 1 thread/)
+  assert.match(text(all(root, 'profile-threads')[0]), /Keep working/)
+  c.st.tab = 'Schedules'
+  root = h('div', {}, ui.body('iris'))
+  assert.match(text(root), /Timers timed out\./)
+  assert.doesNotMatch(text(root), /No schedules yet/)
+
+  // Retrying schedules only fetches ?part=schedule and recovers cleanly.
+  failSchedule = false
+  const retrySched = all(root, 'pillbtn').find(b => text(b) === 'Try again')
+  assert.ok(retrySched)
+  calls.length = 0
+  retrySched.fire('click', { currentTarget: retrySched })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ['/agents/iris?part=schedule'])
+  root = h('div', {}, ui.body('iris'))
+  assert.match(text(root), /Nightly wake/)
+
+  // Now fail status alone on a fresh load: Schedules still stands, status offers Try again.
+  failStatus = true
+  await c.load('agent', 'iris', { tab: 'Schedules' })
+  await new Promise(resolve => setImmediate(resolve))
+  root = h('div', {}, ui.body('iris'))
+  assert.match(text(all(root, 'profile-status')[0]), /Job status unavailable\./)
+  assert.match(text(root), /Nightly wake/)
+  const retryStatus = all(root, 'profile-status-retry')[0]
+  assert.ok(retryStatus)
+  failStatus = false
+  calls.length = 0
+  retryStatus.fire('click', { currentTarget: retryStatus })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ['/agents/iris?part=status'])
+  root = h('div', {}, ui.body('iris'))
+  assert.match(text(all(root, 'profile-status')[0]), /Working in 1 thread/)
+})
+
+test('switching agents ignores late schedule and status arrivals (both success and error) from the first agent', async () => {
+  let resolveFirstSched, rejectFirstStatus
+  const makeCore = (id, name) => ({ agent: { id, name }, identity: { id, display: name }, files: {}, plugins: [] })
+  const api = (method, path) => {
+    if (path === '/agents/first?part=core') return Promise.resolve(makeCore('first', 'First'))
+    if (path === '/agents/first?part=schedule') return new Promise(resolve => { resolveFirstSched = resolve })
+    if (path === '/agents/first?part=status') return new Promise((_, reject) => { rejectFirstStatus = reject })
+    if (path === '/agents/second?part=core') return Promise.resolve(makeCore('second', 'Second'))
+    if (path === '/agents/second?part=schedule') return Promise.resolve({ agent: { id: 'second' }, schedule: [{ name: 'second-wake', kind: 'reflection', next_fire: '2026-11-15T11:20:00Z' }] })
+    if (path === '/agents/second?part=status') return Promise.resolve({ agent: { id: 'second' }, status: { threads: [], jobs: [{ job: 'j-2' }], queued: [], run: null, next_wake: null, box_read: true } })
+    throw new Error(`unexpected ${method} ${path}`)
+  }
+  const c = createProfiles({ api, redraw() {} })
+  await c.load('agent', 'first')
+  assert.equal(c.st.target.id, 'first')
+  assert.equal(c.st.scheduleLoading, true)
+  assert.equal(c.st.statusLoading, true)
+
+  await c.load('agent', 'second')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(c.st.target.id, 'second')
+  assert.equal(c.st.data.schedule[0].name, 'second-wake')
+  assert.equal(c.st.data.status.jobs[0].job, 'j-2')
+  assert.equal(c.st.statusError, '')
+
+  // Now the first agent's stale late parts arrive — they must not touch the second agent.
+  resolveFirstSched({ agent: { id: 'first' }, schedule: [{ name: 'first-wake', kind: 'reflection', next_fire: '2026-11-14T11:20:00Z' }] })
+  rejectFirstStatus(new Error('first status failed'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(c.st.target.id, 'second')
+  assert.equal(c.st.data.schedule[0].name, 'second-wake')
+  assert.equal(c.st.data.status.jobs[0].job, 'j-2')
+  assert.equal(c.st.statusError, '')
+  assert.equal(c.st.scheduleError, '')
 })

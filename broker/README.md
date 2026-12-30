@@ -4558,6 +4558,23 @@ relay should spell them `/^\/agents\/([^/]+)$/`, `rest === '/engineers'`,
   declares `agent_settings`, with this agent's values (each declared field at
   its stored value or its default). A plugin that is off is listed with
   `on: false`; the page leaves it out.
+- Optional `?part=` query parameter (since 2026-12-30) lets a client load the
+  profile progressively without waiting for systemd timers or live job status:
+  - Omitted (default): returns the complete object above (`agent`, `identity`,
+    `defaults`, `files`, `schedule`, optional `schedule_error`, `status`,
+    `plugins`). Existing callers including `lib/loam_settings.py` keep getting
+    every field by default.
+  - `?part=core`: returns only `agent`, `identity`, `defaults`, `files` and
+    `plugins`, without calling systemd timers or reading job status.
+  - `?part=schedule`: returns `agent`, `schedule` and optional
+    `schedule_error`, reading only the agent's schedule records and timers.
+  - `?part=status`: returns `agent` and `status` (active thread turns,
+    running/queued engineer jobs from `loam_activity.job_rows(...,
+    include_finished=False)` without scanning historical finished jobs,
+    active wake/cron, `box_read`; `next_wake` is `null` here and derived by
+    the page from the reflection row in `?part=schedule`).
+  - Any other `part` value returns `400`. Former ids (`former_ids`) resolve
+    to the canonical agent on every part; unknown agents return `404`.
 
 ### `PATCH /v1/agents/<agent>` — identity and defaults
 

@@ -1094,7 +1094,9 @@ export function createApp({
       if (!['GET', 'PATCH'].includes(method)) return sendJson(res, 405, { error: 'Use GET or PATCH for profile settings.' })
       // Re-encode each id independently, preserving the broker's route shape.
       const target = '/v1' + rest.split('/').map(part => encodeURIComponent(dec(part))).join('/')
-      return await relayJson(res, method, target, method === 'PATCH' ? await readBody(req) : undefined)
+      const part = method === 'GET' && /^\/agents\/([^/]+)$/.test(rest) ? url.searchParams.get('part') : null
+      const query = part ? `?part=${encodeURIComponent(part)}` : ''
+      return await relayJson(res, method, target + query, method === 'PATCH' ? await readBody(req) : undefined)
     }
     if (rest === '/agents' && method === 'GET') {
       return await relayJson(res, 'GET', '/v1/agents' + (url.searchParams.has('archived') ? `?archived=${encodeURIComponent(url.searchParams.get('archived'))}` : ''))

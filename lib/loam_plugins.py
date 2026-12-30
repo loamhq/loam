@@ -2012,7 +2012,8 @@ def skip_update(pid: str, version: str) -> dict:
     return {"skipped": ver}
 
 
-def _row(folder: Path, layer: str, listed: dict) -> dict:
+def _row(folder: Path, layer: str, listed: dict, *,
+         include_updates: bool = True) -> dict:
     row = {"id": folder.name, "layer": layer, "folder": str(folder),
            "broken": None, "warnings": []}
     try:
@@ -2041,8 +2042,9 @@ def _row(folder: Path, layer: str, listed: dict) -> dict:
             row["installed"] = {k: line.get(k) for k in
                                 ("installed_at", "installed_by", "version")}
             row["installed"]["confirmed"] = line.get("declaration")
-            pref = update_preference(folder.name, line)
-            row.update({k: v for k, v in pref.items() if k != "digest"})
+            if include_updates:
+                pref = update_preference(folder.name, line)
+                row.update({k: v for k, v in pref.items() if k != "digest"})
             if folder == copy_folder(folder.name) and "underlay" not in line:
                 row.update(source={"kind": "built"}, upstream=src)
 
@@ -2056,7 +2058,8 @@ def _row(folder: Path, layer: str, listed: dict) -> dict:
     return row
 
 
-def _rows(listed: dict | None = None, *, only: str | None = None) -> list[dict]:
+def _rows(listed: dict | None = None, *, only: str | None = None,
+          include_updates: bool = True) -> list[dict]:
     listed = listed if listed is not None else load_list(strict=False)
     rows: list[dict] = []
     seen_shipped: set[str] = set()
@@ -2065,7 +2068,7 @@ def _rows(listed: dict | None = None, *, only: str | None = None) -> list[dict]:
         for folder in candidates:
             if only and folder.name.startswith((".", "_")):
                 continue
-            row = _row(folder, "shipped", listed)
+            row = _row(folder, "shipped", listed, include_updates=include_updates)
             if folder.name in seen_shipped:
                 row["broken"] = row["broken"] or (
                     "another shipped folder has this id; the first one is used")
@@ -2085,7 +2088,7 @@ def _rows(listed: dict | None = None, *, only: str | None = None) -> list[dict]:
         folders.update({p.name: p for p in _folders(yours / "_copies")})
     for folder in folders.values():
         present.add(folder.name)
-        rows.append(_row(folder, "yours", listed))
+        rows.append(_row(folder, "yours", listed, include_updates=include_updates))
     plugin_items = ([(only, listed["plugins"][only])]
                     if only and only in listed["plugins"] else
                     ([] if only else sorted(listed["plugins"].items())))
@@ -2093,7 +2096,7 @@ def _rows(listed: dict | None = None, *, only: str | None = None) -> list[dict]:
         if pid not in present and isinstance(line, dict):
             if not ID.fullmatch(pid):
                 continue
-            missing = _row(yours / pid, "yours", listed)
+            missing = _row(yours / pid, "yours", listed, include_updates=include_updates)
             missing["broken"] = "it is in the installed list but its folder is gone"
             rows.append(missing)
     # Which row is in force for each id: Yours over Shipped, never a broken one.
@@ -3313,7 +3316,7 @@ def profile_rows(agent: str) -> list[dict]:
     plugin that is off is listed with ``on: false``, for the page to leave
     out; nothing here draws anything."""
     out = []
-    for row in _rows():
+    for row in _rows(include_updates=False):
         if not row.get("effective") or row.get("broken"):
             continue
         fields = row.get("agent_settings") or []
