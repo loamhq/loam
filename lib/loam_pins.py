@@ -58,8 +58,8 @@ import loam_config as lc
 
 # --- the pin ------------------------------------------------------------------
 
-# The builds this release was tested with. Claude Code 2.1.358, Codex 0.180.0,
-# and OpenCode 2.6.7 set 2026-12-24; Antigravity 1.6.5 set 2026-12-29.
+# The builds this release was tested with. Claude Code 2.1.358 and Codex 0.180.0
+# set 2026-12-24; Antigravity 1.6.5 and OpenCode 2.7.0 set 2026-12-29.
 PINS = {
     "claude-code": {"version": "2.1.358"},
     "codex": {"version": "0.180.0"},
@@ -83,18 +83,18 @@ PINS = {
         },
     },
     "opencode": {
-        "version": "2.6.7",
-        # From https://github.com/anomalyco/opencode/releases/tag/v2.6.7 (SHA256SUMS)
+        "version": "2.7.0",
+        # From https://github.com/anomalyco/opencode/releases/tag/v2.7.0 (SHA256SUMS)
         "builds": {
             "linux-x64": {
                 "url": "https://github.com/anomalyco/opencode/releases/download/"
-                       "v2.6.7/opencode-linux-x64.tar.gz",
-                "sha256": "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217",
+                       "v2.7.0/opencode-linux-x64.tar.gz",
+                "sha256": "da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60",
             },
             "linux-arm64": {
                 "url": "https://github.com/anomalyco/opencode/releases/download/"
-                       "v2.6.7/opencode-linux-arm64.tar.gz",
-                "sha256": "0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184",
+                       "v2.7.0/opencode-linux-arm64.tar.gz",
+                "sha256": "15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a",
             },
         },
     },

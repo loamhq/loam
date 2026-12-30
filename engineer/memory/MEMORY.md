@@ -4830,3 +4830,28 @@ listener for immediate notification in an open page.
   (`hooks/antigravity_images.py`) continues to deny native `image-generator`,
   and interactive chat, tools, MCP, subagents, mid-turn stop, wake/cron, and
   identity preflight all pass unchanged.
+
+## 2026-12-29 — OpenCode 2.7.0 pin
+
+- **SQLite migration (2.6.7 -> 2.7.0):** One additive migration
+  (`80 -> 81`: `20261228052453_tool_state`, adding `tool_blob` and `tool_state`;
+  no tables dropped), and `kv` catalog moves to `models-dev:v11:catalog`
+  (`_catalog_from_db()` reads it unchanged). Pre-upgrade backup
+  (`OpenCode.before_repoint`) produces a verified `0600` snapshot before
+  repointing. Chats started on 2.6.7 (including under a mixed-case git remote
+  exercising 2.7.0's normalized project IDs) resume cleanly on 2.7.0.
+- **Removed `webfetch` tool & new `opencode_api` permission:** Persona and
+  engineer lanes (`action: "*"` -> `allow`) can fetch web pages via Code Mode
+  `execute` (`fetch()`, returning raw HTML/text). All restricted OpenCode lanes
+  (`reviewer_overlay`, `loam_opencode_wake.ask` probe, and
+  `loam_private_summary`) append `{"action": "*", "resource": "*", "effect": "deny"}`
+  last, which overrides even built-in `explore`'s `execute` allow and blocks
+  `execute`, `shell`, `webfetch`, `opencode_api`, and `subagent` while leaving
+  only the reviewer's scoped `files_*` MCP tools callable.
+- **Process cleanup with `persistent: true`:** Even though `persistent: true`
+  shell children run in their own process group/session, `OpenCodeSession.stop()`
+  sending `SIGTERM` to `opencode serve` triggers OpenCode's graceful shutdown
+  cleanup and leaves zero processes running (both for `persistent: true`
+  servers and mid-turn shell commands). Loam sets no removed
+  `experimental.<flag>` opt-outs, sets no custom provider/model `headers`, and
+  never invokes `opencode api`.
