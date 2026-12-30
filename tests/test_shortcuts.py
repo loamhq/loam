@@ -100,8 +100,9 @@ check("shipped quick-actions manifest parses cleanly with 2 shortcuts",
 dict_folder = ROOT / "plugins" / "_listed" / "dictation"
 dict_fm, _ = lp.parse_frontmatter((dict_folder / "PLUGIN.md").read_text(encoding="utf-8"))
 dict_man, dict_warns = lp.manifest_of(dict_fm, "dictation", folder=dict_folder)
-check("listed dictation 1.4.0 manifest parses cleanly with talk shortcut",
-      dict_man["version"] == "1.4.0" and dict_warns == []
+dict_ver = tuple(int(p) for p in dict_man["version"].split(".")[:3]) if lp.VERSION.fullmatch(dict_man["version"]) else ()
+check("listed dictation (1.4.0+) manifest parses cleanly with talk shortcut",
+      dict_ver >= (1, 4, 0) and dict_warns == []
       and [e["id"] for e in dict_man["contributes"]["web.shortcut"]] == ["talk"]
       and dict_man["contributes"]["web.shortcut"][0].get("icon") == "assets/shortcut-talk.svg",
       (dict_man["version"], dict_warns, dict_man["contributes"].get("web.shortcut")))
