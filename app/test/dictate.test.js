@@ -407,7 +407,7 @@ await once(termsServer, 'listening')
 const termsAsked = () => termsSeen.length
 
 // Gemini, answering from queues: primary one-pass Flash calls go in `heard`
-// (`answers`), and fallback `gemini-3.5-transcribe` calls go in `fallbacks`
+// (`answers`), and fallback `gemini-transcribe-1` calls go in `fallbacks`
 // (`fallbackAnswers`, defaulting to repeating the last Flash error/empty when
 // a test tests total failure or silence).
 const answers = []
@@ -423,7 +423,7 @@ const gemini = http.createServer(async (req, res) => {
   const chunks = []
   for await (const c of req) chunks.push(c)
   const asked = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  if (asked.model === 'gemini-3.5-transcribe') {
+  if (asked.model === 'gemini-transcribe-1') {
     fallbacks.push(asked)
     const [status, body] = fallbackAnswers.shift() ?? lastFlashAnswer
     return json(res, body, status)

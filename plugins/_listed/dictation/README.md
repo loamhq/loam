@@ -77,7 +77,7 @@ Loam uses a Google key first, then an OpenAI key, then the browser. A provider
 error stays with that provider. With Google, Record first sends your audio and
 full terms list in one Gemini Flash request (`gemini-3.8-flash`, `store: false`);
 if the fallback runs, it sends your audio, up to 1,000 terms, and your browser’s
-language tag to `gemini-3.5-transcribe` in verbatim mode. With OpenAI, Record
+language tag to `gemini-transcribe-1` in verbatim mode. With OpenAI, Record
 first sends your audio and terms to `gpt-transcribe`; *As I said it* returns
 that transcript directly, while *Clean* and *Rewrite* run a guarded text pass on
 `gpt-6-luna` (`store: false`). As you speak may send audio to the browser vendor.
@@ -89,6 +89,10 @@ professional or business development. Serving users in the EEA, Switzerland or
 the UK requires paid services. [Google terms](https://aistudio.google.com/docs/terms) · [Available regions](https://aistudio.google.com/docs/available-regions) · [Project limits](https://aistudio.google.com/rate-limit)
 
 ---
+
+Version 1.4.2 moves the Google verbatim transcription fallback from
+`gemini-3.5-transcribe` to `gemini-transcribe-1`. No new permissions, keys, or
+network hosts are added.
 
 Version 1.4.0 adds the **Talk** app shortcut (`contributes["web.shortcut"]`)
 with a custom icon so you can long-press Loam’s installed icon and jump

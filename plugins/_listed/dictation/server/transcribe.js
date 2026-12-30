@@ -5,7 +5,7 @@
 //   with the audio, the style prompt (`said`, `clean` or `rewrite`), and the
 //   full terms list (`store: false`). If Flash misses its ceiling, returns an
 //   error, returns nothing, or trips the reply guard, the server automatically
-//   falls back to `gemini-3.5-transcribe` in `verbatim` mode with the custom
+//   falls back to `gemini-transcribe-1` in `verbatim` mode with the custom
 //   vocabulary (up to 1,000 terms) and the browser's language code — never
 //   `smart` mode, which can drop meaning-changing walk-backs.
 // - **OpenAI:** `gpt-transcribe` directly for `said`; `gpt-transcribe` plus a
@@ -39,9 +39,9 @@ import {
 export const TRANSCRIBE_MAX_BYTES = 12 * 1024 * 1024
 
 export const FLASH_MODEL = DEFAULT_FLASH_MODEL
-export const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe'
+export const TRANSCRIBE_MODEL = 'gemini-transcribe-1'
 
-// `gemini-3.5-transcribe` accepts up to 1,000 custom vocabulary entries.
+// `gemini-transcribe-1` accepts up to 1,000 custom vocabulary entries.
 // One-pass Flash receives every cleaned term in its system prompt with no cap.
 export const VOCABULARY_MAX_TERMS = 1000
 const VOCABULARY_MAX_TERM_CHARS = 80
@@ -60,7 +60,7 @@ export function geminiTimeoutMs(bytes) {
 }
 
 // How long one-pass Gemini Flash is allowed to wait before falling back to
-// `gemini-3.5-transcribe` verbatim. Short takes get a tight ceiling (~7–10 s)
+// `gemini-transcribe-1` verbatim. Short takes get a tight ceiling (~7–10 s)
 // so occasional thinking spikes don't stall the composer; long takes scale up
 // (12 s per minute of 32 kbit/s audio: ~18 s at 1 min, ~66 s at 5 min, ~186 s
 // at 15 min) so Flash finishes cleanly instead of timing out every long take.
@@ -136,7 +136,7 @@ export function cleanVocabulary(terms, max = VOCABULARY_MAX_TERMS) {
   return out
 }
 
-// Fallback request to `gemini-3.5-transcribe` in verbatim mode with vocabulary
+// Fallback request to `gemini-transcribe-1` in verbatim mode with vocabulary
 // and optional BCP-47 `language_codes`.
 export function geminiRequest({ audio, mimeType, vocabulary = [], language = null }) {
   const transcription = { mode: 'verbatim' }
@@ -551,7 +551,7 @@ export function createTranscriber(
           return { status: 200, body, report }
         }
 
-        // Google: one pass on Gemini Flash; fall back to `gemini-3.5-transcribe`
+        // Google: one pass on Gemini Flash; fall back to `gemini-transcribe-1`
         // verbatim on timeout, error, incomplete interaction, empty text, or a
         // reply that talks to the speaker instead of transcribing. After a miss,
         // hedge the next take in parallel; after repeated misses, rest Flash for
@@ -645,7 +645,7 @@ export function createTranscriber(
           }
         }
 
-        // Fallback: `gemini-3.5-transcribe` verbatim with vocabulary and language.
+        // Fallback: `gemini-transcribe-1` verbatim with vocabulary and language.
         report.fallback = true
         report.fallback_why = redactWhy(fallbackWhy)
         const fb = verbatimPromise
