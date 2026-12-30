@@ -59,27 +59,26 @@ import loam_config as lc
 # --- the pin ------------------------------------------------------------------
 
 # The builds this release was tested with. Claude Code 2.1.358, Codex 0.180.0,
-# Antigravity 1.6.4, and OpenCode 2.6.7 set 2026-12-24 (Claude Code moved for
-# Opus 5.6 and Sonnet 5.6 in 2.1.354 plus 2.1.355-2.1.358 bug fixes).
+# and OpenCode 2.6.7 set 2026-12-24; Antigravity 1.6.5 set 2026-12-29.
 PINS = {
     "claude-code": {"version": "2.1.358"},
     "codex": {"version": "0.180.0"},
     "antigravity": {
-        "version": "1.6.4",
+        "version": "1.6.5",
         # From https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<goarch>.json
         # (linux_amd64.json and linux_arm64.json)
         "builds": {
             "linux-x64": {
                 "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
-                       "1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz",
-                "sha512": "ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591"
-                          "d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272",
+                       "1.6.5-6320729260687360/linux-x64/cli_linux_x64.tar.gz",
+                "sha512": "3b9749fb83e1b10b22aa168449467d417b216a1dac595d574453f86c7f8022c4"
+                          "6004381f9d5bf8898b44dd5bbc6cbacc9abc3c4b338dbcafb02f4962f36bb1f8",
             },
             "linux-arm64": {
                 "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
-                       "1.6.4-4620199824064512/linux-arm/cli_linux_arm64.tar.gz",
-                "sha512": "4ccca64dd7eb8aafcc0513350f4d7f3b46c71c2a71751eca329a0c492b4c59fe"
-                          "627d9e741786dcba0fb02c70143747392eb1380573ce0629690868afee409265",
+                       "1.6.5-6320729260687360/linux-arm/cli_linux_arm64.tar.gz",
+                "sha512": "e9133262ff02b247489eca683d912334033875cc86e59300fcaa237b84696d7b"
+                          "66de345a69abdec01fa15a7fd4876abbd4d87347f06a8128ff891e89c664984e",
             },
         },
     },

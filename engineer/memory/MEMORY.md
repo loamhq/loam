@@ -4819,3 +4819,14 @@ listener for immediate notification in an open page.
   `$XDG_CONFIG_HOME/systemd/user.conf`; setting `DefaultTimeoutStartSec=3s`
   exercises the exact same reload-timeout kill path in ~4 s instead of >90 s
   (`tests/test_schedule_inflight.py`).
+
+## 2026-12-29 — Antigravity 1.6.5 pin
+
+- **Drop-in upgrade from 1.6.4:** Same CLI flags (`--help` unchanged), same
+  model catalog, same `/quota` and `/credits` JSON/text shapes, same unknown
+  `--conversation` error matching `is_not_found_error()`, and zero new
+  unfamiliar entries in `~/.gemini/antigravity-cli/` (`AGY_KNOWN` unchanged).
+  Conversations started on 1.6.4 resume cleanly on 1.6.5, `PreToolUse`
+  (`hooks/antigravity_images.py`) continues to deny native `image-generator`,
+  and interactive chat, tools, MCP, subagents, mid-turn stop, wake/cron, and
+  identity preflight all pass unchanged.
