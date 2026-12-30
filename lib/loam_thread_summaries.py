@@ -31,12 +31,60 @@ def prior(key, saved=None):
     return note, None, digest
 
 
+def _prior_block(previous: str | None, limit: int, target: int) -> tuple[str, str]:
+    """Format the previous handoff with explicit size guidance when near or over budget."""
+    if not previous:
+        return "Previous handoff:", "(none)"
+    prior_len = len(previous)
+    # Show up to 2x SUMMARY_CHARS of an over-long previous handoff so the
+    # member sees its trailing unfinished work and can condense it cleanly,
+    # while still capping truly runaway workspace files.
+    prior_cap = limit * 2
+    if prior_len > prior_cap:
+        keep = max(0, prior_cap - len(TRUNCATED_NOTE))
+        shown = previous[:keep].rstrip() + TRUNCATED_NOTE
+        heading = (
+            f"Previous handoff ({prior_len:,} characters — already over the "
+            f"{limit:,}-character limit, truncated here; rewrite and condense "
+            f"to stay under {target:,} characters):"
+        )
+        return heading, shown
+    if prior_len > limit:
+        heading = (
+            f"Previous handoff ({prior_len:,} characters — already over the "
+            f"{limit:,}-character limit; rewrite and condense to stay under "
+            f"{target:,} characters):"
+        )
+        return heading, previous
+    if prior_len > target:
+        heading = (
+            f"Previous handoff ({prior_len:,} characters — near the "
+            f"{limit:,}-character limit; rewrite and condense to stay under "
+            f"{target:,} characters):"
+        )
+        return heading, previous
+    return "Previous handoff:", previous
+
+
 def prompt_for(key, meta, messages, previous, through):
     # A fork already knows the session. Include new thread text for providers
     # without a private fork and for messages that arrived after the last reply.
     surface_note = (f" (surface: {meta['surface']})"
                     if not threads.is_app_thread(meta) else "")
-    prior_shown = (previous or "(none)")[:threads.SUMMARY_CHARS]
+    limit = threads.SUMMARY_CHARS
+    target = threads.summary_target_chars(limit)
+    prior_heading, prior_shown = _prior_block(previous, limit, target)
+    guidance = (
+        "Return only a short handoff for your own next session, in your own voice. "
+        "Preserve the purpose, decisions, reasons, unfinished work and details "
+        "worth remembering. "
+        f"Keep it under {target:,} characters (hard limit: {limit:,} characters; "
+        "anything longer is rejected). Rewrite the whole handoff to fit rather than "
+        "appending to the previous one — condense or drop older settled detail to "
+        "make room for current decisions and unfinished work. "
+        "Use the supplied history as material. Respond with "
+        "the handoff text only. Do not call tools, post, or edit any files."
+    )
     if not threads._needs_boundary(meta, messages, messages):
         newest = []
         remaining = RECENT_CHARS
@@ -48,11 +96,8 @@ def prompt_for(key, meta, messages, previous, through):
             remaining -= len(line)
         return (
             f"This is private thread housekeeping for {key[1]} in {meta['title']}{surface_note}. "
-            "Return only a short handoff for your own next session, in your own voice. "
-            "Preserve the purpose, decisions, reasons, unfinished work and details "
-            "worth remembering. Use the supplied history as material. Respond with "
-            "the handoff text only. Do not call tools, post, or edit any files.\n\n"
-            f"Previous handoff:\n{prior_shown}\n\n"
+            f"{guidance}\n\n"
+            f"{prior_heading}\n{prior_shown}\n\n"
             "Recent messages:\n" + "\n\n".join(reversed(newest))
         )
 
@@ -119,10 +164,7 @@ def prompt_for(key, meta, messages, previous, through):
     quoted_title = json.dumps(meta["title"], ensure_ascii=False)
     intro = (
         f"This is private thread housekeeping for {key[1]} in thread {quoted_title}{surface_note}. "
-        "Return only a short handoff for your own next session, in your own voice. "
-        "Preserve the purpose, decisions, reasons, unfinished work and details "
-        "worth remembering. Use the supplied history as material. Respond with "
-        "the handoff text only. Do not call tools, post, or edit any files.\n\n"
+        f"{guidance}\n\n"
     )
     boundary_note = (
         threads._surface_boundary_note(boundary)
@@ -136,7 +178,7 @@ def prompt_for(key, meta, messages, previous, through):
     return (
         intro
         + boundary_note
-        + f"Previous handoff:\n{prior_shown}\n\n"
+        + f"{prior_heading}\n{prior_shown}\n\n"
         + "Recent messages:\n" + omission_note + "\n\n".join(reversed(newest))
     )
 

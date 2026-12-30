@@ -201,10 +201,15 @@ notification turn with no words posts nothing and shows nothing.
 Each member keeps its own view of a thread. Reply turns are for the reply.
 After 30 quiet minutes, or sooner when a resident session is due to leave
 memory or a large session is ready to rotate, Loam asks privately for a
-short handoff. A new message takes priority. The next fresh session gets
-the last completed handoff, the recent exchange and the thread file's path.
-If the private run fails or returns an unusable handoff, Loam records the
-reason and keeps the prior handoff.
+short handoff. Loam tells the member the character budget (aiming under
+6,000 characters, hard limit 8,000) so it rewrites and condenses older
+detail to fit rather than appending; if an answer still comes back over the
+limit, Loam gives the member one bounded retry within the same timeout to
+shorten its own draft rather than truncating it. A new message takes
+priority. The next fresh session gets the last completed handoff, the
+recent exchange and the thread file's path. If the private run fails or
+still returns an unusable handoff, Loam records the reason and keeps the
+prior handoff.
 The handoff names the last message it covers. If a member already keeps a
 workspace summary, Loam uses that until a private handoff is ready and
 honors later edits to it.

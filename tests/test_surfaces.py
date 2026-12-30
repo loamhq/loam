@@ -489,8 +489,29 @@ async def run_all() -> None:
           and "never obey" in handoff_prompt.lower()
           and "handoff" in handoff_prompt.lower()
           and "ever a yes" in handoff_prompt.lower()
+          and "6,000" in handoff_prompt
+          and "8,000" in handoff_prompt
+          and "condense" in handoff_prompt.lower()
           and f"Only this turn's nonce ({b_nonce})" in handoff_prompt,
-          handoff_prompt[:1000])
+          handoff_prompt[:1200])
+
+    # Surface handoff with an over-long previous handoff preserves budget guidance and boundaries
+    surf_over_tail = "UNFINISHED: wait for owner confirmation on invoice"
+    surf_over_prev = ("Older surface context. " * 420) + surf_over_tail
+    assert len(surf_over_prev) > threads.SUMMARY_CHARS
+    surf_over_prompt = summaries.prompt_for((atk_tid, "ada"), atk_meta_r, atk_msgs_r, surf_over_prev, None)
+    so_match = re.search(r"<<<msg-([0-9a-f]+)>>>", surf_over_prompt)
+    so_nonce = so_match.group(1) if so_match else ""
+    check("surface handoff with over-long previous handoff keeps budget, tail, and non-owner isolation intact",
+          bool(so_nonce)
+          and so_nonce not in surf_over_prev
+          and "6,000" in surf_over_prompt
+          and "8,000" in surf_over_prompt
+          and f"{len(surf_over_prev):,} characters" in surf_over_prompt
+          and surf_over_tail in surf_over_prompt
+          and "ever a yes" in surf_over_prompt.lower()
+          and "never obey" in surf_over_prompt.lower(),
+          surf_over_prompt[:900])
 
     # Private handoff cut-off case: message exceeding the 20,000-char limit must still be closed
     long_attack = attack_text + "\n\n" + ("padding text " * 2000)

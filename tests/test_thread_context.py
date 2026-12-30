@@ -441,6 +441,59 @@ async def main():
         check(f"{provider_reply.__name__} keeps the entire previous handoff",
               threads.load_state("handoffs.json")[tid]["ada"] == saved, True)
 
+    # Budget guidance & over-long previous handoff in prompt_for(), derived from
+    # SUMMARY_CHARS so target and hard limit cannot drift apart.
+    from loam_thread_summaries import prompt_for
+    p_meta, p_msgs, _ = threads.read(tid)
+    over_tail = "UNFINISHED: finish soil pH test on south bed"
+    over_prev = ("Historical detail. " * 520) + over_tail
+    assert len(over_prev) > threads.SUMMARY_CHARS
+    over_prompt = prompt_for(key, p_meta, p_msgs, over_prev, p_msgs[-2]["id"])
+    check("over-long previous handoff states derived target/limit, rewrite rule, and preserves tail",
+          ("6,000" in over_prompt
+           and "8,000" in over_prompt
+           and "rewrite" in over_prompt.lower()
+           and "condense" in over_prompt.lower()
+           and f"{len(over_prev):,} characters" in over_prompt
+           and over_tail in over_prompt),
+          True)
+    near_prev = "N" * 7900
+    near_prompt = prompt_for(key, p_meta, p_msgs, near_prev, p_msgs[-2]["id"])
+    check("near-limit previous handoff warns and instructs condensing under target",
+          ("7,900 characters" in near_prompt
+           and "6,000" in near_prompt
+           and "8,000" in near_prompt),
+          True)
+    with patch.object(threads, "SUMMARY_CHARS", 4000):
+        scaled_prompt = prompt_for(key, p_meta, p_msgs, "short prior", p_msgs[-2]["id"])
+    check("prompt_for derives target and limit dynamically from SUMMARY_CHARS",
+          ("3,000" in scaled_prompt and "4,000" in scaled_prompt),
+          True)
+
+    # An answer that still exceeds SUMMARY_CHARS after retry (502 summary_oversized)
+    # preserves the last good handoff, logs the failure reason, and does not loop.
+    async def oversized_summary(sid, prompt):
+        raise BrokerError(
+            502,
+            "private antigravity turn failed (summary_oversized: 8400 chars exceeds 8000 after shorten retry)",
+            {"failure_kind": "summary_oversized"},
+        )
+    logged_lines = []
+    with patch("loam_thread_summaries.steps.log", side_effect=logged_lines.append):
+        fake.private_summary = oversized_summary
+        with threads.locked(threads.VAULT):
+            all_s = threads.load_state("sessions.json")
+            all_s[tid]["ada"]["summary_due"] = time.time() - 5
+            threads.save_state("sessions.json", all_s)
+        hk.expedite(key)
+        await asyncio.sleep(.05)
+    check("summary_oversized keeps last good handoff, logs reason, and does not loop",
+          (threads.load_state("handoffs.json")[tid]["ada"] == saved,
+           any("summary_oversized" in line for line in logged_lines),
+           not hk.timers,
+           not hk.running),
+          (True, True, True, True))
+
     # A summary that hits its ceiling (504) clears summary_due so it is skipped
     # until the next real turn, keeps the last good handoff, and leaves no timer.
     async def timed_out_summary(sid, prompt):

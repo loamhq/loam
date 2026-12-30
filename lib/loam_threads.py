@@ -3273,6 +3273,15 @@ WINDOW_MAX = 20
 # meant to be a few lines, and a runaway one must not become the long
 # history this replaces.
 SUMMARY_CHARS = 8000
+# Prompt target leaves headroom below SUMMARY_CHARS so models that approximate
+# length stay within the hard cap without needing a shorten retry.
+SUMMARY_TARGET_FRACTION = 0.75
+
+
+def summary_target_chars(limit: int | None = None) -> int:
+    """Target handoff length derived from SUMMARY_CHARS, leaving safety margin."""
+    cap = SUMMARY_CHARS if limit is None else limit
+    return max(1, min(cap, int(cap * SUMMARY_TARGET_FRACTION)))
 
 
 def recent_window(msgs: list[dict], pause_s: int = PAUSE_S,
