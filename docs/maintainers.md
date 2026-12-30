@@ -42,23 +42,14 @@ install updates by moving its checkout to the newest release tag on its
 `origin` ([docs/update.md](update.md)).
 
 Before requesting the tag, write `docs/releases/<version>.md` and link it
-from `CHANGELOG.md`. The Loam landing and `bin/sign-release` check the
-commit being tagged for both a nonempty `## For your agent` section and a
-nonempty `## In the app` section.
+from `CHANGELOG.md`. Put `## In the app` first and `## For your agent` second,
+because the file is published verbatim as the public GitHub Release page. The
+Loam landing and `bin/sign-release` check the commit being tagged for both a
+nonempty `## In the app` section and a nonempty `## For your agent` section.
 
-Write `## For your agent` for the agent who knows the person and decides whether
-to tell them. For each noticeable change, say in plain words who it matters
-to, what they will see or can do, and how to try it. Give the words they can
-say to their agent or the place to click. Mark each change **Major** if it
-is worth a message for the people it affects, or **Small** if it is worth
-a line only when it affects something they use. Group fixes people will
-never notice into one short **Behind the scenes** line. A release with
-one real change takes a few lines. Put any contributor detail under
-`## Developer details`, which the agent can skip. Use generic descriptions
-of the people and agents involved.
-
-Write `## In the app` for the owner reading **Settings › What’s new**. Keep it
-brief, warm, and free of technical jargon (no "SSE", "seams", or "parity"):
+Write `## In the app` for the owner reading **Settings › What’s new** and the
+public GitHub Release page. Keep it brief, warm, and free of technical jargon
+(no "SSE", "seams", or "parity"):
 
 - Under `### Major`, put each headline as `#### <Short title>` followed by **one
   plain sentence** saying what to expect, and optional metadata bullets:
@@ -77,15 +68,21 @@ brief, warm, and free of technical jargon (no "SSE", "seams", or "parity"):
   items in the same short form; older releases without `## In the app` fall back
   to titles only with their **Full notes** link on GitHub.
 
+Write `## For your agent` for the agent who knows the person and decides whether
+to tell them. For each noticeable change, say in plain words who it matters
+to, what they will see or can do, and how to try it. Give the words they can
+say to their agent or the place to click. Mark each change **Major** if it
+is worth a message for the people it affects, or **Small** if it is worth
+a line only when it affects something they use. Group fixes people will
+never notice into one short **Behind the scenes** line. A release with
+one real change takes a few lines. Put any contributor detail under
+`## Developer details`, which the agent can skip. Use generic descriptions
+of the people and agents involved.
+
 For example:
 
 ```markdown
 # Loam 1.2.3
-
-## For your agent
-
-- **Major · People who use Files to share folders.** Download a whole
-  folder as one ZIP. In Files, open the folder's menu and choose Download.
 
 ## In the app
 
@@ -101,6 +98,11 @@ Grab any folder and everything inside it as a single ZIP whenever you want a cop
 ### Small
 
 - **Faster search in Files** — File names now match as you type.
+
+## For your agent
+
+- **Major · People who use Files to share folders.** Download a whole
+  folder as one ZIP. In Files, open the folder's menu and choose Download.
 ```
 
 Once `docs/releases/signers` holds a key, a release must be an SSH-signed
