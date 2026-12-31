@@ -91,8 +91,43 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
 
   const atRawBottom = (pane) => Boolean(pane) && pane.scrollHeight - pane.scrollTop - pane.clientHeight <= AT_BOTTOM_PX
   const liveAnchor = (pane, fallback) => pane?.clientHeight ? readingAnchor(pane) : (readingAnchor(pane) ?? fallback)
+  const scrollMovedFrom = (pane, top) => {
+    if (!pane || top == null) return false
+    if (Math.abs(pane.scrollTop - top) <= 1) return false
+    const max = Math.max(0, pane.scrollHeight - pane.clientHeight)
+    return !(top > max && max - pane.scrollTop <= AT_BOTTOM_PX)
+  }
 
   const follow = follower({ pinTarget: threadPinTarget })
+  function syncScroll(pane, o, { fromEvent = false, inView = false } = {}) {
+    if (!pane || !o) return false
+    const previous = o.scrollTop ?? pane.scrollTop
+    const moved = fromEvent
+      ? Math.abs(pane.scrollTop - previous) > 1
+      : (o.scrollPane === pane && scrollMovedFrom(pane, o.scrollTop))
+    if (!fromEvent && !moved) return false
+    const was = o.atEnd, wasBottom = o.atBottom === true
+    if (moved) {
+      o.openingBoundary = null
+      o.replyAnchor = null
+      o.replyAnchorTop = null
+      o.taskReplyAnchor = null
+      o.focusDraftCard = null
+      o.readingPosition = readingAnchor(pane)
+    }
+    follow.scrolled(pane)
+    o.atEnd = follow.following(pane)
+    o.scrollPane = pane
+    o.scrollTop = pane.scrollTop
+    o.atBottom = atRawBottom(pane)
+    if (!inView && o.atEnd && was === false && o.listeningInset && !o.listeners?.size) redraw()
+    if (((o.atEnd && was === false) || (o.atBottom && !wasBottom)) && !o.landing) markRead(o)
+    if (pane.scrollTop < previous && pane.scrollTop < 160 && !o.landing) {
+      if (inView) queueMicrotask(() => { if (st.open === o) earlier() })
+      else earlier()
+    }
+    return moved
+  }
   const elementId = id => sidePanel ? `side-${id}` : id
   const authors = authorMarkers()
   const selection = threadSelection({ dom })
@@ -1494,12 +1529,20 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       h('div', { class: `tt-group-kids${expanded ? ' open' : ''}`, id: kidsId, key: `kids:${key}`, inert: !expanded ? true : null, 'aria-hidden': !expanded ? 'true' : null },
         h('div', { class: 'tt-group-kids-inner' }, ...kids.map(t => threadRow(t, { inGroup: group, nested: true })))))
   }
-  function rememberReading(o) {
-    if (o.atEnd !== false || o.focusDraftCard) return
+  function rememberReading(o, { inView = false } = {}) {
     const pane = dom.querySelector?.('.tt-stream')
-    if (!pane) return
-    if (pane.closest && pane.closest('.tt-thread')?.__key !== `thread:${o.thread.id}`) return
-    o.replyAnchor ??= liveAnchor(pane, o.readingPosition)
+    const sameThread = pane && (!pane.closest || pane.closest('.tt-thread')?.__key === `thread:${o.thread.id}`)
+    if (sameThread) syncScroll(pane, o, { inView })
+    if (o.atEnd !== false || o.focusDraftCard) return
+    if (!sameThread) return
+    if (o.replyAnchor && scrollMovedFrom(pane, o.replyAnchorTop)) {
+      o.replyAnchor = null
+      o.replyAnchorTop = null
+    }
+    if (!o.replyAnchor) {
+      o.replyAnchor = liveAnchor(pane, o.readingPosition)
+      o.replyAnchorTop = o.replyAnchor ? pane.scrollTop : null
+    }
   }
   function activityRows(agent) {
     const rows = st.threads.filter((t) => !t.archived && (!agent || t.members.some((m) => m.persona === agent)))
@@ -3192,13 +3235,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       h('section', { key: 'conversation', class: `tt-conversation pane-body${o.listeners.size ? ' has-listeners' : ''}`, inert: (o.extensionView && hasExtensionView(o.extensionView)) ? true : null, style: { '--tt-listening-inset': `${LISTENING_INSET}px` } },
         h('div', { class: 'sr-only tt-failure-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', text: o.failureAnnouncement || '' }),
         h('div', { class: 'msgs tt-stream', role: 'log', 'aria-label': 'Thread messages', style: { paddingBottom: o.dockHeight ? `${o.dockHeight + 10 + o.listeningInset}px` : '' }, 'aria-busy': String(o.loading || o.typing.size > 0), onscroll: (e) => {
-          const was = o.atEnd, wasBottom = o.atBottom === true, previous = o.scrollTop ?? e.target.scrollTop
-          if (Math.abs(e.target.scrollTop - previous) > 1) { o.openingBoundary = null; o.replyAnchor = null; o.taskReplyAnchor = null; o.focusDraftCard = null; o.readingPosition = readingAnchor(e.target) }
-          follow.scrolled(e.target); o.atEnd = follow.following(e.target); o.scrollTop = e.target.scrollTop
-          o.atBottom = atRawBottom(e.target)
-          if (o.atEnd && was === false && o.listeningInset && !o.listeners?.size) redraw()
-          if (((o.atEnd && was === false) || (o.atBottom && !wasBottom)) && !o.landing) markRead(o)
-          if (e.target.scrollTop < previous && e.target.scrollTop < 160 && !o.landing) earlier()
+          syncScroll(e.target, o, { fromEvent: true })
         }, onwheel: () => { o.openingBoundary = null; o.taskReplyAnchor = null }, onpointerdown: () => { o.openingBoundary = null; o.taskReplyAnchor = null }, onkeydown: () => { o.openingBoundary = null; o.taskReplyAnchor = null } },
           h('div', { class: 'msgcol' },
             o.loading ? h('div', { class: 'tt-opening-note', role: 'status', text: 'Opening the latest messages…' }) : null,
@@ -3251,7 +3288,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
 
   function view(wide) {
-    if (st.open) rememberReading(st.open)
+    if (st.open) rememberReading(st.open, { inView: true })
     clearTimeout(awaitTimer); awaitTimer = null; awaitDue = Infinity
     for (const id of awaitingSince.keys()) if (!st.open || !memberGenerating(st.open, id) || !threadWaiting(st.open, id, name(id), 0)) awaitingSince.delete(id)
     st.wide = wide
@@ -3272,7 +3309,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   function pane({ empty = false } = {}) {
     st.wide = true
     if (empty) return [emptyThread()]
-    if (st.open) rememberReading(st.open)
+    if (st.open) rememberReading(st.open, { inView: true })
     clearTimeout(awaitTimer); awaitTimer = null; awaitDue = Infinity
     const body = thread()
     if (st.open?.tasksOpen || st.open?.configuration) body.setAttribute('inert', '')
@@ -3404,6 +3441,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       return true
     }
     follow.watch(pane)
+    if (pane && o && !o.replyJump && !o.savedAnchor && !o.landAt && o.restoreTop === undefined) {
+      syncScroll(pane, o)
+    }
     if (pane && o?.replyJump) {
       const anchor = { id: o.replyJump, offset: 96 }
       if (restoreAnchor(pane, anchor)) {
@@ -3437,8 +3477,16 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         }
       }
     }
-    else if (pane && o?.openingBoundary && placeBoundary(o.openingBoundary)) { o.replyAnchor = null; follow.release() }
-    else if (pane && o?.replyAnchor) { restoreAnchor(pane, o.replyAnchor); o.readingPosition = o.replyAnchor; o.replyAnchor = null; follow.release() }
+    else if (pane && o?.openingBoundary && placeBoundary(o.openingBoundary)) { o.replyAnchor = null; o.replyAnchorTop = null; follow.release() }
+    else if (pane && o?.replyAnchor) {
+      const anchor = o.replyAnchor, anchorTop = o.replyAnchorTop
+      o.replyAnchor = null; o.replyAnchorTop = null
+      if (!scrollMovedFrom(pane, anchorTop)) {
+        restoreAnchor(pane, anchor)
+        o.readingPosition = anchor
+        follow.release()
+      }
+    }
     else if (pane && o?.focusDraftCard) {
       const card = [...pane.querySelectorAll('.agent-draft-card')].find((n) => n.getAttribute('data-draft') === o.focusDraftCard)
       o.focusDraftCard = null
@@ -3467,12 +3515,15 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     else if (pane && o?.restoreTop !== undefined) { pane.scrollTop = o.restoreTop; delete o.restoreTop; follow.release(); o.atBottom = atRawBottom(pane) }
     else if (pane && o?.atEnd !== false) { follow.pin(pane); o.atBottom = atRawBottom(pane); if (!o.loading) o.landing = false }
     if (pane && o) {
+      o.scrollPane = pane
       o.scrollTop = pane.scrollTop
       if (o.atEnd === false && !o.replyAnchor) o.readingPosition = o.taskReplyAnchor ?? readingAnchor(pane)
       if (!o.readingObserver && typeof ResizeObserver !== 'undefined') {
         o.readingObserver = new ResizeObserver(() => {
           if (st.open !== o || o.atEnd !== false || o.landing || o.replyAnchor || o.savedAnchor || o.openingBoundary) return
+          if (syncScroll(pane, o)) return
           restoreAnchor(pane, o.readingPosition)
+          o.scrollPane = pane
           o.scrollTop = pane.scrollTop
           o.readingPosition = readingAnchor(pane)
         })

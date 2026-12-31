@@ -151,7 +151,8 @@ async function launchCdp({ width, height, theme = 'light' }) {
       if (await evalJs(expression)) return
       await new Promise((r) => setTimeout(r, 40))
     }
-    throw new Error(`Timeout waiting for: ${expression}`)
+    const diag = await evalJs(`({ href: location.href, ready: document.readyState, title: document.title, drafts: document.querySelectorAll('.agent-draft-card').length, msgs: document.querySelectorAll('[data-message-id]').length })`).catch(() => null)
+    throw new Error(`Timeout waiting for: ${expression} (diag=${JSON.stringify(diag)}, errors=${JSON.stringify(errors)})`)
   }
   const settle = () => evalJs(`new Promise(r => document.fonts.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(r))))`)
   const close = async () => {
@@ -225,6 +226,13 @@ async function verifyViewport({ width, height, theme }) {
       members: [{ persona: scout.id, engine: 'claude-code' }],
       unread: 2,
     }
+    const approvalThread = {
+      id: 't-tall-approval',
+      title: 'Tall approval review',
+      default: scout.id,
+      members: [{ persona: scout.id, engine: 'claude-code' }],
+      unread: 0,
+    }
 
     const baseMessages = Array.from({ length: 12 }, (_, i) =>
       msg(
@@ -287,10 +295,34 @@ async function verifyViewport({ width, height, theme }) {
       ].join(' '),
     }
 
+    const approvalQuestion = {
+      type: 'broker.permission_request',
+      kind: 'question',
+      request_id: 'req-tall-approval',
+      session_id: 's-scout-1',
+      persona: scout.id,
+      tool_name: 'AskUserQuestion',
+      message: 'Please answer these setup questions before I apply the changes.',
+      questions: Array.from({ length: 6 }, (_, i) => ({
+        id: `q${i + 1}`,
+        header: `Step ${i + 1}`,
+        question: `How should step ${i + 1} handle notes and archives in this workspace?`,
+        options: [
+          { label: `Option ${i + 1}A`, description: 'Keep the layout compact and preserve existing folder structure without moving older notes.' },
+          { label: `Option ${i + 1}B`, description: 'Group recent summaries together and leave reference folders untouched until review.' },
+          { label: `Option ${i + 1}C`, description: 'Ask before making changes to any shared or archived directory.' },
+        ],
+        other: false,
+      })),
+    }
+    let pendingApprovals = [approvalQuestion]
+    const answeredApprovals = []
+
     const streams = new Map()
     let heartbeats = 0
+    let approvalHeartbeats = 0
     const seenCalls = []
-    const allThreads = [tallThread, mediumThread, unreadThread]
+    const allThreads = [tallThread, mediumThread, unreadThread, approvalThread]
 
     const r = app.routes
     r['GET /v1/agents'] = (_, res) => json(res, { agents: [scout] })
@@ -310,13 +342,15 @@ async function verifyViewport({ width, height, theme }) {
       streams.set(thread.id, set)
       r[`GET /v1/threads/${thread.id}`] = (_, res, url) => {
         if (thread.id === tallThread.id && url.searchParams.get('seen') === '0') heartbeats += 1
+        if (thread.id === approvalThread.id && url.searchParams.get('seen') === '0') approvalHeartbeats += 1
+        const dynamic = typeof extra === 'function' ? extra() : extra
         json(res, {
           thread,
           messages,
           has_more: false,
           turn: null,
           turns: [],
-          ...extra,
+          ...dynamic,
         })
       }
       r[`PATCH /v1/threads/${thread.id}`] = (_, res, _url, raw) => {
@@ -330,13 +364,33 @@ async function verifyViewport({ width, height, theme }) {
       r[`GET /v1/threads/${thread.id}/events`] = (_, res) => {
         set.add(res)
         res.on('close', () => set.delete(res))
-        sse(res, { type: 'thread.snapshot', members: thread.members, turns: [] })
+        const dynamic = typeof extra === 'function' ? extra() : extra
+        sse(res, {
+          type: 'thread.snapshot',
+          members: thread.members,
+          turns: dynamic.turns ?? [],
+          ...(dynamic.pending_permissions ? { pending: dynamic.pending_permissions } : {}),
+        })
       }
     }
 
     wireThread(tallThread, tallMessages)
     wireThread(mediumThread, mediumMessages)
     wireThread(unreadThread, unreadMessages, { first_unseen_message_id: 'm10' })
+    wireThread(approvalThread, baseMessages, () => ({
+      turn: pendingApprovals.length ? { persona: scout.id, engine: 'claude-code' } : null,
+      turns: pendingApprovals.length ? [{ persona: scout.id, engine: 'claude-code' }] : [],
+      pending_permissions: pendingApprovals,
+    }))
+    r[`POST /v1/sessions/s-scout-1/permissions/${approvalQuestion.request_id}`] = (_, res, _url, raw) => {
+      const body = JSON.parse(raw || '{}')
+      answeredApprovals.push(body)
+      pendingApprovals = []
+      json(res, { ok: true })
+      for (const s of streams.get(approvalThread.id)) {
+        s.write(`data: ${JSON.stringify({ type: 'broker.permission_resolved', request_id: approvalQuestion.request_id })}\n\n`)
+      }
+    }
 
     // ------------------------------------------------------------------
     // Journey 1: Tall expanded draft card -> scroll to raw bottom ->
@@ -518,15 +572,124 @@ async function verifyViewport({ width, height, theme }) {
     assert.ok(unreadBottom.atRawBottom, `${width}px: unread thread stayed at raw bottom after marking read`)
     assert.ok(seenCalls.includes(unreadThread.id), `${width}px: reaching raw bottom marked unread thread read`)
 
+    // ------------------------------------------------------------------
+    // Journey 4: Tall trailing approval card (taller than the pane) ->
+    // pick options, scroll to bottom, survive real heartbeat + resize,
+    // and submit via the answer buttons at the bottom.
+    // ------------------------------------------------------------------
+    await cdp.send('Page.navigate', { url: `${app.url}/threads/${approvalThread.id}` })
+    await cdp.waitFor(`Boolean(document.querySelector('.approve.tt-approval .buttons .allow'))`)
+    await until(() => streams.get(approvalThread.id).size > 0)
+    await cdp.settle()
+
+    const readApproval = () => cdp.evalJs(`(() => {
+      const s = document.querySelector('.tt-stream')
+      const dock = document.querySelector('.tt-conversation .thread-dock')
+      const card = document.querySelector('.approve.tt-approval')
+      const buttons = card?.querySelector('.buttons')
+      if (!s || !card) return null
+      const sr = s.getBoundingClientRect()
+      const dr = dock ? dock.getBoundingClientRect() : { top: sr.bottom }
+      const visTop = sr.top
+      const visBottom = Math.min(sr.bottom, dr.top)
+      const max = Math.max(0, s.scrollHeight - s.clientHeight)
+      const br = buttons ? buttons.getBoundingClientRect() : null
+      const dockInset = parseFloat(getComputedStyle(s).paddingBottom) || 0
+      return {
+        scrollTop: s.scrollTop,
+        max,
+        atRawBottom: max - s.scrollTop <= 2,
+        visibleH: Math.max(0, s.clientHeight - dockInset),
+        cardHeight: card.getBoundingClientRect().height,
+        buttonsInView: br ? (br.top >= visTop - 2 && br.bottom <= visBottom + 2) : false,
+      }
+    })()`)
+
+    const approvalInitial = await readApproval()
+    assert.ok(
+      approvalInitial.cardHeight > approvalInitial.visibleH,
+      `${width}px: tall approval card (${approvalInitial.cardHeight}px) must exceed pane visible height (${approvalInitial.visibleH}px)`,
+    )
+
+    // Scroll up to the top of the approval card, select an option for each question, then scroll to the bottom.
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.approve.tt-approval')
+      card.scrollIntoView({ block: 'start' })
+    })()`)
+    await cdp.settle()
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.approve.tt-approval')
+      for (let i = 1; i <= 6; i++) {
+        const btn = [...card.querySelectorAll('.qpick')].find((b) => b.textContent.includes(\`Option \${i}A\`))
+        btn?.click()
+      }
+    })()`)
+    await cdp.settle()
+    await cdp.evalJs(`(() => {
+      const s = document.querySelector('.tt-stream')
+      s.scrollTop = s.scrollHeight
+    })()`)
+    await cdp.settle()
+
+    const approvalBeforeHb = await readApproval()
+    assert.ok(approvalBeforeHb.atRawBottom, `${width}px: reached raw bottom of tall approval card (${JSON.stringify(approvalBeforeHb)})`)
+    assert.ok(approvalBeforeHb.buttonsInView, `${width}px: approval answer buttons in view at bottom`)
+
+    // Wait through a real 5s pageHeartbeat interval and confirm a heartbeat refresh ran.
+    const startApprovalHb = approvalHeartbeats
+    const approvalWaitStart = Date.now()
+    await until(() => Date.now() - approvalWaitStart >= 5500 && approvalHeartbeats >= startApprovalHb + 1, { timeout: 14000 })
+    await cdp.settle()
+
+    const approvalAfterHb = await readApproval()
+    assert.ok(
+      Math.abs(approvalAfterHb.scrollTop - approvalBeforeHb.scrollTop) <= 2,
+      `${width}px: tall approval scrollTop moved after heartbeat (before=${approvalBeforeHb.scrollTop}, after=${approvalAfterHb.scrollTop})`,
+    )
+    assert.ok(approvalAfterHb.buttonsInView, `${width}px: approval answer buttons still in view after heartbeat`)
+
+    // Trigger a real ResizeObserver resize inside the approval card and confirm scroll stays put.
+    await cdp.evalJs(`(() => {
+      const buttons = document.querySelector('.approve.tt-approval .buttons')
+      const bump = document.createElement('div')
+      bump.style.height = '24px'
+      buttons.parentNode.insertBefore(bump, buttons)
+    })()`)
+    await cdp.settle()
+    const approvalAfterResize = await readApproval()
+    assert.ok(
+      approvalAfterResize.scrollTop >= approvalBeforeHb.scrollTop - 2,
+      `${width}px: tall approval must not jump up after resize (before=${approvalBeforeHb.scrollTop}, after=${approvalAfterResize.scrollTop})`,
+    )
+    assert.ok(approvalAfterResize.buttonsInView, `${width}px: approval answer buttons still in view after resize`)
+
+    // Submit the answers via the button at the bottom of the tall card.
+    await cdp.evalJs(`document.querySelector('.approve.tt-approval .allow').click()`)
+    await cdp.waitFor(`!document.querySelector('.approve.tt-approval')`)
+    assert.equal(answeredApprovals.length, 1, `${width}px: tall approval submission posted`)
+    assert.deepEqual(answeredApprovals[0], {
+      behavior: 'allow',
+      answers: {
+        q1: ['Option 1A'],
+        q2: ['Option 2A'],
+        q3: ['Option 3A'],
+        q4: ['Option 4A'],
+        q5: ['Option 5A'],
+        q6: ['Option 6A'],
+      },
+    })
+
     assert.deepEqual(cdp.errors, [], `zero page errors at ${width}px ${theme}`)
-    console.log(`${width}px ${theme}: Journeys 1-3 passed (zero errors)`)
+    console.log(`${width}px ${theme}: Journeys 1-4 passed (zero errors)`)
   } finally {
     await cdp.close()
     await app.close()
   }
 }
 
-await Promise.all([
-  verifyViewport({ width: 390, height: 844, theme: 'light' }),
-  verifyViewport({ width: 1440, height: 900, theme: 'dark' }),
-])
+for (const vp of [
+  { width: 390, height: 844, theme: 'light' },
+  { width: 1440, height: 900, theme: 'dark' },
+]) {
+  await verifyViewport(vp)
+}

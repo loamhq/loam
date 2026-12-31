@@ -208,3 +208,170 @@ test('a thread address serves the app shell on a cold HTTP load without reading 
   assert.deepEqual(broker.seen, [])
   assert.equal((await fetch(app.url + '/threads/one/extra')).status, 404)
 })
+
+test('a redraw or resize never restores a remembered anchor over a scroll made before the scroll event arrives', async (t) => {
+  installDom()
+  const originalFetch = globalThis.fetch
+  const originalRO = globalThis.ResizeObserver
+  const originalCS = globalThis.getComputedStyle
+  const observers = []
+  class FakeRO {
+    constructor(fn) { this.fn = fn; observers.push(this) }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver = FakeRO
+  globalThis.getComputedStyle = () => ({ paddingBottom: '120px' })
+  globalThis.fetch = async (_href, { signal } = {}) => new Response(
+    new ReadableStream({ start(controller) { signal?.addEventListener('abort', () => controller.close()) } }),
+    { headers: { 'content-type': 'text/event-stream' } },
+  )
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.ResizeObserver = originalRO
+    globalThis.getComputedStyle = originalCS
+  })
+
+  // A live scrollable pane whose message rects track `scrollTop` and `addedAbove`,
+  // with a tall trailing card below `m3` so `threadPinTarget` caps well above raw bottom.
+  let scrollTop = 0
+  let addedAbove = 0
+  const clientHeight = 700
+  const trailingHeight = 2400
+  const makeMsg = (id, baseTop, height) => ({
+    getAttribute: (name) => (name === 'data-message-id' ? id : null),
+    getBoundingClientRect: () => ({
+      top: baseTop + addedAbove - scrollTop,
+      bottom: baseTop + height + addedAbove - scrollTop,
+      left: 0,
+      height,
+    }),
+  })
+  const msgNodes = [
+    makeMsg('m1', 0, 500),
+    makeMsg('m2', 520, 500),
+    makeMsg('m3', 1040, 500),
+  ]
+  const trailingNode = {
+    previousElementSibling: msgNodes[2],
+    getBoundingClientRect: () => ({
+      top: 1560 + addedAbove - scrollTop,
+      bottom: 1560 + trailingHeight + addedAbove - scrollTop,
+      height: trailingHeight,
+    }),
+  }
+  const column = { nodeType: 1 }
+  const threadEl = { __key: 'thread:race' }
+  const paneEl = {
+    clientHeight,
+    children: [column],
+    get scrollHeight() { return 1560 + trailingHeight + addedAbove + 120 },
+    get scrollTop() { return scrollTop },
+    set scrollTop(v) {
+      const max = Math.max(0, paneEl.scrollHeight - clientHeight)
+      scrollTop = Math.max(0, Math.min(v, max))
+    },
+    getBoundingClientRect: () => ({ top: 0, bottom: clientHeight, left: 0, height: clientHeight }),
+    closest: (sel) => (sel === '.tt-thread' ? threadEl : null),
+    querySelector: (sel) => {
+      if (sel === '.msgcol > [data-thread-trailing]') return trailingNode
+      if (sel === '.msgcol') return column
+      return null
+    },
+    querySelectorAll: (sel) => (sel === '[data-message-id]' ? msgNodes : []),
+  }
+  const dom = {
+    querySelector: (sel) => (sel === '.tt-stream' ? paneEl : null),
+    querySelectorAll: () => [],
+  }
+
+  const seenCalls = []
+  const row = { id: 'race', title: 'Race check', default: 'sprout', members: [{ persona: 'sprout', engine: 'claude-code' }], unread: 2 }
+  const threadMessages = [
+    { id: 'm1', kind: 'message', author: 'you', text: 'First' },
+    { id: 'm2', kind: 'message', author: 'sprout', text: 'Second' },
+    { id: 'm3', kind: 'message', author: 'sprout', text: 'Third' },
+  ]
+  const field = { value: '', focus() {}, setSelectionRange() {} }
+  const threads = createThreads({
+    dom,
+    api: async (method, route, body) => {
+      if (route.startsWith('/agents/drafts')) return { drafts: [] }
+      if (method === 'PATCH' && route === '/threads/race' && body?.seen) {
+        seenCalls.push(body)
+        return { ...row, unread: 0 }
+      }
+      return { thread: { ...row }, messages: threadMessages, has_more: false, turn: null, turns: [] }
+    },
+    redraw() {},
+    enter() {},
+    leave() {},
+    agents: () => agents,
+    compose: { field: () => field, render: () => ({}), restore() {}, files: () => [], leave() {}, dragProps: () => ({}) },
+  })
+  t.after(() => threads.close({ navigate: false }))
+  threads.st.checked = true
+  threads.st.threads = [row]
+
+  await threads.open('race')
+  const o = threads.st.open
+  // Start settled at scrollTop = 0, not following, unread.
+  o.atEnd = false
+  o.atBottom = false
+  o.landing = false
+  o.landAt = null
+  o.openingBoundary = null
+  paneEl.scrollTop = 0
+  threads.afterRender()
+  assert.equal(paneEl.scrollTop, 0)
+  assert.equal(o.readingPosition?.id, 'm1')
+
+  // 1. Force exact order: remember (at 0) -> scroll to raw bottom (no scroll event) -> redraw.
+  threads.pane() // calls rememberReading(o), capturing m1 at scrollTop = 0
+  assert.equal(o.replyAnchor?.id, 'm1')
+  const rawBottom = paneEl.scrollHeight - paneEl.clientHeight
+  paneEl.scrollTop = rawBottom // NO scroll event dispatched!
+  threads.afterRender() // redraw completes before scroll event arrives
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(paneEl.scrollTop, rawBottom, 'redraw before scroll event must not revert scrollTop back to 0')
+  assert.equal(seenCalls.length, 1, 'reaching raw bottom before scroll event still marks the thread read')
+
+  // 2. Also test remember -> scroll to raw bottom -> full view()+afterRender() before scroll event.
+  paneEl.scrollTop = 0
+  threads.pane()
+  threads.afterRender()
+  assert.equal(paneEl.scrollTop, 0)
+  seenCalls.length = 0
+  threads.pane() // remembers m1 at 0
+  assert.equal(o.replyAnchor?.id, 'm1')
+  paneEl.scrollTop = rawBottom // NO scroll event dispatched!
+  threads.pane()
+  threads.afterRender()
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(paneEl.scrollTop, rawBottom, 'pane()+afterRender() before scroll event must keep raw bottom')
+  assert.equal(seenCalls.length, 1, 'pane()+afterRender() at raw bottom still marks the thread read')
+
+  // 3. Contrast case: with NO scroll in between, content growing above the viewport holds the anchor.
+  paneEl.scrollTop = 550
+  threads.pane()
+  threads.afterRender()
+  assert.equal(paneEl.scrollTop, 550)
+  assert.equal(o.readingPosition?.id, 'm2')
+  threads.pane() // remembers m2 at 550
+  assert.equal(o.replyAnchor?.id, 'm2')
+  addedAbove += 240 // simulate prose formatting / earlier messages prepended above m2
+  threads.afterRender()
+  assert.equal(paneEl.scrollTop, 790, 'without an intervening scroll, redraw restores the anchor by +240px')
+
+  // 4. ResizeObserver (late image): holds place with no scroll, and yields to a scroll before scroll event.
+  const readingRO = observers.at(-1)
+  addedAbove += 120
+  readingRO.fn([])
+  assert.equal(paneEl.scrollTop, 910, 'late resize without scroll holds the reading anchor (+120px)')
+  const newBottom = paneEl.scrollHeight - paneEl.clientHeight
+  paneEl.scrollTop = newBottom // scroll before scroll event!
+  addedAbove += 40
+  readingRO.fn([])
+  assert.equal(paneEl.scrollTop, newBottom, 'late resize after a scroll before the scroll event must not revert scrollTop')
+})

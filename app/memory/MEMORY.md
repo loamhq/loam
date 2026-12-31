@@ -313,7 +313,12 @@ have never met.
   separately for `markRead` and saved visit places, and `rememberReading()`
   skips `o.focusDraftCard` and avoids falling back to a stale
   `o.readingPosition` when a live pane has scrolled past all messages into a
-  trailing card. Expanding a draft card scrolls calmly to the card header (`o.focusDraftCard`)
+  trailing card. `syncScroll()` + `o.scrollPane` + `o.replyAnchorTop` also
+  detect an un-delivered scroll on the live pane before `rememberReading()`,
+  `afterRender()`, or `o.readingObserver` runs so a redraw or resize that
+  arrives before the async `scroll` event never restores a stale anchor over
+  the reader's scroll (and still marks read when reaching the bottom).
+  Expanding a draft card scrolls calmly to the card header (`o.focusDraftCard`)
   and releases follow if it overflows; sending a message, a new turn starting,
   a new non-system reply, or a new draft revision collapses expanded cards back
   to their compact form without interrupting mid-turn streaming (`message.delta`)
