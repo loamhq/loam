@@ -305,7 +305,15 @@ have never met.
   clamps `pin()` against the last message before any `[data-thread-trailing]`
   block so a tall trailing card or short keyboard viewport can never push the
   newest message above the top of `.tt-stream`, while leaving ordinary threads
-  untouched. Expanding a draft card scrolls calmly to the card header (`o.focusDraftCard`)
+  untouched. `following()` and `scrolled()` test `atTarget()` (the capped
+  target when `pinTarget` caps, or the raw bottom when uncapped) rather than
+  always counting the raw bottom as following, so scrolling to the bottom of a
+  tall trailing card (or expanding via `o.focusDraftCard` to the raw bottom)
+  never snaps back up on redraws or resizes; `threads.js` tracks `o.atBottom`
+  separately for `markRead` and saved visit places, and `rememberReading()`
+  skips `o.focusDraftCard` and avoids falling back to a stale
+  `o.readingPosition` when a live pane has scrolled past all messages into a
+  trailing card. Expanding a draft card scrolls calmly to the card header (`o.focusDraftCard`)
   and releases follow if it overflows; sending a message, a new turn starting,
   a new non-system reply, or a new draft revision collapses expanded cards back
   to their compact form without interrupting mid-turn streaming (`message.delta`)
@@ -313,7 +321,8 @@ have never met.
   (`.agent-draft-close`) hides the current `(draft, rev)` locally
   (`loam-ui.dismissed-drafts`) without deleting the draft on the host; any new
   revision clears the dismissal and returns the card collapsed. See
-  `test/agent-drafts.test.js`, `test/agent-draft-card-browser.mjs`, and
+  `test/agent-drafts.test.js`, `test/follow.test.js`,
+  `test/trailing-card-scroll-browser.mjs`, and
   `docs/evidence/agent-draft-card/README.md`.
 - **Anchored open question and approval cards** (`public/thread-record.js`,
   `public/thread-experience.js`, `public/threads.js`): thread-engine

@@ -315,3 +315,75 @@ test('a trailing pinTarget keeps the latest message in view and lets go on scrol
   draw(f, p, () => (p.content -= 500))
   assert.ok(atEnd(p))
 })
+
+test('scrolling all the way to the bottom of a capped trailing card stays put through redraws and resizes', () => {
+  const { Observer, resized } = observers()
+  let trailing = 600
+  const f = follower({
+    Observer,
+    pinTarget: (p, max) => Math.max(0, max - trailing + 120),
+  })
+  const p = pane({ content: 2600, window: 700 })
+  f.watch(p)
+  f.pin(p)
+  // max is 1900; capped target is 1420.
+  assert.equal(p.scrollTop, 1420)
+  assert.equal(f.following(p), true)
+
+  // Reader scrolls all the way to the raw bottom of the tall trailing card.
+  p.scrollTop = p.scrollHeight
+  assert.equal(p.scrollTop, 1900)
+  f.scrolled(p)
+  assert.equal(f.following(p), false, 'raw bottom of a capped trailing card must not re-engage following')
+
+  // Next redraw (e.g. pageHeartbeat) must NOT throw the reader back up to the cap.
+  draw(f, p, () => {})
+  assert.equal(p.scrollTop, 1900, 'redraw must keep reader at the raw bottom of the trailing card')
+
+  // Subsequent content growth or viewport resize must NOT throw the reader back up.
+  p.content += 40
+  resized()
+  assert.equal(p.scrollTop, 1900, 'content growth resize must keep reader at the bottom of the card')
+  p.window = 620
+  resized()
+  assert.equal(p.scrollTop, 1900, 'viewport shrink resize must keep reader at the bottom of the card')
+  p.window = 700
+  resized()
+  assert.equal(p.scrollTop, 1900, 'viewport grow resize must keep reader at the bottom of the card')
+
+  // Returning by hand to the capped position resumes following and tracks streaming growth.
+  // content is 2640, window 700 -> max 1940, target 1460.
+  p.scrollTop = 1460
+  f.scrolled(p)
+  assert.equal(f.following(p), true, 'resting back at the capped target resumes following')
+  p.content += 80
+  resized()
+  assert.equal(p.scrollTop, 1540, 'streaming growth follows from the capped target')
+
+  // Keyboard closing while resting at the capped target keeps following even when max clamps scrollTop.
+  // content 1450, trailing 350 -> keyboard up (window 380): max 1070, target 846.
+  const p2 = pane({ content: 1450, window: 380 })
+  let target2 = 846
+  const f2 = follower({ Observer, pinTarget: () => target2 })
+  f2.watch(p2)
+  f2.pin(p2)
+  assert.equal(p2.scrollTop, 846)
+  // Keyboard closes (window 700): max drops to 750, browser clamps scrollTop to 750, new target is 670.
+  target2 = 670
+  p2.window = 700
+  p2.scrollTop = p2.scrollTop // simulate browser clamping scrollTop to new max (750)
+  assert.equal(p2.scrollTop, 750)
+  f2.scrolled(p2)
+  assert.equal(f2.following(p2), true, 'browser clamping scrollTop on keyboard close keeps following')
+  resized()
+  assert.equal(p2.scrollTop, 670, 'resize after keyboard close re-pins to the new capped target')
+
+  // Sending from the raw bottom of a capped trailing card returns to the capped target.
+  p.scrollTop = p.scrollHeight
+  f.scrolled(p)
+  assert.equal(f.following(p), false)
+  f.send()
+  draw(f, p, () => (p.content += 60))
+  // content 2780, window 700 -> max 2080, target 1600.
+  assert.equal(p.scrollTop, 1600)
+})

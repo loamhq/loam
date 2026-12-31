@@ -16,13 +16,21 @@ export function follower({ Observer = globalThis.ResizeObserver, pinTarget = nul
   const observer = Observer ? new Observer(() => grew()) : null
 
   const maxScroll = (p) => Math.max(0, p.scrollHeight - p.clientHeight)
-  const atEnd = (p) => p.scrollHeight - p.scrollTop - p.clientHeight <= AT_BOTTOM_PX
 
-  function targetTop(p) {
-    const max = maxScroll(p)
+  function targetTop(p, max = maxScroll(p)) {
     if (!pinTarget) return max
     const custom = pinTarget(p, max)
     return custom == null ? max : Math.max(0, Math.min(custom, max))
+  }
+
+  // Whether `p` is currently at its follow target: the raw bottom when uncapped,
+  // or the capped target (not past it into a trailing card) when `pinTarget` caps.
+  function atTarget(p) {
+    const max = maxScroll(p)
+    const target = targetTop(p, max)
+    return target >= max
+      ? max - p.scrollTop <= AT_BOTTOM_PX
+      : Math.abs(p.scrollTop - target) <= AT_BOTTOM_PX
   }
 
   function adopt(p) {
@@ -33,11 +41,20 @@ export function follower({ Observer = globalThis.ResizeObserver, pinTarget = nul
     watched = new WeakSet()
   }
 
+  // A pinned reader whose scrollTop was clamped down by the browser when maxScroll
+  // shrank below pinnedTop (e.g. keyboard closing) is still pinned, not scrolled away.
+  function stillPinned(p) {
+    if (p !== pane || pinnedTop === null) return false
+    if (Math.abs(p.scrollTop - pinnedTop) <= AT_BOTTOM_PX) return true
+    const max = maxScroll(p)
+    return pinnedTop > max && max - p.scrollTop <= AT_BOTTOM_PX
+  }
+
   // Whether this pane is following, asked before anything about it changes.
   function following(p) {
     if (forced) return true
-    if (atEnd(p)) return true
-    return p === pane && pinnedTop !== null && Math.abs(p.scrollTop - pinnedTop) <= AT_BOTTOM_PX
+    if (atTarget(p)) return true
+    return stillPinned(p)
   }
 
   function pin(p) {
@@ -70,15 +87,18 @@ export function follower({ Observer = globalThis.ResizeObserver, pinTarget = nul
         observer.observe(child)
       }
     },
-    // The reader scrolled. Reaching the end by hand is following from there on.
+    // The reader scrolled. Reaching the follow target by hand resumes following;
+    // scrolling past a capped target (into a trailing card, including its raw bottom)
+    // or scrolling up into history lets go.
     scrolled(p) {
       adopt(p)
-      if (atEnd(p)) pinnedTop = p.scrollTop
-      else if (pinnedTop !== null && Math.abs(p.scrollTop - pinnedTop) > AT_BOTTOM_PX) pinnedTop = null
+      if (atTarget(p)) pinnedTop = p.scrollTop
+      else if (!stillPinned(p)) pinnedTop = null
     },
     // The page put the pane somewhere on purpose that is not the end.
     release() {
       pinnedTop = null
+      forced = false
     },
     // A message was sent: the next draw lands at the end.
     send() {

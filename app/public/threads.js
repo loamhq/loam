@@ -13,7 +13,7 @@ import { createReplySteps, memberTakingTurn } from './thread-steps.js'
 import { authorMarkers } from './thread-authors.js'
 import { canReply, quoteLine, replyQuotes, replyGesture } from './thread-replies.js'
 import { OPENING_MESSAGES, HISTORY_MESSAGES, openingContext, readingAnchor, restoreAnchor, mergeHistory, progressiveProse } from './thread-opening.js'
-import { follower } from './follow.js'
+import { follower, AT_BOTTOM_PX } from './follow.js'
 import { layoutPixels, uiScale } from './scale.js'
 import { modelPill, settingsRow, listHeading, personaGrid, personaColumns, chunkPersonas, rowTop, chatHeader, chatFrame, chatDock, agentProse, userBubble, messageFiles, replyImages, stepFold, thinkingLine, emptyConversation, panelHeader, settingsNav, selectionMark, createMessageState, sheetHandle } from './chat-ui.js'
 import { createChatSlot, CHAT_SLOT_HEIGHT, CHAT_SLOT_RADIUS } from './chat-slot.js'
@@ -88,6 +88,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     o.landing = false
     follow.send()
   }
+
+  const atRawBottom = (pane) => Boolean(pane) && pane.scrollHeight - pane.scrollTop - pane.clientHeight <= AT_BOTTOM_PX
+  const liveAnchor = (pane, fallback) => pane?.clientHeight ? readingAnchor(pane) : (readingAnchor(pane) ?? fallback)
 
   const follow = follower({ pinTarget: threadPinTarget })
   const elementId = id => sidePanel ? `side-${id}` : id
@@ -467,7 +470,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const o = st.open, id = o.thread.id
     const drop = unsentHere(o) && transferred !== id
     if (!o.readFailed && o.messages.length) {
-      const place = { anchor: readingAnchor(pane) ?? o.readingPosition, atEnd: o.atEnd !== false }
+      const anchor = liveAnchor(pane, o.readingPosition)
+      const place = { anchor, atEnd: o.atEnd !== false || atRawBottom(pane) || (!anchor && Boolean(pane?.clientHeight)) }
       if (o.visitId != null) readingPlaces.set(o.visitId, { id, ...place })
       visits.delete(id)
       const keptUnread = Number(o.thread?.unread ?? 0) > 0 ? o.openingUnread : 0
@@ -805,11 +809,16 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     const o = st.open
     if (o?.thread.id === id) {
       saveCompose()
-      if (!o.readFailed && o.messages.length) target.receiveVisit(id, {
-        messages: o.messages.filter(message => !message.streaming).map(({ steps, ...message }) => message),
-        has_more: o.has_more, thread: o.thread, anchor: readingAnchor(dom.querySelector('.tt-stream')) ?? o.readingPosition,
-        atEnd: o.atEnd !== false, unread: o.openingUnread, firstUnseen: o.firstUnseen,
-      })
+      if (!o.readFailed && o.messages.length) {
+        const pane = dom.querySelector('.tt-stream')
+        const anchor = liveAnchor(pane, o.readingPosition)
+        target.receiveVisit(id, {
+          messages: o.messages.filter(message => !message.streaming).map(({ steps, ...message }) => message),
+          has_more: o.has_more, thread: o.thread, anchor,
+          atEnd: o.atEnd !== false || atRawBottom(pane) || (!anchor && Boolean(pane?.clientHeight)),
+          unread: o.openingUnread, firstUnseen: o.firstUnseen,
+        })
+      }
       transferred = id
     }
     if (st.drafts.has(id)) target.st.drafts.set(id, st.drafts.get(id))
@@ -1053,7 +1062,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       o.marking = false
       if (o.markAgain) {
         o.markAgain = false
-        if (st.open === o && o.atEnd !== false) markRead(o)
+        if (st.open === o && (o.atEnd !== false || o.atBottom === true)) markRead(o)
       }
     }
   }
@@ -1486,11 +1495,11 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         h('div', { class: 'tt-group-kids-inner' }, ...kids.map(t => threadRow(t, { inGroup: group, nested: true })))))
   }
   function rememberReading(o) {
-    if (o.atEnd !== false) return
+    if (o.atEnd !== false || o.focusDraftCard) return
     const pane = dom.querySelector?.('.tt-stream')
     if (!pane) return
     if (pane.closest && pane.closest('.tt-thread')?.__key !== `thread:${o.thread.id}`) return
-    o.replyAnchor ??= readingAnchor(pane) ?? o.readingPosition
+    o.replyAnchor ??= liveAnchor(pane, o.readingPosition)
   }
   function activityRows(agent) {
     const rows = st.threads.filter((t) => !t.archived && (!agent || t.members.some((m) => m.persona === agent)))
@@ -3183,11 +3192,12 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       h('section', { key: 'conversation', class: `tt-conversation pane-body${o.listeners.size ? ' has-listeners' : ''}`, inert: (o.extensionView && hasExtensionView(o.extensionView)) ? true : null, style: { '--tt-listening-inset': `${LISTENING_INSET}px` } },
         h('div', { class: 'sr-only tt-failure-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', text: o.failureAnnouncement || '' }),
         h('div', { class: 'msgs tt-stream', role: 'log', 'aria-label': 'Thread messages', style: { paddingBottom: o.dockHeight ? `${o.dockHeight + 10 + o.listeningInset}px` : '' }, 'aria-busy': String(o.loading || o.typing.size > 0), onscroll: (e) => {
-          const was = o.atEnd, previous = o.scrollTop ?? e.target.scrollTop
-          if (Math.abs(e.target.scrollTop - previous) > 1) { o.openingBoundary = null; o.replyAnchor = null; o.taskReplyAnchor = null; o.readingPosition = readingAnchor(e.target) }
+          const was = o.atEnd, wasBottom = o.atBottom === true, previous = o.scrollTop ?? e.target.scrollTop
+          if (Math.abs(e.target.scrollTop - previous) > 1) { o.openingBoundary = null; o.replyAnchor = null; o.taskReplyAnchor = null; o.focusDraftCard = null; o.readingPosition = readingAnchor(e.target) }
           follow.scrolled(e.target); o.atEnd = follow.following(e.target); o.scrollTop = e.target.scrollTop
+          o.atBottom = atRawBottom(e.target)
           if (o.atEnd && was === false && o.listeningInset && !o.listeners?.size) redraw()
-          if (o.atEnd && was === false && !o.landing) markRead(o)
+          if (((o.atEnd && was === false) || (o.atBottom && !wasBottom)) && !o.landing) markRead(o)
           if (e.target.scrollTop < previous && e.target.scrollTop < 160 && !o.landing) earlier()
         }, onwheel: () => { o.openingBoundary = null; o.taskReplyAnchor = null }, onpointerdown: () => { o.openingBoundary = null; o.taskReplyAnchor = null }, onkeydown: () => { o.openingBoundary = null; o.taskReplyAnchor = null } },
           h('div', { class: 'msgcol' },
@@ -3386,7 +3396,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         readingPlaces.delete(o.visitId)
       }
     }
-    if (o?.readOnShow && visible() && o.atEnd !== false) { o.readOnShow = false; markRead(o) }
+    if (o?.readOnShow && visible() && (o.atEnd !== false || o.atBottom === true)) { o.readOnShow = false; markRead(o) }
     const placeBoundary = (id) => {
       const boundary = [...pane.querySelectorAll('[data-unread-boundary]')].find((n) => n.getAttribute('data-unread-boundary') === id)
       if (!boundary) return false
@@ -3414,13 +3424,17 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     else if (pane && o?.landAt) {
       const landed = placeBoundary(o.landAt) || restoreAnchor(pane, { id: o.landAt, offset: 96 })
       if (landed) {
-        o.atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 2
-        o.openingBoundary = o.atEnd ? null : o.landAt
+        const bottom = atRawBottom(pane)
+        follow.release()
+        follow.scrolled(pane)
+        o.atEnd = follow.following(pane)
+        o.atBottom = bottom
+        o.openingBoundary = (o.atEnd || bottom) ? null : o.landAt
         o.replyAnchor = null; o.landAt = null; o.landing = false
-        if (o.atEnd) {
-          follow.pin(pane)
+        if (o.atEnd || bottom) {
+          if (o.atEnd) follow.pin(pane)
           if (o.readOnShow || Number(o.thread?.unread) > 0) { o.readOnShow = false; markRead(o) }
-        } else follow.release()
+        }
       }
     }
     else if (pane && o?.openingBoundary && placeBoundary(o.openingBoundary)) { o.replyAnchor = null; follow.release() }
@@ -3440,14 +3454,18 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
             ? Math.max(pane.scrollTop, cardTop + cardH - visibleH + 16)
             : Math.max(0, cardTop - 16)
           pane.scrollTop = dest
-          o.atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 2
-          if (o.atEnd) follow.pin(pane)
-          else { follow.release(); o.readingPosition = readingAnchor(pane) }
+          follow.release()
+          follow.scrolled(pane)
+          o.atEnd = follow.following(pane)
+          const wasBottom = o.atBottom === true
+          o.atBottom = atRawBottom(pane)
+          if (o.atBottom && !wasBottom && !o.landing) markRead(o)
+          if (!o.atEnd) o.readingPosition = readingAnchor(pane)
         }
       }
     }
-    else if (pane && o?.restoreTop !== undefined) { pane.scrollTop = o.restoreTop; delete o.restoreTop; follow.release() }
-    else if (pane && o?.atEnd !== false) { follow.pin(pane); if (!o.loading) o.landing = false }
+    else if (pane && o?.restoreTop !== undefined) { pane.scrollTop = o.restoreTop; delete o.restoreTop; follow.release(); o.atBottom = atRawBottom(pane) }
+    else if (pane && o?.atEnd !== false) { follow.pin(pane); o.atBottom = atRawBottom(pane); if (!o.loading) o.landing = false }
     if (pane && o) {
       o.scrollTop = pane.scrollTop
       if (o.atEnd === false && !o.replyAnchor) o.readingPosition = o.taskReplyAnchor ?? readingAnchor(pane)
