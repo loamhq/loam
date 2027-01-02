@@ -6,6 +6,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { installDom } from './fakedom.js'
 import { createFiles, folderView, addSheet, filesHref } from '../public/files.js'
+import { mount as mountFilesPage } from '../public/page/files.js'
 import { createCoreRegistry } from '../public/core-registrations.js'
 import { itemDescriptor, itemHref, itemFromURL, panelAncestors } from '../public/panel-items.js'
 import { h } from '../public/ui.js'
@@ -91,4 +92,96 @@ test('a cold plugin-root file URL resolves Back ancestors to the plugin root rat
     panelAncestors(new URL('https://loam.example/files/@sharing')),
     ['/files'],
   )
+})
+
+test('openFileRef routes plugin-root links to the panel address without /files/resolve, while keeping vault, agent-file, and app links intact', async (t) => {
+  const prevLocation = globalThis.location
+  globalThis.location = { origin: 'https://loam.example', pathname: '/', href: 'https://loam.example/' }
+  t.after(() => { globalThis.location = prevLocation })
+
+  const resolveCalls = []
+  const followed = []
+  const openedSide = []
+  const host = {
+    panelId: 'main',
+    registry: createCoreRegistry(),
+    state: { agents: { byId: new Map() }, sheet: null },
+    store: { filePanel: null, files: { shortcuts: [], hiddenShortcuts: [], inbox: 'Inbox' } },
+    schedule() {},
+    schedules: { seeFile() {} },
+    deleteWorkspaceFile() {},
+    hasFileDraft: () => false,
+    put: async () => ({}),
+    activeThread: () => null,
+    isWide: () => true,
+    workspaceHistory: { state: { front: 'main' } },
+    panels: {
+      available: () => true,
+      openSide: (item) => { openedSide.push(item); return true },
+      openMain: () => true,
+    },
+    followPanelAddress: (url, target, opts) => {
+      followed.push({ href: url.href, target, opts })
+      return true
+    },
+    api: async (method, path) => {
+      if (path === '/files/config') return { vault_urls: [] }
+      if (path.startsWith('/files/resolve?')) {
+        resolveCalls.push(`${method} ${path}`)
+        const ref = new URL(path, 'https://loam.example').searchParams.get('ref')
+        if (ref === '/files/vault/Notes/plan.md') {
+          return { status: 'found', resource: { kind: 'file', root: 'vault', path: 'Notes/plan.md', name: 'plan.md' } }
+        }
+        if (ref === '/files/spaces/agent-1/notes.md') {
+          return { status: 'found', resource: { kind: 'file', root: 'spaces', path: 'agent-1/notes.md', name: 'notes.md' } }
+        }
+      }
+      return {}
+    },
+  }
+  const page = mountFilesPage(host, { navigation: false })
+
+  // Plugin-root links (with and without extension, path and full same-origin URL)
+  // go to followPanelAddress with recordOpen: false and never touch /files/resolve.
+  const pluginLinks = [
+    '/files/@sharing/with-me/w-abcdefghij.md',
+    '/files/@sharing/with-me/w-abcdefghij',
+    'https://loam.example/files/@sharing/with-me/w-abcdefghij.md',
+    'https://loam.example/files/@sharing/with-me/w-abcdefghij',
+  ]
+  for (const link of pluginLinks) {
+    await page.openFileRef(link)
+  }
+  assert.deepEqual(resolveCalls, [], 'plugin-root links must never call /api/files/resolve')
+  assert.deepEqual(followed, [
+    { href: 'https://loam.example/files/@sharing/with-me/w-abcdefghij.md', target: 'side', opts: { recordOpen: false } },
+    { href: 'https://loam.example/files/@sharing/with-me/w-abcdefghij', target: 'side', opts: { recordOpen: false } },
+    { href: 'https://loam.example/files/@sharing/with-me/w-abcdefghij.md', target: 'side', opts: { recordOpen: false } },
+    { href: 'https://loam.example/files/@sharing/with-me/w-abcdefghij', target: 'side', opts: { recordOpen: false } },
+  ])
+
+  // App links also go to followPanelAddress, and only they set recordOpen: true.
+  followed.length = 0
+  await page.openFileRef('/x/demo-app/view?tab=1')
+  await page.openFileRef('https://loam.example/x/demo-app/view?tab=1')
+  assert.deepEqual(resolveCalls, [], 'app links must never call /api/files/resolve')
+  assert.deepEqual(followed, [
+    { href: 'https://loam.example/x/demo-app/view?tab=1', target: 'side', opts: { recordOpen: true } },
+    { href: 'https://loam.example/x/demo-app/view?tab=1', target: 'side', opts: { recordOpen: true } },
+  ])
+
+  // Ordinary vault and agent-file links still go through /files/resolve and open in the side panel.
+  followed.length = 0
+  await page.openFileRef('/files/vault/Notes/plan.md')
+  await page.openFileRef('https://loam.example/files/vault/Notes/plan.md')
+  await page.openFileRef('/files/spaces/agent-1/notes.md')
+  await page.openFileRef('https://loam.example/files/spaces/agent-1/notes.md')
+  assert.deepEqual(followed, [], 'ordinary vault and agent-file links must not bypass /files/resolve')
+  assert.equal(resolveCalls.length, 4)
+  assert.deepEqual(openedSide.map(({ kind, root, path }) => ({ kind, root, path })), [
+    { kind: 'file', root: 'vault', path: 'Notes/plan.md' },
+    { kind: 'file', root: 'vault', path: 'Notes/plan.md' },
+    { kind: 'file', root: 'spaces', path: 'agent-1/notes.md' },
+    { kind: 'file', root: 'spaces', path: 'agent-1/notes.md' },
+  ])
 })
