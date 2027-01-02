@@ -4855,3 +4855,20 @@ listener for immediate notification in an open page.
   servers and mid-turn shell commands). Loam sets no removed
   `experimental.<flag>` opt-outs, sets no custom provider/model `headers`, and
   never invokes `opencode api`.
+
+## 2027-01-01 — Antigravity 1.6.7 pin
+
+- **Drop-in upgrade from 1.6.5 (via 1.6.6):** Embedded `/changelog` covers
+  both 1.6.6 and 1.6.7. Top-level CLI flags (`--help`) and the 23-entry model
+  catalog are unchanged; `agy conversations clean` gained `--hidden`, `--agent`,
+  and a 10-minute default idle window. `init.tools` in `stream-json` now lists
+  `read_file`/`write_file`/`edit_file` (instead of retired `view_file` etc.),
+  while custom agent `tools:` in `bin/review` (`AGY_TOOLS`) continues to map
+  cleanly to `read_file`/`write_file`/`edit_file` with all deny rules enforced.
+  Unauthenticated `-p`/`--input-format stream-json` now fails immediately with
+  an auth error matching `SIGN_IN_RE`, `acp --login` prints the same OAuth URL
+  and prompt without touching `conversation_summaries.db`, `/quota` and
+  `/credits` parse unchanged (with cleaner `remaining_fraction` floats), unknown
+  `--conversation` still matches `is_not_found_error()`, and `~/.gemini/antigravity-cli/`
+  adds zero unfamiliar entries (`AGY_KNOWN` unchanged). Conversations started on
+  1.6.5 resume cleanly on 1.6.7.

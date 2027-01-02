@@ -59,26 +59,26 @@ import loam_config as lc
 # --- the pin ------------------------------------------------------------------
 
 # The builds this release was tested with. Claude Code 2.1.358 and Codex 0.180.0
-# set 2026-12-24; Antigravity 1.6.5 and OpenCode 2.7.0 set 2026-12-29.
+# set 2026-12-24; OpenCode 2.7.0 set 2026-12-29; Antigravity 1.6.7 set 2027-01-01.
 PINS = {
     "claude-code": {"version": "2.1.358"},
     "codex": {"version": "0.180.0"},
     "antigravity": {
-        "version": "1.6.5",
+        "version": "1.6.7",
         # From https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<goarch>.json
         # (linux_amd64.json and linux_arm64.json)
         "builds": {
             "linux-x64": {
                 "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
-                       "1.6.5-6320729260687360/linux-x64/cli_linux_x64.tar.gz",
-                "sha512": "3b9749fb83e1b10b22aa168449467d417b216a1dac595d574453f86c7f8022c4"
-                          "6004381f9d5bf8898b44dd5bbc6cbacc9abc3c4b338dbcafb02f4962f36bb1f8",
+                       "1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz",
+                "sha512": "2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76"
+                          "fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b",
             },
             "linux-arm64": {
                 "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/"
-                       "1.6.5-6320729260687360/linux-arm/cli_linux_arm64.tar.gz",
-                "sha512": "e9133262ff02b247489eca683d912334033875cc86e59300fcaa237b84696d7b"
-                          "66de345a69abdec01fa15a7fd4876abbd4d87347f06a8128ff891e89c664984e",
+                       "1.6.7-6098544143237120/linux-arm/cli_linux_arm64.tar.gz",
+                "sha512": "07912ba513449f8804faf28dccf258482a104121f1c661f517f61dba1518533a"
+                          "bcccef3451ef7b0463648a7260745ef2f088964a1c2de82d9727aacbab57eddd",
             },
         },
     },
