@@ -20,6 +20,8 @@ _TAG_LINE_RE = re.compile(
 _IMAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:png|webp|jpe?g)$", re.I)
 _SHOW_ME_RE = re.compile(r"^(?:settings:[a-z0-9-]+|chat:new|files(?::(?:vault|spaces|loam))?|apps|market)$")
 _FIELD_RE = re.compile(r"^-\s+\*\*([A-Za-z ]+):?\*\*:?\s*(.+)$")
+_COMMENT_FIELD_RE = re.compile(r"^<!--\s*([A-Za-z ]+?):\s*(.+?)\s*-->$")
+_APP_ONLY_KEYS = frozenset({"image", "show me", "ask"})
 _SMALL_TITLE_RE = re.compile(r"^\*\*([^*]+?)\*\*\s*(?:[—–-]\s*|\.\s*)(.*)$")
 _IMAGE_TYPES = {
     ".png": "image/png",
@@ -52,13 +54,15 @@ def all_releases_url(repo: str = DEFAULT_REPO) -> str:
     return f"https://github.com/{repo}/tree/main/{DIRECTORY}"
 
 
-def _section(text: str, heading_title: str) -> str:
+def _section(text: str, heading_title: str, *, strip_comments: bool = True) -> str:
     """Read one level-two section up to the next level-two heading."""
     sections = re.split(r"^##[ \t]+", text, flags=re.M)
     for section in sections[1:]:
         heading, _, body = section.partition("\n")
         if f"## {heading.strip()}" == heading_title:
-            return re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
+            if strip_comments:
+                body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+            return body.strip()
     return ""
 
 
@@ -85,9 +89,41 @@ def resolve_image(root: Path, filename: str) -> tuple[Path, str] | None:
     return (target, ctype) if ctype else None
 
 
+def public_release_body(text: str) -> str:
+    """Return release notes suitable for public GitHub pages.
+
+    Removes app-only metadata lines (``Image``, ``Show me``, ``Ask`` — whether
+    written as bullets or HTML comments) from ``## In the app`` so GitHub does
+    not render raw deep-link codes or filenames while Settings › What's new
+    keeps reading them from ``docs/releases/<version>.md``.
+    """
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    in_app = False
+    removed = False
+    for line in lines:
+        stripped = line.strip()
+        if re.match(r"^##[ \t]+", line):
+            in_app = f"## {line[2:].strip()}" == APP_HEADING
+            out.append(line)
+            continue
+        if in_app:
+            field = _FIELD_RE.match(stripped) or _COMMENT_FIELD_RE.match(stripped)
+            if field and field.group(1).strip().lower() in _APP_ONLY_KEYS:
+                removed = True
+                continue
+        out.append(line)
+    if not removed:
+        return text
+    cleaned = re.sub(r"\n{3,}", "\n\n", "".join(out))
+    if text.endswith("\n"):
+        cleaned = cleaned.rstrip("\n") + "\n"
+    return cleaned
+
+
 def parse_app_notes(text: str, *, images_dir: Path | None = None) -> dict[str, list[dict]] | None:
     """Parse ``## In the app`` into concise Major and Small items for Settings › What's new."""
-    body = for_app(text)
+    body = _section(text, APP_HEADING, strip_comments=False)
     if not body:
         return None
 
@@ -110,7 +146,24 @@ def parse_app_notes(text: str, *, images_dir: Path | None = None) -> dict[str, l
                 image: str | None = None
                 show_me: str | None = None
                 ask: str | None = None
+                kept_lines: list[str] = []
                 for raw_line in rest.splitlines():
+                    cm = _COMMENT_FIELD_RE.match(raw_line.strip())
+                    if cm:
+                        ckey = cm.group(1).strip().lower()
+                        cval = cm.group(2).strip()
+                        if ckey in _APP_ONLY_KEYS:
+                            if ckey == "image" and _IMAGE_NAME_RE.match(cval):
+                                if images_dir is None or (images_dir / cval).is_file():
+                                    image = cval
+                            elif ckey == "show me" and _SHOW_ME_RE.match(cval):
+                                show_me = cval
+                            elif ckey == "ask" and cval:
+                                ask = cval
+                            continue
+                    kept_lines.append(raw_line)
+                cleaned_rest = re.sub(r"<!--.*?-->", "", "\n".join(kept_lines), flags=re.S)
+                for raw_line in cleaned_rest.splitlines():
                     line = raw_line.strip()
                     if not line:
                         continue
@@ -138,6 +191,7 @@ def parse_app_notes(text: str, *, images_dir: Path | None = None) -> dict[str, l
                     "ask": ask,
                 })
         elif kind == "small":
+            sub_body = re.sub(r"<!--.*?-->", "", sub_body, flags=re.S)
             cur: str | None = None
             bullets: list[str] = []
             for raw_line in sub_body.splitlines():

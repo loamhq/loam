@@ -260,6 +260,49 @@ try:
           ("published", "Loam 0.2.99", "ada", 1,
            "0.2.99", "Loam 0.2.99", notes_at_tag, "true", False, False))
 
+    # -- 1b. App-only metadata (Show me, Ask, Image) is stripped from GitHub Release body --
+    meta_notes = (
+        "# Loam 0.2.98\n\n"
+        "## In the app\n\n"
+        "### Major\n\n"
+        "#### Profiles open faster\n"
+        "An agent's profile opens right away.\n"
+        "- **Where:** Settings › Agents\n"
+        "<!-- Image: 0.2.51-cards.png -->\n"
+        "<!-- Show me: settings:agents -->\n"
+        "<!-- Ask: What changed on agent profiles? -->\n\n"
+        "#### Legacy format\n"
+        "Old bullet metadata is stripped too.\n"
+        "- **Where:** Settings › Plugins\n"
+        "- **Show me:** settings:plugins\n"
+        "- **Ask:** How do plugins work?\n\n"
+        "## For your agent\n\n"
+        "- **Small · Everyone.** **Details.** Plain note.\n"
+    )
+    meta_repo = TMP / "loam-meta-repo"
+    meta_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(meta_repo)], check=True)
+    write(meta_repo / "manifest.json", json.dumps({"version": "0.2.98"}) + "\n")
+    write(meta_repo / "docs/releases/0.2.98.md", meta_notes)
+    git(meta_repo, "add", "-A")
+    git(meta_repo, "commit", "-qm", "Release 0.2.98")
+    meta_sha = git(meta_repo, "rev-parse", "HEAD")
+    git(meta_repo, "tag", "-a", "0.2.98", "-m", "Loam 0.2.98", meta_sha)
+    fg_meta = FakeGitHub(tags={"0.2.98"})
+    res_meta = ghr.publish_release(meta_repo, "0.2.98", meta_sha, api=fg_meta)
+    pub_body = fg_meta.created_payloads[0]["body"] if fg_meta.created_payloads else ""
+    check("publish_release strips Show me, Ask, and Image lines from GitHub Release body",
+          (res_meta["state"],
+           "Show me" not in pub_body,
+           "settings:agents" not in pub_body,
+           "settings:plugins" not in pub_body,
+           "Ask:" not in pub_body,
+           "0.2.51-cards.png" not in pub_body,
+           "- **Where:** Settings › Agents" in pub_body,
+           "- **Where:** Settings › Plugins" in pub_body,
+           "## For your agent" in pub_body),
+          ("published", True, True, True, True, True, True, True, True))
+
     # -- 2. Idempotency: existing release is skipped cleanly with no POST -----------
     fg_exists = FakeGitHub(
         tags={"0.2.99"},

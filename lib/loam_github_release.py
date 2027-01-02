@@ -5,7 +5,8 @@ GitHub Release supplies the public release page, the repository sidebar's
 Latest box, and watcher notifications:
 
 - Title: ``Loam <version>``
-- Body: ``docs/releases/<version>.md`` as committed at the tag
+- Body: ``docs/releases/<version>.md`` as committed at the tag, with app-only
+  metadata lines (``Show me``, ``Ask``, ``Image``) stripped for GitHub readers
 - Marked Latest (``make_latest="true"``), never draft or prerelease
 - Published under the owner's own GitHub user account (reusing the routed
   ``loam_github_app`` user token with 401 refresh, or falling back to
@@ -227,8 +228,8 @@ def publish_release(
             "detail": f"{tag!r} is not a release version (x.y.z)",
         }
 
-    body, notes_err = read_notes_at_tag(Path(repo), tag, sha)
-    if notes_err or body is None:
+    raw_body, notes_err = read_notes_at_tag(Path(repo), tag, sha)
+    if notes_err or raw_body is None:
         return {
             "state": "failed",
             "tag": tag,
@@ -236,6 +237,7 @@ def publish_release(
             "title": title,
             "detail": notes_err or f"missing release notes for {tag}",
         }
+    body = loam_release_notes.public_release_body(raw_body)
 
     if api is None:
         if token:

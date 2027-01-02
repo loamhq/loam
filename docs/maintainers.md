@@ -49,19 +49,25 @@ nonempty `## In the app` section and a nonempty `## For your agent` section.
 
 Write `## In the app` for the owner reading **Settings › What’s new** and the
 public GitHub Release page. Keep it brief, warm, and free of technical jargon
-(no "SSE", "seams", or "parity"):
+(no "SSE", "seams", or "parity"). Say plainly when something listed has nothing
+ready-made yet.
 
 - Under `### Major`, put each headline as `#### <Short title>` followed by **one
-  plain sentence** saying what to expect, and optional metadata bullets:
-  - `- **Where:**` how to find it in plain words.
-  - `- **Image:**` a filename under `docs/releases/images/` (e.g. `1.2.3-thing.png`)
-    **only when the change is visible on a screen** — a real, cropped phone-width
-    still from synthetic fixture screenshots (no personal names, addresses, or
-    clips, and no picture for invisible changes).
-  - `- **Show me:**` a deep link when there is one (`settings:<section>`,
-    `chat:new`, `files`, `apps`, or `market`).
-  - `- **Ask:**` a short prefilled question that opens a new chat with the
-    owner's default agent (never sent automatically).
+  plain sentence** saying what to expect, and optional metadata lines:
+  - `- **Where:**` how to find it in plain words (visible in both the app and
+    on GitHub).
+  - Put app-only metadata inside HTML comments so GitHub hides them on the
+    repository file and `lib/loam_github_release.py` strips them from the
+    GitHub Release page while **Settings › What’s new** still reads them:
+    - `<!-- Image: 1.2.3-thing.png -->` — a filename under
+      `docs/releases/images/` **only when the change is visible on a screen**
+      (a real, cropped phone-width still from synthetic fixture screenshots;
+      no personal names, addresses, or clips, and no picture for invisible
+      changes).
+    - `<!-- Show me: settings:<section> -->` — a deep link when there is one
+      (`settings:<section>`, `chat:new`, `files`, `apps`, or `market`).
+    - `<!-- Ask: ... -->` — a short prefilled question that opens a new chat
+      with the owner's default agent (never sent automatically).
 - Under `### Small`, put one concise bullet per item (`- **Title** — One short
   line.`), with no picture or buttons.
 - Leave out behind-the-scenes work. Earlier releases show their `### Major`
@@ -91,9 +97,9 @@ For example:
 #### Download a whole folder at once
 Grab any folder and everything inside it as a single ZIP whenever you want a copy to take with you.
 - **Where:** In Files, open any folder’s ⋯ menu and choose Download as zip
-- **Image:** 1.2.3-folder-zip.png
-- **Show me:** files
-- **Ask:** How does downloading a folder as a ZIP work?
+<!-- Image: 1.2.3-folder-zip.png -->
+<!-- Show me: files -->
+<!-- Ask: How does downloading a folder as a ZIP work? -->
 
 ### Small
 
@@ -117,7 +123,9 @@ follow-up steps outside the lock:
 
 1. **GitHub Release (`lib/loam_github_release.py`).** Publishes a GitHub
    Release for the pushed tag on `loamhq/loam`, titled `Loam <version>`, with
-   the body read verbatim from `docs/releases/<version>.md` at the tag, and
+   the body read from `docs/releases/<version>.md` at the tag (with app-only
+   `Image`, `Show me`, and `Ask` lines stripped by
+   `loam_release_notes.public_release_body()`), and
    marked **Latest** (`make_latest="true"`). Tags remain the source of truth
    for `install.sh` and `loam update`; the GitHub Release only updates the
    public page, repository sidebar, and watcher notifications. It authenticates

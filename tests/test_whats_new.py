@@ -146,6 +146,69 @@ check("parse_app_notes accepts files:vault / files:spaces and rejects invalid sh
       and [m["show_me"] for m in parsed_targets["major"]] == ["files:vault", "files:spaces", None, None],
       parsed_targets)
 
+# 3c. HTML-comment metadata parses in-app and is hidden/stripped from public GitHub copy
+sample_comment_meta = """# Loam 9.9.10
+
+## In the app
+
+### Major
+
+#### Hidden app metadata
+Plain sentence for people.
+<!-- editorial note ignored by parser -->
+- **Where:** Settings › Agents
+<!-- Image: 0.2.51-cards.png -->
+<!-- Show me: settings:agents -->
+<!-- Ask: What changed on agent profiles? -->
+
+#### Legacy bullet metadata
+Another plain sentence.
+- **Where:** Settings › Plugins
+- **Show me:** settings:plugins
+- **Ask:** How do plugins work?
+
+### Small
+
+- **Small fix** — Short line.
+
+## For your agent
+
+- **Major · Everyone.** Full details for the agent.
+"""
+parsed_cm = rn.parse_app_notes(sample_comment_meta, images_dir=AGENTS / "docs" / "releases" / "images")
+check("parse_app_notes reads Image, Show me, and Ask from HTML comments and ignores other comments",
+      parsed_cm is not None
+      and len(parsed_cm["major"]) == 2
+      and parsed_cm["major"][0]["summary"] == "Plain sentence for people."
+      and parsed_cm["major"][0]["where"] == "Settings › Agents"
+      and parsed_cm["major"][0]["image"] == "0.2.51-cards.png"
+      and parsed_cm["major"][0]["show_me"] == "settings:agents"
+      and parsed_cm["major"][0]["ask"] == "What changed on agent profiles?"
+      and parsed_cm["major"][1]["show_me"] == "settings:plugins"
+      and parsed_cm["major"][1]["ask"] == "How do plugins work?",
+      parsed_cm)
+
+pub_cm = rn.public_release_body(sample_comment_meta)
+check("public_release_body strips Show me, Ask, and Image (comment and bullet) while keeping Where and prose",
+      "Show me" not in pub_cm
+      and "settings:agents" not in pub_cm
+      and "settings:plugins" not in pub_cm
+      and "Ask:" not in pub_cm
+      and "0.2.51-cards.png" not in pub_cm
+      and "- **Where:** Settings › Agents" in pub_cm
+      and "- **Where:** Settings › Plugins" in pub_cm
+      and "Plain sentence for people." in pub_cm
+      and "- **Small fix** — Short line." in pub_cm
+      and "## For your agent" in pub_cm
+      and "Full details for the agent." in pub_cm
+      and "\n\n\n" not in pub_cm,
+      pub_cm)
+
+sample_no_meta = "# Loam 9.9.11\n\n## In the app\n\n### Small\n\n- **Quiet fix** — Short line.\n"
+check("public_release_body returns notes without app-only metadata unchanged",
+      rn.public_release_body(sample_no_meta) == sample_no_meta,
+      rn.public_release_body(sample_no_meta))
+
 # 4. resolve_image blocks path traversal and unsupported file types
 check("resolve_image rejects traversal and non-images",
       rn.resolve_image(AGENTS, "../0.2.51.md") is None
