@@ -587,6 +587,37 @@ def test_four_states_and_workflows(env: TestEnv):
     st, _, _, wm_png = http_req(env.s_port, "POST", "/withme", body={"link": f"https://loam.example/s/{png_tok}", "password": png_pw})
     check("add PNG share link to Shared with me (201)", (st, wm_png["item"]["kind"], wm_png["item"]["collab"]), (201, "image", True))
     wid_png = wm_png["item"]["id"]
+
+    # shared_add and shared_with_me via sharing_mcp.py return in-app links (with and without extension), never the raw share URL or password
+    out_md, err_md = run_mcp(SHARING / "tools" / "sharing_mcp.py", f"http://127.0.0.1:{env.s_port}", "ada", str(env.vault),
+                             "shared_add", {"link": f"https://loam.example/s/{md_tok}", "password": md_pw})
+    wid_md_m = re.search(r"shared:(w-[a-z0-9]{10})", out_md)
+    wid_md = wid_md_m.group(1) if wid_md_m else ""
+    check("shared_add (with .md ext) gives in-app link, hides raw URL and password",
+          (err_md, f"open in this Loam: /files/@sharing/with-me/{wid_md}.md" in out_md, "/s/" not in out_md, md_pw not in out_md),
+          (False, True, True, True))
+
+    (env.vault / "notes" / "README").write_text("Plain file without extension.\n", encoding="utf-8")
+    st, _, _, c_noext = http_req(env.s_port, "POST", "/file/links",
+                                 body={"root": "vault", "path": "notes/README", "mode": "view", "name": "Sam"})
+    noext_tok, noext_pw = c_noext["link"]["url_path"].split("/")[-1], c_noext["password"]
+    out_noext, err_noext = run_mcp(SHARING / "tools" / "sharing_mcp.py", f"http://127.0.0.1:{env.s_port}", "ada", str(env.vault),
+                                   "shared_add", {"link": f"https://loam.example/s/{noext_tok}", "password": noext_pw})
+    wid_noext_m = re.search(r"shared:(w-[a-z0-9]{10})", out_noext)
+    wid_noext = wid_noext_m.group(1) if wid_noext_m else ""
+    check("shared_add (no ext) gives in-app link without dot, hides raw URL and password",
+          (err_noext, bool(re.search(rf"open in this Loam: /files/@sharing/with-me/{wid_noext}(?:\s|$)", out_noext)), "/s/" not in out_noext, noext_pw not in out_noext),
+          (False, True, True, True))
+
+    out_list, err_list = run_mcp(SHARING / "tools" / "sharing_mcp.py", f"http://127.0.0.1:{env.s_port}", "ada", str(env.vault),
+                                 "shared_with_me", {})
+    check("shared_with_me lists in-app links for ext and no-ext items, hides raw URLs and passwords",
+          (err_list,
+           f"open in this Loam: /files/@sharing/with-me/{wid_png}.png" in out_list,
+           f"open in this Loam: /files/@sharing/with-me/{wid_md}.md" in out_list,
+           bool(re.search(rf"open in this Loam: /files/@sharing/with-me/{wid_noext}(?:\s|$)", out_list)),
+           "/s/" not in out_list, md_pw not in out_list, noext_pw not in out_list),
+          (False, True, True, True, True, True, True))
     # Comments calls Sharing's `share.remote` v1 loopback service to read & comment on shared:w-... PNG!
     out, err = run_mcp(COMMENTS / "tools" / "comments_mcp.py", f"http://127.0.0.1:{env.c_port}", "nova", str(env.vault),
                        "file_comment", {"path": f"shared:{wid_png}", "text": "Remote agent review via share.remote v1."})

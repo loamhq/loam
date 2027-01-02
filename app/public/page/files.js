@@ -352,7 +352,7 @@ function sameOriginAppRoute(raw) {
   const modal = modalFromURL(url)
   if (modal) return { modal, url }
   const item = itemFromURL(url)
-  if (item?.kind === 'app') return { item, url }
+  if (item?.kind === 'app' || (item?.kind === 'file' && item.root.startsWith('@'))) return { item, url }
   return null
 }
 
@@ -368,14 +368,14 @@ async function openFileRef(ref, from = null, event = null, { panel = null } = {}
   if (navigation && originPanel === 'side') return host.panels.sideHost.openFileRef(ref, from, event, { panel })
   const inApp = sameOriginAppRoute(ref)
   if (inApp?.modal && host.openModalAddress) return host.openModalAddress(inApp.modal)
-  if (inApp?.item?.kind === 'app' && host.followPanelAddress) {
+  if (inApp?.item && host.followPanelAddress) {
     const target = linkTarget(event, {
       wide: Boolean(host.panels?.available()),
       panel: host.panelId ?? 'main',
       overlay: Boolean(host.panelId !== 'side' && host.state.sheet),
       forcePanel: panel,
     })
-    return host.followPanelAddress(inApp.url, target, { recordOpen: true })
+    return host.followPanelAddress(inApp.url, target, { recordOpen: inApp.item.kind === 'app' })
   }
   const published = vaultUrlRef(ref, vaultUrls)
   const localFile = published ? null : sameOriginFileRef(ref)

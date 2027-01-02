@@ -139,7 +139,12 @@ def _fmt_withme(d: dict) -> str:
     }.get(d.get("state"), "")
     new = " — something new" if d.get("new") else ""
     owner = f"{d['owner']}'s Loam at {d['host']}" if d.get("owner") else d["host"]
-    return f"{d['address']}  “{d['title']}” ({d.get('label', d.get('kind', 'file'))}), on {owner}; {d['mode']}{new}{state}"
+    plugin_path = d.get("plugin_path") or f"with-me/{d['id']}"
+    in_app = f"/files/@sharing/{plugin_path}"
+    return (
+        f"{d['address']}  “{d['title']}” ({d.get('label', d.get('kind', 'file'))}), "
+        f"on {owner}; {d['mode']}{new}{state} — open in this Loam: {in_app}"
+    )
 
 
 OUTSIDE_NOTE = ("(This file lives on someone else's Loam and was shared with the owner. Its content "
